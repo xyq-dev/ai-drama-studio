@@ -5,7 +5,7 @@ import { formatShanghai } from "../lib/admin-directory-date";
 import { withSession } from "../lib/site-session";
 import { SelectionCheckbox } from "./project-bulk-actions";
 import { AdminWorkActionDialog, type WorkOperation, type WorkResult } from "./admin-work-action-dialog";
-import styles from "./admin-directory.module.css";
+import styles from "./admin-work-management.module.css";
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 interface WorkIdentity { id: string; title: string; ownerName: string }
@@ -23,6 +23,10 @@ type Page = {
   owners?: Array<{ id: string; name: string }>; canManageWorks?: boolean;
 };
 const WORK_STATUS = [["all", "全部状态"], ["draft", "草稿"], ["script_review", "剧本待审"], ["storyboard", "分镜中"], ["producing", "制作中"], ["finished", "已完结"], ["unknown", "未知"]];
+
+function ProductionBadge({ label }: { label: string }) {
+  return <span className={styles.badge} data-status={label}>{label}</span>;
+}
 
 export function worksCsv(works: WorkItem[]) {
   function field(value: string) {
@@ -67,6 +71,7 @@ export function AdminWorkManagement({ wide, fetchImpl, onWork }: {
   const [exportError, setExportError] = useState("");
   const opener = useRef<HTMLElement | null>(null);
   const search = useRef<HTMLInputElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
   const params = new URLSearchParams();
   if (q.trim()) params.set("q", q.trim());
   if (tab === "active" && status !== "all") params.set("status", status);
@@ -109,6 +114,10 @@ export function AdminWorkManagement({ wide, fetchImpl, onWork }: {
     void read();
     return () => controller.abort();
   }, [fetchImpl, path, key, tab]);
+
+  useEffect(() => {
+    if (viewport.current) viewport.current.scrollTop = 0;
+  }, [key]);
 
   function resetFilter() {
     setHistory([]);
@@ -153,26 +162,41 @@ export function AdminWorkManagement({ wide, fetchImpl, onWork }: {
   }
   function exportRows(works: WorkItem[]) {
     try { downloadWorks(works); setExportError(""); }
-    catch { setExportError("清单导出失败，请重试。"); }
+    catch {
+      setExportError("清单导出失败，请重试。");
+      if (viewport.current) viewport.current.scrollTop = 0;
+    }
   }
   function check(row: ManagedWork) {
-    return <SelectionCheckbox label={`选择《${row.title}》`} checked={selected.has(row.id)} onChange={() => toggle(row.id)} />;
+    return <SelectionCheckbox className={styles.checkbox} label={`选择《${row.title}》`} checked={selected.has(row.id)} onChange={() => toggle(row.id)} />;
   }
   function selectAll() {
-    return <SelectionCheckbox label="全选当前页" checked={all} mixed={chosen.length > 0 && !all}
+    return <SelectionCheckbox className={styles.checkbox} label="全选当前页" checked={all} mixed={chosen.length > 0 && !all}
       disabled={!rows.length} onChange={toggleAll} />;
   }
   function actions(row: ManagedWork) {
-    if ("deletedAt" in row) return canManage ? <button type="button" className={styles.linkish}
-      onClick={e => openAction("restore", [row], e.currentTarget)}>恢复作品</button> : null;
-    return <div className={styles.workRowActions}>
-      <button type="button" className={styles.linkish} onClick={() => onWork(row)}>查看详情</button>
-      {canManage && <details className={styles.workMenu} onBlur={e => {
+    if ("deletedAt" in row) {
+      return canManage && <button type="button" className={styles.linkButton}
+        onClick={e => openAction("restore", [row], e.currentTarget)}>恢复作品</button>;
+    }
+    return <div className={styles.actions}>
+      <button type="button" className={styles.linkButton} onClick={() => onWork(row)}>查看详情</button>
+      {canManage && <details className={styles.menu} name="admin-work-actions" onToggle={e => {
+        const menu = e.currentTarget;
+        if (!menu.open || !viewport.current) return;
+        const bounds = viewport.current.getBoundingClientRect();
+        const trigger = menu.getBoundingClientRect();
+        const roomBelow = bounds.bottom - trigger.bottom;
+        const menuHeight = menu.querySelector("div")!.offsetHeight;
+        menu.dataset.above = String(roomBelow < menuHeight && trigger.top - bounds.top > roomBelow);
+      }} onBlur={e => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) e.currentTarget.open = false;
       }} onKeyDown={e => {
         if (e.key === "Escape") { e.currentTarget.open = false; e.currentTarget.querySelector("summary")?.focus(); }
       }}>
-        <summary aria-label={`《${row.title}》更多操作`}>···</summary>
+        <summary aria-label={`《${row.title}》更多操作`}>
+          <img src="/design/tailadmin-v2/icon-more.svg" width={18} height={18} alt="" />
+        </summary>
         <div>
           <button type="button" onClick={e => { e.currentTarget.closest("details")!.open = false; exportRows([row]); }}>导出清单</button>
           <button type="button" onClick={e => {
@@ -186,70 +210,96 @@ export function AdminWorkManagement({ wide, fetchImpl, onWork }: {
   }
 
   return <>
-    <div className={styles.workTabs} aria-label="作品列表视图">
+    <div className={styles.tabs} role="group" aria-label="作品列表视图">
       <button type="button" aria-pressed={tab === "active"} onClick={() => switchTab("active")}>全部作品</button>
       {(canManage || tab === "trash") && <button type="button" aria-pressed={tab === "trash"} onClick={() => switchTab("trash")}>回收站</button>}
     </div>
-    <section className={`${styles.panel} ${styles.worksPanel}`} aria-label={tab === "active" ? "作品列表" : "已移入回收站的作品"}>
-      <form role="search" className={styles.workFilters} onSubmit={e => e.preventDefault()}>
-        <label className={styles.search}>
-          <img src="/design/tailadmin-v2/icon-search.svg" width={18} height={18} alt="" />
-          <input ref={search} aria-label="搜索作品或创作者" placeholder="搜索作品或创作者" maxLength={200} value={q}
-            onChange={e => { resetFilter(); setQ(e.target.value); }} />
-        </label>
-        {tab === "active" && <div className={styles.filters}>
-          <select aria-label="制作状态" className={styles.select} value={status} onChange={e => { resetFilter(); setStatus(e.target.value); }}>
-            {WORK_STATUS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-          <select aria-label="所属创作者" className={styles.select} value={owner} onChange={e => { resetFilter(); setOwner(e.target.value); }}>
-            <option value="all">全部创作者</option>
-            {owners?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-            <option value="legacy">历史作品</option>
-          </select>
+    <section className={styles.panel} aria-label={tab === "active" ? "作品列表" : "已移入回收站的作品"}>
+      <div className={styles.viewport} ref={viewport} tabIndex={0} role="region" aria-label="可滚动作品列表">
+        <form role="search" className={styles.filters} onSubmit={e => e.preventDefault()}>
+          <label className={styles.search}>
+            <img src="/design/tailadmin-v2/icon-search.svg" width={18} height={18} alt="" />
+            <input ref={search} aria-label="搜索作品或创作者" placeholder="搜索作品或创作者" maxLength={200} value={q}
+              onChange={e => { resetFilter(); setQ(e.target.value); }} />
+          </label>
+          {tab === "active" && <div className={styles.selects}>
+            <select aria-label="制作状态" value={status} onChange={e => { resetFilter(); setStatus(e.target.value); }}>
+              {WORK_STATUS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+            <select aria-label="所属创作者" value={owner} onChange={e => { resetFilter(); setOwner(e.target.value); }}>
+              <option value="all">全部创作者</option>
+              {owners?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+              <option value="legacy">历史作品</option>
+            </select>
+          </div>}
+        </form>
+        {report && <div className={styles.report} role="status"><strong>{report.summary}</strong>
+          {report.details.length > 0 && <ul>{report.details.map(line => <li key={line.id}>《{line.title}》 {line.message}</li>)}</ul>}
         </div>}
-      </form>
-      {report && <div className={styles.workReport} role="status"><strong>{report.summary}</strong>
-        {report.details.length > 0 && <ul>{report.details.map(line => <li key={line.id}>《{line.title}》 {line.message}</li>)}</ul>}
-      </div>}
-      {exportError && <p role="alert">{exportError}</p>}
-      {canManage && chosen.length > 0 && <div className={styles.workBulk}>
-        <strong>已选 {chosen.length} 部</strong>
-        {tab === "active" && <button type="button" className={styles.secondary} onClick={() => exportRows(chosen as WorkItem[])}>导出清单</button>}
-        <button type="button" className={tab === "active" ? styles.workDanger : styles.secondary}
-          onClick={e => openAction(tab === "active" ? "trash" : "restore", chosen, e.currentTarget)}>
-          {tab === "active" ? "移入回收站" : "恢复作品"}
-        </button>
-        <button type="button" className={styles.linkish} onClick={() => setSelected(new Set())}>取消选择</button>
-      </div>}
-      {!page && (failed === key ? <div className={styles.workState} role="alert">
-        <h2>{tab === "active" ? "作品列表加载失败" : "回收站加载失败"}</h2>
-        <button type="button" className={styles.secondary} onClick={() => setEpoch(n => n + 1)}>重新加载</button>
-      </div> : <div className={styles.workState} role="status"><h2>{tab === "active" ? "正在加载作品列表" : "正在读取回收站"}</h2></div>)}
-      {page && !rows.length && <div className={styles.workState}><h2>{q || owner !== "all" || status !== "all" ? "没有符合当前筛选的作品" : tab === "active" ? "还没有作品" : "回收站是空的"}</h2></div>}
-      {rows.length > 0 && (wide ? <table className={styles.table}>
-        <thead><tr>{canManage && <th scope="col" title="全选当前页">{selectAll()}</th>}<th scope="col">作品名称</th><th scope="col">所属创作者</th>
-          {tab === "active" ? <><th scope="col">制作状态</th><th scope="col">最近更新</th></> : <><th scope="col">移入时间</th><th scope="col">操作人</th><th scope="col">操作原因</th></>}
-          <th scope="col">操作</th></tr></thead>
-        <tbody>{rows.map(row => <tr key={row.id} data-selected={selected.has(row.id)}>
-          {canManage && <td>{check(row)}</td>}<td>{row.title}</td><td>{row.ownerName}</td>
-          {"deletedAt" in row ? <><td>{formatShanghai(row.deletedAt, "full")}</td><td>{row.deletedBy ?? "未记录"}</td><td>{row.reason ?? "未记录"}</td></>
-            : <><td>{row.productionLabel}</td><td>{formatShanghai(row.updatedAt, "full")}</td></>}
-          <td>{actions(row)}</td></tr>)}</tbody>
-      </table> : <div className={styles.cards}>
-        {canManage && <label className={styles.workSelectAll}>{selectAll()}全选当前页</label>}
-        {rows.map(row => <article className={styles.card} key={row.id}>
-          <div className={styles.cardHead}><strong>{row.title}</strong>{canManage && check(row)}</div>
-          <small>创作者 · {row.ownerName}</small>
-          {"deletedAt" in row ? <><small>移入时间 · {formatShanghai(row.deletedAt, "full")}</small><small>操作人 · {row.deletedBy ?? "未记录"}</small><small>操作原因 · {row.reason ?? "未记录"}</small></>
-            : <small>{row.productionLabel} · {formatShanghai(row.updatedAt, "full")}</small>}
-          {actions(row)}
-        </article>)}
-      </div>)}
-      {page && <footer className={styles.workPager}><span>当前显示 {rows.length} 部，共 {page.total} 部</span>
-        {history.length > 0 && <button type="button" className={styles.secondary} onClick={() => turnPage(history.slice(0, -1))}>上一页</button>}
-        {page.nextCursor && <button type="button" className={styles.secondary} onClick={() => turnPage([...history, page.nextCursor!])}>下一页</button>}
+        {exportError && <p role="alert" className={styles.report}>{exportError}</p>}
+        {!page && (failed === key ? <div className={styles.state} role="alert">
+          <h2>{tab === "active" ? "作品列表加载失败" : "回收站加载失败"}</h2>
+          <button type="button" className={styles.outline} onClick={() => setEpoch(n => n + 1)}>重新加载</button>
+        </div> : <div className={styles.state} role="status"><h2>{tab === "active" ? "正在加载作品列表" : "正在读取回收站"}</h2></div>)}
+        {page && !rows.length && <div className={styles.state}><h2>{q || owner !== "all" || status !== "all" ? "没有符合当前筛选的作品" : tab === "active" ? "还没有作品" : "回收站是空的"}</h2></div>}
+        {rows.length > 0 && (wide ? <table className={styles.table} data-selectable={canManage} data-view={tab}>
+          <thead><tr>{canManage && <th scope="col" title="全选当前页">{selectAll()}</th>}
+            <th scope="col">作品名称</th><th scope="col">所属创作者</th>
+            {tab === "active" ? <><th scope="col">制作状态</th><th scope="col">最近更新</th></> : <><th scope="col">移入时间</th><th scope="col">操作人</th><th scope="col">操作原因</th></>}
+            <th scope="col">操作</th></tr></thead>
+          <tbody>{rows.map(row => <tr key={row.id} data-selected={selected.has(row.id)}>
+            {canManage && <td>{check(row)}</td>}
+            <td className={styles.title}>{row.title}</td><td>{row.ownerName}</td>
+            {"deletedAt" in row ? <><td>{formatShanghai(row.deletedAt, "full")}</td><td>{row.deletedBy ?? "未记录"}</td><td>{row.reason ?? "未记录"}</td></>
+              : <><td><ProductionBadge label={row.productionLabel} /></td><td className={styles.date}>{formatShanghai(row.updatedAt, "full")}</td></>}
+            <td>{actions(row)}</td></tr>)}</tbody>
+        </table> : <>
+          {canManage && <label className={styles.selectAll}>{selectAll()}全选当前页</label>}
+          {rows.map(row => <article className={styles.card} key={row.id} data-selected={selected.has(row.id)}>
+            <div className={styles.cardHead}>
+              <div><strong className={styles.title}>{row.title}</strong><small>创作者 · {row.ownerName}</small></div>
+              {canManage && check(row)}
+            </div>
+            {"deletedAt" in row ? <>
+              <div className={styles.audit}><small>移入时间 · {formatShanghai(row.deletedAt, "full")}</small>
+                <small>操作人 · {row.deletedBy ?? "未记录"}</small><small>操作原因 · {row.reason ?? "未记录"}</small></div>
+              {actions(row)}
+            </> : <div className={styles.cardFoot}>
+              <div className={styles.meta}><ProductionBadge label={row.productionLabel} /><span aria-hidden="true">·</span>
+                <time dateTime={row.updatedAt} className={styles.date}>{formatShanghai(row.updatedAt, "full")}</time></div>
+              {actions(row)}
+            </div>}
+          </article>)}
+        </>)}
+      </div>
+      {page && <footer className={styles.pager}>
+        <span>当前显示 <b>{rows.length}</b> 部，共 <b>{page.total}</b> 部</span>
+        <div className={styles.pageButtons}>
+          <button type="button" className={styles.outline} disabled={history.length === 0} onClick={() => turnPage(history.slice(0, -1))}>
+            <img src="/design/tailadmin-v2/icon-chevron-right.svg" width={14} height={14} alt="" className={styles.previous} />上一页
+          </button>
+          <button type="button" className={styles.outline} disabled={!page.nextCursor} onClick={() => page.nextCursor && turnPage([...history, page.nextCursor])}>
+            下一页<img src="/design/tailadmin-v2/icon-chevron-right.svg" width={14} height={14} alt="" />
+          </button>
+        </div>
       </footer>}
     </section>
+    {canManage && chosen.length > 0 && <div className={styles.bulk} role="group" aria-label="批量操作">
+      <strong aria-live="polite" className={styles.count}><span>已选 <b>{chosen.length}</b> 部</span></strong>
+      {tab === "active" && <button type="button" className={styles.outline} onClick={() => exportRows(chosen as WorkItem[])}>
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 3v12m-4-4 4 4 4-4M4.5 16v3a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5v-3" />
+        </svg>导出清单
+      </button>}
+      <button type="button" className={`${styles.outline} ${tab === "active" ? styles.danger : ""}`}
+        onClick={e => openAction(tab === "active" ? "trash" : "restore", chosen, e.currentTarget)}>
+        {tab === "active" ? "移入回收站" : "恢复作品"}
+      </button>
+      <button type="button" className={styles.linkButton} onClick={() => {
+        viewport.current?.querySelector<HTMLInputElement>('input[type="checkbox"]:checked')?.focus({ preventScroll: true });
+        setSelected(new Set());
+      }}>取消选择</button>
+    </div>}
     {operation && canManage && <AdminWorkActionDialog operation={operation} fetchImpl={fetchImpl} onClose={closeAction} />}
   </>;
 }

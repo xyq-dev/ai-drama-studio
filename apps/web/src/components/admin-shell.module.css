@@ -398,6 +398,140 @@
   flex: 1;
   min-width: 0;
 }
+/* The works list scrolls inside the page so paging and batch actions stay in reach. */
+.worksShell {
+  height: 100dvh;
+}
+.worksShell .page {
+  height: 100%;
+  min-height: 0;
+}
+.worksShell .content {
+  min-height: 0;
+}
+.worksShell .topbar {
+  flex: none;
+  height: 68px;
+  padding-block: 0;
+}
+.accountToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--admin-text);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.accountPopover {
+  position: fixed;
+  inset: 58px 32px auto auto;
+  margin: 0;
+  min-width: 144px;
+  padding: 4px;
+  background: var(--admin-card);
+  border: 1px solid var(--admin-line);
+  border-radius: var(--admin-radius);
+  box-shadow: 0 6px 20px rgb(16 24 40 / .12);
+}
+.accountPopover .footerLink {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--admin-control-radius);
+  color: var(--admin-text);
+}
+.accountPopover .footerLink:hover {
+  background: var(--admin-soft);
+}
+@media (min-width: 1024px) {
+  .worksShell .sidebar {
+    padding: 0 19px;
+  }
+  .worksShell .sidebarHead {
+    align-items: center;
+    flex: none;
+    height: 88px;
+    margin: 0;
+    padding: 0 7px;
+  }
+  .worksShell .navigation {
+    overflow-y: auto;
+    padding-top: 20px;
+  }
+  .worksShell .navList {
+    gap: 2px;
+  }
+  .worksShell .navLink {
+    gap: 13px;
+    min-height: 46px;
+    padding-inline: 15px;
+    border-radius: 10px;
+  }
+  .worksShell .navLink[aria-current="page"]::before {
+    content: none;
+  }
+  .worksShell .navLink[aria-current="page"] img {
+    filter: brightness(0) saturate(100%) invert(36%) sepia(90%) saturate(3500%) hue-rotate(227deg);
+  }
+  .worksShell .navSection {
+    margin: 23px 0 7px 15px;
+    font-weight: 500;
+  }
+  .worksShell .adminFooter {
+    flex: none;
+    padding: 16px 8px 13px;
+  }
+  .worksShell .adminIdentity small::before {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: #14865c;
+    vertical-align: middle;
+  }
+  .worksShell .adminActions {
+    justify-content: space-between;
+    margin-top: 6px;
+  }
+  .worksShell .adminActions .footerLink {
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .worksShell .breadcrumbs {
+    font-size: 13px;
+  }
+}
+@media (max-width: 1023px) {
+  .worksShell .topbar {
+    height: 50px;
+    padding: 0 14px;
+  }
+  .worksShell .mobileBrand {
+    gap: 8px;
+    min-height: 44px;
+    font-size: 15px;
+  }
+  .worksShell .mobileBrand img { width: 26px; height: 26px; }
+  .worksShell .directory {
+    gap: 6px;
+    padding: 0;
+    color: var(--admin-text);
+    font-size: 13px;
+    font-weight: 500;
+  }
+}
 .backdrop {
   position: fixed;
   inset: 0;

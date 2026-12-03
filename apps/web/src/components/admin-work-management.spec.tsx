@@ -25,6 +25,27 @@ it.each([true, false])("keeps reviewing available without recycling or exporting
   expect(fetchImpl).toHaveBeenCalledTimes(1);
 });
 
+it.each([true, false])("keeps pagination and selection actions outside the scrolling works (wide=%s)", async wide => {
+  render(<AdminWorkManagement wide={wide} fetchImpl={async () => page()} onWork={vi.fn()} />);
+  const viewport = screen.getByRole("region", { name: "可滚动作品列表" });
+  const checkbox = await within(viewport).findByRole<HTMLInputElement>("checkbox", { name: `选择《${work.title}》` });
+  const selectAll = within(viewport).getByRole<HTMLInputElement>("checkbox", { name: "全选当前页" });
+  const item = checkbox.closest(wide ? "tr" : "article");
+  expect(screen.queryByRole("group", { name: "批量操作" })).toBeNull();
+  expect(viewport.contains(screen.getByRole("button", { name: "下一页" }))).toBe(false);
+
+  fireEvent.click(checkbox);
+  const bulk = screen.getByRole("group", { name: "批量操作" });
+  expect(viewport.contains(bulk)).toBe(false);
+  expect(selectAll.indeterminate).toBe(true);
+  expect(item?.getAttribute("data-selected")).toBe("true");
+  fireEvent.click(within(bulk).getByRole("button", { name: "取消选择" }));
+  expect(screen.queryByRole("group", { name: "批量操作" })).toBeNull();
+  expect(selectAll.indeterminate).toBe(false);
+  expect(checkbox.checked).toBe(false);
+  expect(item?.getAttribute("data-selected")).toBe("false");
+});
+
 it("limits select-all to the current page and forgets it on page, tab and filter changes", async () => {
   const fetchImpl = vi.fn(async (url: string) => {
     if (url.includes("/trash")) return response({ items: [], total: 0, nextCursor: null });
@@ -32,22 +53,22 @@ it("limits select-all to the current page and forgets it on page, tab and filter
   });
   render(<AdminWorkManagement wide fetchImpl={fetchImpl} onWork={vi.fn()} />);
   fireEvent.click(await screen.findByLabelText("全选当前页"));
-  expect(screen.getByText("已选 1 部")).toBeTruthy();
+  expect(screen.getByRole("group", { name: "批量操作" }).textContent).toContain("已选 1 部");
   fireEvent.click(screen.getByRole("button", { name: "下一页" }));
   expect(await screen.findByText(another.title)).toBeTruthy();
-  expect(screen.queryByText("已选 1 部")).toBeNull();
+  expect(screen.queryByRole("group", { name: "批量操作" })).toBeNull();
   fireEvent.click(screen.getByLabelText("全选当前页"));
   fireEvent.click(screen.getByRole("button", { name: "上一页" }));
   expect(await screen.findByText(work.title)).toBeTruthy();
-  expect(screen.queryByText("已选 1 部")).toBeNull();
+  expect(screen.queryByRole("group", { name: "批量操作" })).toBeNull();
   fireEvent.click(screen.getByLabelText("全选当前页"));
   fireEvent.change(screen.getByLabelText("制作状态"), { target: { value: "draft" } });
   await screen.findByText(work.title);
-  expect(screen.queryByText("已选 1 部")).toBeNull();
+  expect(screen.queryByRole("group", { name: "批量操作" })).toBeNull();
   fireEvent.click(screen.getByLabelText("全选当前页"));
   fireEvent.click(screen.getByRole("button", { name: "回收站" }));
   expect(await screen.findByText("回收站是空的")).toBeTruthy();
-  expect(screen.queryByText("已选 1 部")).toBeNull();
+  expect(screen.queryByRole("group", { name: "批量操作" })).toBeNull();
 });
 
 it("shows eligible and skipped titles and writes only confirmed versions with a nonblank reason", async () => {
@@ -61,7 +82,8 @@ it("shows eligible and skipped titles and writes only confirmed versions with a 
   });
   render(<AdminWorkManagement wide fetchImpl={fetchImpl} onWork={vi.fn()} />);
   fireEvent.click(await screen.findByLabelText("全选当前页"));
-  const bulk = screen.getByText("已选 2 部").parentElement!;
+  const bulk = screen.getByRole("group", { name: "批量操作" });
+  expect(bulk.textContent).toContain("已选 2 部");
   fireEvent.click(within(bulk).getByRole("button", { name: "移入回收站" }));
   const dialog = within(screen.getByRole("dialog"));
   expect(await dialog.findByText("将跳过 · 1 部")).toBeTruthy();

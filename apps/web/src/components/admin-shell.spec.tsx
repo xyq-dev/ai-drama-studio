@@ -126,6 +126,11 @@ it("uses the works breadcrumb instead of the old ops label", async () => {
   expect(
     within(screen.getByRole("navigation", { name: "管理菜单" })).queryByText("规划中"),
   ).toBeNull();
+  const toggle = screen.getByRole("button", { name: "账户" });
+  const menu = document.getElementById(toggle.getAttribute("popovertarget")!);
+  expect(menu?.getAttribute("popover")).toBe("auto");
+  expect(menu?.querySelector("a")?.getAttribute("href")).toBe("/studio");
+  expect(menu?.querySelector("button")?.textContent).toBe("退出");
 });
 
 it("opens a mobile drawer below 1024px with 44px touch targets and closes after selecting a live link", async () => {
