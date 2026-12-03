@@ -301,7 +301,7 @@ export function AdminDirectory({ kind, fetchImpl }: { kind: Kind; fetchImpl?: Fe
   }
 
   if (kind === "works") {
-    return <div className={styles.page} data-page="works" data-layout={wide ? "table" : "cards"}>
+    return <div className={`${styles.page} ${styles.worksPage}`} data-page="works" data-layout={wide ? "table" : "cards"}>
       <header className={styles.intro}><h1>作品管理</h1></header>
       {gate === "ready" ? <AdminWorkManagement wide={wide} fetchImpl={impl} onWork={setWork} />
         : <StateCard gate={gate} copy={copy} onRetry={reload} />}

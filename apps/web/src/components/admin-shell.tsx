@@ -170,6 +170,7 @@ function Brand() {
 
 export function AdminShell({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? "/admin/features";
+  const isWorksList = pathname === "/admin/works";
   const crumb = crumbFor(pathname);
   const [open, setOpen] = useState(false);
   const [wide, setWide] = useState(true);
@@ -179,6 +180,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const panel = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
   const sidebarId = useId();
+  const accountMenuId = useId();
   const drawerOpen = open && !wide;
 
   useModalKeyboard(drawerOpen, panel, () => setOpen(false));
@@ -305,6 +307,14 @@ export function AdminShell({ children }: { children: ReactNode }) {
     </nav>
   );
 
+  const accountActions = (
+    <>
+      <a className={styles.footerLink} href="/studio">返回创作中心</a>
+      <button type="button" className={styles.footerLink} onClick={() => void signOut()} disabled={busy}>
+        {busy ? "正在退出…" : "退出"}
+      </button>
+    </>
+  );
   const adminFooter = (
     <div className={styles.adminFooter}>
       <div className={styles.adminIdentity}>
@@ -320,19 +330,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
           </>
         ) : null}
       </div>
-      <div className={styles.adminActions}>
-        <a className={styles.footerLink} href="/studio">
-          返回创作中心
-        </a>
-        <button
-          type="button"
-          className={styles.footerLink}
-          onClick={() => void signOut()}
-          disabled={busy}
-        >
-          {busy ? "正在退出…" : "退出"}
-        </button>
-      </div>
+      <div className={styles.adminActions}>{accountActions}</div>
     </div>
   );
 
@@ -341,7 +339,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
   }
 
   return (
-    <div className={styles.shell} data-ui="hongguo-admin">
+    <div className={`${styles.shell}${isWorksList ? ` ${styles.worksShell}` : ""}`} data-ui="hongguo-admin">
       {drawerOpen ? (
         <div className={styles.backdrop} aria-hidden="true" onClick={() => setOpen(false)} />
       ) : null}
@@ -399,7 +397,16 @@ export function AdminShell({ children }: { children: ReactNode }) {
               </a>
             )}
           </div>
-          {wide ? (
+          {wide && isWorksList && access === "operator" ? (
+            <>
+              <button type="button" className={styles.accountToggle} popoverTarget={accountMenuId}>
+                账户<img src="/design/tailadmin-v2/icon-chevron.svg" width={15} height={15} alt="" />
+              </button>
+              <div id={accountMenuId} popover="auto" className={styles.accountPopover} aria-label="账户操作">
+                {accountActions}
+              </div>
+            </>
+          ) : wide ? (
             <span className={styles.sampleBadge}>运营示例</span>
           ) : (
             <button

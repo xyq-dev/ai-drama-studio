@@ -15,12 +15,12 @@ interface Check { work: SelectedWork; preview?: Preview; error?: string }
 const client = new StudioClient();
 const message = (error: unknown) => error instanceof ApiError ? error.detail : "结果未确认，请刷新作品列表及回收站核对后再操作。";
 
-export function SelectionCheckbox({ checked, mixed = false, disabled, label, onChange }: {
-  checked: boolean; mixed?: boolean; disabled?: boolean; label: string; onChange: () => void;
+export function SelectionCheckbox({ checked, mixed = false, disabled, label, onChange, className = styles.checkbox }: {
+  checked: boolean; mixed?: boolean; disabled?: boolean; label: string; onChange: () => void; className?: string;
 }) {
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { if (input.current) input.current.indeterminate = mixed; }, [mixed]);
-  return <input ref={input} className={styles.checkbox} type="checkbox" checked={checked}
+  return <input ref={input} className={className} type="checkbox" checked={checked}
     aria-checked={mixed ? "mixed" : checked} disabled={disabled} aria-label={label} onChange={onChange} />;
 }
 
