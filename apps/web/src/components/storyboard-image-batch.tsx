@@ -52,6 +52,7 @@ interface Props {
   shots: readonly BatchShot[];
   onDispatched?: () => void;
   client?: Pick<RealMediaClient, "capabilities" | "quote" | "authorize" | "generate">;
+  hideEmptyAction?: boolean;
 }
 type ReportRow = Pick<BatchShot, "shotRevisionId" | "label"> & {
   status: keyof typeof statuses;
@@ -114,7 +115,7 @@ export function StoryboardImageBatch(props: Props) {
   return <BatchScope key={props.projectId} {...props} />;
 }
 
-function BatchScope({ projectId, shots, onDispatched, client }: Props) {
+function BatchScope({ projectId, shots, onDispatched, client, hideEmptyAction }: Props) {
   const fallback = useRef<RealMediaClient | null>(null);
   if (!fallback.current) fallback.current = createRealMediaClient();
   const api = client ?? fallback.current;
@@ -456,14 +457,14 @@ function BatchScope({ projectId, shots, onDispatched, client }: Props) {
 
   return (
     <>
-      <button
+      {(!hideEmptyAction || shots.length > 0) && <button
         className={styles.primary}
         type="button"
         disabled={!shots.length || shots.length > LIMIT || hasUnsettled}
         onClick={(event) => void start(event.currentTarget)}
       >
         批量生成图片
-      </button>
+      </button>}
       {shots.length > LIMIT ? <span className={styles.hint}>一次最多 {LIMIT} 个镜头</span> : null}
       {report.length ? (
         <button

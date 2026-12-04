@@ -1007,7 +1007,7 @@ describe("workbench review interactions against a simulated API", () => {
     renderAt("focus=scene&episode=1&scene=scene-1");
     fireEvent.click(await screen.findByRole("button", { name: "新增分镜" }));
     const form = formOf("新建镜头");
-    const save = within(form).getByRole("button", { name: "保存新版本" });
+    const save = within(form).getByRole("button", { name: "创建分镜" });
     for (let i = 1; i <= 3; i++) {
       if (i === 2) { version = 8; source = "approved-v2"; }
       fireEvent.change(field("new-shot-action"), { target: { value: `动作${i}` } });
@@ -1376,7 +1376,7 @@ describe("workbench review interactions against a simulated API", () => {
     sim.holdGet = new Promise<void>((resolve) => { release = resolve; });
     install(sim);
     renderAt(`focus=shot&episode=1&scene=scene-1&shot=${SHOT_A}`);
-    fireEvent.click(await screen.findByRole("button", { name: new RegExp(SHOT_B.slice(0, 8)) }));
+    fireEvent.click(await screen.findByRole("button", { name: `镜头 ${SHOT_B.slice(0, 8)}` }));
     await screen.findByRole("heading", { name: "镜头 2" });
     expect(field("shot-action").value).toBe("动作二");
     release();
@@ -1390,14 +1390,14 @@ describe("workbench review interactions against a simulated API", () => {
     expect(saved[0]?.url).toContain(SHOT_B);
     expect(saved[0]?.url).not.toContain(SHOT_A);
     expect(saved[0]?.body).toMatchObject({ action: "只属于乙" });
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(SHOT_A.slice(0, 8)) }));
+    fireEvent.click(screen.getByRole("button", { name: `镜头 ${SHOT_A.slice(0, 8)}` }));
     await screen.findByRole("heading", { name: "镜头 1" });
     expect(field("shot-action").value).toBe("动作一");
     fireEvent.change(field("shot-dialogue"), { target: { value: "甲的对白" } });
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(SHOT_B.slice(0, 8)) }));
+    fireEvent.click(screen.getByRole("button", { name: `镜头 ${SHOT_B.slice(0, 8)}` }));
     await screen.findByRole("heading", { name: "镜头 2" });
     expect(field("shot-dialogue").value).toBe("原对白");
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(SHOT_A.slice(0, 8)) }));
+    fireEvent.click(screen.getByRole("button", { name: `镜头 ${SHOT_A.slice(0, 8)}` }));
     await screen.findByRole("heading", { name: "镜头 1" });
     expect(field("shot-dialogue").value).toBe("甲的对白");
   });
@@ -1537,7 +1537,7 @@ describe("workbench review interactions against a simulated API", () => {
     await screen.findByRole("heading", { name: "故事" });
     fireEvent.click(screen.getByRole("button", { name: "第 1 集" }));
     fireEvent.click(await screen.findByRole("button", { name: /场景 scene-1/ }));
-    fireEvent.click(await screen.findByRole("button", { name: /镜头 11111111/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "镜头 11111111" }));
     await waitFor(() => expect(field("shot-action").value).toBe("动作丙"));
     expect(draftFor(`shot:${SHOT_A}`)?.ifMatch).toBe(4);
   });
@@ -1646,6 +1646,27 @@ describe("workbench review interactions against a simulated API", () => {
       delete (document as { visibilityState?: string }).visibilityState;
     }
   }, 15000);
+
+  it("promotes submission of the saved draft and sends the save and review separately", async () => {
+    const sim = createSim();
+    install(sim);
+    renderAt(`focus=shot&episode=1&scene=scene-1&shot=${SHOT_A}`);
+    await screen.findByRole("heading", { name: "镜头 1" });
+    const form = within(formOf("镜头 1"));
+    await form.findByRole("button", { name: "提交审核" });
+    expect(form.queryByRole("button", { name: "保存新版本" })).toBeNull();
+    fireEvent.change(field("shot-action"), { target: { value: "修改后再审核" } });
+    expect(form.queryByRole("button", { name: "提交审核" })).toBeNull();
+    fireEvent.click(form.getByRole("button", { name: "保存新版本" }));
+    const submit = await form.findByRole("button", { name: "提交审核" });
+    const saves = postsEnding(sim, `/shots/${SHOT_A}/revisions`);
+    expect(saves).toHaveLength(1);
+    expect(saves[0]?.body.action).toBe("修改后再审核");
+    expect(postsEnding(sim, "/review")).toHaveLength(0);
+    fireEvent.click(submit);
+    await waitFor(() => expect(postsEnding(sim, `/shots/${SHOT_A}/revisions/${SHOT_A}-rev-5/review`)).toHaveLength(1));
+    expect(postsEnding(sim, `/shots/${SHOT_A}/revisions`)).toHaveLength(1);
+  });
 
   it("allows a current DRAFT storyboard preview while keeping approved-media actions disabled", async () => {
     const sim = createSim();
@@ -1783,7 +1804,7 @@ describe("workbench review interactions against a simulated API", () => {
     sim.holdGet = new Promise<void>((resolve) => { release = resolve; });
     install(sim);
     renderAt(`focus=shot&episode=1&scene=scene-1&shot=${SHOT_A}`);
-    fireEvent.click(await screen.findByRole("button", { name: new RegExp(SHOT_B.slice(0, 8)) }));
+    fireEvent.click(await screen.findByRole("button", { name: `镜头 ${SHOT_B.slice(0, 8)}` }));
     await screen.findByRole("heading", { name: "镜头 2" });
     release();
     await new Promise((resolve) => setTimeout(resolve, 30));
