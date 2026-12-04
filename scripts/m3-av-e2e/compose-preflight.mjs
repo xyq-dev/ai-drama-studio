@@ -48,6 +48,7 @@ export async function composePreflightPage(ctx) {
   await ensureWorker(ctx);
   const page = ctx.state.page;
   await page.goto(shotUrl(ctx), { waitUntil: "domcontentloaded", timeout: 30_000 });
+  await page.getByText("素材与生成", { exact: true }).click({ timeout: 30_000 });
   await page.getByRole("heading", { name: "单镜合成预检" }).waitFor({ timeout: 30_000 });
   const action = page.locator("#shot-action");
   await action.fill(ctx.draftMarker);
