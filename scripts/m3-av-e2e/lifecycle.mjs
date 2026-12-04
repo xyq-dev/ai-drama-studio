@@ -820,6 +820,7 @@ async function browserShows(ctx, shotId, revisionId, forbiddenIds, requiredIds) 
     response.url().includes(`/shot-revisions/${revisionId}/assets`) && response.status() === 200,
   { timeout: 30_000 });
   await page.goto(shotUrl(ctx, shotId), { waitUntil: "domcontentloaded", timeout: 30_000 });
+  await page.getByText("素材与生成", { exact: true }).click({ timeout: 30_000 });
   await page.getByRole("heading", { name: "当前版本图片", exact: true }).waitFor({ timeout: 30_000 });
   const assetsResponse = await responsePromise;
   const payload = await assetsResponse.json();

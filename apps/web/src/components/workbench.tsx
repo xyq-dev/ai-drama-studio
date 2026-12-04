@@ -1,5 +1,6 @@
 "use client";
 
+import { createPortal } from "react-dom";
 import { CreatorShell } from "./creator-shell";
 import { TITLE_WRITING_MAX_EPISODES, type EpisodeEdit } from "@ai-drama/contracts";
 
@@ -15,7 +16,7 @@ import { ProjectCostSummary } from "./project-cost-summary";
 import { ScriptBreakdownPanel } from "./script-breakdown-panel";
 import { VimaxPreviewPanel } from "./vimax-preview-panel";
 import { RealMediaPanel } from "./real-media-panel";
-import { StoryboardRows, type StoryboardShot } from "./storyboard-rows";
+import { StoryboardRows, StoryboardShotMedia, StoryboardShotPreview, type StoryboardShot } from "./storyboard-rows";
 import { SpeechBatchPanel } from "./speech-batch-panel";
 import { ApiError, StudioClient } from "../lib/studio-client";
 import {
@@ -313,12 +314,25 @@ export function Workbench({ projectId }: { projectId: string }) {
   const focusedEpisode = "episodeNo" in focus ? episodes.find(item => item.episodeNo === focus.episodeNo) ?? null : null;
   const storyCurrent = currentStoryRevision(stories?.items ?? []);
   const textWorkflows = workflows;
+  const storyboardFocused = focus.kind === "scene" || focus.kind === "shot";
+  const projectSummary = project ? (
+    <article className="creator-project-summary mb-4 rounded-lg bg-white p-4">
+      <h2 className="font-medium">作品</h2>
+      <p className="mt-2 text-sm">标题：{project.title}</p>
+      <p className="text-sm">梗概：{project.premise || "无"}</p>
+      <details className="mt-2 text-sm text-neutral-600">
+        <summary>标题和梗概的保存范围</summary>
+        <p className="mt-2">当前接口没有项目更新路由，标题和梗概只在创建时写入。</p>
+      </details>
+      <ProjectCostSummary projectId={projectId} />
+    </article>
+  ) : null;
 
   return (
     <InspectContext.Provider value={inspect}>
     <CreatorShell activePath="/studio">
     <main className="creator-workbench min-h-screen bg-neutral-100 text-neutral-900">
-      <header className="creator-workbench-header flex flex-wrap items-center gap-3 border-b border-neutral-200 bg-white px-4 py-3">
+      <header className={`creator-workbench-header flex flex-wrap items-center gap-3 border-b border-neutral-200 bg-white px-4 py-3${storyboardFocused ? " storyboard-page-header" : ""}`}>
         <a className="text-sm underline" href="/studio">我的作品</a>
         <a className="text-sm underline" href={`/projects/${projectId}/script`}>剧本工作台</a>
         <a className="text-sm underline" href={`/projects/${projectId}/create`}>新手模式</a>
@@ -326,11 +340,11 @@ export function Workbench({ projectId }: { projectId: string }) {
           <p className="text-xs text-neutral-600">作品</p>
           <h1 className="text-lg font-semibold [overflow-wrap:anywhere]">{project?.title ?? "加载中"}</h1>
         </div>
-        <p className="text-sm text-neutral-600">当前内容：<span>{focusLabel(focus)}</span></p>
+        {!storyboardFocused && <p className="text-sm text-neutral-600">当前内容：<span>{focusLabel(focus)}</span></p>}
         <p className="text-sm">保存状态：<span>{saveState}</span></p>
         <button className="ml-auto rounded border border-neutral-300 px-3 py-1 text-sm lg:hidden" type="button" onClick={() => setNavOpen(true)}>目录</button>
         <button className="rounded border border-neutral-300 px-3 py-1 text-sm" type="button" aria-expanded={inspectVisible} onClick={toggleInspect}>检查</button>
-        <button className="rounded bg-red-700 px-3 py-1 text-sm text-white" type="button" onClick={() => setTasksOpen(true)}>任务</button>
+        <button className={storyboardFocused ? "storyboard-secondary" : "rounded bg-red-700 px-3 py-1 text-sm text-white"} type="button" onClick={() => setTasksOpen(true)}>任务</button>
       </header>
       {error ? <p className="px-4 py-2 text-sm" role="alert">{error}</p> : null}
       {loading ? <p className="px-4 py-6 text-sm">正在加载工作台</p> : null}
@@ -379,18 +393,7 @@ export function Workbench({ projectId }: { projectId: string }) {
           })}
         </nav>
         <section className="creator-workbench-content min-w-0 p-4">
-          {project ? (
-            <article className="creator-project-summary mb-4 rounded-lg bg-white p-4">
-              <h2 className="font-medium">作品</h2>
-              <p className="mt-2 text-sm">标题：{project.title}</p>
-              <p className="text-sm">梗概：{project.premise || "无"}</p>
-              <details className="mt-2 text-sm text-neutral-600">
-                <summary>标题和梗概的保存范围</summary>
-                <p className="mt-2">当前接口没有项目更新路由，标题和梗概只在创建时写入。</p>
-              </details>
-              <ProjectCostSummary projectId={projectId} />
-            </article>
-          ) : null}
+          {!storyboardFocused && projectSummary}
           {project && focus.kind === "story" ? (
             <StoryPane
               project={project}
@@ -434,7 +437,7 @@ export function Workbench({ projectId }: { projectId: string }) {
               onReferenceAccepted={base.reloadForProject}
             />
           ) : null}
-          {project && (focus.kind === "scene" || focus.kind === "shot") ? (
+          {project && storyboardFocused ? (
             <ScenePane
               projectId={projectId}
               episode={focusedEpisode}
@@ -446,11 +449,13 @@ export function Workbench({ projectId }: { projectId: string }) {
               locations={locations?.items ?? []}
               onSaved={base.reloadAfterWrite}
               onStatus={setSaveState}
+              onViewEpisode={() => choose({ kind: "episode-compose", episodeNo: focus.episodeNo })}
               onOpenShot={(shotId) => setFocus(shotId === null
                 ? { kind: "scene", episodeNo: focus.episodeNo, sceneId: focus.sceneId }
                 : { kind: "shot", episodeNo: focus.episodeNo, sceneId: focus.sceneId, shotId })}
             />
           ) : null}
+          {storyboardFocused && projectSummary}
           {!loading && project && inspectVisible && inspectCount === 0 && !(focus.kind === "script" && focusedEpisode) ? (
             <p className="mt-4 rounded-lg bg-white p-4 text-sm [overflow-wrap:anywhere]" role="status">当前内容没有版本、比较、来源或审核。</p>
           ) : null}
@@ -1659,6 +1664,7 @@ export function ScenePane(props: {
   onSaved: () => Promise<void>;
   onStatus: (value: string) => void;
   onOpenShot: (shotId: string | null) => void;
+  onViewEpisode?: () => void;
   /** Compose accepted, finished or reviewed under this scene; the advanced workbench does not need it. */
   onMediaChanged?: () => void;
   /** Why a new single-shot compose cannot start now (capability pending, unread or off); null or absent: it can. */
@@ -1676,6 +1682,17 @@ export function ScenePane(props: {
   const loadToken = useRef(0);
   const inspect = useContext(InspectContext);
   const [reviewTarget, setReviewTarget] = useState<string | null>(null);
+  const [reviewSubmitTarget, setReviewSubmitTarget] = useState<HTMLDivElement | null>(null);
+  const compact = Boolean(props.onViewEpisode);
+  const previousShotId = useRef(props.shotId);
+  const listFocus = useRef<HTMLDivElement>(null);
+  const detailFocus = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const previous = previousShotId.current;
+    previousShotId.current = props.shotId;
+    if (!compact || previous === props.shotId || !window.matchMedia?.("(max-width: 767px)").matches) return;
+    (props.shotId ? detailFocus : listFocus).current?.focus();
+  }, [compact, props.shotId]);
   useEffect(() => {
     if (!reviewTarget || !inspect.visible) return;
     const card = document.getElementById(reviewTarget);
@@ -1833,10 +1850,7 @@ export function ScenePane(props: {
     return location.currentRevisionId ? [{ id: location.currentRevisionId, label: location.name ? `${location.entityId.slice(0, 8)} · ${location.name}` : location.entityId.slice(0, 8), ...usable }] : [];
   });
 
-  return (
-    <div className="space-y-4">
-      {error ? <p role="alert">{error}</p> : null}
-      {visibleHistory && current ? (
+  const sceneEditor = visibleHistory && current ? (
         <EditorGrid>
           <SceneForm
             projectId={props.projectId}
@@ -1877,15 +1891,18 @@ export function ScenePane(props: {
           />
           </InspectSlot>
         </EditorGrid>
-      ) : <p>场景没有当前版本</p>}
+      ) : <p>场景没有当前版本</p>;
+  const listLoadFailed = compact && Boolean(error) && shots?.scope !== props.sceneId;
+  const rows = (
       <StoryboardRows key={`${props.projectId}:${props.sceneId}`} projectId={props.projectId} items={shots?.scope === props.sceneId ? shots.items : []}
-        currentId={props.shotId} loading={!error && shots?.scope !== props.sceneId} hasMore={Boolean(shots?.scope === props.sceneId && shots.nextCursor)}
+        compact={compact} currentId={props.shotId} loadFailed={listLoadFailed} loading={!error && shots?.scope !== props.sceneId} hasMore={Boolean(shots?.scope === props.sceneId && shots.nextCursor)}
         onDispatched={() => {
           props.onMediaChanged?.();
           void props.onSaved().catch(() => props.onStatus("任务已受理，任务列表刷新暂未完成，请稍后重新读取。"));
         }}
-        onOpen={props.onOpenShot} onArchive={archiveShot} onMore={moreShots} createForm={current && visibleHistory ? (
+        onOpen={props.onOpenShot} onArchive={archiveShot} onMore={moreShots} createForm={current && visibleHistory && (!compact || sceneSources.some(source => source.id === current.id && source.usable)) ? (
           <ShotCreateForm
+            compact={compact}
             onCreated={id => {
               if (archiveScope.current.projectId === props.projectId && archiveScope.current.sceneId === props.sceneId) {
                 createdShot.current = { sceneId: props.sceneId, id };
@@ -1903,17 +1920,19 @@ export function ScenePane(props: {
             onSaved={async () => { await Promise.all([reloadAfterWrite(), props.onSaved()]); }}
           />
         ) : null} />
-      {visibleShot?.aggregate.archived ? <p className="text-sm" role="status">该分镜已从当前列表删除，以下为历史版本。</p> : null}
-      {props.shotId && visibleShot && shotCurrent ? (
-        <EditorGrid>
-          <div className="min-w-0 space-y-4">
-          {visibleShot.aggregate.archived ? <section className="creator-section rounded-lg bg-white p-4">
+  );
+  const activeShot = shots?.scope === props.sceneId ? shots.items.find((shot) => shot.entityId === props.shotId) : undefined;
+  let shotDetail: ReactNode = null;
+  if (props.shotId && visibleShot && shotCurrent) {
+    const editor = visibleShot.aggregate.archived ? <section className="creator-section rounded-lg bg-white p-4">
             <h2 className="font-medium">镜头 {shotCurrent.ordinal}</h2>
             <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{shotCurrent.action}</p>
             {shotCurrent.dialogue ? <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{shotCurrent.dialogue}</p> : null}
             <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{shotCurrent.promptText}</p>
-          </section> : <>
+          </section> : (
           <ShotForm
+             key={compact ? visibleShot.aggregate.entityId : undefined}
+             reviewSubmitTarget={compact ? setReviewSubmitTarget : undefined}
             shot={visibleShot.aggregate}
             current={shotCurrent}
             sources={sceneSources}
@@ -1934,8 +1953,10 @@ export function ScenePane(props: {
               });
             }}
             onSaved={async () => { await Promise.all([reloadAfterWrite(), props.onSaved()]); }}
-          />
-          <ShotImagePanel
+          />);
+    const media = !visibleShot.aggregate.archived ? (
+      <>
+        <ShotImagePanel
             currentRevisionId={shotCurrent.id}
             onOpenReview={needsShotReview ? () => {
               inspect.openInspect();
@@ -1966,10 +1987,14 @@ export function ScenePane(props: {
           <ComposePreflight revisionId={shotCurrent.id} refreshEpoch={props.imageEpoch + reuseEpoch} onChanged={props.onMediaChanged}
             composeJobs={props.runs.flatMap(run => run.jobs.filter(job => job.kind === "MEDIA_COMPOSE" && job.sourceShotRevisionId === shotCurrent.id))}
             blocked={props.shotComposeBlocked ?? null} />
-          </>}
-          </div>
-          <InspectSlot>
+      </>
+    ) : null;
+    const versions = (
+      <InspectSlot>
           <RevisionColumn
+            key={compact ? visibleShot.aggregate.entityId : undefined}
+            promoteSubmit={compact}
+            submitTarget={reviewSubmitTarget?.dataset.revisionId === shotCurrent.id ? reviewSubmitTarget : null}
             items={visibleShot.items.map((item) => ({
               id: item.id,
               revisionNo: item.revisionNo,
@@ -1991,10 +2016,66 @@ export function ScenePane(props: {
             onSaved={async () => { await Promise.all([reloadAfterWrite(), props.onSaved()]); }}
           />
           </InspectSlot>
-        </EditorGrid>
-      ) : null}
+    );
+    shotDetail = compact ? (
+      <>
+        {visibleShot.aggregate.archived && <p className="text-sm" role="status">该分镜已从当前列表删除，以下为历史版本。</p>}
+        <div className="storyboard-shot-editor">
+          <StoryboardShotPreview shot={activeShot} />
+          {editor}
+        </div>
+        {(media || activeShot?.storyboard) && <details className="storyboard-disclosure">
+          <summary>素材与生成</summary>
+          <div className="space-y-4">
+            {activeShot?.storyboard && <StoryboardShotMedia key={activeShot.entityId} shot={activeShot} />}
+            {media}
+          </div>
+        </details>}
+        {versions}
+      </>
+    ) : <>
+      {visibleShot.aggregate.archived && <p className="text-sm" role="status">该分镜已从当前列表删除，以下为历史版本。</p>}
+      <EditorGrid>
+        <div className="min-w-0 space-y-4">{editor}{media}</div>
+        {versions}
+      </EditorGrid>
+    </>;
+  }
+
+  if (compact) return (
+    <div className="space-y-4">
+      <section className="storyboard-workspace" aria-labelledby="storyboard-title">
+        <header className="storyboard-toolbar">
+          <div className="min-w-0">
+            <h2 id="storyboard-title">分镜工作台</h2>
+            <p>第 {props.episode.episodeNo} 集{current?.heading ? ` · ${current.heading}` : ""}</p>
+          </div>
+          <button type="button" onClick={props.onViewEpisode}>查看本集成片</button>
+        </header>
+        {error ? <div className="mb-3 flex flex-wrap items-center gap-3">
+          <p className="text-sm" role="alert">{error}</p>
+          <button className="storyboard-secondary" type="button" onClick={() => void load().catch(() => undefined)}>重新读取分镜</button>
+        </div> : null}
+        <div className="storyboard-columns" data-detail={Boolean(props.shotId)}>
+          <div className="storyboard-list-pane" ref={listFocus} tabIndex={-1}>{rows}</div>
+          <div className="storyboard-detail-pane" ref={detailFocus} tabIndex={-1}>
+            {props.shotId ? <>
+              <button className="storyboard-back" type="button" onClick={() => props.onOpenShot(null)}>返回镜头列表</button>
+              {shotDetail ?? <p className="storyboard-detail-empty" role="status">{error ? "暂时无法读取当前镜头。" : "正在读取当前镜头…"}</p>}
+            </> : <p className="storyboard-detail-empty">选择镜头查看画面和文本。</p>}
+          </div>
+        </div>
+      </section>
+      {sceneEditor}
     </div>
   );
+
+  return <div className="space-y-4">
+    {error ? <p role="alert">{error}</p> : null}
+    {sceneEditor}
+    {rows}
+    {shotDetail}
+  </div>;
 }
 
 function SceneForm(props: {
@@ -2170,6 +2251,7 @@ function SceneForm(props: {
 }
 
 function ShotCreateForm(props: {
+  compact?: boolean;
   suggestedOrdinal: string;
   onCreated: (id: string) => void;
   scene: Aggregate;
@@ -2273,7 +2355,7 @@ function ShotCreateForm(props: {
       <input id="new-shot-duration" className="rounded border px-2 py-1" maxLength={LIMITS.durationHint} value={durationHint} onChange={(event) => { setDurationHint(event.target.value); remember({ ordinal, shotType, camera, action, dialogue, durationHint: event.target.value, promptText }); }} />
       <label htmlFor="new-shot-prompt">提示词</label>
       <textarea id="new-shot-prompt" className={BODY_FIELD} maxLength={LIMITS.promptText} value={promptText} onChange={(event) => { setPromptText(event.target.value); remember({ ordinal, shotType, camera, action, dialogue, durationHint, promptText: event.target.value }); }} />
-      <button className="w-fit rounded bg-red-700 px-3 py-2 text-white disabled:opacity-50" type={creation.pendingRead ? "button" : "submit"} disabled={creation.busy || (!usable.usable && !creation.pendingRead)} onClick={creation.pendingRead ? () => void creation.submit() : undefined}>{creation.pendingRead ? "重新载入" : "保存新版本"}</button>
+      <button className="w-fit rounded bg-red-700 px-3 py-2 text-white disabled:opacity-50" type={creation.pendingRead ? "button" : "submit"} disabled={creation.busy || (!usable.usable && !creation.pendingRead)} onClick={creation.pendingRead ? () => void creation.submit() : undefined}>{creation.pendingRead ? "重新载入" : props.compact ? "创建分镜" : "保存新版本"}</button>
       {creation.error ? <p role="alert">{creation.error}</p> : null}
     </form>
   );
@@ -2288,10 +2370,12 @@ function ShotForm(props: {
   onStatus: (value: string) => void;
   onSubmit: (body: unknown, key: string, ifMatch: number) => Promise<void>;
   onSaved: () => Promise<void>;
+  reviewSubmitTarget?: (node: HTMLDivElement | null) => void;
 }) {
   const shotEntityKey = `shot:${props.shot.entityId}`;
   const storageKey = activeStorageKey(props.projectId, shotEntityKey, props.current.id);
-  const seeded = payloadRecord(readDraft(window.sessionStorage, storageKey)?.payload);
+  const storedDraft = readDraft(window.sessionStorage, storageKey);
+  const seeded = payloadRecord(storedDraft?.payload);
   const seededSource = keptText(seeded, "sourceSceneRevisionId", props.current.sourceSceneRevisionId);
   const initialSource = props.sources.find((item) => item.id === seededSource && item.usable)?.id ?? "";
   const [shotType, setShotType] = useState(typeof seeded?.shotType === "string" ? seeded.shotType : props.current.shotType);
@@ -2304,6 +2388,7 @@ function ShotForm(props: {
   const [ordinal, setOrdinal] = useState(typeof seeded?.ordinal === "number" ? String(seeded.ordinal) : String(props.current.ordinal));
   const [sourceId, setSourceId] = useState(initialSource);
   const [error, setError] = useState<string | null>(null);
+  const [savedRevision, setSavedRevision] = useState<string | null>(null);
   const [conflict, setConflict] = useState<string | null>(null);
   const [serverShot, setServerShot] = useState<ShotRevision | null>(null);
   const [seenVersion, setSeenVersion] = useState<number | null>(null);
@@ -2316,6 +2401,10 @@ function ShotForm(props: {
     setError(null);
   }
   const selectedSource = props.sources.find((item) => item.id === sourceId) ?? null;
+  const compact = Boolean(props.reviewSubmitTarget);
+  const refreshPending = compact && savedRevision === props.current.id;
+  const canSubmitReview = compact && props.current.reviewStatus === "DRAFT"
+    && props.current.freshnessStatus === "CURRENT" && Boolean(selectedSource?.usable);
 
   function body(nextSource = sourceId, nextPlanned = plannedSeconds) {
     const planned = plannedDurationOf(nextPlanned);
@@ -2378,6 +2467,7 @@ function ShotForm(props: {
 
   async function save(force: boolean) {
     const existing = readDraft(window.sessionStorage, storageKey);
+    if (refreshPending || (!force && canSubmitReview && !existing)) return;
     const drift = displayedConflict(existing, props.shot.rowVersion, props.current);
     const shownVersion = drift.blocked && drift.seen ? drift.seen.ifMatch : seenVersion;
     if (!force && (conflict || drift.blocked)) return;
@@ -2397,8 +2487,12 @@ function ShotForm(props: {
       : nextDraft(existing, nextBody, ifMatch, () => crypto.randomUUID());
     writeDraft(window.sessionStorage, storageKey, draft);
     rememberActiveDraft(window.sessionStorage, props.projectId, shotEntityKey, storageKey);
+    setError(null);
+    let committed = false;
     try {
       await props.onSubmit(nextBody, draft.idempotencyKey, ifMatch);
+      committed = true;
+      if (compact) setSavedRevision(props.current.id);
       if (releaseSubmittedDraft(window.sessionStorage, storageKey, draft)) {
         clearActiveDraft(window.sessionStorage, props.projectId, `shot:${props.shot.entityId}`);
       }
@@ -2408,6 +2502,10 @@ function ShotForm(props: {
       props.onStatus("已保存");
       await props.onSaved();
     } catch (caught) {
+      if (compact && committed) {
+        setError("已保存，版本列表暂未刷新。");
+        return;
+      }
       if (isRevisionConflict(caught)) {
         await beginConflict();
         return;
@@ -2417,40 +2515,65 @@ function ShotForm(props: {
     }
   }
 
+  const cameraFields = <>
+        <label htmlFor="shot-type">景别</label>
+        <input id="shot-type" className="w-full rounded border px-2 py-1" maxLength={LIMITS.shotType} value={shotType} onChange={(event) => { setShotType(event.target.value); remember({ ...body(), shotType: event.target.value }); }} />
+        <label htmlFor="shot-camera">镜头</label>
+        <input id="shot-camera" className="w-full rounded border px-2 py-1" maxLength={LIMITS.camera} value={camera} onChange={(event) => { setCamera(event.target.value); remember({ ...body(), camera: event.target.value }); }} />
+  </>;
+  const actionFields = <>
+        <label htmlFor="shot-action">动作</label>
+        <textarea id="shot-action" className={BODY_FIELD} maxLength={LIMITS.action} value={action} onChange={(event) => { setAction(event.target.value); remember({ ...body(), action: event.target.value }); }} />
+        <label htmlFor="shot-dialogue">对白</label>
+        <textarea id="shot-dialogue" className={BODY_FIELD} maxLength={LIMITS.dialogue} value={dialogue} onChange={(event) => { setDialogue(event.target.value); remember({ ...body(), dialogue: event.target.value.trim().length > 0 ? event.target.value : null }); }} />
+  </>;
+  const durationFields = <>
+        <label htmlFor="shot-duration">时长提示</label>
+        <input id="shot-duration" className="w-full rounded border px-2 py-1" maxLength={LIMITS.durationHint} value={durationHint} onChange={(event) => { setDurationHint(event.target.value); remember({ ...body(), durationHint: event.target.value.trim().length > 0 ? event.target.value : null }); }} />
+        <label htmlFor="shot-planned">预计时长（秒，计划值，不是成片时长）</label>
+        <input id="shot-planned" className="w-full rounded border px-2 py-1" inputMode="numeric" value={plannedSeconds} onChange={(event) => { setPlannedSeconds(event.target.value); remember(body(sourceId, event.target.value)); }} />
+  </>;
+  const promptField = <>
+        <label htmlFor="shot-prompt">提示词</label>
+        <textarea id="shot-prompt" className={BODY_FIELD} maxLength={LIMITS.promptText} value={promptText} onChange={(event) => { setPromptText(event.target.value); remember({ ...body(), promptText: event.target.value }); }} />
+  </>;
+  const sourceFields = <>
+        <label htmlFor="shot-ordinal">序号</label>
+        <input id="shot-ordinal" className="w-full rounded border px-2 py-1" value={ordinal} onChange={(event) => { setOrdinal(event.target.value); remember({ ...body(), ordinal: Number(event.target.value) }); }} />
+        <label className="mt-2 block" htmlFor="shot-source">来源场景</label>
+        <select id="shot-source" className="w-full rounded border px-2 py-1" value={sourceId} onChange={(event) => { setSourceId(event.target.value); remember(body(event.target.value)); }}>
+          <option value="">选择已批准且 CURRENT 的场景版本</option>
+          {props.sources.map((item) => (
+            <option key={item.id} value={item.id} disabled={!item.usable}>{item.label}{item.usable ? "" : ` ${item.reason}`}</option>
+          ))}
+        </select>
+  </>;
+
   return (
-    <form className="creator-editor-card rounded-lg bg-white p-4" onSubmit={(event) => { event.preventDefault(); void pending.run(() => save(false)); }}>
+    <form className={`creator-editor-card rounded-lg bg-white p-4${compact ? " storyboard-shot-form" : ""}`}
+      onSubmit={(event) => { event.preventDefault(); void pending.run(() => save(false)); }}>
       <h2 className="font-medium">镜头 {props.current.ordinal}</h2>
-      <label htmlFor="shot-type">景别</label>
-      <input id="shot-type" className="w-full rounded border px-2 py-1" maxLength={LIMITS.shotType} value={shotType} onChange={(event) => { setShotType(event.target.value); remember({ ...body(), shotType: event.target.value }); }} />
-      <label htmlFor="shot-camera">镜头</label>
-      <input id="shot-camera" className="w-full rounded border px-2 py-1" maxLength={LIMITS.camera} value={camera} onChange={(event) => { setCamera(event.target.value); remember({ ...body(), camera: event.target.value }); }} />
-      <label htmlFor="shot-action">动作</label>
-      <textarea id="shot-action" className={BODY_FIELD} maxLength={LIMITS.action} value={action} onChange={(event) => { setAction(event.target.value); remember({ ...body(), action: event.target.value }); }} />
-      <label htmlFor="shot-dialogue">对白</label>
-      <textarea id="shot-dialogue" className={BODY_FIELD} maxLength={LIMITS.dialogue} value={dialogue} onChange={(event) => { setDialogue(event.target.value); remember({ ...body(), dialogue: event.target.value.trim().length > 0 ? event.target.value : null }); }} />
-      <label htmlFor="shot-duration">时长提示</label>
-      <input id="shot-duration" className="w-full rounded border px-2 py-1" maxLength={LIMITS.durationHint} value={durationHint} onChange={(event) => { setDurationHint(event.target.value); remember({ ...body(), durationHint: event.target.value.trim().length > 0 ? event.target.value : null }); }} />
-      <label htmlFor="shot-planned">预计时长（秒，计划值，不是成片时长）</label>
-      <input id="shot-planned" className="w-full rounded border px-2 py-1" inputMode="numeric" value={plannedSeconds} onChange={(event) => { setPlannedSeconds(event.target.value); remember(body(sourceId, event.target.value)); }} />
-      <label htmlFor="shot-prompt">提示词</label>
-      <textarea id="shot-prompt" className={BODY_FIELD} maxLength={LIMITS.promptText} value={promptText} onChange={(event) => { setPromptText(event.target.value); remember({ ...body(), promptText: event.target.value }); }} />
-      <label htmlFor="shot-ordinal">序号</label>
-      <input id="shot-ordinal" className="w-full rounded border px-2 py-1" value={ordinal} onChange={(event) => { setOrdinal(event.target.value); remember({ ...body(), ordinal: Number(event.target.value) }); }} />
-      <label className="mt-2 block" htmlFor="shot-source">来源场景</label>
-      <select id="shot-source" className="w-full rounded border px-2 py-1" value={sourceId} onChange={(event) => { setSourceId(event.target.value); remember(body(event.target.value)); }}>
-        <option value="">选择已批准且 CURRENT 的场景版本</option>
-        {props.sources.map((item) => (
-          <option key={item.id} value={item.id} disabled={!item.usable}>{item.label}{item.usable ? "" : ` ${item.reason}`}</option>
-        ))}
-      </select>
+      {compact
+        ? <>{actionFields}{promptField}</>
+        : <>{cameraFields}{actionFields}{durationFields}{promptField}{sourceFields}</>}
       {(() => {
-        const shotDrift = displayedConflict(readDraft(window.sessionStorage, storageKey), props.shot.rowVersion, props.current);
+        const shotDrift = displayedConflict(storedDraft, props.shot.rowVersion, props.current);
         const shownShot = shotDrift.blocked && isShotRevision(shotDrift.seen?.server) ? shotDrift.seen.server : serverShot;
         const shownShotVersion = shotDrift.blocked && shotDrift.seen ? shotDrift.seen.ifMatch : seenVersion;
         const shownShotConflict = shotDrift.blocked ? (conflict ?? "编辑基线已变化，草稿保留") : conflict;
         return (
           <>
-            <button className="mt-3 rounded bg-red-700 px-3 py-2 text-white disabled:opacity-50" type="submit" disabled={pending.busy || Boolean(shownShotConflict) || !selectedSource?.usable}>保存新版本</button>
+            {canSubmitReview && !storedDraft && !shownShotConflict && !refreshPending && !pending.busy ? (
+              <div ref={props.reviewSubmitTarget} data-revision-id={props.current.id} />
+            ) : (
+              <button className={compact ? (storedDraft && !shownShotConflict ? "storyboard-primary" : "storyboard-secondary") : "mt-3 rounded bg-red-700 px-3 py-2 text-white disabled:opacity-50"}
+                type="submit" disabled={pending.busy || refreshPending || Boolean(shownShotConflict) || !selectedSource?.usable}>保存新版本</button>
+            )}
+            {refreshPending && !pending.busy ? <button className="storyboard-secondary" type="button"
+              onClick={() => void pending.run(async () => {
+                try { await props.onSaved(); setError(null); }
+                catch { setError("已保存，版本列表暂未刷新。"); }
+              })}>重新读取版本</button> : null}
             {!selectedSource?.usable ? <p className="mt-2 text-sm">{selectedSource?.reason || "来源需要是当前、已批准且 CURRENT。"}</p> : null}
             {error ? <p role="alert">{error}</p> : null}
             {shownShotConflict ? (
@@ -2458,12 +2581,16 @@ function ShotForm(props: {
                 <p>{shownShotConflict} 草稿保留。</p>
                 <p className="text-sm">{shownShotVersion !== null ? `已看到的并发版本 ${shownShotVersion}。确认后只按这个版本提交。` : "还没有可读的新基线，不能确认提交。"}</p>
                 {shownShot ? <DiffList rows={diffJson(shownShot, readDraft(window.sessionStorage, storageKey)?.payload ?? body())} /> : null}
-                <button type="button" disabled={pending.busy || shownShotVersion === null} onClick={() => void pending.run(() => save(true))}>确认后重新提交</button>
+                <button type="button" className={compact ? "storyboard-primary" : undefined} disabled={pending.busy || shownShotVersion === null} onClick={() => void pending.run(() => save(true))}>确认后重新提交</button>
               </div>
             ) : null}
           </>
         );
       })()}
+      {compact && <details className="storyboard-disclosure">
+        <summary>更多参数</summary>
+        <div className="storyboard-parameters">{cameraFields}{durationFields}{sourceFields}</div>
+      </details>}
     </form>
   );
 }
@@ -2490,6 +2617,8 @@ function RevisionColumn(props: {
   reviewPath: (revisionId: string) => string;
   onSaved: () => Promise<void>;
   readOnly?: boolean;
+  promoteSubmit?: boolean;
+  submitTarget?: HTMLElement | null;
 }) {
   const latest = props.items[0];
   const previous = props.items[1];
@@ -2533,6 +2662,7 @@ function RevisionColumn(props: {
     const body = reviewRequest(current, to, note);
     const draft = nextDraft(pendingReview.current, body, props.ifMatch, () => crypto.randomUUID());
     pendingReview.current = draft;
+    let committed = false;
     try {
       await client.write({
         path: props.reviewPath(current.id),
@@ -2540,10 +2670,16 @@ function RevisionColumn(props: {
         idempotencyKey: draft.idempotencyKey,
         ifMatch: props.ifMatch,
       });
+      committed = true;
       pendingReview.current = null;
       setError(null);
       await props.onSaved();
     } catch (caught) {
+      if (props.promoteSubmit && committed) {
+        setNeedsReviewReload(true);
+        setError("审核请求已受理，暂未读取最新状态。");
+        return;
+      }
       if (isRevisionConflict(caught)) {
         pendingReview.current = null;
         await reloadReview();
@@ -2553,7 +2689,20 @@ function RevisionColumn(props: {
     }
   }
 
-  return (
+  const promoted = props.promoteSubmit && !props.readOnly && props.submitTarget && actions.some(action => action.enabled && action.to === "IN_REVIEW");
+  const shownActions = props.promoteSubmit ? actions.filter(action => action.enabled && action.to !== "IN_REVIEW") : actions;
+  const feedback = <>
+    {error ? <p role="alert">{error}</p> : null}
+    {needsReviewReload ? <button className="rounded border px-2 py-1" type="button" disabled={pending.busy}
+      onClick={() => void pending.run(reloadReview)}>重新载入</button> : null}
+  </>;
+
+  return (<>
+    {promoted && props.submitTarget && createPortal(<div className="storyboard-review-cta">
+      <button className="storyboard-primary" type="button" disabled={pending.busy || needsReviewReload}
+        onClick={() => void pending.run(() => review("IN_REVIEW"))}>提交审核</button>
+      {feedback}
+    </div>, props.submitTarget)}
     <aside className="creator-review-card min-w-0 rounded-lg bg-white p-4 [overflow-wrap:anywhere]">
       <h2 className="font-medium">版本</h2>
       {props.items.length === 0 ? <p className="mt-2 text-sm">没有历史版本</p> : null}
@@ -2592,19 +2741,17 @@ function RevisionColumn(props: {
           <label className="mt-2 block text-sm" htmlFor={`note-${current.id}`}>备注</label>
           <textarea id={`note-${current.id}`} className="w-full rounded border px-2 py-1" maxLength={LIMITS.reviewNote} value={note} onChange={(event) => setNote(event.target.value)} />
           <div className="mt-2 flex flex-wrap gap-2">
-            {actions.map((action) => (
+            {shownActions.map((action) => (
               <button key={action.to} className="rounded border px-2 py-1 disabled:opacity-50" type="button" disabled={!action.enabled || pending.busy || needsReviewReload} onClick={() => void pending.run(() => review(action.to))}>
                 {action.label}{action.enabled ? "" : `（${action.reason}）`}
               </button>
             ))}
           </div>
-          {error ? <p role="alert">{error}</p> : null}
-          {needsReviewReload ? <button className="rounded border px-2 py-1" type="button" disabled={pending.busy}
-            onClick={() => void pending.run(reloadReview)}>重新载入</button> : null}
+          {!promoted && feedback}
         </div>
       ) : null}
     </aside>
-  );
+  </>);
 }
 
 function DiffList({ rows }: { rows: ReturnType<typeof diffJson> }) {

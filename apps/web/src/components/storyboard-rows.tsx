@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { Aggregate } from "../lib/project-base";
 import { useModalKeyboard } from "../lib/modal-keyboard";
 import { HoverMediaPreview } from "./hover-media-preview";
@@ -28,7 +29,7 @@ export interface StoryboardShot extends Aggregate {
 const REVIEW: Record<string, string> = { DRAFT: "草稿", IN_REVIEW: "审核中", IN_REVIEW_PENDING: "待审核", APPROVED: "已审核", REJECTED: "已退回" };
 const normalize = (value: string) => value.trim().toLocaleLowerCase();
 
-export function StoryboardRows({ projectId, items, currentId, loading, hasMore, onMore, onOpen, onArchive, onDispatched, createForm }: {
+export function StoryboardRows({ projectId, items, currentId, loading, hasMore, onMore, onOpen, onArchive, onDispatched, createForm, compact = false, loadFailed = false }: {
   projectId: string;
   items: readonly StoryboardShot[];
   currentId: string | null;
@@ -39,6 +40,8 @@ export function StoryboardRows({ projectId, items, currentId, loading, hasMore, 
   onArchive: (shot: StoryboardShot, key: string) => Promise<void>;
   onDispatched: () => void;
   createForm?: ReactNode;
+  compact?: boolean;
+  loadFailed?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
@@ -64,7 +67,7 @@ export function StoryboardRows({ projectId, items, currentId, loading, hasMore, 
       : shot.currentRevision?.freshnessStatus !== "STALE" && shot.currentRevision?.reviewStatus === filter))
       && (!match || normalize(searchable).includes(match));
   });
-  const visible = currentId ? items.filter(shot => shot.entityId === currentId) : filtered;
+  const visible = currentId && !compact ? items.filter(shot => shot.entityId === currentId) : filtered;
   const selectedShots = filtered.flatMap(shot => canBatch(shot) && selection.has(shot.currentRevisionId)
     ? [{ shotRevisionId: shot.currentRevisionId, label: shotLabel(shot), promptText: shot.storyboard.promptText }] : []);
 
@@ -97,45 +100,51 @@ export function StoryboardRows({ projectId, items, currentId, loading, hasMore, 
     finally { setArchiving(false); }
   }
 
-  return <section className={styles.workbench} aria-labelledby={title}>
+  const createButton = createForm ? <button className={!compact || !items.length ? styles.primary : undefined} type="button"
+    aria-expanded={newOpen} onClick={() => setNewOpen(!newOpen)}>{newOpen ? "收起新建表单" : "新增分镜"}</button> : null;
+
+  return <section className={`${styles.workbench} ${compact ? styles.compact : ""}`} aria-labelledby={title}>
     <div className={styles.header}>
-      <div><h2 id={title}>分镜工作台</h2><p role="status">{loading ? "正在读取分镜…" : `已加载 ${items.length} 个分镜`}</p></div>
-      <div className={styles.actions}>
-        {createForm ? <button className={styles.primary} type="button" aria-expanded={newOpen} onClick={() => setNewOpen(!newOpen)}>
-          {newOpen ? "收起新建表单" : "新增分镜"}</button> : null}
+      <div>
+        <h2 id={title}>{compact ? "镜头列表" : "分镜工作台"}</h2>
+        <p role="status">{loadFailed ? "暂时无法读取分镜" : loading ? "正在读取分镜…" : `已加载 ${items.length} 个分镜`}</p>
+      </div>
+      {!compact && <div className={styles.actions}>
+        {createButton}
         <div className={styles.view} aria-label="分镜视图">
           <button type="button" aria-pressed={!currentId} onClick={() => onOpen(null)}>列表</button>
           <button type="button" aria-pressed={Boolean(currentId)} disabled={!currentId && !items.length}
             onClick={() => { if (!currentId && items[0]) onOpen(items[0].entityId); }}>单镜</button>
         </div>
-      </div>
+      </div>}
     </div>
-    {newOpen && createForm ? <div className={styles.create}>{createForm}</div> : null}
-    {!currentId ? <div className={styles.toolbar}>
+    {!compact && newOpen && createForm ? <div className={styles.create}>{createForm}</div> : null}
+    {(!currentId || compact) && (!compact || items.length > 0) ? <div className={styles.toolbar}>
       <input type="search" aria-label="筛选已加载分镜" placeholder="筛选已加载分镜" value={query}
         onChange={event => { setQuery(event.target.value); setSelection(new Set()); }} />
       <select aria-label="审核状态" value={filter} onChange={event => { setFilter(event.target.value); setSelection(new Set()); }}>
         <option value="all">全部审核状态</option><option value="DRAFT">草稿</option><option value="APPROVED">已审核</option>
         <option value="REJECTED">已退回</option><option value="STALE">已失效</option>
       </select>
-      <select aria-label="候选画面布局" value={grid} onChange={event => setGrid(Number(event.target.value))}>
+      {!compact && <select aria-label="候选画面布局" value={grid} onChange={event => setGrid(Number(event.target.value))}>
         <option value="4">四宫格</option><option value="9">九宫格</option>
-      </select>
-    </div> : <div className={styles.toolbar}>
+      </select>}
+    </div> : !compact && currentId ? <div className={styles.toolbar}>
       <label>切换单镜 <select value={currentId} onChange={event => onOpen(event.target.value)}>
         {!visible.length ? <option value={currentId}>当前分镜</option> : null}
         {items.map(shot => <option key={shot.entityId} value={shot.entityId}>{`镜头 ${shot.storyboard?.ordinal ?? shot.entityId.slice(0, 8)}`}</option>)}
       </select></label>
       {items.filter(shot => !shot.storyboard && shot.entityId !== currentId).map(shot => <button key={shot.entityId}
         className={styles.link} type="button" onClick={() => onOpen(shot.entityId)}>镜头 {shot.entityId.slice(0, 8)}</button>)}
-    </div>}
-    {!loading && visible.length === 0 ? <p className={styles.state} role="status">
-      {currentId ? "该分镜不在已加载列表中。" : items.length ? "已加载的分镜没有符合筛选的结果。" : "还没有镜头。"}
+    </div> : null}
+    {!loading && !loadFailed && visible.length === 0 ? <p className={styles.state} role="status">
+      {currentId && !compact ? "该分镜不在已加载列表中。" : items.length ? "已加载的分镜没有符合筛选的结果。" : "还没有镜头。"}
     </p> : null}
+    {compact && !loading && !loadFailed && items.length === 0 && createButton ? <div className={styles.add}>{createButton}</div> : null}
     <ul className={styles.list}>
       {visible.map(shot => <li key={shot.entityId}>
-        <ShotRow shot={shot} grid={grid} active={currentId === shot.entityId}
-          select={!currentId && canBatch(shot) ? {
+        <ShotRow shot={shot} grid={grid} active={currentId === shot.entityId} compact={compact}
+          select={(!currentId || compact) && canBatch(shot) ? {
             checked: selection.has(shot.currentRevisionId), toggle: () => setSelection(previous => {
               const next = new Set(previous);
               if (next.has(shot.currentRevisionId)) next.delete(shot.currentRevisionId);
@@ -149,17 +158,19 @@ export function StoryboardRows({ projectId, items, currentId, loading, hasMore, 
           }} />
       </li>)}
     </ul>
-    {!currentId && items.length > 0 ? <div className={styles.batch}>
-      <span>已选 {selectedShots.length} 个分镜</span>
+    {(!currentId || compact) && items.length > 0 ? <div className={`${styles.batch} ${compact ? styles.compactBatch : ""}`}>
+      {(!compact || selectedShots.length > 0) && <span>已选 {selectedShots.length} 个分镜</span>}
       <div className={styles.actions}>
         {selectedShots.length ? <button type="button" onClick={() => setSelection(new Set())}>取消选择</button> : null}
-        <StoryboardImageBatch projectId={projectId} shots={selectedShots} onDispatched={onDispatched} />
+        <StoryboardImageBatch projectId={projectId} shots={selectedShots} onDispatched={onDispatched} hideEmptyAction={compact} />
       </div>
     </div> : null}
-    {hasMore && (!currentId || visible.length === 0) ? <button className={styles.more} type="button" disabled={paging} onClick={() => void more()}>
+    {hasMore && (compact || !currentId || visible.length === 0) ? <button className={styles.more} type="button" disabled={paging} onClick={() => void more()}>
       {paging ? "正在读取…" : "加载更多镜头"}</button> : null}
     {pageError ? <p className={styles.state} role="alert">分镜加载失败，请重试。</p> : null}
-    {archive ? <div className={styles.scrim} onClick={event => { if (event.target === event.currentTarget) closeArchive(); }}>
+    {compact && items.length > 0 && createButton ? <div className={styles.add}>{createButton}</div> : null}
+    {compact && newOpen && createForm ? <div className={styles.create}>{createForm}</div> : null}
+    {archive ? createPortal(<div className={styles.scrim} onClick={event => { if (event.target === event.currentTarget) closeArchive(); }}>
       <div ref={modal} className={styles.confirm} role="dialog" aria-modal="true" aria-labelledby={confirmTitle}>
         <h3 id={confirmTitle}>删除{archive.shot.storyboard ? `镜头 ${archive.shot.storyboard.ordinal}` : "分镜"}？</h3>
         <p>分镜将从当前列表移除，相关素材会失效，历史版本仍可查阅。</p>
@@ -168,7 +179,7 @@ export function StoryboardRows({ projectId, items, currentId, loading, hasMore, 
           <button className={styles.primary} type="button" disabled={archiving} onClick={() => void confirmArchive()}>
             {archiving ? "删除中…" : "删除分镜"}</button></div>
       </div>
-    </div> : null}
+    </div>, document.body) : null}
   </section>;
 }
 
@@ -181,18 +192,40 @@ function canBatch(shot: StoryboardShot): shot is StoryboardShot & { currentRevis
     && shot.currentRevision?.reviewStatus === "APPROVED" && shot.currentRevision.freshnessStatus === "CURRENT");
 }
 
-function ShotRow({ shot, grid, active, select, open, archive }: {
+function ShotRow({ shot, grid, active, select, open, archive, compact }: {
   shot: StoryboardShot; grid: number; active: boolean; open: () => void; archive: (opener: HTMLElement) => void;
   select?: { checked: boolean; toggle: () => void };
+  compact: boolean;
 }) {
+  const statusId = useId();
   const info = shot.storyboard;
   const label = shotLabel(shot);
   const status = shot.currentRevision?.freshnessStatus === "STALE" ? "已失效"
     : REVIEW[shot.currentRevision?.reviewStatus ?? ""] ?? "待确认";
   const duration = info?.plannedDurationMs ? `计划 ${info.plannedDurationMs / 1000} 秒` : info?.durationHint;
+  const selection = select ? <input type="checkbox" aria-label={`选择${label}`} checked={select.checked} onChange={select.toggle} /> : null;
+  const thumbnail = compact ? previewCandidate(info) : undefined;
+  if (compact) return <article className={styles.compactShot} data-active={active} data-checked={select?.checked ?? false}>
+    <div className={styles.compactLine}>
+      {selection}
+      {thumbnail && <div className={styles.thumbnail}>
+        <HoverMediaPreview kind={thumbnail.kind === "VIDEO" ? "video" : "image"} label={`查看${label}缩略画面`} src={candidateSource(thumbnail)} />
+      </div>}
+      <button className={styles.shotOpen} type="button" onClick={open} aria-label={label}
+        aria-describedby={statusId} aria-current={active ? "true" : undefined}>
+        <strong>{label}</strong>
+        <span id={statusId} className={styles.badge} data-status={status}>{status}</span>
+        {info?.action && <span className={styles.summary}>{info.action}</span>}
+        {duration && <span className={styles.duration}>{duration}</span>}
+      </button>
+      <button type="button" className={styles.compactRemove} onClick={event => archive(event.currentTarget)}
+        aria-label={`删除${label}`}>删除</button>
+    </div>
+  </article>;
+
   return <article className={styles.shot} data-checked={select?.checked ?? false}>
     <header className={styles.shotHeader}>
-      <div>{select ? <input type="checkbox" aria-label={`选择${label}`} checked={select.checked} onChange={select.toggle} /> : null}
+      <div>{selection}
         <h3>{label}{info?.shotType ? <span> · {info.shotType}</span> : null}</h3>
         {duration ? <span className={styles.badge}>{duration}</span> : null}
         <span className={styles.badge} data-status={status}>{status}</span></div>
@@ -203,12 +236,64 @@ function ShotRow({ shot, grid, active, select, open, archive }: {
       </div>
     </header>
     {info ? <div className={styles.columns}>
+      <ShotMediaAndCast shot={shot} grid={grid} />
+      <section><h4>镜头提示词</h4><p className={styles.prompt}>{info.promptText || "暂无提示词"}</p>
+        {!active ? <button type="button" className={styles.link} onClick={open}>查看或编辑提示词</button> : null}
+      </section>
+      <section><h4>场景、动作与对白</h4>
+        <p className={styles.location}>{info.sourceScene || "未指定场景"}</p>
+        {info.camera ? <p className={styles.copy}>{info.camera}</p> : null}
+        {info.action ? <p className={styles.copy}>{info.action}</p> : null}
+        {info.dialogue ? <blockquote className={styles.copy}>{info.dialogue}</blockquote> : null}
+      </section>
+    </div> : null}
+  </article>;
+}
+
+type Candidate = NonNullable<StoryboardShot["storyboard"]>["candidates"][number];
+
+function candidateSource(asset: Candidate) {
+  return `/api/v1/${asset.storageProvider === "s3" ? "real-media/" : ""}assets/${asset.id}/content`;
+}
+
+function previewCandidate(info: StoryboardShot["storyboard"]) {
+  return info?.candidates.find(item => item.id === info.selectedAssetId && item.status === "ACTIVE")
+    ?? info?.candidates.find(item => item.status === "ACTIVE");
+}
+
+export function StoryboardShotPreview({ shot }: { shot: StoryboardShot | undefined }) {
+  const info = shot?.storyboard;
+  const asset = previewCandidate(info);
+  if (!shot || !asset) return <p className={styles.previewEmpty}>暂无可预览画面</p>;
+  const kind = asset.kind === "VIDEO" ? "video" : "image";
+  const selected = asset.id === info?.selectedAssetId;
+  return <figure className={styles.currentPreview}>
+    <HoverMediaPreview kind={kind} label={`预览${shotLabel(shot)}${kind === "video" ? "视频" : "图片"}`} src={candidateSource(asset)} />
+    <figcaption>{selected ? "已选用" : "候选画面"}</figcaption>
+  </figure>;
+}
+
+export function StoryboardShotMedia({ shot }: { shot: StoryboardShot }) {
+  const [grid, setGrid] = useState(4);
+  return <div className={styles.mediaDetails}>
+    <label>候选画面布局 <select value={grid} onChange={event => setGrid(Number(event.target.value))}>
+      <option value="4">四宫格</option><option value="9">九宫格</option>
+    </select></label>
+    <div className={styles.columns}><ShotMediaAndCast shot={shot} grid={grid} /></div>
+  </div>;
+}
+
+function ShotMediaAndCast({ shot, grid }: { shot: StoryboardShot; grid: number }) {
+  const info = shot.storyboard;
+  if (!info) return null;
+  const label = shotLabel(shot);
+  return <>
       <section><h4>候选画面</h4>
         <div className={styles.media} data-grid={grid}>
           {info.candidates.slice(0, grid).map((asset, index) => <div key={asset.id} className={styles.candidate} data-selected={asset.id === info.selectedAssetId}>
             <HoverMediaPreview kind={asset.kind === "VIDEO" ? "video" : "image"}
               label={`${label} · 候选 ${index + 1} · ${asset.kind === "VIDEO" ? "视频" : "图片"}`}
-              src={`/api/v1/${asset.storageProvider === "s3" ? "real-media/" : ""}assets/${asset.id}/content`} />
+              src={candidateSource(asset)} />
             {asset.id === info.selectedAssetId ? <span>已选用</span> : asset.status !== "ACTIVE" ? <span>历史</span> : null}
           </div>)}
         </div>
@@ -223,15 +308,5 @@ function ShotRow({ shot, grid, active, select, open, archive }: {
         {info.characters.length === 0 ? <p className={styles.empty}>未绑定人物</p> : null}
         {info.location ? <p className={styles.location}>{info.location}</p> : null}
       </section>
-      <section><h4>镜头提示词</h4><p className={styles.prompt}>{info.promptText || "暂无提示词"}</p>
-        {!active ? <button type="button" className={styles.link} onClick={open}>查看或编辑提示词</button> : null}
-      </section>
-      <section><h4>场景、动作与对白</h4>
-        <p className={styles.location}>{info.sourceScene || "未指定场景"}</p>
-        {info.camera ? <p className={styles.copy}>{info.camera}</p> : null}
-        {info.action ? <p className={styles.copy}>{info.action}</p> : null}
-        {info.dialogue ? <blockquote className={styles.copy}>{info.dialogue}</blockquote> : null}
-      </section>
-    </div> : null}
-  </article>;
+  </>;
 }

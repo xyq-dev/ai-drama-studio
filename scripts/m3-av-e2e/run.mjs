@@ -1051,6 +1051,7 @@ async function main() {
     });
     const shotUrl = `${webOrigin}/projects/${state.world.projectId}?focus=shot&episode=1&scene=${state.world.sceneId}&shot=${state.world.shotId}`;
     await page.goto(shotUrl, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    await page.getByText("素材与生成", { exact: true }).click({ timeout: 30_000 });
     const videoButton = page.getByRole("button", { name: "生成 Mock 视频", exact: true });
     await videoButton.waitFor({ timeout: 30_000 });
     await page.locator("#shot-action").fill(draftMarker);
@@ -1423,6 +1424,7 @@ async function main() {
     state.world.previousRevisionId = state.world.shotRevisionId;
     state.world.shotRevisionId = created.body.revisionId;
     await state.page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
+    await state.page.getByText("素材与生成", { exact: true }).click({ timeout: 30_000 });
     const history = state.page.getByRole("heading", { name: "历史版本视频" }).locator("xpath=..");
     await history.getByText(state.world.video.assetId).waitFor({ timeout: 20_000 });
     const currentText = await state.page.getByRole("heading", { name: "当前版本视频" }).locator("xpath=..").innerText();
