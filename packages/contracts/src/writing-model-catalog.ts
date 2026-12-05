@@ -1,6 +1,15 @@
-// Project-approved text models, checked 2026-11-23 against each adapter's actual channel.
+import { FF_API_BASE_URL, FF_API_WRITING_PROVIDER_KEY, ffApiModelIdSchema } from "./ff-api";
+
+// Static direct-channel text models, checked 2026-11-23 against each adapter's actual channel.
 // Keep historical or unrecognised saved IDs in the vault; only this catalog supplies new choices.
 export const WRITING_MODEL_CHANNELS = {
+  [FF_API_WRITING_PROVIDER_KEY]: {
+    id: FF_API_WRITING_PROVIDER_KEY,
+    label: "FF API",
+    endpoint: FF_API_BASE_URL,
+    // The credential-bound GET /models result supplies the exact IDs available for writing.
+    models: [],
+  },
   deepseek: {
     id: "deepseek-direct",
     label: "DeepSeek 官方直连",
@@ -70,5 +79,10 @@ export function writingModelOptions(
   if (!Object.hasOwn(WRITING_MODEL_CHANNELS, vendor)) return [];
   const catalog = WRITING_MODEL_CHANNELS[vendor as WritingModelVendor];
   if (catalog.id !== channel) return [];
+  if (vendor === FF_API_WRITING_PROVIDER_KEY) {
+    return [...new Set(allowlist ?? [])]
+      .filter((id) => ffApiModelIdSchema.safeParse(id).success)
+      .map((id) => ({ id, label: id }));
+  }
   return allowlist == null ? catalog.models : catalog.models.filter(({ id }) => allowlist.includes(id));
 }

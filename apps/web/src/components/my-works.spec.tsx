@@ -32,6 +32,7 @@ describe("作品分类列表", () => {
   it("shows saved titles and recorded sources and opens the correct script views", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json(page({ items: [
       project({ title: "AI 自动创作 2026/11/13", script: { title: "最后一枚纽扣", source: "ai", providerKey: "deepseek", model: "deepseek-flash", destination: "auto" } }),
+      project({ id: "ff", title: "末班车", script: { title: null, source: "ai", providerKey: "ff-api", model: "namespace/text-model", destination: "script" } }),
       project({ id: "manual", title: "雨巷来信", script: { title: null, source: "manual", providerKey: null, model: null, destination: "script" } }),
       project({ id: "legacy", title: "旧作品" }),
     ] }))));
@@ -41,6 +42,8 @@ describe("作品分类列表", () => {
     expect(ai.getByText("DeepSeek").getAttribute("title")).toBe("deepseek-flash");
     expect(ai.getByText("AI 自动创作 2026/11/13 · 3 集")).toBeTruthy();
     expect(ai.getByRole("link", { name: "查看剧本" }).getAttribute("href")).toBe(`/projects/${P}/auto#auto-episodes-title`);
+    const ff = within(screen.getByRole("heading", { name: "末班车" }).closest("tr")!);
+    expect(ff.getByText("FF API").getAttribute("title")).toBe("namespace/text-model");
     const manual = within(screen.getByRole("heading", { name: "雨巷来信" }).closest("tr")!);
     expect(manual.getByText("人工创作")).toBeTruthy();
     expect(manual.queryByText("DeepSeek")).toBeNull();

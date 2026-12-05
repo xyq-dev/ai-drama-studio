@@ -184,3 +184,14 @@ export function providerSetupState(view: AdminModelsView, providerKey: TitleWrit
   if (!view.storage.titleWriting || migrations.length > 0) return { state: "migration_missing", migrations };
   return { state: "ready", migrations };
 }
+
+/** A credential available to a voice draft. This operation never changes the active media configuration. */
+export const minimaxChannelSaveSchema = z.object({
+  expectedRevision: revision,
+  apiKey: z.string().min(8).max(512).regex(/^[!-~]+$/),
+}).strict();
+
+export interface MinimaxChannelView {
+  revision: number;
+  keyConfigured: boolean;
+}

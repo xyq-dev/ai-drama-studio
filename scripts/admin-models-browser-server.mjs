@@ -1,5 +1,6 @@
 // Isolated browser fixture: real site login, admin HTTP and encrypted storage; no application DB, model or paid transport.
 // The test password comes from ADMIN_MODELS_TEST_PASSWORD (generated per run by the acceptance script).
+import { ffFixture } from "./admin-models-ff-browser.mjs";
 import { createRequire } from "node:module";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -47,8 +48,19 @@ const env = loadApiEnv({
 const bootstrap = adminBootstrap(env);
 const backend = await AdminModelsService.open(env, bootstrap, async () => true);
 const featureVault = await FeatureConfigVault.open({ path: featureVaultPath(bootstrap.path), masterKey: bootstrap.masterKey });
+const fixture = ffFixture();
+const { featureWritingProbe, featureProbeBlockReason } = require(join(root, "apps/api/dist/admin/feature-writing-probe.js"));
 const featureConfig = await FeatureConfigService.open({
   vault: featureVault,
+  directoryFetch: fixture.fetchMock,
+  probe: featureWritingProbe(fixture.fetchMock),
+  legacy: {
+    live: async () => ({ writing: null, storyboard: null, voice: null }),
+    secret: async () => null,
+    vendorSecret: async (feature, vendor) =>
+      feature === "voice" && vendor === "minimax" ? (await backend.savedChannelSecret(vendor) ?? null) : null,
+  },
+  policy: { ffApiWritingStorageReady: async () => true, probeBlockReason: featureProbeBlockReason },
   usage: new FeatureUsageStore(join(directory, "feature-usage.json")),
   homeWorkspaceId: env.APP_WORKSPACE_ID,
 });
@@ -66,6 +78,7 @@ Module({ imports: [AuthModule.register(env, siteAuth)], controllers: [AdminModel
   { provide: FEATURE_CONFIG_SERVICE, useValue: featureConfig },
 ] })(AcceptanceModule);
 const app = await NestFactory.create(AcceptanceModule, { logger: false });
+fixture.register(app);
 app.use("/api/v1/admin", (_req, response, next) => { setAdminResponseHeaders(response); next(); });
 app.useBodyParser("json", { limit: "300kb" });
 app.setGlobalPrefix("api/v1");

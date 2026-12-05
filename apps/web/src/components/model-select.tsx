@@ -18,6 +18,7 @@ export function ModelSelect({ label, value, options, onChange, disabled }: Props
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const selected = options.find((option) => option.id === value);
+  const hasDetail = value && selected?.label !== value;
   const needle = query.trim().toLowerCase();
   const visible = options.filter((option) =>
     `${option.label} ${option.id}`.toLowerCase().includes(needle),
@@ -80,7 +81,7 @@ export function ModelSelect({ label, value, options, onChange, disabled }: Props
         aria-labelledby={id + "-label"}
         aria-controls={id + "-options"}
         aria-expanded={open}
-        aria-describedby={value ? id + "-detail" : undefined}
+        aria-describedby={hasDetail ? id + "-detail" : undefined}
         className={styles.trigger}
         onKeyDown={(event) => {
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -93,7 +94,7 @@ export function ModelSelect({ label, value, options, onChange, disabled }: Props
         <span>{selected?.label ?? (value || "请选择模型")}</span>
         <span aria-hidden="true" className={styles.chevron} />
       </button>
-      {value && (
+      {hasDetail && (
         <small id={id + "-detail"} className={styles.detail}>
           {selected ? value : "当前列表不可用"}
         </small>

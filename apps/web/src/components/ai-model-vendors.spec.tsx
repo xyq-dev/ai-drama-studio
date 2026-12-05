@@ -45,17 +45,22 @@ afterEach(() => {
   document.cookie = "ads_csrf=; Max-Age=0; Path=/";
 });
 
-it("loads one local catalog and shows the saved model even before a key is bound", async () => {
+it("loads local channel settings and shows the saved model even before a key is bound", async () => {
   const rows = (Object.keys(WRITING_MODEL_CHANNELS) as AdminVendorKey[]).map((key) => view(key));
   rows.find((v) => v.vendor === "openai")!.model = "gpt-6-luna";
   const fetch = install((url) => {
+    if (url.endsWith("ff-api")) return Response.json({baseUrl: "https://api.playhubs.cn/v1",
+      revision: 0, keyConfigured: false, models: [], status: "not_synced"});
+    if (url.endsWith("minimax")) return Response.json({revision: 0, keyConfigured: false});
     expect(url).toBe("/api/v1/admin/models/vendors");
     return Response.json(rows);
   });
   render(<AiModelCatalog />);
-  expect(await screen.findByText("GPT-6 Luna")).toBeTruthy();
-  expect(screen.getAllByRole("link", { name: "进入设置" })).toHaveLength(4);
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(await screen.findByText("默认模型 · GPT-6 Luna")).toBeTruthy();
+  const list = within(screen.getByRole("region", {name: "渠道与密钥"}));
+  expect(list.getAllByRole("link").map(link => link.getAttribute("href"))).toEqual(
+    ["ff-api", "deepseek", "openai", "bailian", "anthropic", "minimax"].map(id => "/admin/ai-models/" + id));
+  expect(fetch.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["GET", "GET", "GET", "GET"]);
 });
 
 it("can save only a secret without picking any default or changing a feature", async () => {

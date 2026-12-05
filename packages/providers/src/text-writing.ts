@@ -1,8 +1,9 @@
 import {
-  TITLE_WRITING_DEFAULT_MODELS, WRITING_MODEL_CHANNELS, anthropicKeyProblem, anthropicWorkspaceIdValid, deepseekKeyProblem, type TitleWritingProviderKey,
+  FF_API_BASE_URL, ffApiKeySchema, ffApiModelIdSchema, TITLE_WRITING_DEFAULT_MODELS, WRITING_MODEL_CHANNELS, anthropicKeyProblem, anthropicWorkspaceIdValid, deepseekKeyProblem, type TitleWritingProviderKey,
 } from "@ai-drama/contracts";
 import {
   ResponseBodyError,
+  createFetchTransport,
   decodeResponseBytes,
   redactSecret,
   type WritingTransport,
@@ -123,7 +124,7 @@ interface ParsedAnswer {
 }
 
 export interface WritingAdapter {
-  readonly providerKey: TitleWritingProviderKey;
+  readonly providerKey: TitleWritingProviderKey | "ff-api";
   readonly label: string;
   /** The one official endpoint. sendWriting refuses any other URL before sending. */
   readonly url: string;
@@ -401,7 +402,7 @@ function deepseekUsage(value: unknown): WritingUsage {
   return { status: "present", inputTokens: input, outputTokens: output, totalTokens: total };
 }
 
-function deepseekAnswer(raw: string, secret: string): ParsedAnswer {
+function chatAnswer(raw: string, secret: string, ff = false): ParsedAnswer {
   const body = jsonObject(raw);
   if (!body) return { errorCode: "invalid_output", content: null, responseModel: null, bodyRequestId: null, usage: UNKNOWN_USAGE };
   const base = { responseModel: safeModel(body.model), bodyRequestId: safeId(body.id, secret), usage: deepseekUsage(body.usage) };
@@ -411,7 +412,11 @@ function deepseekAnswer(raw: string, secret: string): ParsedAnswer {
   const message = choice?.message && typeof choice.message === "object" && !Array.isArray(choice.message)
     ? choice.message as Record<string, unknown> : null;
   if (!choice || !message) return { ...base, errorCode: "invalid_output", content: null };
-  const finish = choice.finish_reason;
+  // FF's non-streaming fallback in service/serveraccess/gateway.go sends one assistant
+  // message without finish_reason. An explicit incomplete reason still fails closed.
+  if (ff && message.role !== "assistant") return { ...base, errorCode: "invalid_output", content: null };
+  const finish = ff && choice.finish_reason === undefined && body.object === "chat.completion"
+    ? "stop" : choice.finish_reason;
   if (finish === "content_filter" || (typeof message.refusal === "string" && message.refusal.length > 0)) {
     return { ...base, errorCode: "refusal", content: null };
   }
@@ -427,27 +432,29 @@ function deepseekAnswer(raw: string, secret: string): ParsedAnswer {
   return { ...base, errorCode: null, content };
 }
 
+function chatBody(request: WritingRequest, disableThinking: boolean): string {
+  return JSON.stringify({
+    model: request.model,
+    messages: [
+      { role: "system", content: deepseekSystemMessage(request.system, request.schemaName, request.jsonSchema) },
+      { role: "user", content: request.user },
+    ],
+    ...(disableThinking ? { thinking: { type: "disabled" } } : {}),
+    response_format: { type: "json_object" },
+    max_tokens: request.maxOutputTokens,
+    stream: false,
+  });
+}
+
+const bearerHeaders = (apiKey: string) => ({ Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" });
+
 export const deepseekWritingAdapter: WritingAdapter = {
   providerKey: "deepseek",
   label: "DeepSeek",
   url: DEEPSEEK_CHAT_COMPLETIONS_URL,
-  headers: (apiKey) => ({ Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" }),
-  buildBody(request) {
-    return JSON.stringify({
-      model: request.model,
-      messages: [
-        { role: "system", content: deepseekSystemMessage(request.system, request.schemaName, request.jsonSchema) },
-        { role: "user", content: request.user },
-      ],
-      // Thinking off: the step is a structured rewrite within one 120 s request, reasoning would only add cost and time,
-      // and JSON output is documented without it. The visible answer gets the shared output budget.
-      thinking: { type: "disabled" },
-      response_format: { type: "json_object" },
-      max_tokens: request.maxOutputTokens,
-      stream: false,
-    });
-  },
-  parseAnswer: deepseekAnswer,
+  headers: bearerHeaders,
+  buildBody: (request) => chatBody(request, true),
+  parseAnswer: chatAnswer,
   classifyStatus(status) {
     if (status === 402) return { code: "quota", outcome: "rejected" };
     // 401 authentication, 422 invalid parameters, 429 rate limit, 500 / 503: the shared meaning (5xx stays unknown).
@@ -456,6 +463,38 @@ export const deepseekWritingAdapter: WritingAdapter = {
   // DeepSeek documents no request id header; the body id is used.
   requestIdHeaders: [],
 };
+
+/** Enabled through feature settings only. The model ID comes from this account's last synchronized catalog. */
+export const ffApiWritingAdapter: WritingAdapter = {
+  providerKey: "ff-api",
+  label: "FF API",
+  url: `${FF_API_BASE_URL}/chat/completions`,
+  headers: bearerHeaders,
+  buildBody: (request) => chatBody(request, false),
+  parseAnswer: (raw, secret) => chatAnswer(raw, secret, true),
+  classifyStatus(status) {
+    if (status === 408 || status === 504) return { code: "timeout", outcome: "unknown" };
+    if (status === 402) return { code: "quota", outcome: "rejected" };
+    return commonStatus(status);
+  },
+  requestIdHeaders: ["x-request-id"],
+};
+
+export function sendFfApiWriting(options: {
+  apiKey: string;
+  request: WritingRequest;
+  fetchImpl: typeof fetch;
+  timeoutMs?: number;
+}): Promise<WritingExchange> {
+  // Do not let createFetchTransport's production default replace a missing test or probe transport.
+  if (typeof options.fetchImpl !== "function") throw new Error("FF API writing transport is required");
+  return sendWriting({
+    ...options,
+    adapter: ffApiWritingAdapter,
+    url: ffApiWritingAdapter.url,
+    transport: createFetchTransport(options.fetchImpl),
+  });
+}
 
 export const WRITING_ADAPTERS: Readonly<Record<TitleWritingProviderKey, WritingAdapter>> = {
   openai: openAiWritingAdapter,
@@ -505,6 +544,11 @@ export async function sendWriting(options: {
   });
   // A configuration that names another endpoint is refused before anything leaves the process.
   if (options.url !== adapter.url) return failed("provider_error", "rejected");
+  if (adapter.providerKey === "ff-api") {
+    if (!ffApiKeySchema.safeParse(apiKey).success) return failed("auth", "rejected");
+    const model = options.request.model;
+    if (!ffApiModelIdSchema.safeParse(model).success || model.includes(apiKey)) return failed("bad_request", "rejected");
+  }
   const timeoutMs = Math.min(options.timeoutMs ?? TEXT_WRITING_TIMEOUT_MS, TEXT_WRITING_TIMEOUT_MS);
   const maxBytes = Math.min(options.maxResponseBytes ?? TEXT_WRITING_MAX_RESPONSE_BYTES, TEXT_WRITING_MAX_RESPONSE_BYTES);
   const controller = new AbortController();
@@ -537,6 +581,9 @@ export async function sendWriting(options: {
     }
     const answer = adapter.parseAnswer(raw, apiKey);
     const providerRequestId = headerId ?? answer.bodyRequestId;
+    if (adapter.providerKey === "ff-api" && (answer.responseModel !== options.request.model || answer.content?.includes(apiKey))) {
+      return { ...failed("invalid_output", "rejected", providerRequestId), usage: answer.usage };
+    }
     if (answer.errorCode !== null || answer.content === null) {
       return { outcome: "rejected", errorCode: answer.errorCode ?? "invalid_output", content: null,
         responseModel: answer.responseModel, providerRequestId, usage: answer.usage };

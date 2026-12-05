@@ -66,6 +66,40 @@ describe("admin bootstrap boundary", () => {
 });
 
 describe.skipIf(process.platform === "win32")("managed models runtime (real encrypted file, no DB/model calls)", () => {
+  it("makes only explicitly managed channel credentials available to other feature drafts and respects clear", async () => {
+    const { env, bootstrap } = await fixture();
+    const svc = await AdminModelsService.open(env, bootstrap, async () => true);
+    expect(await svc.vendorSecret("openai")).toBeTruthy();
+    expect(await svc.savedChannelSecret("openai")).toBeUndefined();
+    const body = { channel: "openai-direct", model: null } as const;
+    const apiKey = "fixture-shared-not-a-credential";
+    const saved = await svc.saveVendor("openai", { ...body, expectedRevision: 0, secretAction: "replace", apiKey });
+    expect(await svc.vendorSecret("openai")).toBe(apiKey);
+    expect(await svc.savedChannelSecret("openai")).toBe(apiKey);
+    expect(await svc.savedChannelSecret("bailian")).toBeUndefined();
+    await svc.saveVendor("openai", { ...body, expectedRevision: saved.revision, secretAction: "clear" });
+    expect(await svc.savedChannelSecret("openai")).toBeNull();
+    expect(svc.runtimeSettings().providers.openai.apiKey).not.toBe(apiKey);
+  });
+
+  it("stores a MiniMax draft credential encrypted without changing active settings across restart", async () => {
+    const { env, bootstrap } = await fixture();
+    const fetchImpl = vi.fn<typeof fetch>();
+    const open = () => AdminModelsService.open(env, bootstrap, async () => true, undefined, null, fetchImpl);
+    const svc = await open();
+    const original = svc.runtimeSettings();
+    const apiKey = "fixture-minimax-not-a-credential";
+    expect(await svc.minimax()).toEqual({ revision: 0, keyConfigured: false });
+    expect(await svc.saveMinimax({ expectedRevision: 0, apiKey })).toEqual({ revision: 1, keyConfigured: true });
+    await expect(svc.saveMinimax({ expectedRevision: 0, apiKey: "stale-edit" })).rejects.toMatchObject({ status: 409 });
+    expect(await readFile(bootstrap.path, "utf8")).not.toContain(apiKey);
+    const reopened = await open();
+    expect(await reopened.savedChannelSecret("minimax")).toBe(apiKey);
+    expect(await reopened.minimax()).toEqual({ revision: 1, keyConfigured: true });
+    expect(reopened.runtimeSettings()).toEqual(original);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("keeps the current provider frozen until restart, then clears without environment fallback", async () => {
     const { env, bootstrap } = await fixture();
     const idle = vi.fn(async () => true);

@@ -17,6 +17,10 @@ export class FeatureApiError extends Error {
 const CODE_COPY: Record<string, string> = {
   FEATURE_BAILIAN_PLAN_KEY: BAILIAN_PLAN_KEY_MESSAGE,
   FEATURE_WRITING_STORAGE_UNAVAILABLE: "编剧存储尚未就绪，请联系运维",
+  FEATURE_VENDOR_KEY_REQUIRED: "请先在渠道设置中保存密钥。",
+  FEATURE_VENDOR_KEY_MISSING: "请先在渠道设置中保存密钥。",
+  FEATURE_VENDOR_KEY_FORMAT: "已保存的密钥格式不正确，请在渠道设置中更换。",
+  FEATURE_VENDOR_KEY_CHANGED: "渠道密钥已更换，请重新保存并验证草稿。",
   FEATURE_VENDOR_UNCONNECTED: "该服务商尚未接入。",
   FEATURE_MODEL_NOT_APPROVED: "该模型不在获准列表中，已阻止这次操作。",
   FEATURE_BUDGET_BLOCKED: "今日写作调用次数已用完，已阻止测试和启用。",

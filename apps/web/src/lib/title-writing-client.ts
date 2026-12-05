@@ -1,5 +1,5 @@
 import {
-  type TitleWritingStoredProviderKey,
+  type TitleWritingStartProviderKey,
   currentUncertainCallIds,
   type TitleWritingOptionsView,
   type TitleWritingRunView,
@@ -10,6 +10,8 @@ import { withSession } from "./site-session";
 import { ApiError } from "./studio-client";
 
 export type { TitleWritingOptionsView, TitleWritingRunView };
+
+export const WRITING_MODEL_UNAVAILABLE = "当前编剧模型已不在可用列表中，请联系管理员更换模型。";
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -48,7 +50,7 @@ export function startReceiptRun(body: unknown, projectId: string): TitleWritingR
 export interface StartBody {
   title: string;
   /** A stored start of a retired provider keeps its key so that its replay is the same request. */
-  providerKey?: TitleWritingStoredProviderKey;
+  providerKey?: TitleWritingStartProviderKey;
   model?: string;
   /** episodeCount and episodeSeconds must equal the work's episode plan; the server freezes the plan, not these. */
   settings?: { episodeCount?: number; episodeSeconds?: number; style?: string };
@@ -202,6 +204,8 @@ export function optionsUnavailableReason(options: TitleWritingOptionsView | null
   if (options.code === "TITLE_WRITING_DISABLED") return "AI 一键创作没有在服务端开启（TITLE_WRITING_ENABLED）。可以先手动创作。";
   if (options.code === "TITLE_WRITING_FORBIDDEN") return "服务端还没有可用的调用授权（未启用站点登录，也没有设置 TITLE_WRITING_OPERATOR_TOKEN）。可以先手动创作。";
   if (options.code === "TITLE_WRITING_STORAGE_UNAVAILABLE") return "创作任务的数据库表还没有创建（服务器尚未执行数据库迁移）。可以先手动创作。";
+  if (options.code === "TITLE_WRITING_MODEL_UNAVAILABLE") return WRITING_MODEL_UNAVAILABLE;
+  if (options.code === "TITLE_WRITING_PROVIDER_STORAGE_UNAVAILABLE") return "编剧存储尚未就绪，请联系运维。";
   if (options.code === "TITLE_WRITING_PROVIDER_UNCONFIGURED") {
     const missing = options.providers.map((item) => `${item.label}：${item.missing.map(gapText).join("、")}`).join("；");
     const pending = options.configurationPending ? "后台已保存新的模型配置，需要服务器重启 API 后才会生效。" : "";

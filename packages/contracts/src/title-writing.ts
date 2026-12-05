@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { FF_API_WRITING_ADAPTER, FF_API_WRITING_PROVIDER_KEY, ffApiModelIdSchema } from "./ff-api";
 import { WRITING_MODEL_CHANNELS } from "./writing-model-catalog";
 import { EPISODE_DRAFT_SCHEMA, episodeDraftCandidateSchema, type EpisodeDraftCandidate } from "./writing-assistant";
 
@@ -53,10 +54,13 @@ export type TitleWritingRetiredProviderKey = (typeof TITLE_WRITING_RETIRED_PROVI
  */
 export const TITLE_WRITING_V1_LEFT_OUT_PROVIDER_KEYS = ["qwen", "deepseek"] as const;
 export type TitleWritingV1LeftOutProviderKey = (typeof TITLE_WRITING_V1_LEFT_OUT_PROVIDER_KEYS)[number];
-/** Every provider a stored run or call may carry. */
+/** Original providers, including retired providers whose historical runs remain readable. */
 export const TITLE_WRITING_STORED_PROVIDER_KEYS = [...TITLE_WRITING_PROVIDER_KEYS, ...TITLE_WRITING_RETIRED_PROVIDER_KEYS] as const;
 export type TitleWritingStoredProviderKey = (typeof TITLE_WRITING_STORED_PROVIDER_KEYS)[number];
+export const TITLE_WRITING_START_PROVIDER_KEYS = [...TITLE_WRITING_STORED_PROVIDER_KEYS, FF_API_WRITING_PROVIDER_KEY] as const;
+export type TitleWritingStartProviderKey = (typeof TITLE_WRITING_START_PROVIDER_KEYS)[number];
 export function storedTitleWritingProviderLabel(providerKey: string): string {
+  if (providerKey === FF_API_WRITING_PROVIDER_KEY) return WRITING_MODEL_CHANNELS[FF_API_WRITING_PROVIDER_KEY].label;
   if ((TITLE_WRITING_STORED_PROVIDER_KEYS as readonly string[]).includes(providerKey)) {
     return TITLE_WRITING_PROVIDER_LABELS[providerKey as TitleWritingStoredProviderKey];
   }
@@ -91,13 +95,14 @@ export const BAILIAN_COMPATIBLE_BASE_URL = WRITING_MODEL_CHANNELS.bailian.endpoi
 export const DEEPSEEK_AI_SDK_BASE_URL = "https://api.deepseek.com" as const;
 
 export type FeatureWritingSdkAdapter = typeof BAILIAN_AI_SDK_ADAPTER | typeof DEEPSEEK_AI_SDK_ADAPTER;
-/** Provider key stored on a title run: the historical set, plus bailian for new SDK runs. */
-export type TitleWritingDispatchProviderKey = TitleWritingStoredProviderKey | typeof BAILIAN_WRITING_PROVIDER_KEY;
+/** Provider key stored on a title run: original providers and enabled feature-config channels. */
+export type TitleWritingDispatchProviderKey = TitleWritingStoredProviderKey | typeof BAILIAN_WRITING_PROVIDER_KEY | typeof FF_API_WRITING_PROVIDER_KEY;
 export type FrozenWritingProviderAdapter =
   | typeof DEEPSEEK_PROVIDER_ADAPTER
-  | FeatureWritingSdkAdapter;
+  | FeatureWritingSdkAdapter
+  | typeof FF_API_WRITING_ADAPTER;
 
-/** The frozen-input mark of the pre-SDK DeepSeek adapter. Bailian and SDK DeepSeek pass their own id into newTitleRun. */
+/** The frozen-input mark of the pre-SDK DeepSeek adapter. Feature-config channels pass their own id into newTitleRun. */
 export function frozenProviderAdapter(providerKey: string): { providerAdapter?: typeof DEEPSEEK_PROVIDER_ADAPTER } {
   return providerKey === "deepseek" ? { providerAdapter: DEEPSEEK_PROVIDER_ADAPTER } : {};
 }
@@ -264,14 +269,16 @@ export const titleWritingStartSchema = z.object({
   title: titleText,
   // A retired key is parsed only so that a lost receipt of an earlier start can still be answered; the server never
   // creates a run or sends a call for it.
-  providerKey: z.enum(TITLE_WRITING_STORED_PROVIDER_KEYS).optional(),
-  model: z.string().regex(MODEL_ID).optional(),
+  providerKey: z.enum(TITLE_WRITING_START_PROVIDER_KEYS).optional(),
+  model: ffApiModelIdSchema.optional(),
   settings: z.object({
     episodeCount: episodeCountSchema.optional(),
     episodeSeconds: z.number().int().min(30).max(180).optional(),
     style: z.string().trim().max(40).optional(),
   }).strict().optional(),
-}).strict();
+}).strict().refine((value) => value.providerKey === FF_API_WRITING_PROVIDER_KEY || !value.model || MODEL_ID.test(value.model), {
+  path: ["model"], message: "模型 ID 无效",
+});
 export type TitleWritingStart = z.infer<typeof titleWritingStartSchema>;
 
 /** Frozen, hashed input of one v1 run. Provider and model are resolved by the server against its allowlist. */
@@ -601,8 +608,10 @@ export const titleWritingResumeSchema = z.object({
 }).strict();
 export type TitleWritingResume = z.infer<typeof titleWritingResumeSchema>;
 
-export interface TitleWritingProviderOption {
-  providerKey: TitleWritingProviderKey;
+export type TitleWritingChoice = TitleWritingProviderKey | typeof FF_API_WRITING_PROVIDER_KEY;
+
+export interface TitleWritingProviderOption<Key extends TitleWritingChoice = TitleWritingProviderKey> {
+  providerKey: Key;
   label: string;
   ready: boolean;
   models: string[];
@@ -624,13 +633,13 @@ export interface TitleWritingOptionsView {
   viewerIsCreator?: boolean;
   /**
    * The provider new tasks will use. An enabled, storage-writable feature-config binding is reported when it is a
-   * process provider (DeepSeek included), so an unready process default does not block the creation page. Bailian
+   * process provider (DeepSeek included) or FF API, so an unready process default does not block the creation page. Bailian
    * stays off this list: with no ready process default the value is null and the server lock chooses. Otherwise this
    * is the configured default even when it cannot be used now, else the first ready provider. A configured default
    * that is not ready is not replaced by another process provider unless that enabled binding will serve new tasks.
    */
-  defaultProvider: TitleWritingProviderKey | null;
-  providers: TitleWritingProviderOption[];
+  defaultProvider: TitleWritingChoice | null;
+  providers: TitleWritingProviderOption<TitleWritingChoice>[];
   /** A model configuration was saved in the console and waits for the API restart to apply it. Absent from older APIs. */
   configurationPending?: boolean;
   maxCallsPerDay: number;

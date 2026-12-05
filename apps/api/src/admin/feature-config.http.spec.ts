@@ -17,6 +17,7 @@ let HASH = "";
 
 function backend() {
   return {
+    ffApi: { view: vi.fn(() => ({})), save: vi.fn(() => ({ keyConfigured: true })), sync: vi.fn(() => ({ status: "listed" })) },
     skills: vi.fn(async () => ({ revision: 0, skills: [] })),
     setSkill: vi.fn(async () => ({ revision: 1, skills: [] })),
     skillRuns: vi.fn(async () => []),
@@ -96,6 +97,39 @@ describe("feature config HTTP boundary", () => {
     const view = await response.json() as { csrfToken: string; role: string };
     return { cookie, csrf: view.csrfToken, role: view.role };
   }
+
+  it("protects FF API connection reads, credential changes, and directory requests separately", async () => {
+    const auth = await start({ staff: true });
+    const path = "/admin/models/ff-api";
+    expect((await request(path)).status).toBe(401);
+    const creator = await login("creator-a");
+    expect((await request(path, { headers: { cookie: creator.cookie } })).status).toBe(401);
+    expect(store.ffApi.view).not.toHaveBeenCalled();
+    const session = await login("staff");
+    const headers = { cookie: session.cookie, origin: ORIGIN, "content-type": "application/json", "x-csrf-token": session.csrf };
+    expect((await request(path, { headers })).status).toBe(200);
+    const body = { secretAction: "replace", apiKey: SECRET, expectedRevision: 2 };
+    const put = (value: unknown, h = headers) => request(path, { method: "PUT", headers: h, body: JSON.stringify(value) });
+    const sync = (value: unknown) => request(path + "/sync", { method: "POST", headers, body: JSON.stringify(value) });
+    expect((await put(body)).status).toBe(403);
+    expect((await sync({ expectedRevision: 2 })).status).toBe(403);
+    auth.syncStaff("staff", { status: "active", permissions: ["maintain_model_keys"] });
+    expect((await put(body, { ...headers, "x-csrf-token": "" })).status).toBe(403);
+    expect((await put({ ...body, baseUrl: "https://invalid.example" })).status).toBe(400);
+    expect((await sync({ expectedRevision: 2 })).status).toBe(403);
+    const saved = await put(body);
+    expect(saved.status).toBe(200);
+    expect(saved.headers.get("cache-control")).toContain("no-store");
+    expect(JSON.stringify(await saved.json())).not.toContain(SECRET);
+    expect(store.ffApi.save).toHaveBeenCalledExactlyOnceWith(body);
+    expect(store.ffApi.sync).not.toHaveBeenCalled();
+    auth.syncStaff("staff", { status: "active", permissions: ["probe_models"] });
+    expect((await put(body)).status).toBe(403);
+    expect((await sync(body)).status).toBe(400);
+    expect((await sync({ expectedRevision: -1 })).status).toBe(400);
+    expect((await sync({ expectedRevision: 3 })).status).toBe(200);
+    expect(store.ffApi.sync).toHaveBeenCalledExactlyOnceWith(3);
+  });
 
   it("rejects anonymous callers and creators before any config is read", async () => {
     await start();

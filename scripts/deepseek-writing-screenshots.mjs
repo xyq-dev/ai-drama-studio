@@ -98,7 +98,7 @@ async function signIn(page) {
     await page.getByLabel("密码", { exact: true }).fill(password);
     await page.getByRole("button", { name: "登录", exact: true }).click();
   }
-  await page.getByRole("heading", { name: "模型供应商", exact: true }).waitFor({ timeout: 60_000 });
+  await page.getByRole("heading", { name: "渠道与密钥", exact: true }).waitFor({ timeout: 60_000 });
 }
 
 async function gotoReady(page, path, heading) {
@@ -120,11 +120,11 @@ try {
   const page = await desktop.newPage();
   await signIn(page);
 
-  await gotoReady(page, "/admin/ai-models", "模型供应商");
-  await page.getByText("2 个可选模型", { exact: true }).first().waitFor();
+  await gotoReady(page, "/admin/ai-models", "渠道与密钥");
+  await page.locator('[data-channel="deepseek"]').getByRole("button", { name: "添加密钥" }).waitFor();
   await shot(page, "desktop-vendor-catalog-empty");
 
-  await page.getByRole("link", { name: "进入设置" }).first().click();
+  await page.locator('[data-channel="deepseek"]').getByRole("link", { name: "DeepSeek" }).click();
   await page.getByRole("heading", { name: "DeepSeek", exact: true }).waitFor();
   await page.getByRole("button", { name: "编辑设置" }).waitFor();
   await shot(page, "desktop-deepseek-settings-empty");
@@ -144,7 +144,7 @@ try {
   await shot(page, "desktop-deepseek-after-refresh");
 
   await gotoReady(page, "/admin/features?feature=writing", "模型与密钥");
-  await page.getByRole("button", { name: "修改配置" }).waitFor();
+  await page.getByRole("button", { name: "配置编剧" }).waitFor();
   assert.equal(await page.getByRole("region", { name: "配置变更" }).count(), 0);
   await shot(page, "desktop-writing-current-empty");
 
@@ -156,37 +156,37 @@ try {
   const earlyPage = await earlyMobile.newPage();
   await signIn(earlyPage);
   await gotoReady(earlyPage, "/admin/features?feature=writing", "模型与密钥");
-  await earlyPage.getByRole("button", { name: "修改配置" }).waitFor();
+  await earlyPage.getByRole("button", { name: "配置编剧" }).waitFor();
   assert.equal(await earlyPage.getByRole("region", { name: "配置变更" }).count(), 0);
-  await earlyPage.getByRole("button", { name: "修改配置" }).click();
-  await earlyPage.getByRole("dialog", { name: "修改配置" }).waitFor();
-  await earlyPage.getByRole("combobox", { name: "供应商" }).selectOption("deepseek");
-  await earlyPage.getByText("使用「AI 大模型」已保存的密钥。").waitFor();
+  await earlyPage.getByRole("button", { name: "配置编剧" }).click();
+  await earlyPage.getByRole("dialog", { name: "编剧配置" }).waitFor();
+  await earlyPage.getByRole("combobox", { name: "调用渠道" }).selectOption("deepseek");
+  await earlyPage.getByRole("link", { name: "管理密钥" }).waitFor();
   await earlyPage.getByLabel("已保存密钥").waitFor();
   await chooseModel(earlyPage, "DeepSeek-V4.1-Flash-1017");
   await assertModelLabelFullyVisible(earlyPage, "DeepSeek-V4.1-Flash-1017");
   await shot(earlyPage, "mobile-writing-bind-vendor-drawer");
   await earlyMobile.close();
 
-  await page.getByRole("button", { name: "修改配置" }).click();
-  await page.getByRole("dialog", { name: "修改配置" }).waitFor();
-  await page.getByRole("combobox", { name: "供应商" }).selectOption("deepseek");
-  await page.getByText("使用「AI 大模型」已保存的密钥。").waitFor();
+  await page.getByRole("button", { name: "配置编剧" }).click();
+  await page.getByRole("dialog", { name: "编剧配置" }).waitFor();
+  await page.getByRole("combobox", { name: "调用渠道" }).selectOption("deepseek");
+  await page.getByRole("link", { name: "管理密钥" }).waitFor();
   await page.getByLabel("已保存密钥").waitFor();
   await chooseModel(page, "DeepSeek-V4-Pro-0813");
   await assertModelLabelFullyVisible(page, "DeepSeek-V4-Pro-0813");
   await shot(page, "desktop-writing-bind-vendor-drawer");
   await page.getByRole("button", { name: "保存草稿", exact: true }).click();
-  await page.getByText("草稿未启用").waitFor();
+  await page.getByText("草稿已保存 · 待验证").waitFor();
   await page.getByText("DeepSeek-V4-Pro-0813").first().waitFor();
   await shot(page, "desktop-writing-draft-unenabled");
 
   await page.getByRole("button", { name: "验证草稿", exact: true }).click();
-  await page.getByRole("dialog", { name: "确认测试费用" }).waitFor();
+  await page.getByRole("dialog", { name: "验证草稿" }).waitFor();
   await shot(page, "desktop-writing-test-confirm");
-  await page.getByRole("button", { name: "确认测试", exact: true }).click();
+  await page.getByRole("button", { name: "确认验证", exact: true }).click();
   await page.getByText("检测通过").waitFor({ timeout: 20_000 });
-  await page.getByText("未设置").first().waitFor();
+  await page.getByText("尚未启用").first().waitFor();
   await shot(page, "desktop-writing-test-passed");
 
   await page.getByRole("button", { name: "确认启用", exact: true }).click();
@@ -196,8 +196,8 @@ try {
     .getByRole("dialog", { name: "确认启用" })
     .getByRole("button", { name: "确认启用", exact: true })
     .click();
-  await page.getByRole("region", { name: "当前生效配置" }).getByText("已生效", { exact: true }).waitFor();
-  await page.getByText("DeepSeek-V4-Pro-0813").first().waitFor();
+  await page.locator('[data-feature="writing"]').getByText("已启用", { exact: true }).waitFor();
+  await page.getByText("deepseek-v4-pro").first().waitFor();
   await shot(page, "desktop-writing-enabled");
 
   await desktop.close();
@@ -210,30 +210,30 @@ try {
   const mobilePage = await mobile.newPage();
   await signIn(mobilePage);
 
-  await gotoReady(mobilePage, "/admin/ai-models", "模型供应商");
-  await mobilePage.getByText("2 个可选模型", { exact: true }).first().waitFor();
+  await gotoReady(mobilePage, "/admin/ai-models", "渠道与密钥");
+  await mobilePage.locator('[data-channel="deepseek"]').getByRole("button", { name: "管理密钥" }).waitFor();
   await shot(mobilePage, "mobile-vendor-catalog");
 
-  await mobilePage.getByRole("link", { name: "进入设置" }).first().click();
+  await mobilePage.locator('[data-channel="deepseek"]').getByRole("link", { name: "DeepSeek" }).click();
   await mobilePage.getByRole("heading", { name: "DeepSeek", exact: true }).waitFor();
   await mobilePage.getByText("密钥已保存 · 连接待测试").first().waitFor();
   await shot(mobilePage, "mobile-deepseek-saved");
 
   await gotoReady(mobilePage, "/admin/features?feature=writing", "模型与密钥");
-  await mobilePage.getByRole("region", { name: "当前生效配置" }).getByText("已生效", { exact: true }).waitFor();
+  await mobilePage.locator('[data-feature="writing"]').getByText("已启用", { exact: true }).waitFor();
   const rollback = mobilePage.getByRole("button", { name: "回退到上一配置版本" });
   if (await rollback.count()) {
     await rollback.scrollIntoViewIfNeeded();
   }
   await shot(mobilePage, "mobile-writing-enabled", { scroll: true });
 
-  await mobilePage.getByRole("button", { name: "修改配置" }).click();
-  await mobilePage.getByRole("dialog", { name: "修改配置" }).waitFor();
-  await mobilePage.getByRole("combobox", { name: "供应商" }).selectOption("deepseek");
+  await mobilePage.getByRole("button", { name: "配置编剧" }).click();
+  await mobilePage.getByRole("dialog", { name: "编剧配置" }).waitFor();
+  await mobilePage.getByRole("combobox", { name: "调用渠道" }).selectOption("deepseek");
   await mobilePage.getByLabel("已保存密钥").waitFor();
-  await mobilePage.getByRole("button", { name: "更换" }).waitFor();
+  await mobilePage.getByRole("link", { name: "管理密钥" }).waitFor();
   await shot(mobilePage, "mobile-writing-edit-drawer");
-  await mobilePage.getByRole("button", { name: "取消", exact: true }).click();
+  await mobilePage.getByRole("button", { name: "关闭", exact: true }).click();
 
   await mobile.close();
   writeFileSync(

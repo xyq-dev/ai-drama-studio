@@ -11,7 +11,7 @@ import { chromium } from "playwright";
 const root = resolve(import.meta.dirname, "..");
 const web = resolve(root, "apps/web");
 const webRequire = createRequire(resolve(web, "package.json"));
-const { WRITING_MODEL_CHANNELS } = webRequire("@ai-drama/contracts");
+const { FF_API_BASE_URL, adminVendorKeySchema, WRITING_MODEL_CHANNELS } = webRequire("@ai-drama/contracts");
 const output = resolve(process.env.SCREENSHOT_DIR || resolve(root, "test-results/provider-models"));
 const csrf = "b".repeat(43);
 // The synthetic long catalog exercises scrolling independently of any real provider's model count.
@@ -19,9 +19,10 @@ const extraModels = Array.from({ length: 24 }, (_, index) => ({
   id: `fixture-long-${index}`,
   label: `测试专用长模型名称 · 搜索与滚动样本 ${String(index + 1).padStart(2, "0")}`,
 }));
-const records = new Map(Object.entries(WRITING_MODEL_CHANNELS).map(([vendor, catalog]) => [
-  vendor, { vendor, channel: catalog.id, models: [...catalog.models], revision: 1, model: null, keyConfigured: true },
-]));
+const records = new Map(adminVendorKeySchema.options.map(vendor => {
+  const catalog = WRITING_MODEL_CHANNELS[vendor];
+  return [vendor, { vendor, channel: catalog.id, models: [...catalog.models], revision: 1, model: null, keyConfigured: true }];
+}));
 const writes = [];
 const checks = [];
 const errors = [];
@@ -47,6 +48,15 @@ async function mockApi(request, response) {
   }
   if (request.method === "GET" && pathname === "/api/v1/admin/models/vendors") {
     json(response, [...records.values()]);
+    return;
+  }
+  if (request.method === "GET" && pathname === "/api/v1/admin/models/ff-api") {
+    json(response, { baseUrl: FF_API_BASE_URL, revision: 0, keyConfigured: false,
+      status: "not_synced", models: [], syncedAt: null, message: null });
+    return;
+  }
+  if (request.method === "GET" && pathname === "/api/v1/admin/models/minimax") {
+    json(response, { revision: 0, keyConfigured: false });
     return;
   }
   const match = /^\/api\/v1\/admin\/models\/vendors\/(openai|deepseek|anthropic|bailian)(\/check)?$/.exec(pathname);
@@ -96,7 +106,7 @@ await new Promise((ready) => api.listen(0, "127.0.0.1", ready));
 const port = Number(process.env.PROVIDER_UI_WEB_PORT || 3827);
 const origin = `http://127.0.0.1:${port}`;
 const next = webRequire.resolve("next/dist/bin/next");
-const dev = spawn(process.execPath, [next, "dev", "--hostname", "127.0.0.1", "--port", String(port)], {
+const dev = spawn(process.execPath, [next, "dev", "--webpack", "--hostname", "127.0.0.1", "--port", String(port)], {
   cwd: web, env: { ...process.env, NEXT_PUBLIC_API_BASE_URL: `http://127.0.0.1:${api.address().port}`,
     NEXT_TELEMETRY_DISABLED: "1", NODE_ENV: "development" },
   stdio: ["ignore", "pipe", "pipe"],
@@ -166,9 +176,9 @@ try {
   });
   const page = await openPage(browser, 1440, 900);
   await page.goto(`${origin}/admin/ai-models`);
-  await page.getByRole("link", { name: "进入设置" }).first().waitFor();
+  await page.locator('[data-channel="deepseek"]').getByRole("link", { name: "DeepSeek" }).waitFor();
   await screenshot(page, "desktop-catalog.png");
-  await page.getByRole("link", { name: "进入设置" }).first().click();
+  await page.locator('[data-channel="deepseek"]').getByRole("link", { name: "DeepSeek" }).click();
   let dialog = await editor(page);
   await choose(dialog, "DeepSeek-V4.1-Flash-1017");
   await dialog.getByRole("combobox", { name: "供应商" }).selectOption("openai");
@@ -190,7 +200,7 @@ try {
   const hold = Promise.withResolvers();
   holdCheck = hold.promise;
   const checkButton = byButton(page, "检测连接");
-  const neutralColor = await statusColor(page);
+  const neutralColor = "rgb(83, 99, 123)"; // --admin-muted, the explicit unknown color
   const listRequest = page.waitForRequest((req) => req.url().endsWith("/check"));
   await checkButton.dblclick();
   await listRequest;
@@ -239,6 +249,7 @@ try {
   assert.equal(writes.length, 1);
 
   records.get("openai").model = "gpt-6.1-sol";
+  await page.context().close();
   const mobile = await openPage(browser, 390, 844);
   await openSettings(mobile, "openai");
   await byButton(mobile, "检测连接").click();
@@ -286,12 +297,15 @@ try {
   assert.equal(writes.length, 1);
   assert.equal(checks.length, 4);
   checkStatus = "failed";
-  for (const [viewport, target] of [["desktop", page], ["mobile", mobile]]) {
+  await mobile.context().close();
+  for (const [viewport, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]]) {
+    const target = await openPage(browser, width, height);
     await openSettings(target, "openai");
     await byButton(target, "检测连接").click();
     await target.getByText(checkMessage.failed, { exact: true }).waitFor();
     assert.equal(await statusColor(target), "rgb(187, 52, 57)");
     await screenshot(target, viewport + "-model-list-failed.png");
+    await target.context().close();
   }
   assert.equal(checks.length, 6);
   assert.deepEqual(errors, []);

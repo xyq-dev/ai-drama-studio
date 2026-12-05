@@ -247,6 +247,8 @@ export type TitleScriptPlacement =
  */
 export interface TitleWritingStore {
   storageReady(): Promise<boolean>;
+  /** Stores without explicit FF API support cannot create or send an FF API run. */
+  ffApiStorageReady?(): boolean | Promise<boolean>;
   /**
    * Whether runs and calls of this provider can be stored. openai always can once storageReady(); anthropic only after
    * the provider migration (20261016000100_writing_provider_anthropic) is recorded and the provider CHECKs allow it;

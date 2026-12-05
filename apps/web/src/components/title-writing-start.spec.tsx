@@ -460,6 +460,63 @@ describe("the provider a start goes to", () => {
     expect(runPosts(calls)[0]!.body).toMatchObject({ providerKey: "anthropic", model: "q-1" });
   });
 
+  it("shows the activated FF API model, preserving its exact ID and request identity even across a default change", async () => {
+    const model = "namespace/text-model";
+    const { calls, current } = server((call) => call.url === "/api/v1/projects"
+      ? json({ id: P1 }, 201) : json({}, 503), { options: options({
+      defaultProvider: "ff-api",
+      providers: [{ providerKey: "ff-api", label: "FF API", ready: true, models: [model], defaultModel: model, missing: [] }],
+    }) });
+    const { view, button } = await mount();
+    expect(screen.getByTestId("ai-provider-target").textContent).toBe(`本次发送给：FF API · ${model}`);
+    expect(screen.queryByLabelText("模型服务")).toBeNull();
+    fireEvent.change(screen.getByLabelText("剧名"), { target: { value: "夜班证词" } });
+    fireEvent.click(button);
+    await waitFor(() => expect(runPosts(calls)).toHaveLength(1));
+    expect(runPosts(calls)[0]!.body).toMatchObject({ providerKey: "ff-api", model });
+    view.unmount();
+
+    current.options = options();
+    const second = await mount();
+    expect(screen.getByText(/FF API.*namespace\/text-model.*上次提交的选择/)).toBeTruthy();
+    fireEvent.click(second.button);
+    await waitFor(() => expect(runPosts(calls)).toHaveLength(2));
+    expect(runPosts(calls)[1]).toEqual(runPosts(calls)[0]);
+    expect(projectPosts(calls)).toHaveLength(1);
+  });
+
+  it.each([
+    ["TITLE_WRITING_PROVIDER_STORAGE_UNAVAILABLE", "编剧存储尚未就绪，请联系运维。"],
+    ["TITLE_WRITING_MODEL_UNAVAILABLE", "当前编剧模型已不在可用列表中，请联系管理员更换模型。"],
+  ] as const)("blocks creation before its first write when FF API reports %s", async (code, reason) => {
+    const { calls } = server(() => json({}, 500), { options: options({
+      code, defaultProvider: "ff-api",
+      providers: [{ providerKey: "ff-api", label: "FF API", ready: false, models: [], defaultModel: null, missing: ["storage"] }],
+    }) });
+    const { button } = await mount();
+    expect(screen.getByText(reason)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("剧名"), { target: { value: "末班车" } });
+    fireEvent.click(button);
+    expect(projectPosts(calls)).toHaveLength(0);
+    expect(runPosts(calls)).toHaveLength(0);
+  });
+
+  it("asks the administrator to replace a model withdrawn after the creator opened the form", async () => {
+    const model = "text-model";
+    const { calls } = server((call) => call.url === "/api/v1/projects"
+      ? json({ id: P1 }, 201)
+      : json({ error: { code: "TITLE_WRITING_MODEL_UNAVAILABLE", details: { providerKey: "ff-api" } } }, 409), {
+      options: options({ defaultProvider: "ff-api", providers: [{
+        providerKey: "ff-api", label: "FF API", ready: true, models: [model], defaultModel: model, missing: [],
+      }] }),
+    });
+    const { button } = await mount();
+    fireEvent.change(screen.getByLabelText("剧名"), { target: { value: "末班车" } });
+    fireEvent.click(button);
+    expect(await screen.findByText(/当前编剧模型已不在可用列表中，请联系管理员更换模型/)).toBeTruthy();
+    expect(runPosts(calls)).toHaveLength(1);
+  });
+
   it("an enabled DeepSeek binding is not blocked by an unready process default", async () => {
     const { calls } = server((call) => call.url === "/api/v1/projects" ? json({ id: P1 }, 201) : json(finished(), 201), {
       options: options({

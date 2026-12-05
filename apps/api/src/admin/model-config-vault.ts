@@ -1,3 +1,4 @@
+import { minimaxChannelSaveSchema } from "@ai-drama/contracts";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -63,6 +64,7 @@ const vendorRecordSchema = z.object({
 }).strict();
 export type VendorRecord = z.infer<typeof vendorRecordSchema>;
 const documentSchema = z.object({
+  minimax: z.object({ revision: revisionSchema, apiKey: minimaxChannelSaveSchema.shape.apiKey }).strict().optional(),
   // Supplier drafts are separate from the saved/active runtime pair, including across service restarts.
   vendors: z.partialRecord(adminVendorKeySchema, vendorRecordSchema).refine((records) =>
     Object.entries(records).every(([vendor, record]) => record.workspaceId === undefined
@@ -126,6 +128,7 @@ export interface RetiredProviderNote {
 }
 /** Server-only document. Never serialize this object into an HTTP response or log. */
 export interface ManagedModelDocument {
+  minimax?: { revision: number; apiKey: string };
   vendors?: Partial<Record<AdminVendorKey, VendorRecord>>;
   active: ManagedModelSettings;
   saved: ManagedModelSettings;
@@ -615,6 +618,17 @@ export class ModelConfigVault {
       doc.saved.revision += 1;
       doc.audit = [...doc.audit, { action: "provider_updated" as const, providerKey: key, revision: doc.saved.revision, at: new Date().toISOString() }].slice(-50);
       await this.persist(doc);
+    });
+  }
+
+  async saveMinimax(input: { expectedRevision: number; apiKey: string }): Promise<number> {
+    return this.locked(async (doc) => {
+      if ((doc.minimax?.revision ?? 0) !== input.expectedRevision) {
+        throw new AdminConfigError(409, "ADMIN_CONFIG_CONFLICT", "渠道密钥已更新，请刷新。");
+      }
+      doc.minimax = { revision: input.expectedRevision + 1, apiKey: input.apiKey };
+      await this.persist(doc);
+      return doc.minimax.revision;
     });
   }
 

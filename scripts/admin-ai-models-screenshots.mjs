@@ -47,9 +47,26 @@ async function assertClean(page, name) {
   assert.equal(leaked(html), false, `Secret appeared in DOM for ${name}`);
 }
 
+async function setWritingKey(page, vendor, fixtureKey, modelId) {
+  await gotoReady(page, "/admin/ai-models", "渠道与密钥");
+  await page.locator(`[data-channel="${vendor}"]`).getByRole("button", { name: /添加密钥|管理密钥/ }).click();
+  const editor = page.getByRole("dialog");
+  const replace = editor.getByRole("button", { name: "更换" });
+  if (await replace.count()) await replace.click();
+  await editor.getByLabel("API Key", { exact: true }).fill(fixtureKey);
+  if (vendor === "bailian") await editor.getByLabel("业务空间 ID").fill("llm-isolated");
+  await editor.getByRole("button", { name: "保存密钥" }).click();
+  await editor.waitFor({ state: "detached" });
+  await gotoReady(page, "/admin/features?feature=writing", "模型与密钥");
+  await page.getByRole("button", { name: "配置编剧" }).click();
+  await chooseWritingModel(page, vendor, modelId);
+  const rebind = page.getByRole("checkbox", { name: /使用渠道最新密钥/ });
+  if (await rebind.count()) await rebind.check();
+}
+
 async function chooseWritingModel(page, vendor, modelId) {
-  const drawer = page.getByRole("dialog", { name: "修改配置" });
-  await drawer.getByRole("combobox", { name: "供应商", exact: true }).selectOption(vendor);
+  const drawer = page.getByRole("dialog", { name: "编剧配置" });
+  await drawer.getByRole("combobox", { name: "调用渠道", exact: true }).selectOption(vendor);
   await chooseModel(drawer, vendor, modelId);
 }
 
@@ -62,7 +79,7 @@ async function chooseModel(drawer, vendor, modelId) {
 
 async function checkDraftColor(page, passed) {
   const label = passed ? "检测通过" : "检测未通过";
-  const status = page.getByRole("dialog", { name: "修改配置" }).getByText(label, { exact: true });
+  const status = page.getByRole("dialog", { name: "编剧配置" }).getByText(label, { exact: true });
   await status.waitFor();
   const color = await status.evaluate((node) => getComputedStyle(node).color);
   const [red, green, blue] = color.match(/\d+/g).map(Number);
@@ -141,7 +158,7 @@ async function signIn(page) {
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await page.waitForURL((url) => url.pathname !== "/login");
   await page.goto(`${origin}/admin/ai-models`);
-  await page.getByRole("heading", { name: "模型供应商", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "渠道与密钥", exact: true }).waitFor();
 }
 
 async function gotoReady(page, path, heading) {
@@ -164,7 +181,7 @@ async function openMenu(page, category) {
 }
 
 async function walkDesktop(page) {
-  await gotoReady(page, "/admin/ai-models", "模型供应商");
+  await gotoReady(page, "/admin/ai-models", "渠道与密钥");
   await shot(page, "desktop-vendor-catalog-empty");
   assert.equal(
     await page.getByText("演示", { exact: true }).count(),
@@ -173,7 +190,7 @@ async function walkDesktop(page) {
   );
   await shot(page, "desktop-vendor-catalog-nobadge-fixed");
 
-  await page.getByRole("link", { name: "进入设置" }).nth(1).click(); // OpenAI is second
+  await page.locator('[data-channel="openai"]').getByRole("link", { name: "OpenAI" }).click();
   await page.getByRole("heading", { name: "OpenAI", exact: true }).waitFor();
   await shot(page, "desktop-openai-settings-empty");
 
@@ -195,7 +212,7 @@ async function walkDesktop(page) {
   assert.equal(await page.getByText("检测通过", { exact: true }).count(), 0);
   await shot(page, "desktop-openai-model-list-read");
 
-  await gotoReady(page, "/admin/ai-models", "模型供应商");
+  await gotoReady(page, "/admin/ai-models", "渠道与密钥");
   await page
     .getByText("密钥已保存 · 连接待测试")
     .waitFor({ state: "detached" })
@@ -203,26 +220,23 @@ async function walkDesktop(page) {
   await shot(page, "desktop-vendor-catalog-openai-saved");
 
   await gotoReady(page, "/admin/features?feature=writing", "模型与密钥");
-  await page.getByRole("button", { name: "修改配置" }).waitFor();
+  await page.getByRole("button", { name: "配置编剧" }).waitFor();
   assert.equal(await page.getByRole("region", { name: "配置变更" }).count(), 0);
   await shot(page, "desktop-writing-current-empty");
 
-  await page.getByRole("button", { name: "修改配置" }).click();
-  await page.getByRole("dialog", { name: "修改配置" }).waitFor();
-  await chooseWritingModel(page, "deepseek", "deepseek-flash");
+  await setWritingKey(page, "deepseek", KEYS.deepseek, "deepseek-flash");
   await shot(page, "desktop-writing-edit-drawer");
-  await page.getByLabel("API Key").fill(KEYS.deepseek);
   await page.getByRole("button", { name: "保存草稿", exact: true }).click();
-  await page.getByText("草稿未启用").waitFor();
+  await page.getByText("草稿已保存 · 待验证").waitFor();
   await page.getByText(WRITING_MODEL_CHANNELS.deepseek.models[0].label).first().waitFor();
   await shot(page, "desktop-writing-draft-unenabled-first");
 
   await page.getByRole("button", { name: "验证草稿", exact: true }).click();
-  await page.getByRole("dialog", { name: "确认测试费用" }).waitFor();
+  await page.getByRole("dialog", { name: "验证草稿" }).waitFor();
   await shot(page, "desktop-writing-test-confirm");
-  await page.getByRole("button", { name: "确认测试", exact: true }).click();
+  await page.getByRole("button", { name: "确认验证", exact: true }).click();
   await checkDraftColor(page, true);
-  await page.getByText("未设置").first().waitFor(); // live config unchanged
+  await page.getByText("尚未启用").first().waitFor(); // live config unchanged
   await shot(page, "desktop-writing-test-passed-first");
 
   await page.getByRole("button", { name: "确认启用", exact: true }).click();
@@ -232,37 +246,33 @@ async function walkDesktop(page) {
     .getByRole("dialog", { name: "确认启用" })
     .getByRole("button", { name: "确认启用", exact: true })
     .click();
-  await page.getByRole("region", { name: "当前生效配置" }).getByText("已生效", { exact: true }).waitFor();
-  await page.getByText(WRITING_MODEL_CHANNELS.deepseek.models[0].label).first().waitFor();
+  await page.locator('[data-feature="writing"]').getByText("已启用", { exact: true }).waitFor();
+  await page.locator('[data-feature="writing"]').getByText(WRITING_MODEL_CHANNELS.deepseek.models[0].id, { exact: true }).waitFor();
   await shot(page, "desktop-writing-enabled-deepseek");
 
   // Draft a Bailian change; keep DeepSeek as the live config. Fail, then pass, then enable.
-  await page.getByRole("button", { name: "修改配置" }).click();
-  await page.getByRole("dialog", { name: "修改配置" }).waitFor();
-  await chooseWritingModel(page, "bailian", "qwen-plus");
-  await page.getByLabel("API Key").fill(KEYS.bailianFail);
+  await setWritingKey(page, "bailian", KEYS.bailianFail, "qwen-plus");
   await page.getByRole("button", { name: "保存草稿", exact: true }).click();
-  await page.getByText("草稿未启用").waitFor();
-  await page.getByText(WRITING_MODEL_CHANNELS.deepseek.models[0].label).first().waitFor(); // live still DeepSeek
+  await page.getByText("草稿已保存 · 待验证").waitFor();
+  await page.locator('[data-feature="writing"]').getByText(WRITING_MODEL_CHANNELS.deepseek.models[0].id, { exact: true }).waitFor(); // live still DeepSeek
   await shot(page, "desktop-writing-draft-unenabled");
 
   await page.getByRole("button", { name: "验证草稿", exact: true }).click();
-  await page.getByRole("dialog", { name: "确认测试费用" }).waitFor();
-  await page.getByRole("button", { name: "确认测试", exact: true }).click();
+  await page.getByRole("dialog", { name: "验证草稿" }).waitFor();
+  await page.getByRole("button", { name: "确认验证", exact: true }).click();
   await checkDraftColor(page, false);
-  await page.getByText(WRITING_MODEL_CHANNELS.deepseek.models[0].label).first().waitFor();
+  await page.locator('[data-feature="writing"]').getByText(WRITING_MODEL_CHANNELS.deepseek.models[0].id, { exact: true }).waitFor();
   await shot(page, "desktop-writing-test-failed");
 
-  await page.getByRole("button", { name: "更换" }).click();
-  await page.getByLabel("API Key").fill(KEYS.bailianPass);
+  await setWritingKey(page, "bailian", KEYS.bailianPass, "qwen-plus");
   await page.getByRole("button", { name: "保存草稿", exact: true }).click();
-  await page.getByText("草稿未启用").waitFor();
+  await page.getByText("草稿已保存 · 待验证").waitFor();
 
   await page.getByRole("button", { name: "验证草稿", exact: true }).click();
-  await page.getByRole("dialog", { name: "确认测试费用" }).waitFor();
-  await page.getByRole("button", { name: "确认测试", exact: true }).click();
+  await page.getByRole("dialog", { name: "验证草稿" }).waitFor();
+  await page.getByRole("button", { name: "确认验证", exact: true }).click();
   await checkDraftColor(page, true);
-  await page.getByText(WRITING_MODEL_CHANNELS.deepseek.models[0].label).first().waitFor(); // live still DeepSeek
+  await page.locator('[data-feature="writing"]').getByText(WRITING_MODEL_CHANNELS.deepseek.models[0].id, { exact: true }).waitFor(); // live still DeepSeek
   await shot(page, "desktop-writing-test-passed");
   assert.equal(
     await page.getByText("演示", { exact: true }).count(),
@@ -278,13 +288,14 @@ async function walkDesktop(page) {
     .getByRole("dialog", { name: "确认启用" })
     .getByRole("button", { name: "确认启用", exact: true })
     .click();
-  await page.getByRole("region", { name: "当前生效配置" }).getByText("已生效", { exact: true }).waitFor();
+  await page.locator('[data-feature="writing"]').getByText("已启用", { exact: true }).waitFor();
   await shot(page, "desktop-writing-enabled");
 
   await gotoReady(page, "/admin/ai-models/bailian", "阿里云百炼");
   await page.getByRole("button", { name: "编辑设置" }).click();
   const settings = page.getByRole("dialog", { name: "编辑设置" });
   await chooseModel(settings, "bailian", "qwen-plus");
+  await settings.getByRole("button", { name: "更换" }).click();
   const key = settings.getByLabel("API Key");
   await key.fill(KEYS.bailianPlan);
   await settings.getByText("这是套餐密钥，请使用百炼按量付费 API Key", { exact: true }).waitFor();
@@ -300,13 +311,13 @@ async function walkDesktop(page) {
 
 async function walkMobile(page) {
   // Vendor path after OpenAI already saved in the desktop walk (same vault).
-  await gotoReady(page, "/admin/ai-models", "模型供应商");
+  await gotoReady(page, "/admin/ai-models", "渠道与密钥");
   await shot(page, "mobile-vendor-catalog");
   await openMenu(page, "AI 大模型");
   await shot(page, "mobile-ai-models-menu");
   await page.getByRole("button", { name: "关闭菜单" }).click();
 
-  await page.getByRole("link", { name: "进入设置" }).nth(1).click();
+  await page.locator('[data-channel="openai"]').getByRole("link", { name: "OpenAI" }).click();
   await page.getByRole("heading", { name: "OpenAI", exact: true }).waitFor();
   await page.getByText("密钥已保存 · 连接待测试").first().waitFor();
   await shot(page, "mobile-openai-settings");
@@ -314,8 +325,8 @@ async function walkMobile(page) {
   await gotoReady(page, "/admin/features?feature=writing", "模型与密钥");
   // After desktop walk, writing is enabled on Bailian and leftover test receipts are cleared.
   await page
-    .getByRole("region", { name: "当前生效配置" })
-    .getByText("已生效", { exact: true })
+    .locator('[data-feature="writing"]')
+    .getByText("已启用", { exact: true })
     .waitFor();
   await shot(page, "mobile-writing-enabled");
   await openMenu(page, "功能配置");
@@ -357,35 +368,29 @@ try {
 
   // Mobile writing states. Each primary action is scrolled into view, hit-tested, and clicked.
   await gotoReady(mobilePage, "/admin/features?feature=writing", "模型与密钥");
-  await mobilePage.getByRole("button", { name: "修改配置" }).click();
-  await mobilePage.getByRole("dialog", { name: "修改配置" }).waitFor();
-  await chooseWritingModel(mobilePage, "deepseek", "deepseek-flash");
-  const replace = mobilePage.getByRole("button", { name: "更换" });
-  if (await replace.count()) await replace.click();
-  await mobilePage.getByLabel("API Key").fill(KEYS.deepseekFail);
+  await setWritingKey(mobilePage, "deepseek", KEYS.deepseekFail, "deepseek-flash");
   await mobilePage.getByRole("button", { name: "保存草稿", exact: true }).click();
-  await mobilePage.getByText("草稿未启用").waitFor();
+  await mobilePage.getByText("草稿已保存 · 待验证").waitFor();
   await shot(mobilePage, "mobile-writing-draft-unenabled");
 
-  const drawer = mobilePage.getByRole("dialog", { name: "修改配置" });
+  const drawer = mobilePage.getByRole("dialog", { name: "编剧配置" });
   await drawer.getByRole("button", { name: "验证草稿", exact: true }).click();
-  await mobilePage.getByRole("dialog", { name: "确认测试费用" }).waitFor();
-  await mobilePage.getByRole("button", { name: "确认测试", exact: true }).click();
+  await mobilePage.getByRole("dialog", { name: "验证草稿" }).waitFor();
+  await mobilePage.getByRole("button", { name: "确认验证", exact: true }).click();
   await checkDraftColor(mobilePage, false);
   const retest = drawer.getByRole("button", { name: "验证草稿", exact: true });
   await revealPrimary(mobilePage, retest, "mobile failed 验证草稿");
   await shotScrolled(mobilePage, "mobile-writing-test-failed-fixed");
   await retest.click();
-  await mobilePage.getByRole("dialog", { name: "确认测试费用" }).waitFor();
+  await mobilePage.getByRole("dialog", { name: "验证草稿" }).waitFor();
   await mobilePage.getByRole("button", { name: "取消", exact: true }).click();
 
-  await mobilePage.getByRole("button", { name: "更换" }).click();
-  await mobilePage.getByLabel("API Key").fill(KEYS.deepseek);
+  await setWritingKey(mobilePage, "deepseek", KEYS.deepseek, "deepseek-flash");
   await mobilePage.getByRole("button", { name: "保存草稿", exact: true }).click();
-  await drawer.getByText("草稿未启用").waitFor();
+  await drawer.getByText("草稿已保存 · 待验证").waitFor();
   await drawer.getByRole("button", { name: "验证草稿", exact: true }).click();
-  await mobilePage.getByRole("dialog", { name: "确认测试费用" }).waitFor();
-  await mobilePage.getByRole("button", { name: "确认测试", exact: true }).click();
+  await mobilePage.getByRole("dialog", { name: "验证草稿" }).waitFor();
+  await mobilePage.getByRole("button", { name: "确认验证", exact: true }).click();
   await checkDraftColor(mobilePage, true);
   const enableButton = drawer.getByRole("button", { name: "确认启用", exact: true });
   await revealPrimary(mobilePage, enableButton, "mobile passed 确认启用");
@@ -396,9 +401,10 @@ try {
     .getByRole("dialog", { name: "确认启用" })
     .getByRole("button", { name: "确认启用", exact: true })
     .click();
-  const current = mobilePage.getByRole("region", { name: "当前生效配置" });
-  await current.getByText("已生效", { exact: true }).waitFor();
-  const rollbackButton = current.getByRole("button", { name: "回退到上一配置版本" });
+  const current = mobilePage.locator('[data-feature="writing"]');
+  await current.getByText("已启用", { exact: true }).waitFor();
+  await current.getByRole("button", { name: "配置编剧" }).click();
+  const rollbackButton = drawer.getByRole("button", { name: "回退到上一配置版本" });
   await revealPrimary(mobilePage, rollbackButton, "mobile enabled 回退");
   await shotScrolled(mobilePage, "mobile-writing-enabled-fixed");
 

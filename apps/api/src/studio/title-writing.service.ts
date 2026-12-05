@@ -10,6 +10,10 @@ import {
   storedTitleWritingProviderLabel,
   TITLE_WRITING_PROVIDER_PREFERENCE,
   BAILIAN_WRITING_PROVIDER_KEY,
+  FF_API_WRITING_ADAPTER,
+  ffApiKeySchema,
+  ffApiModelIdSchema,
+  type FrozenWritingProviderAdapter,
   isBailianPlanKey,
   QWEN_PLUS_MODEL,
   isActiveTitleWritingProvider,
@@ -72,12 +76,13 @@ export interface TitleWritingDependencies {
    * apiKey is sent only to the writing engine. It is not stored on the run.
    */
   featureWritingLock?: () => Promise<{
-    providerKey: TitleWritingProviderKey | typeof BAILIAN_WRITING_PROVIDER_KEY;
+    providerKey: TitleWritingProviderKey | typeof BAILIAN_WRITING_PROVIDER_KEY | "ff-api";
     model: string;
     configVersion: string;
     credentialRef?: string;
     apiKey?: string;
-    providerAdapter?: "bailian.ai-sdk.v1" | "deepseek.ai-sdk.v1";
+    providerAdapter?: FrozenWritingProviderAdapter;
+    modelUnavailable?: boolean;
   } | null>;
   /** Present after the membership migration. Creators are checked before a new run is stored or sent. */
   creatorMembership?: MembershipStore;
@@ -85,12 +90,14 @@ export interface TitleWritingDependencies {
   featureWritingCommit?: (input: {
     runId: string;
     projectId: string;
-    providerKey: TitleWritingProviderKey | typeof BAILIAN_WRITING_PROVIDER_KEY;
+    providerKey: TitleWritingProviderKey | typeof BAILIAN_WRITING_PROVIDER_KEY | "ff-api";
     model: string;
     configVersion: string;
     credentialRef: string;
   }) => Promise<void>;
 }
+
+type WritingBinding = Awaited<ReturnType<NonNullable<TitleWritingDependencies["featureWritingLock"]>>>;
 
 export interface TitleWritingResult {
   status: number;
@@ -156,16 +163,24 @@ export class TitleWritingService {
     return this.deps.enabled && (this.deps.nodeEnv !== "production" || this.deps.allowProduction === true);
   }
 
+  private async ffApiIssue(locked: WritingBinding): Promise<string | null> {
+    if (locked?.providerAdapter !== FF_API_WRITING_ADAPTER || !ffApiKeySchema.safeParse(locked.apiKey).success) {
+      return "TITLE_WRITING_PROVIDER_UNCONFIGURED";
+    }
+    if (locked.modelUnavailable || !ffApiModelIdSchema.safeParse(locked.model).success) return "TITLE_WRITING_MODEL_UNAVAILABLE";
+    if (!await this.deps.store.ffApiStorageReady?.()) return "TITLE_WRITING_PROVIDER_STORAGE_UNAVAILABLE";
+    return null;
+  }
+
   /**
    * The enabled feature-config binding new tasks will use, once storage can accept that provider.
    * Bailian keeps its own storage check. DeepSeek and the other process providers use providerStorageReady.
    * The API key stays on the lock and is never copied into the options response.
    */
-  private async enabledWritingBinding(): Promise<{
-    providerKey: TitleWritingProviderKey | typeof BAILIAN_WRITING_PROVIDER_KEY;
+  private async enabledWritingBinding(locked: WritingBinding): Promise<{
+    providerKey: TitleWritingProviderKey | typeof BAILIAN_WRITING_PROVIDER_KEY | "ff-api";
     model: string;
   } | null> {
-    const locked = await this.deps.featureWritingLock?.() ?? null;
     if (!locked?.apiKey || !locked.model) return null;
     if (locked.providerKey === BAILIAN_WRITING_PROVIDER_KEY) {
       if (isBailianPlanKey(locked.apiKey) || locked.model !== QWEN_PLUS_MODEL) return null;
@@ -189,8 +204,18 @@ export class TitleWritingService {
   async options(viewerIsCreator = false): Promise<TitleWritingResult> {
     const storageReady = await this.deps.store.storageReady();
     // start() prefers this lock for new tasks. The page must see the same choice, including DeepSeek.
-    const binding = storageReady ? await this.enabledWritingBinding() : null;
-    const providers = await Promise.all(TITLE_WRITING_PROVIDER_KEYS.map(async (providerKey) => {
+    const locked = await this.deps.featureWritingLock?.() ?? null;
+    const ffIssue = locked?.providerKey === "ff-api" ? await this.ffApiIssue(locked) : null;
+    const binding = !storageReady || ffIssue ? null
+      : locked?.providerKey === "ff-api" ? { providerKey: locked.providerKey, model: locked.model } : await this.enabledWritingBinding(locked);
+    const providers: TitleWritingOptionsView["providers"] = locked?.providerKey === "ff-api" ? [{
+      providerKey: "ff-api",
+      label: "FF API",
+      ready: binding !== null,
+      models: [locked.model],
+      defaultModel: locked.model,
+      missing: [],
+    }] : await Promise.all(TITLE_WRITING_PROVIDER_KEYS.map(async (providerKey) => {
       const config = this.deps.providers[providerKey];
       // A provider whose runs the database cannot store yet (Claude before its migration) is not offered as ready.
       const stored = storageReady && await this.deps.store.providerStorageReady(providerKey);
@@ -219,13 +244,13 @@ export class TitleWritingService {
     const configuredDefault = this.deps.defaultProvider ?? null;
     const configuredReady = configuredDefault !== null
       && providers.some((item) => item.providerKey === configuredDefault && item.ready);
-    const reportedDefault = binding && isActiveTitleWritingProvider(binding.providerKey)
+    const reportedDefault = locked?.providerKey === "ff-api" ? "ff-api" : binding && isActiveTitleWritingProvider(binding.providerKey)
       ? binding.providerKey
       : binding ? (configuredReady ? configuredDefault : null) : (configuredDefault ?? firstReady);
     const code = !this.active() ? "TITLE_WRITING_DISABLED"
       : !operatorConfigured(this.deps) ? "TITLE_WRITING_FORBIDDEN"
         : !storageReady ? "TITLE_WRITING_STORAGE_UNAVAILABLE"
-          : firstReady === null && binding === null ? "TITLE_WRITING_PROVIDER_UNCONFIGURED" : "TITLE_WRITING_READY";
+          : ffIssue ?? (firstReady === null && binding === null ? "TITLE_WRITING_PROVIDER_UNCONFIGURED" : "TITLE_WRITING_READY");
     const body: TitleWritingOptionsView = {
       enabled: this.active(),
       code,
@@ -306,7 +331,21 @@ export class TitleWritingService {
     if (!previous) {
       // New requests only: a retired provider is refused here, never moved to another provider.
       // Bailian is a new stored key and is not in the process-provider table.
-      if (providerKey === BAILIAN_WRITING_PROVIDER_KEY) {
+      if ((locked?.providerKey === "ff-api" || parsed.data.providerKey === "ff-api")
+        && ((parsed.data.providerKey && parsed.data.providerKey !== locked?.providerKey)
+          || (parsed.data.model && parsed.data.model !== locked?.model))) {
+        return failure(409, "TITLE_WRITING_MODEL_UNAVAILABLE", { message: "编剧配置已更新，请刷新后确认模型。" });
+      }
+      if (providerKey === "ff-api") {
+        const issue = await this.ffApiIssue(locked);
+        if (issue === "TITLE_WRITING_MODEL_UNAVAILABLE") {
+          return failure(409, issue, { providerKey, message: "当前编剧模型不可用，请联系管理员更换模型。" });
+        }
+        if (issue === "TITLE_WRITING_PROVIDER_STORAGE_UNAVAILABLE") {
+          return failure(503, issue, { providerKey, message: "编剧存储尚未就绪，请联系运维" });
+        }
+        if (issue) return failure(503, issue, { providerKey });
+      } else if (providerKey === BAILIAN_WRITING_PROVIDER_KEY) {
         if (!locked?.apiKey || isBailianPlanKey(locked.apiKey)) {
           return failure(503, "TITLE_WRITING_PROVIDER_UNCONFIGURED", { providerKey, missing: ["FEATURE_WRITING_KEY"] });
         }
@@ -486,6 +525,8 @@ export class TitleWritingService {
     const runProvider = existing.run.input.providerKey;
     const legacy = isLegacyDeepseekRun(existing.run.input);
     const provider = providerConfigFor(this.deps.providers, runProvider);
+    const ffApiReady = runProvider === "ff-api" && "providerAdapter" in existing.run.input
+      && existing.run.input.providerAdapter === FF_API_WRITING_ADAPTER && await this.deps.store.ffApiStorageReady?.() === true;
     const confirmed = parsed.data.confirmUncertainCallIds;
     const quota = writingResumeQuotaCheck(this.deps.creatorMembership ?? installedCreatorMembership()?.store, existing.run, "title-writing");
     const prepared = await this.deps.store.prepareResume(this.deps.workspaceId, projectId, runId, {
@@ -496,7 +537,7 @@ export class TitleWritingService {
       maxActiveRuns: this.deps.maxActiveRuns,
       // A DeepSeek run from before the retirement is never sent for again (only an answer already stored may be saved).
       providerReady: !legacy && (
-        sdkWritingKind(runProvider, "providerAdapter" in existing.run.input ? existing.run.input.providerAdapter : undefined) !== null
+        ffApiReady || sdkWritingKind(runProvider, "providerAdapter" in existing.run.input ? existing.run.input.providerAdapter : undefined) !== null
         || (provider !== null && provider.ok && provider.models.includes(existing.run.input.model))
       ),
     }, this.now().toISOString());
@@ -514,6 +555,7 @@ export class TitleWritingService {
         if (provider?.ok && !provider.models.includes(existing.run.input.model)) {
           return failure(409, "TITLE_WRITING_RUN_MODEL_UNAVAILABLE", { providerKey: runProvider, model: existing.run.input.model });
         }
+        if (runProvider === "ff-api") return failure(503, "TITLE_WRITING_PROVIDER_STORAGE_UNAVAILABLE", { providerKey: runProvider });
         if (sdkWritingKind(runProvider, "providerAdapter" in existing.run.input ? existing.run.input.providerAdapter : undefined)) {
           return failure(503, "TITLE_WRITING_PROVIDER_UNCONFIGURED", { providerKey: runProvider, missing: ["FEATURE_WRITING_KEY"] });
         }

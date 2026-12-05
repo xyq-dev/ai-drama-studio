@@ -1,4 +1,6 @@
+import { FF_API_BASE_URL, ffApiModelIdSchema } from "@ai-drama/contracts";
 import type {
+  FfApiConnectionView, FfApiConnectionSave, MinimaxChannelView,
   AdminLimitsUpdate, AdminModelsView, AdminProviderUpdate, AdminVendorCheck, AdminVendorCheckResult,
   AdminVendorKey, AdminVendorSave, AdminVendorView, ComfyUiAdminCheck, TitleWritingProviderKey,
 } from "@ai-drama/contracts";
@@ -11,6 +13,23 @@ export class AdminApiError extends Error {
     // Response messages are intentionally not rendered: provider secrets must never be reflected.
     super("Administrator request failed");
   }
+}
+
+function keyView<T extends MinimaxChannelView>(view: T): T {
+  if (!view || typeof view.keyConfigured !== "boolean" || !Number.isSafeInteger(view.revision) || view.revision < 0) {
+    throw new AdminApiError(0, "INVALID_RESPONSE");
+  }
+  return view;
+}
+
+function ffView(view: FfApiConnectionView) {
+  keyView(view);
+  if (view.baseUrl !== FF_API_BASE_URL || !["listed", "not_synced", "failed", "unknown"].includes(view.status)
+      || (!view.keyConfigured && view.status === "listed") || !Array.isArray(view.models)
+      || !view.models.every((row) => row && typeof row.label === "string" && ffApiModelIdSchema.safeParse(row.id).success)) {
+    throw new AdminApiError(0, "INVALID_RESPONSE");
+  }
+  return view;
 }
 
 /**
@@ -41,6 +60,14 @@ export function createAdminModelsClient(fetchImpl?: FetchLike) {
     return payload as T;
   }
   return {
+    ffApi: () => request<FfApiConnectionView>("/models/ff-api", "GET").then(ffView),
+    saveFfApi: (update: FfApiConnectionSave) =>
+      request<FfApiConnectionView>("/models/ff-api", "PUT", update).then(ffView),
+    syncFfApi: (expectedRevision: number) =>
+      request<FfApiConnectionView>("/models/ff-api/sync", "POST", { expectedRevision }).then(ffView),
+    miniMaxKey: () => request<MinimaxChannelView>("/models/minimax", "GET").then(keyView),
+    saveMiniMaxKey: (expectedRevision: number, apiKey: string) =>
+      request<MinimaxChannelView>("/models/minimax", "PUT", { expectedRevision, apiKey }).then(keyView),
     vendors: () => request<AdminVendorView[]>("/models/vendors", "GET"),
     vendor: (key: AdminVendorKey) => request<AdminVendorView>(`/models/vendors/${key}`, "GET"),
     saveVendor: (key: AdminVendorKey, update: AdminVendorSave) =>

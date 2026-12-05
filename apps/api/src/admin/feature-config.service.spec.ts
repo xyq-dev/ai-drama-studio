@@ -94,6 +94,47 @@ describe("feature configuration", () => {
     expect(await service.skillEnabled("short-drama-write")).toBe(true);
   });
 
+  it("rotating a shared direct key invalidates bound drafts without moving a live feature", async () => {
+    let secret = KEYS.legacyImage;
+    const { service, seen } = await open({ legacy: {
+      live: async () => ({ writing: null, storyboard: null, voice: null }),
+      secret: async () => null,
+      vendorSecret: async (_feature, vendor) => vendor === "openai" ? secret : null,
+    } });
+    const shared = { vendor: "openai", secretAction: "bind_vendor" } as const;
+    const title = await service.saveDraft("writing", { ...shared, model: "gpt-6-astra", expectedRevision: 0 });
+    const image = await service.saveDraft("storyboard", { ...shared, model: "gpt-image-2.5-sunburst", expectedRevision: title.revision });
+    expect(seen).toHaveLength(0);
+    const test = { vendor: "openai", confirmCost: true } as const;
+    const first = await service.testDraft("writing", { ...test, expectedRevision: image.revision });
+    const live = await service.enable("writing", { vendor: "openai", expectedRevision: first.view.revision, testToken: slot(first.view, "writing", "openai").testToken! });
+    const second = await service.testDraft("storyboard", { ...test, expectedRevision: live.revision });
+    const receipt = slot(second.view, "storyboard", "openai").testToken!;
+    expect(seen.map(({ apiKey }) => apiKey)).toEqual([secret, secret]);
+    secret = KEYS.image;
+    const changed = await service.view();
+    expect(slot(changed, "storyboard", "openai")).toMatchObject({ vendorKeyChanged: true, testToken: null });
+    await expect(service.enable("storyboard", { vendor: "openai", expectedRevision: changed.revision, testToken: receipt }))
+      .rejects.toMatchObject({ code: "FEATURE_VENDOR_KEY_CHANGED" });
+    await expect(service.testDraft("storyboard", { ...test, expectedRevision: changed.revision }))
+      .rejects.toMatchObject({ code: "FEATURE_VENDOR_KEY_CHANGED" });
+    expect(seen).toHaveLength(2);
+    const rebound = await service.saveDraft("storyboard", { ...shared, model: "gpt-image-2.5-sunburst", expectedRevision: changed.revision });
+    expect(slot(rebound, "storyboard", "openai")).toMatchObject({ vendorKeyChanged: false, testToken: null });
+    expect(await service.readBinding("writing")).toMatchObject({ secret: KEYS.legacyImage });
+  });
+
+  it("refuses a disconnected probe before claiming a draft or sending a request", async () => {
+    const reason = "此渠道尚未开放草稿验证。";
+    const { service, seen } = await open({ policy: { probeBlockReason: () => reason } });
+    const view = await service.saveDraft("voice", { vendor: "minimax", model: "speech-2.8-hd", expectedRevision: 0, secretAction: "replace", apiKey: KEYS.voice });
+    expect(slot(view, "voice", "minimax").probeBlockReason).toBe(reason);
+    await expect(service.testDraft("voice", { vendor: "minimax", expectedRevision: view.revision, confirmCost: true }))
+      .rejects.toMatchObject({ code: "FEATURE_PROBE_REFUSED" });
+    expect((await service.view()).revision).toBe(view.revision);
+    expect(seen).toHaveLength(0);
+  });
+
   it("keeps three features on their own credentials and does not move a draft key across vendors", async () => {
     const { service, seen } = await open();
     await enable(service, "writing", "openai", "gpt-6-astra", KEYS.writing);

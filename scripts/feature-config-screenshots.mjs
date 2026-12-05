@@ -169,6 +169,10 @@ async function capture(browser, shot) {
       await route.fulfill({ contentType: "application/json", body: JSON.stringify(shot.session ?? operator) });
       return;
     }
+    if (url.includes("/admin/models/ff-api")) {
+      await route.fulfill({ json: { baseUrl: "https://api.playhubs.cn/v1", revision: 0, keyConfigured: false, status: "not_synced", message: null, syncedAt: null, models: [] } });
+      return;
+    }
     if (shot.hang && url.includes("/admin/features")) return;
     if (request.method() === "POST" && url.includes("/test")) {
       const failed = savedView();
@@ -185,8 +189,15 @@ async function capture(browser, shot) {
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(features) });
   });
   await page.goto(`http://127.0.0.1:${WEB_PORT}${shot.path}`, { waitUntil: "domcontentloaded", timeout: 120_000 });
+  // The protected admin shell redirects creators before the feature page can mount.
+  if (shot.session?.role === "creator") {
+    await page.waitForURL(url => url.pathname === "/studio", {waitUntil:"commit"});
+    await context.close();
+    console.log("verified creator redirect at width " + shot.width);
+    return;
+  }
   await page.getByRole("heading", { name: shot.heading }).waitFor({ timeout: 60_000 });
-  if (shot.openDraft) await page.getByRole("button", { name: "修改配置" }).click();
+  if (shot.openDraft) await page.getByRole("button", { name: "配置生图" }).click();
   if (shot.ready) await page.getByText(shot.ready).first().waitFor({ timeout: 60_000 });
   if (shot.action) await shot.action(page);
   const hideDev = () => document.querySelectorAll("nextjs-portal, [data-nextjs-dev-tools-button], button[aria-label='Open Next.js Dev Tools']").forEach((node) => node.remove());
@@ -211,25 +222,25 @@ async function main() {
   web.stdout.on("data", (chunk) => { webLog += chunk.toString(); });
   web.stderr.on("data", (chunk) => { webLog += chunk.toString(); });
   const shots = [
-    { name: "desktop-storyboard-saved.png", path: "/admin/features?feature=storyboard&vendor=bailian", width: 1440, height: 900, heading: "模型与密钥", openDraft: true, ready: "草稿未启用" },
-    { name: "mobile-storyboard-saved.png", path: "/admin/features?feature=storyboard&vendor=bailian", width: 390, height: 844, heading: "模型与密钥", openDraft: true, ready: "草稿未启用" },
-    { name: "desktop-writing-first.png", path: "/admin/features?feature=writing", width: 1440, height: 900, heading: "当前生效配置", ready: "尚未配置", features: "empty" },
-    { name: "desktop-storyboard-first.png", path: "/admin/features?feature=storyboard", width: 1440, height: 900, heading: "当前生效配置", ready: "尚未配置", features: "empty" },
-    { name: "desktop-voice-first.png", path: "/admin/features?feature=voice", width: 1440, height: 900, heading: "当前生效配置", ready: "尚未配置", features: "empty" },
-    { name: "mobile-writing-first.png", path: "/admin/features?feature=writing", width: 390, height: 844, heading: "当前生效配置", ready: "尚未配置", features: "empty" },
-    { name: "mobile-storyboard-first.png", path: "/admin/features?feature=storyboard", width: 390, height: 844, heading: "当前生效配置", ready: "尚未配置", features: "empty" },
-    { name: "mobile-voice-first.png", path: "/admin/features?feature=voice", width: 390, height: 844, heading: "当前生效配置", ready: "尚未配置", features: "empty" },
-    { name: "desktop-no-permission.png", path: "/admin/features", width: 1440, height: 900, heading: "没有配置权限", session: creator },
-    { name: "mobile-no-permission.png", path: "/admin/features", width: 390, height: 844, heading: "没有配置权限", session: creator },
+    { name: "desktop-storyboard-saved.png", path: "/admin/features?feature=storyboard&vendor=bailian", width: 1440, height: 900, heading: "模型与密钥", openDraft: true, ready: "草稿已保存 · 待验证" },
+    { name: "mobile-storyboard-saved.png", path: "/admin/features?feature=storyboard&vendor=bailian", width: 390, height: 844, heading: "模型与密钥", openDraft: true, ready: "草稿已保存 · 待验证" },
+    { name: "desktop-writing-first.png", path: "/admin/features?feature=writing", width: 1440, height: 900, heading: "功能绑定", ready: "待配置", features: "empty" },
+    { name: "desktop-storyboard-first.png", path: "/admin/features?feature=storyboard", width: 1440, height: 900, heading: "功能绑定", ready: "待配置", features: "empty" },
+    { name: "desktop-voice-first.png", path: "/admin/features?feature=voice", width: 1440, height: 900, heading: "功能绑定", ready: "待配置", features: "empty" },
+    { name: "mobile-writing-first.png", path: "/admin/features?feature=writing", width: 390, height: 844, heading: "功能绑定", ready: "待配置", features: "empty" },
+    { name: "mobile-storyboard-first.png", path: "/admin/features?feature=storyboard", width: 390, height: 844, heading: "功能绑定", ready: "待配置", features: "empty" },
+    { name: "mobile-voice-first.png", path: "/admin/features?feature=voice", width: 390, height: 844, heading: "功能绑定", ready: "待配置", features: "empty" },
+    { name: "desktop-no-permission.png", path: "/admin/features", width: 1440, height: 900, session: creator },
+    { name: "mobile-no-permission.png", path: "/admin/features", width: 390, height: 844, session: creator },
     { name: "desktop-loading.png", path: "/admin/features", width: 1440, height: 900, heading: "正在加载配置", hang: true },
     { name: "mobile-loading.png", path: "/admin/features", width: 390, height: 844, heading: "正在加载配置", hang: true },
-    { name: "desktop-unconnected.png", path: "/admin/features?feature=voice&vendor=openai", width: 1440, height: 900, heading: "该服务商尚未接入" },
-    { name: "mobile-unconnected.png", path: "/admin/features?feature=voice&vendor=openai", width: 390, height: 844, heading: "该服务商尚未接入" },
+    { name: "desktop-unconnected.png", path: "/admin/features", width: 1440, height: 900, heading: "功能绑定", ready: "暂未开放" },
+    { name: "mobile-unconnected.png", path: "/admin/features", width: 390, height: 844, heading: "功能绑定", ready: "暂未开放" },
     { name: "desktop-usage.png", path: "/admin/usage", width: 1440, height: 900, heading: "本集调用" },
     { name: "mobile-usage.png", path: "/admin/usage", width: 390, height: 844, heading: "本集调用" },
     { name: "desktop-task-detail.png", path: "/admin/usage", width: 1440, height: 900, heading: "本集调用", action: async (page) => { await page.getByRole("button", { name: /分镜生图/ }).click(); await page.getByRole("dialog", { name: "任务详情" }).waitFor(); } },
-    { name: "desktop-test-confirm.png", openDraft: true, path: "/admin/features?feature=storyboard&vendor=bailian", width: 1440, height: 900, heading: "模型与密钥", action: async (page) => { await page.getByRole("button", { name: "验证草稿" }).click(); await page.getByRole("dialog", { name: "确认测试费用" }).waitFor(); } },
-    { name: "desktop-test-failed.png", openDraft: true, path: "/admin/features?feature=storyboard&vendor=bailian", width: 1440, height: 900, heading: "模型与密钥", action: async (page) => { await page.getByRole("button", { name: "验证草稿" }).click(); await page.getByRole("button", { name: "确认测试" }).click(); await page.getByText("检测未通过", { exact: true }).waitFor(); } },
+    { name: "desktop-test-confirm.png", openDraft: true, path: "/admin/features?feature=storyboard&vendor=bailian", width: 1440, height: 900, heading: "模型与密钥", action: async (page) => { await page.getByRole("button", { name: "验证草稿" }).click(); await page.getByRole("dialog", { name: "验证草稿" }).waitFor(); } },
+    { name: "desktop-test-failed.png", openDraft: true, path: "/admin/features?feature=storyboard&vendor=bailian", width: 1440, height: 900, heading: "模型与密钥", action: async (page) => { await page.getByRole("button", { name: "验证草稿" }).click(); await page.getByRole("button", { name: "确认验证" }).click(); await page.getByText("检测未通过", { exact: true }).waitFor(); } },
     { name: "desktop-enable-confirm.png", openDraft: true, path: "/admin/features?feature=storyboard&vendor=bailian", width: 1440, height: 900, heading: "模型与密钥", features: "passed", action: async (page) => { await page.getByRole("button", { name: "确认启用" }).click(); await page.getByRole("dialog", { name: "确认启用" }).waitFor(); } },
     { name: "mobile-menu.png", path: "/admin/features", width: 390, height: 844, heading: "模型与密钥", action: async (page) => { await page.getByRole("button", { name: "打开功能配置目录" }).click(); await page.getByRole("dialog", { name: "管理导航" }).waitFor(); } },
   ];

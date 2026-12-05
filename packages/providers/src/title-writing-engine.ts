@@ -4,6 +4,7 @@ import {
   TITLE_WRITING_LOST_BEFORE_SEND,
   writingMembershipOutcome,
   TITLE_WRITING_RUN_KIND_DISABLED,
+  FF_API_WRITING_ADAPTER,
   frozenProviderAdapter,
   sdkWritingKind,
   isLegacyDeepseekRun,
@@ -84,6 +85,7 @@ import {
   TEXT_WRITING_MAX_OUTPUT_TOKENS,
   TEXT_WRITING_TIMEOUT_MS,
   WRITING_ADAPTERS,
+  ffApiWritingAdapter,
   providerConfigFor,
   sendWriting,
   type WritingAdapter,
@@ -382,7 +384,7 @@ export interface TitleWritingEngineDeps {
     model: string;
     stepKey: string;
     vendorRequestId: string;
-    ok: boolean;
+    result: "succeeded" | "failed" | "unknown";
     usage: { status: "present"; inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } | { status: "unknown" };
   }) => Promise<void>;
 }
@@ -484,8 +486,16 @@ export class TitleWritingEngine {
     // A run of a retired provider (qwen) has no configuration or adapter: it stops here before any reservation or send,
     // and is never moved to another provider or model. Nor is a run whose frozen model is no longer allowed.
     const listed = providerConfigFor(this.deps.providers, run.input.providerKey);
-    const adapter = listed ? (this.deps.adapters ?? WRITING_ADAPTERS)[listed.providerKey] : undefined;
+    const isFfApi = run.input.providerKey === "ff-api";
+    if (isFfApi && (!("providerAdapter" in run.input) || run.input.providerAdapter !== FF_API_WRITING_ADAPTER
+      || !await this.deps.store.ffApiStorageReady?.())) {
+      return this.finish(runId, "needs_attention", "provider_unconfigured");
+    }
+    const adapter = isFfApi ? ffApiWritingAdapter : listed ? (this.deps.adapters ?? WRITING_ADAPTERS)[listed.providerKey] : undefined;
     const feature = adapter ? await this.deps.featureCredential?.({ id: run.id, providerKey: run.input.providerKey, model: run.input.model }) ?? null : null;
+    if (isFfApi && (!feature?.apiKey || feature.url !== ffApiWritingAdapter.url)) {
+      return this.finish(runId, "needs_attention", "provider_unconfigured");
+    }
     const provider = feature && adapter && feature.models.includes(run.input.model)
       ? { providerKey: adapter.providerKey, ok: true as const, url: feature.url, apiKey: feature.apiKey, models: [...feature.models], missing: [] as string[], workspaceId: null }
       : listed;
@@ -706,7 +716,7 @@ export class TitleWritingEngine {
         model: run.input.model,
         stepKey: next.stepKey,
         vendorRequestId,
-        ok: patch.state === "completed",
+        result: patch.state === "completed" ? "succeeded" : patch.state === "unknown" ? "unknown" : "failed",
         usage: exchange.usage.status === "present"
           ? { status: "present", inputTokens: exchange.usage.inputTokens, outputTokens: exchange.usage.outputTokens, totalTokens: exchange.usage.totalTokens }
           : { status: "unknown" },
@@ -858,6 +868,7 @@ export class InMemoryTitleWritingStore implements TitleWritingStore {
   deepseekReady = true;
   /** False until the unapplied bailian CHECK draft is authorized. Production memory is not used; tests opt in. */
   bailianReady = false;
+  ffApiReady = false;
   readonly breakdownEpisodes = new Map<string, MemoryBreakdownEpisode>();
   readonly scenes: MemoryScene[] = [];
   readonly shots: MemoryShot[] = [];
@@ -899,6 +910,10 @@ export class InMemoryTitleWritingStore implements TitleWritingStore {
     return this.ready && (providerKey !== "anthropic" || this.anthropicReady) && (providerKey !== "deepseek" || this.deepseekReady);
   }
 
+  ffApiStorageReady(): boolean {
+    return this.ready && this.ffApiReady;
+  }
+
   bailianStorageReady(): boolean {
     return this.ready && this.bailianReady;
   }
@@ -907,6 +922,7 @@ export class InMemoryTitleWritingStore implements TitleWritingStore {
   private checkProviderKey(providerKey: string): void {
     const allowed = this.anthropicReady ? ["qwen", "openai", "deepseek", "anthropic"] : ["qwen", "openai", "deepseek"];
     if (this.bailianReady) allowed.push("bailian");
+    if (this.ffApiReady) allowed.push("ff-api");
     if (!allowed.includes(providerKey)) throw new Error("new row violates check constraint provider_key");
   }
 
