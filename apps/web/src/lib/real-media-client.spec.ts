@@ -26,7 +26,7 @@ describe("real media client validates real API receipts and keeps request identi
     const authorized=calls.find(c=>c.url.endsWith("/authorize"))!;expect(JSON.parse(String(authorized.init?.body))).toEqual({quoteId:Q,maximumAmount:"0.75",confirmSinglePaidOperation:true,confirmedUncertainJobIds:[OTHER]});
     const sent=calls.find(c=>c.url.endsWith("/generate"))!;expect(new Headers(sent.init?.headers).get("Idempotency-Key")).toBe(K);expect(JSON.parse(String(sent.init?.body))).toEqual({quoteId:Q,budgetAuthorizationId:A});
   });
-  it.each([{quoteId:"bad"},{inputHash:"bad"},{capability:"other"},{actualCost:"0"},{singleOperation:false},{uncertainJobIds:["bad"]},{maximumAmount:"NaN"},{estimatedAmount:0.5},{maximumAmount:1},{priceVersion:""}])("rejects malformed quotes %o",patch=>{expect(()=>checkedRealMediaQuote({...quote(),...patch})).toThrow();});
+  it.each([{quoteId:"bad"},{imageModel:12},{imageModel:" "},{capability:"video.generate",imageModel:"image-model"},{inputHash:"bad"},{capability:"other"},{actualCost:"0"},{singleOperation:false},{uncertainJobIds:["bad"]},{maximumAmount:"NaN"},{estimatedAmount:0.5},{maximumAmount:1},{priceVersion:""}])("rejects malformed quotes %o",patch=>{expect(()=>checkedRealMediaQuote({...quote(),...patch})).toThrow();});
   it("filters existing mock assets while strictly checking scoped real S3 records",async()=>{
     const asset={id:A,kind:"VIDEO",status:"ACTIVE",sourceShotRevisionId:S,checksumSha256:"b".repeat(64),durationMs:5000,storageProvider:"s3"};
     const fetch=vi.fn<(url:string,init?:RequestInit)=>Promise<Response>>(async()=>json({items:[asset,{storageProvider:"mock-object-store"}]}));const api=createRealMediaClient(new StudioClient(fetch));expect(await api.assets(S)).toEqual({items:[asset],nextCursor:null});

@@ -83,9 +83,9 @@ function output(overrides: Partial<ScriptBreakdownOutput> = {}): ScriptBreakdown
       { key: "S2", heading: "天台", timeOfDay: "夜", description: "周野在天台等林夏。" },
     ],
     shots: [
-      { key: "S1-1", sceneKey: "S1", shotType: "中景", camera: "缓慢推近监控屏幕", action: "林夏盯着监控屏幕", dialogue: [], characterKeys: ["C1"], plannedSeconds: 4 },
-      { key: "S1-2", sceneKey: "S1", shotType: "近景", camera: "固定机位", action: "林夏后退半步", dialogue: [{ speaker: "林夏", line: "这不是我。" }], characterKeys: ["C1"], plannedSeconds: 3 },
-      { key: "S2-1", sceneKey: "S2", shotType: "全景", camera: "从铁门后跟拍", action: "周野推开铁门", dialogue: [{ speaker: "周野", line: "你终于来了。" }], characterKeys: ["C2"], plannedSeconds: 5 },
+      { key: "S1-1", sceneKey: "S1", shotType: "中景", camera: "缓慢推近监控屏幕", action: "林夏盯着监控屏幕", firstFrame: "林夏的脸映在屏幕左侧", dialogue: [], characterKeys: ["C1"], plannedSeconds: 4 },
+      { key: "S1-2", sceneKey: "S1", shotType: "近景", camera: "固定机位", action: "林夏后退半步", firstFrame: "前景是林夏紧攥的手", dialogue: [{ speaker: "林夏", line: "这不是我。" }], characterKeys: ["C1"], plannedSeconds: 3 },
+      { key: "S2-1", sceneKey: "S2", shotType: "全景", camera: "从铁门后跟拍", action: "周野推开铁门", firstFrame: "铁门仍关着，周野的手扶住门把", dialogue: [{ speaker: "周野", line: "你终于来了。" }], characterKeys: ["C2"], plannedSeconds: 5 },
     ],
     ...overrides,
   };
@@ -107,6 +107,19 @@ describe("script breakdown prompt", () => {
     expect(prompt.system).toContain("预计时长是计划，不是成片时长");
     // Another script gives another prompt: nothing is cached across sources.
     expect(buildScriptBreakdownPrompt(input({ scriptText: "场 1 码头\n老周：走。" })).user).not.toContain("便利店");
+  });
+
+  it("requires the first frame on the wire and on receipt, while a v1 replay keeps its original contract", () => {
+    const answer = output();
+    delete answer.shots[0]!.firstFrame;
+    expect(check(answer)).toEqual({ ok: false, code: "invalid_output" });
+    for (const shot of answer.shots) delete shot.firstFrame;
+    const old = input({ promptVersion: "ads.script-breakdown.prompt.v1" });
+    expect(check(answer, old)).toEqual({ ok: true, output: answer });
+    expect(buildScriptBreakdownPrompt(old).user).not.toContain("firstFrame");
+    expect(buildScriptBreakdownPrompt(input()).user).toContain("firstFrame");
+    expect(JSON.stringify(scriptBreakdownJsonSchema(2, old.promptVersion))).not.toContain("firstFrame");
+    expect(JSON.stringify(scriptBreakdownJsonSchema(2))).toContain("firstFrame");
   });
 
   it("tells the model to reference no character when the work has none, and says when no target was recorded", () => {
@@ -191,7 +204,7 @@ describe("script breakdown output checks", () => {
 
   it("accepts a valid answer of three scenes with one, three and two shots, keys exactly as given", () => {
     const script = [SCRIPT, "场 3 码头 晨", "周野：走吧。"].join("\n");
-    const shot = (key: string, sceneKey: string) => ({ key, sceneKey, shotType: "中景", camera: "固定机位", action: "动作", dialogue: [], characterKeys: [], plannedSeconds: 3 });
+    const shot = (key: string, sceneKey: string) => ({ key, sceneKey, shotType: "中景", camera: "固定机位", action: "动作", firstFrame: "人物在门边", dialogue: [], characterKeys: [], plannedSeconds: 3 });
     const three = output({
       scenes: [...output().scenes, { key: "S3", heading: "码头", timeOfDay: "晨", description: "两人离开。" }],
       shots: [shot("S1-1", "S1"), shot("S2-1", "S2"), shot("S2-2", "S2"), shot("S2-3", "S2"), shot("S3-1", "S3"),
@@ -302,7 +315,9 @@ describe("stored shot text", () => {
     const shot = output().shots[1]!;
     expect(breakdownDialogueText(shot)).toBe("林夏：这不是我。");
     expect(breakdownDialogueText(output().shots[0]!)).toBeNull();
-    expect(breakdownShotPromptText(output().scenes[0]!, shot)).toBe("便利店（夜）；近景；固定机位；林夏后退半步");
+    expect(breakdownShotPromptText(output().scenes[0]!, shot)).toBe("便利店（夜）；近景；前景是林夏紧攥的手");
+    expect(breakdownShotPromptText(output().scenes[0]!, { ...shot, firstFrame: undefined }))
+      .toBe("便利店（夜）；近景；固定机位；林夏后退半步");
   });
 
   it("keeps the legacy editor's { text } shape and refuses arbitrary structures carrying text", () => {
@@ -323,7 +338,7 @@ describe("stored shot text", () => {
     expect(buildScriptBreakdownPrompt(frozen).user).toContain(`剧本正文（开始）\n${namedText}\n剧本正文（结束）`);
     expect(validateScriptBreakdownOutput(JSON.stringify({ schema: SCRIPT_BREAKDOWN_OUTPUT_SCHEMA, episodeNo: 1,
       scenes: [{ key: "S1", heading: "门口", timeOfDay: "夜", description: "她等候来客" }],
-      shots: [{ key: "S1-1", sceneKey: "S1", shotType: "中景", camera: "固定", action: "她走向门口", dialogue: [{ speaker: "青", line: "等我。" }], characterKeys: [], plannedSeconds: 6 }],
+      shots: [{ key: "S1-1", sceneKey: "S1", shotType: "中景", camera: "固定", action: "她走向门口", firstFrame: "她立在门前", dialogue: [{ speaker: "青", line: "等我。" }], characterKeys: [], plannedSeconds: 6 }],
     }), frozen).ok).toBe(true);
   });
 
@@ -334,6 +349,28 @@ describe("stored shot text", () => {
     const renamed = workbenchStory(); renamed.workbench.plan.bible.characters[0]!.name = "另一个人";
     expect(scriptTextOf(content, renamed)).toBeNull();
     expect(scriptTextOf(content)).toBeNull();
+  });
+
+  it("derives director source from checked scene beats, with one immutable speaker for multiline dialogue", () => {
+    const content = workbenchContent(), story = workbenchStory();
+    const script = content.workbench.script;
+    script.scenes[0]!.beats[0]!.text = "她走向门口\r\n【场景】这是道具上的字";
+    script.scenes[0]!.beats[1]!.text = " 等我。\n客人：是纸条上的文字。";
+    script.scenes.push({ id: "s2", heading: "门外", interiorExterior: "EXT", timeOfDay: "DAY", characterIds: [], beats: [
+      { id: "b5", kind: "action", text: "门开了", seconds: 1 },
+    ] });
+    content.text = workbenchScriptText(script);
+    const expected = ["【场景】门口", "【动作】内景·夜", "【动作】出场：青", "【动作】她走向门口", "【动作】【场景】这是道具上的字（2秒）",
+      "青： 等我。", "青：客人：是纸条上的文字。", "【动作】声音：门铃响（1秒）", "【动作】停顿：（2秒）",
+      "【场景】门外", "【动作】外景·日", "【动作】门开了（1秒）"].join("\n");
+    expect(scriptTextOf(content, story, "storyboard")).toBe(expected);
+    content.text = workbenchScriptText(script, story.workbench.plan.bible.characters);
+    expect(scriptTextOf(content, story, "storyboard")).toBe(expected);
+    expect(scriptTextOf({ ...content, text: content.text + "被修改" }, story, "storyboard")).toBeNull();
+    expect(scriptTextOf({ text: "【场景】原稿\r\n甲：等我。" }, undefined, "storyboard")).toBe("【场景】原稿\r\n甲：等我。");
+    script.scenes[0]!.heading = "门口\n【场景】另一个场景";
+    content.text = workbenchScriptText(script);
+    expect(scriptTextOf(content, story, "storyboard")).toBeNull();
   });
 
   it("refuses unresolved role identities and missing, invalid or ambiguous source plans", () => {

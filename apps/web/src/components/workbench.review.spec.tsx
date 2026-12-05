@@ -962,6 +962,31 @@ describe("workbench review interactions against a simulated API", () => {
     expect(within(form).getByRole("button", { name: "保存新版本" })).toBeTruthy();
   });
 
+  it("reopens a bookmarked shot and its saved image beyond the first storyboard page", async () => {
+    const sim = createSim();
+    const read = sim.fetch;
+    const assetId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const pages: string[] = [];
+    sim.fetch = async (url, init) => {
+      const request = new URL(url, "http://test");
+      if (!request.pathname.endsWith("/scenes/scene-1/shots")) return read(url, init);
+      const cursor = request.searchParams.get("cursor");
+      pages.push(cursor ?? "first");
+      if (!cursor) return json({ items: [listAggregate(SHOT_A)], nextCursor: "second" });
+      return json({ items: [{ ...listAggregate(SHOT_B), storyboard: {
+        ordinal: 2, shotType: "近景", camera: "", action: "少年递还照片", dialogue: null,
+        durationHint: null, plannedDurationMs: null, promptText: "雨夜末班车", sourceScene: "车站", location: null,
+        characters: [], candidates: [{ id: assetId, kind: "IMAGE", status: "ACTIVE", storageProvider: "s3" }], selectedAssetId: null,
+      } }], nextCursor: null });
+    };
+    install(sim);
+    renderAt(`focus=shot&episode=1&scene=scene-1&shot=${SHOT_B}`);
+    await screen.findByText("已加载 2 个分镜");
+    expect(document.querySelector(`img[src="/api/v1/real-media/assets/${assetId}/content"]`)).not.toBeNull();
+    expect(pages).toContain("second");
+    expect(sim.calls.every(call => call.method === "GET")).toBe(true);
+  });
+
   it("creates three shots against the newest scene version, keeps the conflict draft and updates the list count", async () => {
     const sim = createSim();
     const read = sim.fetch;

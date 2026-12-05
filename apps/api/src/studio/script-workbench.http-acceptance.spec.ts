@@ -65,12 +65,13 @@ const transport: WritingTransport = async (input) => {
     scenes: Array.from({ length: longEpisode ? 3 : 1 }, (_, index) => ({ key: `S${String(index + 1)}`, heading: "门口", timeOfDay: "夜", description: "她推开门。" })),
     shots: Array.from({ length: longEpisode ? 21 : 1 }, (_, index) => {
       const sceneNo = Math.floor(index / 7) + 1;
-      return { key: `S${String(sceneNo)}-${String(index % 7 + 1)}`, sceneKey: `S${String(sceneNo)}`, shotType: "近景", camera: "固定", action: "她推开门。",
+      return { key: `S${String(sceneNo)}-${String(index % 7 + 1)}`, sceneKey: `S${String(sceneNo)}`, shotType: "近景", camera: "固定", action: "她推开门。", firstFrame: "她的手搭在门把上。",
         dialogue: index === 0 ? [{ speaker, line: "谁在门外？" }] : [],
         characterKeys: index === 0 && parts.characters[0] ? [parts.characters[0].key] : [], plannedSeconds: longEpisode ? 10 : 6 };
     }),
   }))) };
 };
+const expectedStoryboardSource = "【场景】门口\n【动作】内景·夜\n【动作】出场：青\n【动作】她推开门。（2秒）\n青：谁在门外？";
 const origin = "https://workbench.example.test";
 const password = "test-only-workbench-password-938#";
 let app: INestApplication; let base = ""; let readHeaders: Record<string, string>; let writeHeaders: Record<string, string>;
@@ -203,8 +204,8 @@ describe("script workbench HTTP boundaries", () => {
     const vimax = await request(vimaxPath, { headers: readHeaders });
     expect(vimax.status).toBe(200);
     const source = await vimax.json() as VimaxPlatformSourceSnapshot;
-    expect(source).toMatchObject({ scriptRevisionId: draft.revisionId, scriptText: savedText,
-      scriptContentHash: createHash("sha256").update(savedText, "utf8").digest("hex") });
+    expect(source).toMatchObject({ scriptRevisionId: draft.revisionId, scriptText: expectedStoryboardSource,
+      scriptContentHash: createHash("sha256").update(expectedStoryboardSource, "utf8").digest("hex") });
     expect(await vimaxSource.read(workspaceId, workId, episode.id)).toMatchObject({ kind: "ok", source });
 
     const breakdownKey = randomUUID();
@@ -362,7 +363,7 @@ describe("script workbench HTTP boundaries", () => {
     expect(frozen.scriptText).toContain("青：谁在门外？");
     expect(frozen.scriptText).not.toContain("R01：");
     expect(frozen.characters).toEqual([{ key: "C1", characterId: character.entityId, revisionId: character.revisionId, name: "青" }]);
-    expect(await vimaxSource.read(workspaceId, workId, episode.id)).toMatchObject({ kind: "ok", source: { scriptText: frozen.scriptText, scriptRevisionId: currentScript.revisionId } });
+    expect(await vimaxSource.read(workspaceId, workId, episode.id)).toMatchObject({ kind: "ok", source: { scriptText: expectedStoryboardSource, scriptRevisionId: currentScript.revisionId } });
     await scheduledBreakdowns.shift()!();
     const finished = await (await request(`${breakdownPath}/${runId}`, { headers: readHeaders })).json() as { run: ScriptBreakdownRunView };
     expect(finished.run).toMatchObject({ state: "completed", save: "saved", output: { shots: [{ dialogue: [{ speaker: "青", line: "谁在门外？" }], characterKeys: ["C1"] }] } });
@@ -374,8 +375,10 @@ describe("script workbench HTTP boundaries", () => {
     const shotsPath = `${scenesPath}/${scene.entityId}/shots`;
     const shotList = await (await request(shotsPath, { headers: readHeaders })).json() as { items: Array<{ entityId: string; rowVersion: number; currentRevisionId: string }> };
     const shot = shotList.items[0]!;
-    const shotHistory = await (await request(`${shotsPath}/${shot.entityId}/revisions`, { headers: readHeaders })).json() as { items: Array<{ id: string; dialogue: string }> };
-    expect(shotHistory.items.find(revision => revision.id === shot.currentRevisionId)!.dialogue).toBe("青：谁在门外？");
+    const shotHistory = await (await request(`${shotsPath}/${shot.entityId}/revisions`, { headers: readHeaders })).json() as { items: Array<{ id: string; dialogue: string; promptText: string }> };
+    expect(shotHistory.items.find(revision => revision.id === shot.currentRevisionId)).toMatchObject({
+      dialogue: "青：谁在门外？", promptText: "门口（夜）；近景；她的手搭在门把上。",
+    });
     const speechPath = `/shot-revisions/${shot.currentRevisionId}/speech-plan`;
     expect((await request(speechPath, { headers: readHeaders })).status).toBe(409);
     await approveRevision(`${shotsPath}/${shot.entityId}/revisions/${shot.currentRevisionId}/review`, shot.rowVersion);

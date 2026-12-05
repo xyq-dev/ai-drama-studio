@@ -34,7 +34,7 @@ function run(overrides: Partial<ScriptBreakdownRunView> = {}): ScriptBreakdownRu
       schema: "ads.script-breakdown.output.v1", episodeNo: 2,
       scenes: [{ key: "S1", heading: "便利店", timeOfDay: "夜", description: "林夏发现监控被改。" }],
       shots: [
-        { key: "S1-1", sceneKey: "S1", shotType: "中景", camera: "缓慢推近监控屏幕", action: "林夏盯着屏幕", dialogue: [], characterKeys: ["C1"], plannedSeconds: 4 },
+        { key: "S1-1", sceneKey: "S1", shotType: "中景", camera: "缓慢推近监控屏幕", firstFrame: "屏幕在左侧，林夏的手停在回放键上。", action: "林夏盯着屏幕", dialogue: [], characterKeys: ["C1"], plannedSeconds: 4 },
         { key: "S1-2", sceneKey: "S1", shotType: "近景", camera: "固定机位", action: "林夏后退", dialogue: [{ speaker: "林夏", line: "这不是我。" }], characterKeys: ["C1"], plannedSeconds: 3 },
       ],
     },
@@ -138,6 +138,8 @@ describe("AI breakdown panel", () => {
     panel(h);
     const scene = await screen.findByTestId("breakdown-scene-S1");
     expect((scene).textContent).toContain("场景描述：林夏发现监控被改。");
+    expect((scene).textContent).toContain("首帧画面：屏幕在左侧，林夏的手停在回放键上。");
+    expect(within(scene).getAllByText(/^首帧画面/)).toHaveLength(1);
     expect((scene).textContent).toContain("镜头描述：缓慢推近监控屏幕");
     expect((scene).textContent).toContain("动作：林夏后退");
     expect((scene).textContent).toContain("林夏：这不是我。");

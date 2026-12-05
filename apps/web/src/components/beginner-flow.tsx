@@ -42,7 +42,7 @@ import {
   type StepState,
 } from "../lib/beginner-steps";
 import { safeUnsavedDrafts, saveText } from "../lib/unsaved-drafts";
-import { currentStoryRevision, type PageState } from "../lib/studio-model";
+import { currentStoryRevision, storyboardPlanHref, type PageState } from "../lib/studio-model";
 import { BeginnerShell } from "./beginner-shell";
 import { AutoRunEntry } from "./auto-run-entry";
 import { EntityPane, ScenePane, ScriptPane, StoryPane, TaskDrawer, usesSeriesWritingPage } from "./workbench";
@@ -605,9 +605,14 @@ export function BeginnerFlow({ projectId }: { projectId: string }) {
                 <EpisodeTabs numbers={episodeNumbers(facts)} label="选择剧集" value={episodeNo} onChange={selectEpisode}
                   state={(no) => scriptState(episodes.find((item) => item.episodeNo === no))} />
                 {assistantPanel}
+                {!textOnly && episode?.approvedScriptRevisionId && scriptState(episode) === "done" && (
+                  <a className="inline-flex min-h-11 items-center rounded-[12px] border bg-white px-4" href={storyboardPlanHref(projectId, episode.episodeNo, episode.approvedScriptRevisionId)}>
+                    从定稿制作分镜
+                  </a>
+                )}
                 <p className="text-[15px] text-[#5F5D66]">审核只针对当前展示的这一集、这一个版本；其他集要分别打开检查。{textOnly
                   ? "系列作品只做文本：剧本不会拆成场景或镜头。"
-                  : "剧本里写到的场面还不是场景或镜头记录，它们在「试一段」里单独建立。"}</p>
+                  : "本集定稿后即可制作分镜。"}</p>
                 <ScriptPane projectId={projectId} projectVersion={project.version} episodeCount={episodeNumbers(facts).length} episode={episode}
                   storyCurrent={currentStoryRevision(stories?.items ?? [])} premise={project.premise} refreshEpoch={refreshEpoch}
                   onSaved={base.reloadAfterWrite} onStatus={onStatus} textOnly={textOnly}
@@ -670,7 +675,7 @@ export function BeginnerFlow({ projectId }: { projectId: string }) {
               <div className="rounded-[12px] border border-[#E7E5E0] bg-white p-4 text-[15px]">
                 <p className="font-medium">样片说明</p>
                 <ul className="mt-1 list-disc pl-5">
-                  <li>画面、视频、配音、字幕、音乐都是<strong>演示素材</strong>，不是真实 AI 拍摄。演示视频约 1 秒。</li>
+                  <li>演示视频约 1 秒。要生成分镜图，请在已批准的镜头中选择「制作分镜图」。</li>
                   <li>镜头里的「时长提示」是写给拍摄的建议，不等于视频的实际时长；实际时长以成片播放为准。</li>
                   <li>检查人物是否对、声音和字幕是否对得上、节奏是否合适。确认样片只审核这一个单镜成片，不会顺带批准其他镜头或全剧。</li>
                   <li>想改画面内容时，修改镜头的动作、对白或提示词并保存新版本，再重新生成；用一句话描述的修改不会自动执行。</li>

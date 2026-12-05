@@ -78,6 +78,8 @@ export function autoStoryboardImageDimensions(providerKey: AutoStoryboardImagePr
 }
 export interface RealMediaQuote {
   quoteId: string; inputHash: string; capability: RealMediaCapability;
+  /** Model frozen in a single-shot image quote, shown before authorizing the spend. */
+  imageModel?: string;
   currency: "CNY" | "USD"; estimatedAmount: string; maximumAmount: string; expiresAt: string;
   providerConfigurationId: string; providerConfigurationVersion: string; priceVersion: string;
   actualCost: "unknown"; singleOperation: true;

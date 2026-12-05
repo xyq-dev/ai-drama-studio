@@ -60,6 +60,40 @@ describe("ViMax candidate immutable input and explicit local projection", () => 
     expect(result.frozen.evaluation.review.candidate).toEqual(f.body.request.candidate);
   });
 
+  it("places the reviewed first frame of each shot without adding motion, dialogue, or the last frame", () => {
+    const f = fixture();
+    const details = f.body.request.candidate.shot_descriptions;
+    details[0]!.ff_desc = "<林晚>右手捏住旧信一角。";
+    details[1]!.ff_desc = "<陈默>低头看桌上的信封。";
+    details[2]!.ff_desc = " "; // Valid older plans may have no first-frame description.
+    const result = freeze(f);
+    if (!result.ok) throw new Error(result.code);
+    const plans = vimaxCandidateShotPlans(result.frozen);
+    expect(plans.map(item => item.promptText)).toEqual([
+      "内景 旧书店（夜）；中景；写实竖屏，安静的旧书店。；林晚右手捏住旧信一角。",
+      "内景 旧书店（夜）；近景；写实竖屏，安静的旧书店。；陈默低头看桌上的信封。",
+      "内景 旧书店（夜）；双人中景；固定正面机位；两人面对面坐下。",
+    ]);
+  });
+
+  it("retains the full imported first frame and clips the editable prompt without splitting a Unicode pair", () => {
+    const f = fixture();
+    f.body.request.candidate.shot_descriptions[0]!.ff_desc = "🎥".repeat(650);
+    const result = freeze(f);
+    if (!result.ok) throw new Error(result.code);
+    const prompt = vimaxCandidateShotPlans(result.frozen)[0]!.promptText;
+    expect(prompt.length).toBeLessThanOrEqual(800);
+    expect(prompt.endsWith("…")).toBe(true);
+    expect(Buffer.from(prompt, "utf8").toString("utf8")).toBe(prompt);
+    expect(result.frozen.request.candidate.shot_descriptions[0]!.ff_desc).toBe("🎥".repeat(650));
+  });
+
+  it("checks newly adopted first-frame text against the same content rules as the shot action", () => {
+    const f = fixture();
+    f.body.request.candidate.shot_descriptions[0]!.ff_desc = "https://example.com/frame.png";
+    expect(freeze(f)).toEqual({ ok: false, code: "candidate_blocked" });
+  });
+
   it.each(["revision", "hash", "character_revision", "character_name", "new_character", "reorder"])("rejects changed %s identity", (kind) => {
     const f = fixture();
     if (kind === "revision") f.source.scriptRevisionId = "90000000-0000-4000-8000-000000000001";

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import { SCRIPT_WORKBENCH_SCHEMA, type ScriptWorkbenchScript } from "@ai-drama/contracts";
+import { freezeVimaxPlanning, workbenchScriptText } from "@ai-drama/domain";
 import { VimaxPreviewSourceStore } from "./vimax-preview-source";
 import type { DatabasePool } from "./job-service";
 
@@ -59,6 +61,39 @@ describe("ViMax platform source is a scoped read-only database snapshot", () => 
     expect(calls.find(({ sql }) => sql.includes("FROM script_revision"))!.values).toEqual([S, E, P, W]);
     expect(calls.find(({ sql }) => sql.includes("FROM character c"))!.values).toEqual([P, W, 31]);
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("freezes a normally saved workbench episode using the same scene text and identities as its transaction recheck", async () => {
+    const character = { id: "R1", name: "林夏", appearance: "雨衣", voice: "轻声", aliases: "", knownInformation: "" };
+    const script: ScriptWorkbenchScript = {
+      title: "末班车", previousRevisionId: null, previousHandoff: "", openingHook: "车门要关了", change: "司机收到照片",
+      endingHandoff: "车开走了", characterKnowledge: "无", unresolvedThreads: "无",
+      scenes: [{ id: "scene1", heading: "公交车站", interiorExterior: "EXT", timeOfDay: "NIGHT", characterIds: ["R1"],
+        beats: [{ id: "b1", kind: "action", text: "林夏追上来。", seconds: 2 }, { id: "b2", kind: "dialogue", text: "师傅，照片！", characterId: "R1", seconds: 2 }] }],
+    };
+    const plan = { brief: { genre: "剧情", audience: "大众", productionConstraints: "公交车站", logline: "还照片", targetEpisodeSeconds: 60, dialogueQuota: 4 },
+      bible: { ending: "物归原主", characters: [character], openThreads: "" },
+      outline: { episodes: [{ episodeNo: 1, title: script.title, openingHook: script.openingHook, change: script.change, endingHandoff: script.endingHandoff }] } };
+    const { store, query } = setup({ script: {
+      revision_no: 2, content_json: { text: workbenchScriptText(script, [character]), workbench: { schema: SCRIPT_WORKBENCH_SCHEMA, script } },
+      source_story_content: { workbench: { schema: SCRIPT_WORKBENCH_SCHEMA, plan } }, review_status: "APPROVED", freshness_status: "CURRENT",
+    } });
+    const read = await store.read(W, P, E);
+    expect(read.kind).toBe("ok");
+    if (read.kind !== "ok") throw new Error("expected the locked workbench source");
+    const { source } = read;
+    const spoken = "林夏：师傅，照片！";
+    const expected = ["【场景】公交车站", "【动作】外景·夜", "【动作】出场：林夏", "【动作】林夏追上来。（2秒）", spoken].join("\n");
+    expect(source.scriptText).toBe(expected);
+    expect(source.scriptContentHash).toBe(createHash("sha256").update(expected).digest("hex"));
+    expect(await store.readInTransaction({ query } as Parameters<typeof store.readInTransaction>[0], W, P, E)).toEqual(read);
+    const target = { sceneId: C, sceneRevisionId: R, sourceScriptRevisionId: S, ordinal: 1, rowVersion: 1, heading: "公交车站", timeOfDay: "夜", summary: "归还照片", locationRevisionId: null };
+    expect(freezeVimaxPlanning(source, target, {
+      schema: "ads.vimax-planning.start.v1", confirmedTextSend: true, source: { scriptRevisionId: S, scriptContentHash: source.scriptContentHash, characters: source.characters },
+      target: { sceneId: C, sceneRevisionId: R, rowVersion: 1 }, requirements: { aspectRatio: "9:16", targetSceneSeconds: 10, style: "纪实" },
+      sceneSpans: [{ key: "S1", start: 0, end: expected.length, heading: target.heading, timeOfDay: "夜", description: target.summary }], selectedSceneKeys: ["S1"],
+      sourceDialogue: [{ id: "D1", start: expected.indexOf(spoken), end: expected.length, speaker: "林夏", line: "师傅，照片！", characterKey: "C1" }],
+    }, "deepseek", "example-model").ok).toBe(true);
   });
 
   it.each([{ project: null }, { episode: null }])("never exposes another scope's data (%o)", async (options) => {

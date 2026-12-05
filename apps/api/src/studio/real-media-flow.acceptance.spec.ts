@@ -467,6 +467,8 @@ describe("guarded real HTTP + empty PostgreSQL media/speech orchestration", () =
   it("concurrently replays one authorized job, recovers its private receipt without resubmit and retains reads when submit closes", async () => {
     const w = await world(), h = await harness(w);
     const quote = await h.http<RealMediaQuote>(`${shotPath(w)}/quote`, "POST", { capability: "image.generate" }, {}, 201);
+    expect(quote.imageModel).toBe("qwen-image-3.0");
+    expect(h.submitCounts.size).toBe(0);
     await h.http(`/projects/${w.projectId}/real-media/authorize`, "POST", { quoteId: quote.quoteId, maximumAmount: "999",
       confirmSinglePaidOperation: true, confirmedUncertainJobIds: [] }, {}, 422);
     const auth = await authorize(h, w, quote), key = randomUUID();
@@ -474,6 +476,8 @@ describe("guarded real HTTP + empty PostgreSQL media/speech orchestration", () =
     expect(responses[0]).toEqual(responses[1]); const job = responses[0]!;
     await h.http(`${shotPath(w)}/generate`, "POST", { ...auth, budgetAuthorizationId: randomUUID() }, { "idempotency-key": key }, 409);
     h.interruptNextDelivery(); const queued = await h.execution(job.jobId);
+    expect(queued.inputSnapshot).toMatchObject({ shotRevisionId: w.shotRevisionId, sourceText: "验收镜头：固定中景，旁白站在窗边回眸。",
+      configuration: { providerKey: "dashscope-media", model: quote.imageModel } });
     await runRealMediaJob(queued, h.deps);
     const interrupted = await h.execution(job.jobId);
     expect(interrupted.receiptState).toBe("UNKNOWN"); expect(interrupted.providerRequestId).toBe(`fixture-${job.jobId}`);
@@ -492,6 +496,10 @@ describe("guarded real HTTP + empty PostgreSQL media/speech orchestration", () =
     const content = await h.local(`/real-media/assets/${asset.id}/content`, { headers: h.headers() });
     expect(content.status).toBe(200); expect(content.headers.get("cache-control")).toBe("private, no-store");
     expect(Buffer.from(await content.arrayBuffer())).toEqual(png);
+    const reopened = await h.http(`/projects/${w.projectId}/episodes/${w.episodeId}/scenes/${w.sceneId}/shots?view=storyboard`);
+    expect(reopened).toMatchObject({ items: [{ currentRevisionId: w.shotRevisionId,
+      storyboard: { candidates: [{ id: asset.id, kind: "IMAGE", storageProvider: "s3", status: "ACTIVE" }] } }] });
+    expect(h.submitCounts.get("image.generate")).toBe(1);
     expect((await q("SELECT count(*)::int AS n FROM job_attempt WHERE generation_job_id=$1", [job.jobId])).rows[0]!.n).toBe(1);
     expect((await q("SELECT kind FROM cost_ledger WHERE generation_job_id=$1", [job.jobId])).rows).toEqual([{ kind: "ESTIMATED" }]);
     expect((await h.http<{ actualCost: string }>(`/projects/${w.projectId}/real-media/cost-exposure`)).actualCost).toBe("unknown");

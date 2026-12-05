@@ -12,7 +12,7 @@ import { WRITING_BODY_MAX_CHARS } from "./writing-assistant";
  */
 export const SCRIPT_BREAKDOWN_INPUT_SCHEMA = "ads.script-breakdown.input.v1" as const;
 export const SCRIPT_BREAKDOWN_OUTPUT_SCHEMA = "ads.script-breakdown.output.v1" as const;
-export const SCRIPT_BREAKDOWN_PROMPT_VERSION = "ads.script-breakdown.prompt.v1" as const;
+export const SCRIPT_BREAKDOWN_PROMPT_VERSION = "ads.script-breakdown.prompt.v2" as const;
 export const SCRIPT_BREAKDOWN_STEP_KEY = "breakdown" as const;
 
 /**
@@ -38,6 +38,7 @@ export const SCRIPT_BREAKDOWN_LIMITS = {
   shotTypeMaxChars: 20,
   cameraMaxChars: 80,
   actionMaxChars: 120,
+  firstFrameMaxChars: 200,
   speakerMaxChars: 20,
   lineMaxChars: 120,
   maxLinesPerShot: 4,
@@ -59,7 +60,7 @@ export interface ScriptBreakdownCharacter {
 /** Frozen input of one breakdown run. The prompt is built from this copy only; nothing is read again before sending. */
 export interface ScriptBreakdownFrozenInput {
   schema: typeof SCRIPT_BREAKDOWN_INPUT_SCHEMA;
-  promptVersion: typeof SCRIPT_BREAKDOWN_PROMPT_VERSION;
+  promptVersion: "ads.script-breakdown.prompt.v1" | typeof SCRIPT_BREAKDOWN_PROMPT_VERSION;
   episodeId: string;
   episodeNo: number;
   scriptRevisionId: string;
@@ -124,6 +125,8 @@ export const scriptBreakdownOutputSchema = z.object({
     shotType: text(1, L.shotTypeMaxChars),
     camera: text(1, L.cameraMaxChars),
     action: text(1, L.actionMaxChars),
+    // Older frozen outputs predate the still-frame brief. New prompts require it on the wire.
+    firstFrame: text(1, L.firstFrameMaxChars).optional(),
     dialogue: z.array(z.object({ speaker: text(1, L.speakerMaxChars), line: text(1, L.lineMaxChars) }).strict())
       .max(L.maxLinesPerShot),
     characterKeys: z.array(z.string().regex(CHARACTER_KEY)).max(L.maxCharacters),
@@ -143,7 +146,7 @@ function objectOf(properties: Record<string, unknown>) {
 }
 
 /** JSON Schema for providers that enforce one (OpenAI strict mode). The zod schema and domain checks stay the authority. */
-export function scriptBreakdownJsonSchema(episodeNo: number): { name: string; schema: Record<string, unknown> } {
+export function scriptBreakdownJsonSchema(episodeNo: number, promptVersion: ScriptBreakdownFrozenInput["promptVersion"] = SCRIPT_BREAKDOWN_PROMPT_VERSION): { name: string; schema: Record<string, unknown> } {
   return {
     name: "script_breakdown",
     schema: objectOf({
@@ -156,6 +159,7 @@ export function scriptBreakdownJsonSchema(episodeNo: number): { name: string; sc
       shots: { type: "array", minItems: L.minShots, maxItems: L.maxShots, items: objectOf({
         key: stringField(4), sceneKey: stringField(2), shotType: stringField(L.shotTypeMaxChars),
         camera: stringField(L.cameraMaxChars), action: stringField(L.actionMaxChars),
+        ...(promptVersion === SCRIPT_BREAKDOWN_PROMPT_VERSION && { firstFrame: stringField(L.firstFrameMaxChars) }),
         dialogue: { type: "array", maxItems: L.maxLinesPerShot,
           items: objectOf({ speaker: stringField(L.speakerMaxChars), line: stringField(L.lineMaxChars) }) },
         characterKeys: { type: "array", maxItems: L.maxCharacters, items: stringField(3) },

@@ -1152,7 +1152,8 @@ export class PostgresTitleWritingStore implements TitleWritingStore {
         if (sceneRow.freshness_status !== "CURRENT" || sceneRow.source_script_revision_id !== input.scriptRevisionId) {
           outcome.unavailable.push(sceneKey); continue;
         }
-        if (approvedId !== String(link.scene_revision_id) && !options.acceptSceneChanged) { outcome.sceneChanged.push(sceneKey); continue; }
+        const sceneChanged = approvedId !== String(link.scene_revision_id);
+        if (sceneChanged && !options.acceptSceneChanged) { outcome.sceneChanged.push(sceneKey); continue; }
         // Scene creation and manual shot edits use this project lock as well. A person may have added shots since the
         // scene was generated: preserve those and let the other scenes proceed instead of hitting the ordinal trigger
         // (a raw PostgreSQL exception) and rolling back the entire placement.
@@ -1177,7 +1178,7 @@ export class PostgresTitleWritingStore implements TitleWritingStore {
               workspaceId, projectId, sceneId, sourceSceneRevisionId: approvedId, ordinal: index + 1,
               shotType: shot.shotType.trim(), camera: shot.camera.trim(), action: shot.action.trim(),
               dialogue: breakdownDialogueText(shot), durationHint: null, plannedDurationMs: shot.plannedSeconds * 1000,
-              promptText: breakdownShotPromptText(approvedScene, shot), createdBy: actorId,
+              promptText: breakdownShotPromptText(approvedScene, shot, sceneChanged ? null : shot.firstFrame), createdBy: actorId,
               expectedVersion: Number(version.rows[0]?.row_version), traceId,
             });
             await this.textChain.addShotCharacterReferencesInTransaction(client, {

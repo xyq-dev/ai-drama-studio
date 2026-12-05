@@ -17,7 +17,8 @@ import {
   type VimaxCandidateTarget,
   type VimaxPlatformSourceSnapshot,
 } from "@ai-drama/contracts";
-import { evaluateVimaxPlatformPreview } from "./vimax-evaluation";
+import { breakdownShotPromptText } from "./script-breakdown";
+import { evaluateVimaxPlatformPreview, vimaxFrameText } from "./vimax-evaluation";
 
 /** Only strict-schema JSON reaches hashing. Baseline/expected versions are deliberately part of this request identity. */
 function canonical(value: unknown): string {
@@ -102,12 +103,17 @@ export function freezeVimaxCandidate(sourceValue: VimaxPlatformSourceSnapshot, t
   return { ok: true, frozen, frozenHash: hashVimaxCandidateFrozen(frozen) };
 }
 
-/** A local typed projection only: extra upstream fields remain in frozen JSON, never hidden in camera or promptText. */
-export function vimaxCandidateShotPlans(frozenValue: VimaxCandidateFrozen): ScriptBreakdownShot[] {
+/** Store the reviewed start frame as the editable still-image prompt. Motion, dialogue and full source stay separate. */
+export function vimaxCandidateShotPlans(frozenValue: VimaxCandidateFrozen): Array<ScriptBreakdownShot & { promptText: string }> {
   const frozen = vimaxCandidateFrozenSchema.parse(frozenValue);
-  return frozen.request.supplements.shots.map((shot, index) => ({
-    key: `S1-${String(index + 1)}`, sceneKey: "S1", shotType: shot.shotType, camera: shot.camera, action: shot.action,
-    dialogue: shot.dialogue.map((line) => ({ speaker: line.speaker, line: line.line })),
-    characterKeys: [...shot.characterKeys], plannedSeconds: shot.plannedSeconds,
-  }));
+  const { candidate, supplements, requirements } = frozen.request;
+  return supplements.shots.map((shot, index) => {
+    const plan: ScriptBreakdownShot = {
+      key: `S1-${String(index + 1)}`, sceneKey: "S1", shotType: shot.shotType, camera: shot.camera, action: shot.action,
+      dialogue: shot.dialogue.map((line) => ({ speaker: line.speaker, line: line.line })),
+      characterKeys: [...shot.characterKeys], plannedSeconds: shot.plannedSeconds,
+    };
+    const frame = vimaxFrameText(candidate.shot_descriptions[shot.vimaxShotIndex]!.ff_desc, candidate, supplements, frozen.source.characters);
+    return { ...plan, promptText: breakdownShotPromptText(frozen.evaluation.review.scene, plan, frame, requirements.style) };
+  });
 }

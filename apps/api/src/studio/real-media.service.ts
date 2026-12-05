@@ -46,7 +46,7 @@ export class RealMediaService {
     if(this.options.characterReferenceGate==="strict")unavailableCapabilities["video.generate"]="REAL_MEDIA_REFERENCE_PROFILE_UNSUPPORTED";
     if(ready)for(const capability of ["image.generate","video.generate","audio.tts","audio.music"] as const){
       if(capability==="video.generate"&&this.options.characterReferenceGate==="strict")continue;
-      const config=await this.options.configurationFor(capability);if(config?.enabled)capabilities.push(capability);
+      const config=await this.modelConfiguration(capability);if(config?.enabled)capabilities.push(capability);
     }
     // Project existence is checked by quote/generate under the established media gates.
     const readAvailable=(this.options.readEnabled??this.options.enabled)&&Boolean(this.options.objects)&&await this.options.store.storageReady().catch(()=>false);
@@ -180,7 +180,8 @@ export class RealMediaService {
       return input;
     });
     const quote=await this.options.store.createQuote({workspaceId:this.options.workspaceId,projectId,actorId,frozen});
-    return comfyui?{...quote,estimateBasis:"self-hosted-resource-estimate" as const}:quote;
+    if(comfyui)return {...quote,estimateBasis:"self-hosted-resource-estimate" as const};
+    return parsed.data.capability==="image.generate" ? {...quote,imageModel:config.model} : quote;
   }
   private async quoteAutoStoryboard(projectId:string,shotRevisionId:string,runId:string,actorId:string,imageProvider:AutoStoryboardImageProviderKey){
     if(!this.options.enabled||!this.autoStoryboardMediaAccess()||!this.options.store.receiptReady()||!await this.options.store.storageReady().catch(()=>false)){
@@ -209,15 +210,19 @@ export class RealMediaService {
     }
   }
   private async resolveImageConfiguration(providerKey:AutoStoryboardImageProviderKey,client?:MediaTransactionClient){
-    if(this.options.configurationForImageProvider){
-      return this.options.configurationForImageProvider(providerKey,client);
-    }
-    // Without a per-provider resolver, only the process default can be used — and only when it matches.
-    const configuration=await this.options.configurationFor("image.generate",client);
+    const configuration=this.options.configurationForImageProvider
+      ? await this.options.configurationForImageProvider(providerKey,client)
+      : await this.options.configurationFor("image.generate",client);
     return configuration?.providerKey===providerKey ? configuration : null;
   }
+  private async modelConfiguration(capability:RealMediaCapability,client?:MediaTransactionClient){
+    const bound=capability==="image.generate" ? await this.options.featureImageProvider?.() : null;
+    return bound ? this.resolveImageConfiguration(bound,client) : this.options.configurationFor(capability,client);
+  }
   private async anyAutoStoryboardImageConnected(client?:MediaTransactionClient):Promise<boolean>{
-    for(const provider of ["openai-media","dashscope-media"] as const){
+    const bound=await this.options.featureImageProvider?.();
+    const candidates=bound ? [bound] : ["openai-media","dashscope-media"] as const;
+    for(const provider of candidates){
       try{await this.autoStoryboardConfiguration(provider,client);return true;}catch{/* try the other */}
     }
     return false;
@@ -266,6 +271,10 @@ export class RealMediaService {
       const frozenImageProvider=snapshot.autoStoryboard
         &&(snapshot.configuration.providerKey==="openai-media"||snapshot.configuration.providerKey==="dashscope-media")
         ? snapshot.configuration.providerKey : null;
+      if(frozenImageProvider){
+        const bound=await this.options.featureImageProvider?.();
+        if(bound&&bound!==frozenImageProvider)throw new PersistenceError("REAL_MEDIA_CONFIGURATION_CHANGED","Storyboard provider changed; obtain a new quote");
+      }
       const current=frozenImageProvider?await this.autoStoryboardConfiguration(frozenImageProvider,client)
         :snapshot.configuration.providerKey==="minimax-tts"?await this.minimaxTtsConfiguration(client)
         :await this.configuration(snapshot.capability,client,snapshot.configuration.providerKey==="comfyui");
@@ -304,7 +313,7 @@ export class RealMediaService {
     return created;
   }
   private async configuration(capability:RealMediaCapability,client?:MediaTransactionClient,comfyui=false){
-    const config=comfyui?await this.options.comfyUiConfigurationFor?.(client):await this.options.configurationFor(capability,client);
+    const config=comfyui?await this.options.comfyUiConfigurationFor?.(client):await this.modelConfiguration(capability,client);
     if(!config?.enabled||config.capability!==capability)throw new PersistenceError("REAL_MEDIA_PROVIDER_DISABLED","This media provider is unavailable");
     return config;
   }

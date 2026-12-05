@@ -12,7 +12,7 @@ import {
   type VimaxCandidateTargets, type VimaxCandidateView, type VimaxCandidateWriteResponse,
 } from "@ai-drama/contracts";
 import {
-  breakdownShotPromptText, freezeVimaxCandidate, hashVimaxCandidateCommand, hashVimaxCandidateFrozen,
+  freezeVimaxCandidate, hashVimaxCandidateCommand, hashVimaxCandidateFrozen,
   hashVimaxCandidateRequest, sameVimaxCandidateSource, vimaxCandidateShotPlans,
 } from "@ai-drama/domain";
 import { PersistenceError, type DatabasePool } from "./job-service";
@@ -402,7 +402,6 @@ export class VimaxCandidateStore {
       const sceneRevisionId = String(row.saved_scene_revision_id);
       const plans = vimaxCandidateShotPlans(frozen);
       const links: Array<{ index: number; shotId: string; shotRevisionId: string }> = [];
-      const sceneForPrompt = { ...frozen.evaluation.review.scene, heading: read.target!.heading, timeOfDay: read.target!.timeOfDay ?? "" };
       for (const [index, shot] of plans.entries()) {
         const version = await client.query<Row>("SELECT row_version FROM scene WHERE id = $1 AND workspace_id = $2", [frozen.target.sceneId, workspaceId]);
         const created = await this.text.createShotScopedInTransaction(client, {
@@ -411,7 +410,7 @@ export class VimaxCandidateStore {
           // Preserve every validated source character and space; the legacy formatter trims dialogue.
           dialogue: shot.dialogue.length === 0 ? null : shot.dialogue.map((line) => `${line.speaker}：${line.line}`).join("\n"),
           plannedDurationMs: shot.plannedSeconds * 1000, durationHint: null,
-          promptText: breakdownShotPromptText(sceneForPrompt, shot), createdBy: actorId, expectedVersion: Number(version.rows[0]!.row_version), traceId,
+          promptText: shot.promptText, createdBy: actorId, expectedVersion: Number(version.rows[0]!.row_version), traceId,
         });
         await this.text.addShotCharacterReferencesInTransaction(client, { workspaceId, projectId,
           shotRevisionId: created.revisionId, characterRevisionIds: shot.characterKeys.map((key) => frozen.source.characters.find((item) => item.key === key)!.revisionId), role: "appears" });

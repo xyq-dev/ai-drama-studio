@@ -24,10 +24,10 @@ export function isBreakdownPrompt(userPrompt: string): boolean {
 
 export function fixtureBreakdownFromPrompt(userPrompt: string): ScriptBreakdownOutput {
   const { episodeNo, script, characters } = breakdownPromptParts(userPrompt);
-  return fixtureBreakdown(episodeNo, script, characters);
+  return fixtureBreakdown(episodeNo, script, characters, userPrompt.includes("firstFrame 写镜头"));
 }
 
-export function fixtureBreakdown(episodeNo: number, script: string, characters: Array<{ key: string; name: string }> = []): ScriptBreakdownOutput {
+export function fixtureBreakdown(episodeNo: number, script: string, characters: Array<{ key: string; name: string }> = [], withFrames = true): ScriptBreakdownOutput {
   const blocks: Array<{ heading: string; lines: string[] }> = [];
   // Lines before the first heading (the episode title) belong to no scene; a script without headings is one scene.
   const preamble: string[] = [];
@@ -63,6 +63,7 @@ export function fixtureBreakdown(episodeNo: number, script: string, characters: 
         sceneKey,
         shotType: spoken ? "近景" : "中景",
         camera: spoken ? "固定机位，人物胸像" : "缓慢推近",
+        ...(withFrames && { firstFrame: spoken ? `${speaker}抬眼，脸朝对话方向` : line.slice(0, 120) }),
         action: (spoken ? `${speaker ?? ""}说话` : line).slice(0, 120),
         dialogue: spoken && speaker ? [{ speaker, line: spoken[2]!.trim().slice(0, 120) }] : [],
         characterKeys: known ? [known.key] : [],

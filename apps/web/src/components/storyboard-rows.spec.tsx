@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HoverMediaPreview } from "./hover-media-preview";
-import { StoryboardRows, type StoryboardShot } from "./storyboard-rows";
+import { StoryboardRows, StoryboardShotPreview, type StoryboardShot } from "./storyboard-rows";
 
 const shot: StoryboardShot = {
   entityId: "shot", rowVersion: 7, currentRevisionId: "revision", approvedRevisionId: "revision",
@@ -61,6 +61,16 @@ describe("storyboard editing overview", () => {
 });
 
 describe("candidate preview", () => {
+  it("prefers a persisted storyboard image to a demo and identifies an unselected or demo frame accurately", () => {
+    const demo = { id: "demo", kind: "IMAGE", storageProvider: "mock-object-store", status: "ACTIVE" } as const;
+    const image = { id: "photo", kind: "IMAGE", storageProvider: "s3", status: "ACTIVE" } as const;
+    const view = render(<StoryboardShotPreview shot={{ ...shot, storyboard: { ...shot.storyboard!, candidates: [demo, image], selectedAssetId: null } }} />);
+    expect(screen.getByText("候选画面")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "预览镜头 1图片" }).querySelector("img")?.getAttribute("src")).toBe("/api/v1/real-media/assets/photo/content");
+    view.rerender(<StoryboardShotPreview shot={{ ...shot, storyboard: { ...shot.storyboard!, candidates: [demo], selectedAssetId: null } }} />);
+    expect(screen.getByText("演示画面")).toBeTruthy();
+    expect(screen.queryByText("已选用")).toBeNull();
+  });
   it("starts a muted inline video on hover, lets the pointer move into the popup, and stops on leave", async () => {
     vi.useFakeTimers();
     render(<HoverMediaPreview kind="video" label="候选镜头" src="/fixture.mp4" />);

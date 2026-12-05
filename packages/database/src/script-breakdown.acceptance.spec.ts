@@ -103,9 +103,9 @@ function outputOf(episodeNo: number, scenes: number, characterKey: string | null
     scenes: Array.from({ length: scenes }, (_, index) => ({ key: `S${String(index + 1)}`, heading: `地点${String(episodeNo)}-${String(index + 1)}`,
       timeOfDay: "夜", description: `林夏在第 ${String(episodeNo)} 集第 ${String(index + 1)} 场停下。` })),
     shots: Array.from({ length: scenes }, (_, index) => [
-      { key: `S${String(index + 1)}-1`, sceneKey: `S${String(index + 1)}`, shotType: "中景", camera: "缓慢推近", action: "林夏停下",
+      { key: `S${String(index + 1)}-1`, sceneKey: `S${String(index + 1)}`, shotType: "中景", camera: "缓慢推近", action: "林夏停下", firstFrame: "林夏双脚并拢站在灯下",
         dialogue: [], characterKeys: [], plannedSeconds: 3 },
-      { key: `S${String(index + 1)}-2`, sceneKey: `S${String(index + 1)}`, shotType: "近景", camera: "固定机位", action: "林夏开口",
+      { key: `S${String(index + 1)}-2`, sceneKey: `S${String(index + 1)}`, shotType: "近景", camera: "固定机位", action: "林夏开口", firstFrame: "林夏抬眼看向门口",
         dialogue: [{ speaker: "林夏", line: `第 ${String(episodeNo)} 集第 ${String(index + 1)} 句。` }],
         characterKeys: characterKey ? [characterKey] : [], plannedSeconds: 4 },
     ]).flat(),
@@ -713,7 +713,7 @@ describe("script breakdown on PostgreSQL", () => {
     expect((record.input as ScriptBreakdownFrozenInput).characters).toEqual([{ key: "C1", characterId: character.entityId, revisionId: character.revisionId, name: "林夏" }]);
     const output: ScriptBreakdownOutput = { ...outputOf(1, 1, "C1") };
     output.scenes.push({ key: "S2", heading: "补充", timeOfDay: "", description: "补充场" });
-    output.shots.push({ key: "S2-1", sceneKey: "S2", shotType: "全景", camera: "远处", action: "林夏离开", dialogue: [], characterKeys: [], plannedSeconds: 5 });
+    output.shots.push({ key: "S2-1", sceneKey: "S2", shotType: "全景", camera: "远处", action: "林夏离开", firstFrame: "林夏侧身站在门旁", dialogue: [], characterKeys: [], plannedSeconds: 5 });
     const executor = await answer(record, output);
     expect(await store.saveBreakdown(ws, record.id, executor, "server-owner", now())).toBe("saved");
     const place = (accept = false) => store.placeBreakdownShots(ws, project, episode.id, record.id, { acceptSceneChanged: accept }, "editor", now());
@@ -723,9 +723,10 @@ describe("script breakdown on PostgreSQL", () => {
     await approveScene(ws, project, episode.id, s1!.scene_id);
     const placed = await place();
     expect(placed.kind === "ok" && placed.outcome).toMatchObject({ placed: ["S1"], awaitingApproval: ["S2"] });
-    const shots = (await pool.query<{ id: string; ordinal: number; dialogue: string | null; planned_duration_ms: number; review_status: string }>(
-      `SELECT r.id, r.ordinal, r.dialogue, r.planned_duration_ms, r.review_status FROM shot s JOIN shot_revision r ON r.id = s.current_revision_id
+    const shots = (await pool.query<{ id: string; ordinal: number; dialogue: string | null; planned_duration_ms: number; review_status: string; prompt_text: string }>(
+      `SELECT r.id, r.ordinal, r.dialogue, r.planned_duration_ms, r.review_status, r.prompt_text FROM shot s JOIN shot_revision r ON r.id = s.current_revision_id
         WHERE s.scene_id = $1 ORDER BY r.ordinal`, [s1!.scene_id])).rows;
+    expect(shots.map(row => row.prompt_text)).toEqual(["地点1-1（夜）；中景；林夏双脚并拢站在灯下", "地点1-1（夜）；近景；林夏抬眼看向门口"]);
     expect(shots.map((row) => [row.ordinal, row.dialogue, row.planned_duration_ms, row.review_status])).toEqual([
       [1, null, 3000, "DRAFT"], [2, "林夏：第 1 集第 1 句。", 4000, "DRAFT"]]);
     const refs = (await pool.query<{ shot_revision_id: string; character_revision_id: string }>(

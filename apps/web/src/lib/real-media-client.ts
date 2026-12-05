@@ -55,6 +55,7 @@ export function checkedRealMediaQuote(value: unknown): RealMediaQuote {
     || typeof q.maximumAmount !== "string" || !AMOUNT.test(q.maximumAmount) || typeof q.providerConfigurationId !== "string" || !UUID.test(q.providerConfigurationId)
     || typeof q.providerConfigurationVersion !== "string" || !q.providerConfigurationVersion || typeof q.priceVersion !== "string" || !q.priceVersion
     || typeof q.expiresAt !== "string" || !Number.isFinite(Date.parse(q.expiresAt))
+    || (q.imageModel !== undefined && (q.capability !== "image.generate" || typeof q.imageModel !== "string" || !q.imageModel.trim()))
     || q.actualCost !== "unknown" || q.singleOperation !== true
     || (q.estimateBasis !== undefined && q.estimateBasis !== "self-hosted-resource-estimate")
     || (q.uncertainJobIds !== undefined && (!Array.isArray(q.uncertainJobIds) || q.uncertainJobIds.length > 20

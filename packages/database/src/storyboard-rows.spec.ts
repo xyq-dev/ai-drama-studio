@@ -36,6 +36,7 @@ describe("storyboard collection view", () => {
     const [sql, params] = query.mock.calls.find(([text]) => text.includes("WITH shot_page AS"))!;
     expect(sql).not.toMatch(/JOIN character_reference_selection|FROM comfyui_shot_image_selection/);
     expect(sql).toContain("asset.source_shot_revision_id = revision.id");
+    expect(sql).toContain("asset.mime_type IN ('image/png', 'image/jpeg', 'image/webp')");
     expect(params).toEqual([...scope.slice(0, 3), 21, scope[3]]);
   });
 
