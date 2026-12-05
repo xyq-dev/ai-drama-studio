@@ -1,3 +1,7 @@
+import { minimaxChannelSaveSchema, type MinimaxChannelView } from "@ai-drama/contracts";
+import { ADMIN_MEDIA_KEYS_SERVICE } from "./admin-media-keys.controller";
+import type { AdminMediaKeysBackend } from "./admin-media-keys.service";
+import { noteCredentialChange } from "./operation-log-store";
 import { Body, Controller, Get, Headers, Inject, Optional, Param, Post, Put, Res } from "@nestjs/common";
 import {
   adminLimitsUpdateSchema,
@@ -15,6 +19,8 @@ export const ADMIN_MODELS_SERVICE = "ADMIN_MODELS_SERVICE";
 export const ADMIN_COMFYUI_CHECK = "ADMIN_COMFYUI_CHECK";
 
 export interface AdminModelsBackend {
+  minimax(): Promise<MinimaxChannelView>;
+  saveMinimax(input: { expectedRevision: number; apiKey: string }): Promise<MinimaxChannelView>;
   vendors(): Promise<AdminVendorView[]>;
   vendor(vendor: AdminVendorKey): Promise<AdminVendorView>;
   saveVendor(vendor: AdminVendorKey, body: AdminVendorSave): Promise<AdminVendorView>;
@@ -39,6 +45,7 @@ export class AdminModelsController {
     @Inject(ADMIN_MODELS_SERVICE) private readonly backend: AdminModelsBackend | null,
     @Optional() @Inject(SITE_AUTH) private readonly site: SiteAuthState | null = null,
     @Optional() @Inject(ADMIN_COMFYUI_CHECK) private readonly checkComfyUi: (() => Promise<ComfyUiAdminCheck>) | null = null,
+    @Optional() @Inject(ADMIN_MEDIA_KEYS_SERVICE) private readonly legacyMedia: AdminMediaKeysBackend | null = null,
   ) {}
 
   @Get("models")
@@ -86,6 +93,28 @@ export class AdminModelsController {
       const input = adminLimitsUpdateSchema.safeParse(body);
       if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
       return backend.updateLimits(input.data);
+    });
+  }
+
+  @Get("models/minimax")
+  minimax(@Headers() headers: RequestHeaders, @Res({ passthrough: true }) response: AdminResponse) {
+    return this.send(response, async () => {
+      const view = await this.authorizedBackend(headers).backend.minimax();
+      if (view.keyConfigured || !this.legacyMedia) return view;
+      const legacy = await this.legacyMedia.view();
+      return { ...view, keyConfigured: legacy.slots.some((slot) => slot.slot === "MINIMAX_API_KEY" && slot.keyConfigured) };
+    });
+  }
+
+  @Put("models/minimax")
+  saveMinimax(@Headers() headers: RequestHeaders, @Body() body: unknown, @Res({ passthrough: true }) response: AdminResponse) {
+    return this.send(response, async () => {
+      const { backend } = this.authorizedBackend(headers, true, "maintain_model_keys");
+      const input = minimaxChannelSaveSchema.safeParse(body);
+      if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+      const view = await backend.saveMinimax(input.data);
+      await noteCredentialChange({ action: "保存渠道密钥", label: "MiniMax", status: "已保存", source: "管理后台 /admin/ai-models" });
+      return view;
     });
   }
 

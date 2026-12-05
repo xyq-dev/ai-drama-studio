@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import * as fs from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
-import { creatorSkillIdSchema, type CreatorSkillId, FEATURE_KEYS, FEATURE_VENDOR_KEYS, type FeatureDraftStatus, type FeatureKey, type FeatureVendor } from "@ai-drama/contracts";
+import { ffApiModelIdSchema, creatorSkillIdSchema, type CreatorSkillId, FEATURE_KEYS, FEATURE_VENDOR_KEYS, type FeatureDraftStatus, type FeatureKey, type FeatureVendor } from "@ai-drama/contracts";
 
 /**
  * Encrypted per-feature drafts. Sibling of models.enc, same MODEL_ADMIN_MASTER_KEY.
@@ -15,7 +15,8 @@ const MAX_BYTES = 256 * 1024;
 const SECRET = z.string().min(8).max(512).regex(/^\S+$/u);
 const revisionSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const slotSchema = z.object({
-  model: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/).nullable(),
+  boundVendor: z.boolean().optional(),
+  model: ffApiModelIdSchema.nullable(),
   credentialRef: z.string().regex(/^fc_[A-Za-z0-9_-]{8,80}$/).nullable(),
   draftStatus: z.enum(["blank", "saved", "testing", "passed", "failed", "unknown"]),
   testToken: z.string().regex(/^[A-Za-z0-9_-]{16,80}$/).nullable(),
@@ -24,9 +25,10 @@ const slotSchema = z.object({
   updatedAt: z.string().datetime().nullable(),
 }).strict();
 const liveSchema = z.object({
+  modelUnavailable: z.boolean().optional(),
   versionId: z.string().regex(/^ver_[A-Za-z0-9_-]{8,80}$/),
   vendor: z.enum(FEATURE_VENDOR_KEYS),
-  model: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
+  model: ffApiModelIdSchema,
   credentialRef: z.string().regex(/^fc_[A-Za-z0-9_-]{8,80}$/),
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict();
@@ -36,12 +38,25 @@ const featureSchema = z.object({
   previousLive: liveSchema.nullable().optional(),
   slots: z.partialRecord(z.enum(FEATURE_VENDOR_KEYS), slotSchema),
 }).strict();
+const ffApiSchema = z.object({
+  revision: revisionSchema,
+  apiKey: SECRET.nullable(),
+  status: z.enum(["not_synced", "listed", "failed", "unknown"]),
+  message: z.string().max(100).nullable(),
+  models: z.array(ffApiModelIdSchema).max(256),
+  syncedAt: z.string().datetime().nullable(),
+}).strict();
+export type FfApiRecord = z.infer<typeof ffApiSchema>;
 const documentSchema = z.object({
+  ffApi: ffApiSchema.optional(),
   revision: revisionSchema,
   skillSwitches: z.partialRecord(creatorSkillIdSchema, z.boolean()).optional(),
   features: z.object({ writing: featureSchema, storyboard: featureSchema, voice: featureSchema }).strict(),
   credentials: z.record(z.string().regex(/^fc_[A-Za-z0-9_-]{8,80}$/), SECRET),
-}).strict();
+}).strict().refine((doc) => {
+  const writing = doc.features.writing;
+  return [writing.live, writing.previousLive].every((item) => item?.vendor !== "ff-api" || doc.credentials[item.credentialRef]);
+});
 const envelopeSchema = z.object({
   format: z.literal(FORMAT),
   nonce: z.string(),
@@ -50,6 +65,7 @@ const envelopeSchema = z.object({
 }).strict();
 
 export interface FeatureSlotRecord {
+  boundVendor?: boolean;
   model: string | null;
   credentialRef: string | null;
   draftStatus: FeatureDraftStatus;
@@ -59,6 +75,7 @@ export interface FeatureSlotRecord {
   updatedAt: string | null;
 }
 export interface FeatureLiveRecord {
+  modelUnavailable?: boolean;
   versionId: string;
   vendor: FeatureVendor;
   model: string;
@@ -71,6 +88,7 @@ export interface FeatureRecord {
   slots: Partial<Record<FeatureVendor, FeatureSlotRecord>>;
 }
 export interface FeatureVaultDocument {
+  ffApi?: FfApiRecord;
   skillSwitches?: Partial<Record<CreatorSkillId, boolean>>;
   revision: number;
   features: Record<FeatureKey, FeatureRecord>;
@@ -133,10 +151,18 @@ export class FeatureConfigVault {
     return this.locked(async (doc) => structuredClone(doc), true);
   }
 
-  async update(mutate: (doc: FeatureVaultDocument) => void, expectedRevision: number): Promise<FeatureVaultDocument> {
+  async update(
+    mutate: (doc: FeatureVaultDocument) => void,
+    expectedRevision: number | { ffApiRevision: number } | { feature: FeatureKey; vendor: FeatureVendor; probeId: string },
+  ): Promise<FeatureVaultDocument> {
     // A missing file is an empty vault. The first save creates it; a file that disappears after it was read is an error.
     return this.locked(async (doc) => {
-      if (doc.revision !== expectedRevision) throw new FeatureVaultError(409, "ADMIN_CONFIG_CONFLICT");
+      const matches = typeof expectedRevision === "number"
+        ? doc.revision === expectedRevision
+        : "ffApiRevision" in expectedRevision
+          ? (doc.ffApi?.revision ?? 0) === expectedRevision.ffApiRevision
+          : doc.features[expectedRevision.feature].slots[expectedRevision.vendor]?.testToken === expectedRevision.probeId;
+      if (!matches) throw new FeatureVaultError(409, "ADMIN_CONFIG_CONFLICT");
       if (doc.revision === Number.MAX_SAFE_INTEGER) throw new FeatureVaultError(503, "ADMIN_CONFIG_STORAGE_UNAVAILABLE");
       mutate(doc);
       doc.revision += 1;

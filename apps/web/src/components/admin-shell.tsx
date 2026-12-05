@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import {
   AI_MODELS_CATALOG_HREF,
-  AI_MODEL_VENDORS,
+  AI_MODEL_CHANNELS,
   isAiModelsPath,
   isFeatureConfigPath,
 } from "../lib/ai-model-vendors";
@@ -72,10 +72,10 @@ const NAV_GROUPS: NavGroup[] = [
 
 function crumbFor(pathname: string): string[] {
   if (isFeatureConfigPath(pathname)) return ["管理后台", "功能配置", "模型与密钥"];
-  if (pathname === AI_MODELS_CATALOG_HREF) return ["管理后台", "AI 大模型", "模型供应商"];
+  if (pathname === AI_MODELS_CATALOG_HREF) return ["管理后台", "AI 大模型", "渠道与密钥"];
   if (isAiModelsPath(pathname)) {
-    const vendor = AI_MODEL_VENDORS.find((item) => pathname === item.href);
-    return ["管理后台", "AI 大模型", vendor?.shortLabel ?? "模型供应商"];
+    const vendor = AI_MODEL_CHANNELS.find((item) => pathname === item.href);
+    return ["管理后台", "AI 大模型", vendor?.shortLabel ?? "渠道与密钥"];
   }
   if (pathname.startsWith("/admin/works")) return ["管理后台", "创作内容", "作品管理"];
   if (pathname.startsWith("/admin/assets")) return ["管理后台", "创作内容", "素材库"];
@@ -262,7 +262,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
               </a>
               {expandVendors ? (
                 <ul className={styles.subnav} aria-label="供应商">
-                  {AI_MODEL_VENDORS.map((vendor) => {
+                  {AI_MODEL_CHANNELS.map((vendor) => {
                     const selected = pathname === vendor.href;
                     return (
                       <li key={vendor.id}>
@@ -407,7 +407,9 @@ export function AdminShell({ children }: { children: ReactNode }) {
               </div>
             </>
           ) : wide ? (
-            <span className={styles.sampleBadge}>运营示例</span>
+            !isAiModelsPath(pathname) && !isFeatureConfigPath(pathname) && (
+              <span className={styles.sampleBadge}>运营示例</span>
+            )
           ) : (
             <button
               ref={opener}

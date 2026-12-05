@@ -1,7 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
+  FEATURE_KEYS,
+  FEATURE_LABELS,
+  featureCapability,
   BAILIAN_PLAN_KEY_MESSAGE,
   isBailianPlanKey,
   isBailianWorkspaceId,
@@ -13,6 +17,9 @@ import { AdminFrame, AdminGateView, useOperatorGate } from "./admin-access";
 import {
   AI_MODELS_CATALOG_HREF,
   AI_MODEL_VENDORS,
+  FF_CHANNEL,
+  MINIMAX_CHANNEL,
+  type AiModelChannel,
   SAVED_SECRET_MASK,
   aiModelVendor,
   type AiModelVendorDef,
@@ -20,6 +27,8 @@ import {
 } from "../lib/ai-model-vendors";
 import { createAdminModelsClient, AdminApiError } from "../lib/admin-models-client";
 import { useModalKeyboard } from "../lib/modal-keyboard";
+import { FfApiConnectionCard, ffStatus, useChannelView } from "./ff-api-connection";
+import { ChannelSecretEditor } from "./channel-key-ui";
 import { ModelSelect } from "./model-select";
 import styles from "./ai-model-vendors.module.css";
 
@@ -52,10 +61,265 @@ function SavedModel({ view }: { view: AdminVendorView }) {
 }
 
 export function AiModelCatalog() {
-  return <VendorScreen />;
+  return (
+    <ChannelPage title="渠道与密钥" catalog>
+      <ChannelKeysPanel />
+    </ChannelPage>
+  );
+}
+
+function ChannelPage({
+  title,
+  catalog,
+  children,
+}: {
+  title: string;
+  catalog?: boolean;
+  children: ReactNode;
+}) {
+  const { gate, reload } = useOperatorGate();
+  return (
+    <AdminFrame>
+      {!catalog && <BackLink />}
+      <header className={styles.intro}>
+        <h1>{title}</h1>
+        {catalog && (
+          <p>
+            每个渠道只需保存一次密钥，再到<a href="/admin/features?feature=writing">模型与密钥</a>
+            分配给创作功能。
+          </p>
+        )}
+      </header>
+      {gate === "ready" ? (
+        children
+      ) : (
+        <AdminGateView gate={gate} onRetry={gate === "failed" ? reload : undefined} />
+      )}
+    </AdminFrame>
+  );
+}
+
+function supportedFeatures(vendor: AiModelChannel["id"]) {
+  const features = FEATURE_KEYS.filter((feature) => featureCapability(feature, vendor)?.connected);
+  return features.length
+    ? features.map((feature) => FEATURE_LABELS[feature]).join("、")
+    : "未接入功能绑定";
+}
+
+function ChannelRow({
+  item,
+  view,
+  status,
+  failed,
+  onReload,
+  onManage,
+  model,
+  tone,
+  current,
+}: {
+  item: AiModelChannel;
+  view: { keyConfigured: boolean } | null;
+  status?: string;
+  tone?: string;
+  failed: boolean;
+  onReload: () => void;
+  onManage: () => void;
+  model?: AdminVendorView;
+  current?: boolean;
+}) {
+  const via =
+    item.id === "ff-api" ? "统一接入" : item.id === "bailian" ? "北京 · 按量付费" : "官方直连";
+  const badge = !view
+    ? failed
+      ? "读取失败"
+      : "正在读取…"
+    : (status ?? (view.keyConfigured ? "密钥已保存" : "待添加密钥"));
+  return (
+    <li className={styles.row} data-channel={item.id}>
+      <div className={styles.vendorCell}>
+        <span aria-hidden="true" className={styles.mark} data-vendor={item.id}>
+          {item.mark}
+        </span>
+        <div>
+          {current ? (
+            <strong>{item.label}</strong>
+          ) : (
+            <a href={item.href}>
+              {item.label}
+              <span aria-hidden="true"> ›</span>
+            </a>
+          )}
+          <small>{via}</small>
+        </div>
+      </div>
+      <div className={styles.uses}>
+        {supportedFeatures(item.id)}
+        {model?.model && (
+          <small className={styles.detail}>
+            默认模型 · <SavedModel view={model} />
+          </small>
+        )}
+      </div>
+      <div className={styles.badgeWrap}>
+        <span
+          className={styles.badge}
+          role="status"
+          data-outcome={failed ? "failed" : (tone ?? (view?.keyConfigured ? "saved" : undefined))}
+        >
+          {badge}
+        </span>
+      </div>
+      <button
+        className={styles.rowAction}
+        type="button"
+        disabled={!failed && !view}
+        onClick={failed ? onReload : onManage}
+      >
+        {failed ? "重新读取" : view?.keyConfigured ? "管理密钥" : "添加密钥"}
+      </button>
+    </li>
+  );
+}
+
+function FfKeyRow({ client }: { client: Client }) {
+  const { view, setView, failed, reload } = useChannelView(client.ffApi);
+  const [editing, setEditing] = useState(false);
+  return (
+    <>
+      <ChannelRow
+        item={FF_CHANNEL}
+        view={view}
+        failed={failed}
+        onReload={reload}
+        status={view ? ffStatus(view) : undefined}
+        tone={view?.status}
+        onManage={() => setEditing(true)}
+      />
+      {editing && view && (
+        <ChannelSecretEditor
+          name="FF API"
+          configured={view.keyConfigured}
+          baseUrl={view.baseUrl}
+          onClose={() => setEditing(false)}
+          onReload={reload}
+          onSave={async (apiKey) => {
+            setView(
+              await client.saveFfApi({
+                expectedRevision: view.revision,
+                secretAction: "replace",
+                apiKey,
+              }),
+            );
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function MiniMaxKeyRow({ client, current }: { client: Client; current?: boolean }) {
+  const { view, setView, failed, reload } = useChannelView(client.miniMaxKey);
+  const [editing, setEditing] = useState(false);
+  return (
+    <>
+      <ChannelRow
+        item={MINIMAX_CHANNEL}
+        current={current}
+        view={view}
+        failed={failed}
+        onReload={reload}
+        onManage={() => setEditing(true)}
+      />
+      {editing && view && (
+        <ChannelSecretEditor
+          name="MiniMax"
+          configured={view.keyConfigured}
+          onClose={() => setEditing(false)}
+          onReload={reload}
+          onSave={async (apiKey) => {
+            setView(await client.saveMiniMaxKey(view.revision, apiKey));
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function DirectKeyRows({ client }: { client: Client }) {
+  const { view: views, setView, failed, reload } = useChannelView(client.vendors);
+  const [editing, setEditing] = useState<AdminVendorView | null>(null);
+  return (
+    <>
+      {AI_MODEL_VENDORS.map((item) => {
+        const view = views?.find(({ vendor }) => vendor === item.id) ?? null;
+        return (
+          <ChannelRow
+            key={item.id}
+            item={item}
+            view={view}
+            model={view ?? undefined}
+            failed={failed || (views !== null && !view)}
+            onReload={reload}
+            onManage={() => setEditing(view)}
+          />
+        );
+      })}
+      {editing && (
+        <VendorEditor
+          credentialsOnly
+          client={client}
+          initial={editing}
+          onClose={() => setEditing(null)}
+          onChange={() => {}}
+          onSave={(next) => {
+            setView(
+              (previous) =>
+                previous?.map((item) => (item.vendor === next.vendor ? next : item)) ?? null,
+            );
+            setEditing(null);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+export function ChannelKeysPanel({ miniMaxOnly = false }: { miniMaxOnly?: boolean }) {
+  const [client] = useState(() => createAdminModelsClient());
+  return (
+    <section className={styles.table} aria-label="渠道与密钥">
+      <div className={styles.columns} aria-hidden="true">
+        <span>接入渠道</span>
+        <span>支持的功能</span>
+        <span>配置状态</span>
+        <span>操作</span>
+      </div>
+      <ul>
+        {!miniMaxOnly && (
+          <>
+            <FfKeyRow client={client} />
+            <DirectKeyRows client={client} />
+          </>
+        )}
+        <MiniMaxKeyRow client={client} current={miniMaxOnly} />
+      </ul>
+    </section>
+  );
 }
 
 export function AiModelVendorSettings({ vendorId }: { vendorId: string }) {
+  if (vendorId === "ff-api")
+    return (
+      <ChannelPage title="FF API 接入设置">
+        <FfApiConnectionCard />
+      </ChannelPage>
+    );
+  if (vendorId === "minimax")
+    return (
+      <ChannelPage title="MiniMax 渠道密钥">
+        <ChannelKeysPanel miniMaxOnly />
+      </ChannelPage>
+    );
   const vendor = aiModelVendor(vendorId);
   if (vendor) return <VendorScreen key={vendor.id} vendor={vendor} />;
   return (
@@ -69,25 +333,25 @@ export function AiModelVendorSettings({ vendorId }: { vendorId: string }) {
 function BackLink() {
   return (
     <a className={styles.back} href={AI_MODELS_CATALOG_HREF}>
-      全部供应商
+      全部渠道
     </a>
   );
 }
 
-function VendorScreen({ vendor }: { vendor?: AiModelVendorDef }) {
+function VendorScreen({ vendor }: { vendor: AiModelVendorDef }) {
   const [client] = useState(() => createAdminModelsClient());
   const { gate, reload } = useOperatorGate();
-  const [views, setViews] = useState<AdminVendorView[] | null>(null);
+  const [view, setView] = useState<AdminVendorView | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (gate !== "ready") return;
     let current = true;
     setFailed(false);
-    const read = vendor ? client.vendor(vendor.id).then((view) => [view]) : client.vendors();
-    read
+    client
+      .vendor(vendor.id)
       .then((received) => {
-        if (current) setViews(received);
+        if (current) setView(received);
       })
       .catch(() => {
         if (current) setFailed(true);
@@ -97,75 +361,34 @@ function VendorScreen({ vendor }: { vendor?: AiModelVendorDef }) {
     };
   }, [client, gate, vendor]);
 
-  const state = gate !== "ready" ? gate : failed ? "failed" : !views ? "loading" : "ready";
+  const state = gate !== "ready" ? gate : failed ? "failed" : !view ? "loading" : "ready";
   return (
     <AdminFrame>
-      {vendor && <BackLink />}
+      <BackLink />
       <header className={styles.intro}>
-        {vendor ? (
-          <div className={styles.vendorTitle}>
-            <span className={styles.mark} data-vendor={vendor.id}>
-              {vendor.mark}
-            </span>
-            <div>
-              <h1>{vendor.label}</h1>
-              <p>供应商设置</p>
-            </div>
+        <div className={styles.vendorTitle}>
+          <span className={styles.mark} data-vendor={vendor.id}>
+            {vendor.mark}
+          </span>
+          <div>
+            <h1>{vendor.label}</h1>
+            <p>供应商设置</p>
           </div>
-        ) : (
-          <h1>模型供应商</h1>
-        )}
+        </div>
       </header>
       {state !== "ready" ? (
         <AdminGateView gate={state} onRetry={state === "failed" ? reload : undefined} />
-      ) : vendor && views?.[0] ? (
-        <VendorSettings
-          client={client}
-          view={views[0]}
-          onSave={(next) => {
-            if (next.vendor === vendor.id) setViews([next]);
-            else window.location.assign(aiModelVendor(next.vendor)!.href);
-          }}
-        />
       ) : (
-        <section className={styles.table} aria-label="模型供应商">
-          <div className={styles.columns}>
-            <span>供应商</span>
-            <span>默认模型</span>
-            <span>API 凭证</span>
-            <span />
-          </div>
-          <ul>
-            {AI_MODEL_VENDORS.map((item) => {
-              const view = views?.find(({ vendor }) => vendor === item.id);
-              if (!view) return null;
-              return (
-                <li key={item.id} className={styles.row}>
-                  <div className={styles.vendorCell}>
-                    <span className={styles.mark} data-vendor={item.id}>
-                      {item.mark}
-                    </span>
-                    <div>
-                      <strong>{item.label}</strong>
-                      <small>{view.models.length} 个可选模型</small>
-                    </div>
-                  </div>
-                  <div>
-                    <SavedModel view={view} />
-                  </div>
-                  <div>
-                    {view.keyConfigured
-                      ? `${item.shortLabel} 项目密钥  ${SAVED_SECRET_MASK}`
-                      : "未绑定"}
-                  </div>
-                  <div className={styles.rowAction}>
-                    <a href={item.href}>进入设置</a>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
+        view && (
+          <VendorSettings
+            client={client}
+            view={view}
+            onSave={(next) => {
+              if (next.vendor === vendor.id) setView(next);
+              else window.location.assign(aiModelVendor(next.vendor)!.href);
+            }}
+          />
+        )
       )}
     </AdminFrame>
   );
@@ -353,6 +576,7 @@ function VendorSettings({
 }
 
 function VendorEditor({
+  credentialsOnly = false,
   client,
   initial,
   onClose,
@@ -360,6 +584,7 @@ function VendorEditor({
   onChange,
 }: {
   client: Client;
+  credentialsOnly?: boolean;
   initial: AdminVendorView;
   onClose: () => void;
   onSave: (view: AdminVendorView) => void;
@@ -403,9 +628,11 @@ function VendorEditor({
   }
   useModalKeyboard(true, modal, cancel);
   useEffect(() => {
-    modal.current?.querySelector("select")?.focus();
+    const previous = document.activeElement;
+    (modal.current?.querySelector<HTMLElement>("select,input") ?? modal.current)?.focus();
     return () => {
       requestNumber.current++;
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
   }, []);
 
@@ -437,7 +664,7 @@ function VendorEditor({
       setError({ field: "key", text: "请输入 8 至 256 个不含空格的密钥字符。" });
       return;
     }
-    if (!model && (view.model || !replace)) {
+    if (!credentialsOnly && !model && (view.model || !replace)) {
       setError({ field: "model", text: "请选择模型" });
       return;
     }
@@ -499,58 +726,64 @@ function VendorEditor({
     }
   }
 
-  return (
-    <div className={styles.modal}>
+  const title = credentialsOnly ? aiModelVendor(vendor)?.label + " 渠道密钥" : "编辑设置";
+  const form = (
+    <div className={styles.modal} data-credentials-only={credentialsOnly}>
       <div
         ref={modal}
         className={styles.drawer}
         role="dialog"
         aria-modal="true"
-        aria-label="编辑设置"
+        aria-label={title}
+        tabIndex={-1}
       >
         <div className={styles.drawerHead}>
-          <h2>编辑设置</h2>
+          <h2>{title}</h2>
           <button type="button" className={styles.quiet} onClick={cancel} disabled={saving}>
             取消
           </button>
         </div>
-        <label className={styles.field}>
-          <span>供应商</span>
-          <select
-            value={vendor}
-            disabled={saving}
-            onChange={(event) => void switchVendor(event.target.value as AiModelVendorId)}
-          >
-            {AI_MODEL_VENDORS.map(({ id, label }) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-        {view && <small className={styles.detail}>{channelLabel(view)}</small>}
-        <div className={styles.field}>
-          <ModelSelect
-            key={vendor}
-            label="模型"
-            value={model}
-            options={view?.models ?? []}
-            disabled={saving || !view?.models.length}
-            onChange={(value) => {
-              setModel(value);
-              clearField("model");
-              onChange();
-            }}
-          />
-          {fieldError("model")}
-          {view && !view.models.length && (
-            <small className={styles.detail}>{emptyCatalogHint(view)}</small>
-          )}
-        </div>
+        {!credentialsOnly && (
+          <>
+            <label className={styles.field}>
+              <span>供应商</span>
+              <select
+                value={vendor}
+                disabled={saving}
+                onChange={(event) => void switchVendor(event.target.value as AiModelVendorId)}
+              >
+                {AI_MODEL_VENDORS.map(({ id, label }) => (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {view && <small className={styles.detail}>{channelLabel(view)}</small>}
+            <div className={styles.field}>
+              <ModelSelect
+                key={vendor}
+                label="模型"
+                value={model}
+                options={view?.models ?? []}
+                disabled={saving || !view?.models.length}
+                onChange={(value) => {
+                  setModel(value);
+                  clearField("model");
+                  onChange();
+                }}
+              />
+              {fieldError("model")}
+              {view && !view.models.length && (
+                <small className={styles.detail}>{emptyCatalogHint(view)}</small>
+              )}
+            </div>
+          </>
+        )}
         {view && (
           <>
             <div className={styles.field}>
-              <span>API 凭证</span>
+              <span>{credentialsOnly ? "API Key" : "API 凭证"}</span>
               {view.keyConfigured && !replacing ? (
                 <div className={styles.keyRow}>
                   <span aria-label="已保存密钥">{SAVED_SECRET_MASK}</span>
@@ -645,14 +878,24 @@ function VendorEditor({
             <button
               type="button"
               className={styles.primary}
-              disabled={saving || !view || planKey}
+              disabled={
+                saving ||
+                !view ||
+                planKey ||
+                (credentialsOnly && (!dirty || ((!view.keyConfigured || replacing) && !key.trim())))
+              }
               onClick={() => void save()}
             >
-              {saving ? "正在保存…" : "保存设置"}
+              {saving
+                ? "正在保存…"
+                : credentialsOnly && (replacing || !view?.keyConfigured)
+                  ? "保存密钥"
+                  : "保存设置"}
             </button>
           )}
         </div>
       </div>
     </div>
   );
+  return credentialsOnly ? createPortal(form, document.body) : form;
 }

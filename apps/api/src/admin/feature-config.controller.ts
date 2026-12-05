@@ -6,6 +6,7 @@ import {
   skillToggleSchema,
   FEATURE_LABELS,
   FEATURE_VENDOR_LABELS,
+  ffApiConnectionSaveSchema, ffApiSyncSchema,
   featureDraftSaveSchema,
   featureEnableRequestSchema,
   featureRollbackRequestSchema,
@@ -37,6 +38,45 @@ export class FeatureConfigController {
     @Inject(FEATURE_CONFIG_SERVICE) private readonly backend: FeatureConfigService | null,
     @Optional() @Inject(SITE_AUTH) private readonly site: SiteAuthState | null = null,
   ) {}
+
+  @Get("models/ff-api")
+  ffApiConnection(@Headers() headers: RequestHeaders, @Res({ passthrough: true }) response: AdminResponse) {
+    return this.send(response, () => {
+      const { auth, backend } = this.configured();
+      this.requireOperator(headers, auth);
+      return backend.ffApi.view();
+    });
+  }
+
+  @Put("models/ff-api")
+  saveFfApiConnection(@Headers() headers: RequestHeaders, @Body() body: unknown, @Res({ passthrough: true }) response: AdminResponse) {
+    return this.send(response, async () => {
+      const { auth, backend } = this.configured();
+      const session = this.requireOperator(headers, auth, "maintain_model_keys");
+      authorizeJsonWrite(auth, headers);
+      const input = ffApiConnectionSaveSchema.safeParse(body);
+      if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+      const view = await backend.ffApi.save(input.data);
+      await noteOperation({ actor: session.username, action: input.data.secretAction === "replace" ? "保存渠道密钥" : "清除渠道密钥",
+        target: "FF API", result: "success", source: "管理后台 /admin/ai-models" });
+      return view;
+    });
+  }
+
+  @Post("models/ff-api/sync")
+  syncFfApiModels(@Headers() headers: RequestHeaders, @Body() body: unknown, @Res({ passthrough: true }) response: AdminResponse) {
+    return this.send(response, async () => {
+      const { auth, backend } = this.configured();
+      const session = this.requireOperator(headers, auth, "probe_models");
+      authorizeJsonWrite(auth, headers);
+      const input = ffApiSyncSchema.safeParse(body);
+      if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+      const view = await backend.ffApi.sync(input.data.expectedRevision);
+      await noteOperation({ actor: session.username, action: "同步模型目录", target: "FF API",
+        result: view.status === "listed" ? "success" : "failed", detail: view.message ?? undefined, source: "管理后台 /admin/ai-models" });
+      return view;
+    });
+  }
 
   @Get("features")
   features(@Headers() headers: RequestHeaders, @Res({ passthrough: true }) response: AdminResponse) {

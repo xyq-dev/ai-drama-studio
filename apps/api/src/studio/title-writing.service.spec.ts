@@ -9,9 +9,9 @@ import {
   type TitleWritingProviderEnv,
   type WritingTransport,
 } from "@ai-drama/providers";
-import { fixtureChatTransport, type FixtureExchange, type FixtureStep } from "@ai-drama/providers/title-writing-fixtures";
+import { fixtureConcept, fixtureOutline, fixtureEpisode, fixtureChatTransport, type FixtureExchange, type FixtureStep } from "@ai-drama/providers/title-writing-fixtures";
 import { loadApiEnv } from "../config/env";
-import { TitleWritingService } from "./title-writing.service";
+import { TitleWritingService, type TitleWritingDependencies } from "./title-writing.service";
 
 const WS = "11111111-1111-4111-8111-111111111111";
 const P1 = "22222222-2222-4222-8222-222222222222";
@@ -39,15 +39,9 @@ function setup(options: {
   /** Episode plans by project; a project without one is a three-episode project with no target. */
   plans?: Record<string, { episodeCount: number; targetEpisodeSeconds: number }>;
   planReady?: boolean;
-  featureWritingLock?: () => Promise<{
-    providerKey: "openai" | "anthropic" | "deepseek" | "bailian";
-    model: string;
-    configVersion: string;
-    credentialRef?: string;
-    apiKey?: string;
-    providerAdapter?: "bailian.ai-sdk.v1" | "deepseek.ai-sdk.v1";
-  } | null>;
-  featureWritingCommit?: (input: { runId: string; projectId: string; providerKey: "openai" | "anthropic" | "deepseek"; model: string; configVersion: string; credentialRef: string }) => Promise<void>;
+  featureWritingLock?: TitleWritingDependencies["featureWritingLock"];
+  featureWritingCommit?: TitleWritingDependencies["featureWritingCommit"];
+  onProductionExchange?: ConstructorParameters<typeof TitleWritingEngine>[0]["onProductionExchange"];
   featureCredential?: (run: { id: string; providerKey: string; model: string }) => Promise<{ apiKey: string; url: string; models: readonly string[] } | null>;
 } = {}) {
   const store = new InMemoryTitleWritingStore();
@@ -60,6 +54,7 @@ function setup(options: {
   const transport: WritingTransport = fixtureChatTransport("夜班证词", { seen, ...(options.override ? { override: options.override } : {}) });
   const engine = new TitleWritingEngine({ workspaceId: WS, store, providers, transport, maxCallsPerDay: 30, timeoutMs: 20,
     onMembershipSignal: options.creatorMembership?.noteRun.bind(options.creatorMembership),
+    ...(options.onProductionExchange ? { onProductionExchange: options.onProductionExchange } : {}),
     ...(options.featureCredential ? { featureCredential: options.featureCredential } : {}) });
   const pending: Array<Promise<void>> = [];
   const service = new TitleWritingService({
@@ -579,4 +574,107 @@ describe("environment", () => {
     const fromProcess = loadApiEnv({ ...base, OPENAI_API_KEY: SECRET, TITLE_WRITING_OPENAI_MODELS: "o-1", TITLE_WRITING_ENABLED: "true" });
     expect(fromProcess).toMatchObject({ OPENAI_API_KEY: SECRET, TITLE_WRITING_OPENAI_MODELS: "o-1", TITLE_WRITING_ENABLED: true });
   });
+});
+
+describe("FF API writing binding", () => {
+  const title = "夜班证词";
+  const model = "Synthetic/FF:1";
+  const apiKey = "synthetic-ff-credential";
+  const url = "https://api.playhubs.cn/v1/chat/completions";
+  const lock = { providerKey: "ff-api", model, apiKey, configVersion: "ver-1", credentialRef: "ref-1",
+    providerAdapter: "ff-api.chat-completions.v1" } as const;
+  const request = { title, providerKey: lock.providerKey, model };
+
+  it("uses a frozen credential and catalog ID for a single episode and its replay", async () => {
+    const remembered = vi.fn();
+    let active = true;
+    const { store, service, seen, settle } = setup({
+      plans: { [P1]: { episodeCount: 1, targetEpisodeSeconds: 60 } },
+      defaultProvider: "anthropic",
+      featureWritingLock: async () => active ? lock : null,
+      featureWritingCommit: async record => { remembered(record); active = false; },
+      featureCredential: async run => {
+        if (remembered.mock.calls[0]?.[0]?.runId !== run.id) return null;
+        return { apiKey, url, models: [model] };
+      },
+      override: step => {
+        const result = step === "concept" ? fixtureConcept(title) : step === "outline" ? fixtureOutline(1) : fixtureEpisode(1);
+        return { status: 200, body: { object: "chat.completion", model, choices: [{ message: { role: "assistant", content: JSON.stringify(result) } }] } };
+      },
+    });
+    store.ffApiReady = true;
+    const options = await service.options(true);
+    expect(options.body).toMatchObject({
+      defaultProvider: "ff-api", code: "TITLE_WRITING_READY",
+      providers: [{ providerKey: "ff-api", ready: true, defaultModel: model, models: [model] }],
+    });
+    expect(seen).toHaveLength(0);
+    const started = await service.start(P1, request, TOKEN, CONTEXT("ff-freeze"));
+    expect(started.status).toBe(201);
+    await settle();
+    expect(remembered).toHaveBeenCalledTimes(1);
+    expect(remembered.mock.calls[0]?.[0]).toMatchObject({ providerKey: "ff-api", model, credentialRef: lock.credentialRef });
+    const saved = (await store.latestRun(WS, P1))!;
+    expect(saved.run).toMatchObject({ state: "completed", storySave: "saved",
+      input: { providerKey: lock.providerKey, providerAdapter: lock.providerAdapter, model } });
+    expect(saved.steps.map(x => x.stepKey)).toEqual(["concept", "outline", "episode:1"]);
+    expect(seen.map(x => [x.url, x.body.model, x.authorization])).toEqual(Array(3).fill([url, model, `Bearer ${apiKey}`]));
+    expect(saved.calls.every(call => call.providerKey === "ff-api" && call.responseModel === model)).toBe(true);
+    expect(JSON.stringify({ saved, options, started })).not.toContain(apiKey);
+    expect((await service.start(P1, request, TOKEN, CONTEXT("ff-freeze"))).status).toBe(200);
+    await settle();
+    expect(seen).toHaveLength(3);
+  });
+
+  it("blocks a delisted model from new runs even when another provider is configured", async () => {
+    const { service, store, seen } = setup({ featureWritingLock: async () => ({ ...lock, modelUnavailable: true }) });
+    store.ffApiReady = true;
+    expect((await service.options()).body).toMatchObject({ defaultProvider: "ff-api", code: "TITLE_WRITING_MODEL_UNAVAILABLE",
+      providers: [{ providerKey: "ff-api", ready: false, defaultModel: model }] });
+    const refused = await service.start(P1, { title }, TOKEN, CONTEXT("ff-delisted"));
+    expect(refused.body).toMatchObject({ error: { code: "TITLE_WRITING_MODEL_UNAVAILABLE" } });
+    expect(store.runs).toHaveLength(0);
+    expect(seen).toHaveLength(0);
+  });
+
+  it("records a timeout as unknown in both the call and the admin usage callback without retry", async () => {
+    const events = vi.fn(async () => undefined);
+    const { service, store, seen, settle } = setup({
+      featureWritingLock: async () => lock, featureCredential: async () => ({ apiKey, url, models: [model] }),
+      override: () => "hang", onProductionExchange: events,
+    });
+    store.ffApiReady = true;
+    expect((await service.start(P1, request, TOKEN, CONTEXT("ff-timeout"))).status).toBe(201);
+    await settle();
+    expect(events).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ providerKey: "ff-api", result: "unknown" }));
+    expect((await store.latestRun(WS, P1))?.calls[0]).toMatchObject({ state: "unknown", errorCode: "timeout" });
+    expect(seen).toHaveLength(1);
+  });
+
+  it("refuses an unready store or a stale editor without creating a run or replacing the chosen model", async () => {
+    let active = true;
+    const { service, store, seen } = setup({ featureWritingLock: async () => active ? lock : null });
+    expect((await service.options()).body).toMatchObject({ code: "TITLE_WRITING_PROVIDER_STORAGE_UNAVAILABLE", providers: [{providerKey:"ff-api",ready:false}] });
+    expect((await service.start(P1, request, TOKEN, CONTEXT("ff-unready"))).status).toBe(503);
+    store.ffApiReady = true;
+    expect((await service.start(P1, { ...request, model: "other" }, TOKEN, CONTEXT("ff-changed"))).status).toBe(409);
+    expect((await service.start(P1, { title, providerKey: "openai" }, TOKEN, CONTEXT("direct-changed"))).status).toBe(409);
+    active = false;
+    expect((await service.start(P1, request, TOKEN, CONTEXT("ff-not-active"))).status).toBe(409);
+    expect(store.runs).toHaveLength(0);
+    expect(seen).toHaveLength(0);
+  });
+
+  it.each([null, { apiKey, url: "https://example.invalid", models: [model] }, { apiKey, url, models: ["other"] }])(
+    "never falls back to process credentials for an invalid task lock", async invalid => {
+      const { service, store, seen, settle } = setup({ featureWritingLock: async () => lock, featureCredential: async () => invalid });
+      store.ffApiReady = true;
+      expect((await service.start(P1, request, TOKEN, CONTEXT("ff-no-task-key"))).status).toBe(201);
+      await settle();
+      const bundle = await store.latestRun(WS, P1);
+      expect(bundle?.run.state).toBe("needs_attention");
+      expect(bundle?.calls).toHaveLength(0);
+      expect(seen).toHaveLength(0);
+    },
+  );
 });

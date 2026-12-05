@@ -58,6 +58,7 @@ export {
   parseModelList,
   providerConfigFor,
   sendWriting,
+  sendFfApiWriting,
   titleWritingProviderConfigs,
   type TitleWritingProviderEnv,
   type WritingAdapter,

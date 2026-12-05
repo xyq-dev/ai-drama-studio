@@ -98,7 +98,7 @@ it("shows the four formal groups and Hongguo admin branding", async () => {
   expect(within(nav).getByRole("link", { name: "会员管理" })).toBeTruthy();
   expect(screen.getByText("红果")).toBeTruthy();
   expect(screen.getByText("运营管理后台")).toBeTruthy();
-  expect(screen.getByText("运营示例")).toBeTruthy();
+  expect(screen.queryByText("运营示例")).toBeNull();
   expect(screen.getByText("平台管理员")).toBeTruthy();
   expect(screen.getByText("已登录")).toBeTruthy();
   expect(screen.getByRole("link", { name: "返回创作中心" }).getAttribute("href")).toBe("/studio");
@@ -372,11 +372,14 @@ it("highlights AI 大模型, expands the vendor submenu, and uses the catalog br
   );
   expect(within(nav).getByRole("link", { name: "DeepSeek" })).toBeTruthy();
   expect(within(nav).getByRole("link", { name: "阿里云百炼" })).toBeTruthy();
+  expect(within(nav).getByRole("link", { name: "FF API" }).getAttribute("href")).toBe("/admin/ai-models/ff-api");
+  expect(within(nav).getByRole("link", { name: "MiniMax" }).getAttribute("href")).toBe("/admin/ai-models/minimax");
+  expect(screen.queryByText("运营示例")).toBeNull();
   expect(within(nav).getByRole("link", { name: "Anthropic (Claude)" })).toBeTruthy();
   const crumb = screen.getByRole("navigation", { name: "面包屑" });
   expect(crumb.textContent).toContain("管理后台");
   expect(crumb.textContent).toContain("AI 大模型");
-  expect(crumb.textContent).toContain("模型供应商");
+  expect(crumb.textContent).toContain("渠道与密钥");
   expect(crumb.textContent).not.toContain("模型与密钥");
 });
 
@@ -402,7 +405,7 @@ it("keeps the OpenAI settings breadcrumb and selected vendor on the AI 大模型
   expect(crumb.textContent).toContain("管理后台");
   expect(crumb.textContent).toContain("AI 大模型");
   expect(crumb.textContent).toContain("OpenAI");
-  expect(crumb.textContent).not.toContain("模型供应商");
+  expect(crumb.textContent).not.toContain("渠道与密钥");
 });
 
 it("shows the current category on a narrow feature-config header and does not expand vendors in that menu", async () => {

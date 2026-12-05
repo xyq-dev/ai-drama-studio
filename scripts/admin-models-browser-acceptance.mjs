@@ -1,5 +1,6 @@
 // Real Chrome -> production Next (page proxy) -> Nest site login + admin controller -> encrypted temporary file.
 // This isolated harness never connects to the application DB or a model provider.
+import { checkFfBindings } from "./admin-models-ff-browser.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -31,7 +32,7 @@ let browser;
 const evidence = {
   kind: "real-browser-real-site-login-admin-http-temporary-encrypted-file", database: false, modelCalls: 0,
   headSha: process.env.ADMIN_MODELS_HEAD_SHA || null,
-  routeFulfill: false, mockFetch: false, screenshots: [], checks: {}, errors: [],
+  routeFulfill: false, mockFetch: "server-ff-provider-only", screenshots: [], checks: {}, errors: [],
 };
 await mkdir(output, { recursive: true });
 function launch(args, cwd = root) {
@@ -97,6 +98,12 @@ try {
     ...(process.env.CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH } : {}),
     args: ["--no-sandbox"] });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  await context.route("**/*", route => {
+    if (new URL(route.request().url()).origin === origin) return route.continue();
+    if (new URL(route.request().url()).origin === "https://fonts.googleapis.com" && route.request().resourceType() === "stylesheet") return route.abort();
+    evidence.errors.push("Unexpected origin " + new URL(route.request().url()).origin);
+    return route.abort();
+  });
   const page = await context.newPage();
   page.on("pageerror", (error) => evidence.errors.push(error.message));
   const requests = [];
@@ -131,6 +138,7 @@ try {
   const leaked = [fakeKey, fakeServiceKey, fakeDeepseekKey, fakeWorkspace, password];
   assert.equal(leaked.some((secret) => JSON.stringify(features.body).includes(secret)), false);
   assert.equal((await page.content()).includes(password), false);
+  await checkFfBindings(page, output, evidence);
   await capture(page, "desktop-model-picker");
   await capture(page, "desktop-models-saved");
   await page.reload();

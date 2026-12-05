@@ -41,7 +41,7 @@ import {
 } from "@ai-drama/contracts";
 import { breakdownDialogueText, breakdownShotPromptText, formatTitleEpisode, shotsOfScene } from "@ai-drama/domain";
 import { projectEpisodePlanIn } from "./episode-plan";
-import { WRITING_PROVIDER_MIGRATION } from "./migrations";
+import { FF_API_WRITING_MIGRATION, WRITING_PROVIDER_MIGRATION } from "./migrations";
 import { PersistenceError, type DatabasePool } from "./job-service";
 import type { TextChainService } from "./text-chain";
 import { settleCreatorQuotaHold } from "./creator-quota-settle";
@@ -229,7 +229,20 @@ export class PostgresTitleWritingStore implements TitleWritingStore {
   }
 
   /** Check the current schema on activation and execution, including after a database rollback. */
-  async bailianStorageReady(): Promise<boolean> {
+  bailianStorageReady(): Promise<boolean> {
+    return this.featureProviderStorageReady("bailian");
+  }
+
+  async ffApiStorageReady(): Promise<boolean> {
+    try {
+      const applied = await this.query("SELECT 1 FROM schema_migration WHERE name = $1", [FF_API_WRITING_MIGRATION]);
+      return Boolean(applied.rows[0]) && await this.featureProviderStorageReady("ff-api");
+    } catch {
+      return false;
+    }
+  }
+
+  private async featureProviderStorageReady(key: "bailian" | "ff-api"): Promise<boolean> {
     if (!(await this.storageReady())) return false;
     try {
       // PostgreSQL deparses the repository's provider_key IN ('a', 'b', …) CHECK as a text-array ANY.
@@ -237,11 +250,11 @@ export class PostgresTitleWritingStore implements TitleWritingStore {
       const providerList = String.raw`^\(provider_key = ANY \(ARRAY\['[a-z0-9_-]+'::text(, '[a-z0-9_-]+'::text)*\]\)\)$`;
       const checks = await this.query(
         `SELECT count(*) = 2 AND count(DISTINCT conrelid) = 2
-            AND bool_and(predicate ~ $1 AND predicate LIKE '%''bailian''::text%') AS ready
-           FROM (SELECT conrelid, pg_get_expr(conbin, conrelid) AS predicate FROM pg_constraint
+            AND bool_and(convalidated AND predicate ~ $1 AND predicate LIKE $2) AS ready
+           FROM (SELECT conrelid, convalidated, pg_get_expr(conbin, conrelid) AS predicate FROM pg_constraint
                   WHERE conrelid IN (to_regclass('title_writing_run'), to_regclass('title_writing_call'))
                     AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%provider_key%') checks`,
-        [providerList],
+        [providerList, `%'${key}'::text%`],
       );
       return checks.rows[0]?.ready === true;
     } catch {

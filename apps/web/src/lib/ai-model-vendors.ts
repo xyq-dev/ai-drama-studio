@@ -41,6 +41,23 @@ export const AI_MODEL_VENDORS: readonly AiModelVendorDef[] = [
   },
 ];
 
+export const FF_CHANNEL = {
+  id: "ff-api",
+  label: "FF API",
+  shortLabel: "FF API",
+  mark: "FF",
+  href: "/admin/ai-models/ff-api",
+} as const;
+export const MINIMAX_CHANNEL = {
+  id: "minimax",
+  label: "MiniMax",
+  shortLabel: "MiniMax",
+  mark: "M",
+  href: "/admin/ai-models/minimax",
+} as const;
+export const AI_MODEL_CHANNELS = [FF_CHANNEL, ...AI_MODEL_VENDORS, MINIMAX_CHANNEL] as const;
+export type AiModelChannel = (typeof AI_MODEL_CHANNELS)[number];
+
 export const AI_MODELS_CATALOG_HREF = "/admin/ai-models";
 
 export function isAiModelVendorId(value: string | undefined): value is AiModelVendorId {

@@ -1,0 +1,124 @@
+// Test harness only. No provider transport, administrative test switch or fixture route ships in the application.
+import assert from "node:assert/strict";
+import { resolve } from "node:path";
+const loopback = "http://127.0.0.1:3841";
+const models = ["grok-4.7", "gpt-6.2-sol"];
+const key = "fixture-not-a-real-channel-key";
+const statsPath = "/__fixture/ff-requests";
+
+export function ffFixture() {
+  const calls = { catalog: 0, probes: 0, invalid: 0 };
+  const fetchMock = async (input, init) => {
+    const req = new Request(input, init);
+    if (req.headers.get("authorization") === "Bearer " + key) {
+      if (req.url === "https://api.playhubs.cn/v1/models" && req.method === "GET") {
+        calls.catalog++;
+        return Response.json({ object: "list", data: models.map(id => ({ id, object: "model" })) });
+      }
+      if (req.url === "https://api.playhubs.cn/v1/chat/completions" && req.method === "POST") {
+        const body = await req.json();
+        if (body.model === models[0] && body.messages?.length && !body.stream && !body.tools) {
+          calls.probes++;
+          return Response.json({ id: "fixture-response", model: body.model, object: "chat.completion",
+            choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: '{"title":"雨夜重逢"}' } }],
+            usage: { prompt_tokens: 42, completion_tokens: 8, total_tokens: 50 } });
+        }
+      }
+    }
+    calls.invalid++;
+    throw new Error("Unexpected request to local FF fixture");
+  };
+  return { fetchMock, register: (app) => app.use(statsPath, (_req, res) => res.json(calls)) };
+}
+
+export async function checkFfBindings(page, output, evidence) {
+  const button = name => page.getByRole("button", {name, exact:true});
+  const expectCalls = async (catalog, probes) =>
+    assert.deepEqual(await (await fetch(loopback + statsPath)).json(), {catalog,probes,invalid:0});
+  const live = async () => {
+    const state = await page.evaluate(async () => (await fetch("/api/v1/admin/features")).json());
+    assert(!JSON.stringify(state).includes(key));
+    return state.features.find(item => item.feature === "writing").live;
+  };
+  const shot = async name => {
+    await page.evaluate(async () => {window.scrollTo(0,0);await document.fonts.ready;});
+    assert(!await page.evaluate(secret => document.documentElement.outerHTML.includes(secret) ||
+      JSON.stringify([Object.values(localStorage),Object.values(sessionStorage)]).includes(secret),key));
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    const file = "ff-" + name + ".png";
+    await page.screenshot({ path: resolve(output, file), animations: "disabled" });
+    evidence.screenshots.push({ file, ...page.viewportSize() });
+  };
+  page.setDefaultTimeout(8000);
+  const original = await live();
+  await button("接入设置").click();
+  assert.equal(await page.getByLabel("服务地址").inputValue(), "https://api.playhubs.cn/v1");
+  await page.getByLabel("API Key",{exact:true}).fill(key);
+  await button("保存密钥").click();
+  await page.getByRole("dialog").waitFor({state:"hidden"});
+  await expectCalls(0,0);
+  await button("同步模型").click();
+  await button("查看模型目录").click();
+  await page.getByRole("searchbox").fill(models[0]);
+  assert.equal(await button("用于编剧").count(),1);
+  await button("用于编剧").click();
+  await button("保存草稿").click();
+  await button("验证草稿").waitFor();
+  await expectCalls(1,0);
+  assert.deepEqual(await live(),original);
+  await shot("desktop-draft");
+  await page.reload();
+  await button("配置编剧").click();
+  await button("验证草稿").click();
+  await page.getByText(/可能产生供应商费用/).waitFor();
+  await button("取消").click();
+  await expectCalls(1,0);
+  await button("验证草稿").click();
+  await button("确认验证").dblclick();
+  await button("确认启用").waitFor();
+  await expectCalls(1,1);
+  assert.deepEqual(await live(),original);
+  await button("确认启用").click();
+  await page.getByRole("dialog",{name:"确认启用"}).getByRole("button",{name:"确认启用"}).click();
+  await page.locator('[data-feature="writing"]').getByText(models[0],{exact:true}).waitFor();
+  await page.reload();
+  assert.equal((await live()).vendor,"ff-api");
+  assert.equal((await live()).model,models[0]);
+  await button("查看模型目录").waitFor();
+  await shot("desktop");
+  const start = page.url();
+  await page.setViewportSize({width:390,height:844});
+  await shot("mobile");
+  await button("查看模型目录").click();
+  await page.getByRole("searchbox").fill(models[1]);
+  await button("用于编剧").click();
+  await button("保存草稿").waitFor();
+  await shot("mobile-edit");
+  // Navigate away without saving. Read-only browsing cannot change the live selection.
+  await page.goto(start);
+  await page.getByRole("link",{name:"管理渠道",exact:true}).click();
+  const mini = page.locator('[data-channel="minimax"]');
+  await mini.getByRole("button",{name:"添加密钥"}).click();
+  await page.getByLabel("API Key",{exact:true}).fill("fixture-not-a-voice-key");
+  await button("保存密钥").click();
+  await mini.getByText("密钥已保存",{exact:true}).waitFor();
+  await shot("mobile-channels");
+  await page.setViewportSize({width:1440,height:1000});
+  await shot("desktop-channels");
+  await page.goto(new URL("/admin/features?feature=writing",start).href);
+  assert.equal((await live()).model,models[0]);
+  await expectCalls(1,1);
+  await button("配置配音").click();
+  const vendor = page.getByRole("combobox",{name:"调用渠道"});
+  assert.equal(await vendor.getByRole("option",{name:"FF API"}).count(),0);
+  await vendor.selectOption("minimax");
+  await page.getByRole("combobox",{name:"模型",exact:true}).click();
+  await page.getByRole("option",{name:/speech-2.8-hd/}).click();
+  await button("保存草稿").click();
+  await button("验证草稿").waitFor();
+  assert(await button("验证草稿").isDisabled());
+  await button("关闭").last().click();
+  await expectCalls(1,1);
+  await page.goto(start);
+  evidence.checks.ffApi = { model: models[0], mockDirectoryCalls:1, mockWritingCalls:1, realProviderCalls:0, costCancel:true, survivesReload:true };
+}

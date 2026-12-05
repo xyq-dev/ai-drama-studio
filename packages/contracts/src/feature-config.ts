@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { WRITING_MODEL_CHANNELS } from "./writing-model-catalog";
+import { FF_API_WRITING_ADAPTER, FF_API_WRITING_PROVIDER_KEY, ffApiModelIdSchema } from "./ff-api";
+import { WRITING_MODEL_CHANNELS, writingModelOptions } from "./writing-model-catalog";
 import {
   BAILIAN_AI_SDK_ADAPTER,
   DEEPSEEK_AI_SDK_ADAPTER,
@@ -11,6 +12,7 @@ import {
  * Prototype short names (GPT Image, CosyVoice, DeepSeek Chat) are not an allowlist.
  *
  * Connected means an adapter exists in this repo:
+ * - writing × ff-api: the explicitly synced directory for the saved FF API key.
  * - writing × bailian: qwen-plus through the AI SDK adapter (bailian.ai-sdk.v1). The retired qwen provider key is not reused.
  * - storyboard × google: no image adapter.
  * - voice × openai: no speech adapter (reachable so the unconnected state is explicit).
@@ -20,7 +22,7 @@ import {
 export const FEATURE_KEYS = ["writing", "storyboard", "voice"] as const;
 export type FeatureKey = (typeof FEATURE_KEYS)[number];
 
-export const FEATURE_VENDOR_KEYS = ["bailian", "openai", "deepseek", "google", "minimax"] as const;
+export const FEATURE_VENDOR_KEYS = ["bailian", "openai", "deepseek", "google", "minimax", FF_API_WRITING_PROVIDER_KEY] as const;
 export type FeatureVendor = (typeof FEATURE_VENDOR_KEYS)[number];
 
 export const FEATURE_LABELS: Record<FeatureKey, string> = {
@@ -35,6 +37,7 @@ export const FEATURE_VENDOR_LABELS: Record<FeatureVendor, string> = {
   deepseek: "DeepSeek",
   google: "Google",
   minimax: "MiniMax",
+  [FF_API_WRITING_PROVIDER_KEY]: WRITING_MODEL_CHANNELS[FF_API_WRITING_PROVIDER_KEY].label,
 };
 
 export interface FeatureModelOption {
@@ -55,6 +58,7 @@ export const FEATURE_CAPABILITIES: Record<FeatureKey, readonly FeatureVendorCapa
     { vendor: "bailian", connected: true, gap: null, models: WRITING_MODEL_CHANNELS.bailian.models },
     { vendor: "openai", connected: true, gap: null, models: WRITING_MODEL_CHANNELS.openai.models },
     { vendor: "deepseek", connected: true, gap: null, models: WRITING_MODEL_CHANNELS.deepseek.models },
+    { vendor: FF_API_WRITING_PROVIDER_KEY, connected: true, gap: null, models: WRITING_MODEL_CHANNELS[FF_API_WRITING_PROVIDER_KEY].models },
   ],
   storyboard: [
     { vendor: "bailian", connected: true, gap: null, models: [{ id: "qwen-image-3.0", label: "Qwen Image" }] },
@@ -92,7 +96,8 @@ export function featureCapability(feature: FeatureKey, vendor: string): FeatureV
   return EXTRA_UNCONNECTED[feature].find((item) => item.vendor === vendor) ?? null;
 }
 
-export function featureModelLabel(model: string): string {
+export function featureModelLabel(model: string, vendor?: string): string {
+  if (vendor === FF_API_WRITING_PROVIDER_KEY) return model;
   for (const feature of FEATURE_KEYS) {
     for (const slot of [...FEATURE_CAPABILITIES[feature], ...EXTRA_UNCONNECTED[feature]]) {
       const found = slot.models.find((item) => item.id === model);
@@ -112,10 +117,16 @@ const vendorSchema = z.enum(FEATURE_VENDOR_KEYS);
 export const featureDraftSaveSchema = z.object({
   expectedRevision: revision,
   vendor: vendorSchema,
-  model: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
+  model: ffApiModelIdSchema,
   secretAction: z.enum(["keep", "replace", "clear", "bind_vendor"]),
   apiKey: z.string().min(8).max(512).regex(/^\S+$/u).optional(),
 }).strict().superRefine((value, ctx) => {
+  if (value.vendor !== FF_API_WRITING_PROVIDER_KEY && value.model.includes("/")) {
+    ctx.addIssue({ code: "custom", path: ["model"], message: "模型 ID 无效" });
+  }
+  if (value.vendor === FF_API_WRITING_PROVIDER_KEY && value.secretAction === "replace") {
+    ctx.addIssue({ code: "custom", path: ["apiKey"], message: "请在渠道与密钥中保存 FF API 密钥" });
+  }
   if ((value.secretAction === "replace") !== (value.apiKey !== undefined)) {
     ctx.addIssue({ code: "custom", path: ["apiKey"], message: "Secret action and value do not match" });
   }
@@ -158,14 +169,20 @@ export interface FeatureSlotView {
   isLive?: boolean;
   /** Current prerequisite preventing activation of an otherwise tested draft. */
   enableBlockReason?: string | null;
+  /** Missing prerequisite to send even a verification request. */
+  probeBlockReason?: string | null;
   /**
    * True when「AI 大模型」already holds a key for this vendor. Never includes the secret.
    * The editor may bind that saved credential without asking the operator to paste it again.
    */
   vendorKeyConfigured?: boolean;
+  /** The slot credential differs from the channel key and must be explicitly rebound. */
+  vendorKeyChanged?: boolean;
 }
 
 export interface FeatureLiveView {
+  /** Same-key catalog explicitly removed the enabled model. Existing tasks keep their binding. */
+  modelUnavailable?: boolean;
   source: "enabled" | "legacy";
   vendor: string;
   vendorLabel: string;
@@ -311,7 +328,7 @@ export interface FeatureChoiceInput {
   feature: FeatureKey;
   vendor: string;
   model: string;
-  /** Active writing-provider allowlist. Null skips this extra gate (catalog still applies). */
+  /** FF API requires its synced directory. Direct channels also have a static catalog. */
   writingAllowlist?: readonly string[] | null;
   /** Remaining writing calls. Null skips the budget gate. Zero blocks a writing test or enable. */
   writingCallsRemaining?: number | null;
@@ -326,12 +343,15 @@ export function featureChoiceBlock(input: FeatureChoiceInput): { ok: true } | { 
   if (!capability.connected) {
     return { ok: false, code: "FEATURE_VENDOR_UNCONNECTED", message: capability.gap ?? "该服务商尚未接入。" };
   }
-  if (!capability.models.some((item) => item.id === input.model)) {
+  const models = input.vendor === FF_API_WRITING_PROVIDER_KEY
+    ? writingModelOptions(input.vendor, FF_API_WRITING_PROVIDER_KEY, input.writingAllowlist)
+    : capability.models;
+  if (!models.some((item) => item.id === input.model)) {
     return { ok: false, code: "FEATURE_MODEL_NOT_APPROVED", message: "该模型不在获准列表中，已阻止这次操作。" };
   }
   // Bailian and official DeepSeek writing models are approved by this catalog. The older admin-model
   // allowlist may omit deepseek-v4-pro after a key was saved when only deepseek-flash was default.
-  if (input.feature === "writing" && input.vendor !== "bailian" && input.vendor !== "deepseek" && input.writingAllowlist && !input.writingAllowlist.includes(input.model)) {
+  if (input.feature === "writing" && input.vendor === "openai" && input.writingAllowlist && !input.writingAllowlist.includes(input.model)) {
     return { ok: false, code: "FEATURE_MODEL_NOT_APPROVED", message: "该模型不在当前写作白名单中，已阻止这次操作。" };
   }
   if (input.feature === "writing" && input.writingCallsRemaining !== null && input.writingCallsRemaining !== undefined && input.writingCallsRemaining < 1) {
@@ -351,12 +371,18 @@ export function storyboardProviderForVendor(vendor: string): "openai-media" | "d
   return null;
 }
 
-export function writingProviderForVendor(vendor: string): "openai" | "deepseek" | "anthropic" | "bailian" | null {
+export function writingProviderForVendor(vendor: string): "openai" | "deepseek" | "anthropic" | "bailian" | typeof FF_API_WRITING_PROVIDER_KEY | null {
+  if (vendor === FF_API_WRITING_PROVIDER_KEY) return FF_API_WRITING_PROVIDER_KEY;
   if (vendor === "openai" || vendor === "deepseek" || vendor === "anthropic" || vendor === "bailian") return vendor;
   return null;
 }
 
-/** New feature-config writing tasks for Bailian and DeepSeek. OpenAI and Claude keep their existing adapters. */
+/** New feature-config writing tasks for FF API, Bailian and DeepSeek. OpenAI and Claude keep their existing adapters. */
+export function featureWritingAdapter(vendor: string): FeatureWritingSdkAdapter | typeof FF_API_WRITING_ADAPTER | null {
+  if (vendor === FF_API_WRITING_PROVIDER_KEY) return FF_API_WRITING_ADAPTER;
+  return featureWritingSdkAdapter(vendor);
+}
+
 export function featureWritingSdkAdapter(vendor: string): FeatureWritingSdkAdapter | null {
   if (vendor === "bailian") return BAILIAN_AI_SDK_ADAPTER;
   if (vendor === "deepseek") return DEEPSEEK_AI_SDK_ADAPTER;

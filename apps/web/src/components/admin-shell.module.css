@@ -98,6 +98,9 @@
   flex: 1 1 auto;
   min-height: 0;
 }
+.navigation:has(.subnav) {
+  overflow-y: auto;
+}
 .navSection {
   display: block;
   margin: 8px 0 10px;

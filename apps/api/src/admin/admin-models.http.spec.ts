@@ -35,6 +35,8 @@ const LIMITS = { expectedRevision: 0, defaultProvider: "anthropic", maxCallsPerD
 
 function backend() {
   return {
+    minimax: vi.fn(async () => ({ revision: 0, keyConfigured: false })),
+    saveMinimax: vi.fn(async () => ({ revision: 1, keyConfigured: true })),
     vendors: vi.fn(async () => []),
     vendor: vi.fn(),
     saveVendor: vi.fn(),
@@ -135,6 +137,8 @@ describe("administrator model settings real HTTP boundary (site login)", () => {
     await start();
     for (const [path, init] of [
       ["/admin/models", undefined],
+      ["/admin/models/minimax", undefined],
+      ["/admin/models/minimax", { method: "PUT", headers: { origin: ORIGIN, "content-type": "application/json" }, body: "{}" }],
       ["/admin/models/vendors", undefined],
       ["/admin/models/vendors/openai", undefined],
       ["/admin/models/vendors/openai", { method: "PUT", headers: { origin: ORIGIN, "content-type": "application/json" }, body: "{}" }],
@@ -148,6 +152,22 @@ describe("administrator model settings real HTTP boundary (site login)", () => {
     }
     expect(store.view).not.toHaveBeenCalled();
     expect(store.updateProvider).not.toHaveBeenCalled();
+  });
+
+  it("permits MiniMax key writes only with key permission and valid JSON and CSRF", async () => {
+    const auth = await start({ staff: true });
+    const { headers } = await signedIn();
+    const put = (extra = {}, h = headers) => request("/admin/models/minimax", { method: "PUT", headers: h,
+      body: JSON.stringify({ expectedRevision: 0, apiKey: SECRET, ...extra }) });
+    expect((await put()).status).toBe(403);
+    auth!.syncStaff("staff", { status: "active", permissions: ["maintain_model_keys"] });
+    expect((await put({}, { ...headers, "x-csrf-token": "" })).status).toBe(403);
+    expect((await put({ model: "foo" })).status).toBe(400);
+    expect((await put({ apiKey: "invalid key" })).status).toBe(400);
+    expect(store.saveMinimax).not.toHaveBeenCalled();
+    const saved = await put();
+    expect(saved.status).toBe(200);
+    expect(await saved.text()).not.toContain(SECRET);
   });
 
   it("checks only a saved supplier selection with operator session, JSON and CSRF", async () => {

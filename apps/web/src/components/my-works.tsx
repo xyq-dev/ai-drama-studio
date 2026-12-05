@@ -1,6 +1,6 @@
 "use client";
 
-import { TITLE_WRITING_PROVIDER_LABELS, type ProjectLibraryScript } from "@ai-drama/contracts";
+import { storedTitleWritingProviderLabel, type ProjectLibraryScript } from "@ai-drama/contracts";
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, StudioClient } from "../lib/studio-client";
 import { loadProjectFacts } from "../lib/beginner-facts";
@@ -57,9 +57,7 @@ function ScriptSource({ script }: { script: ProjectLibraryScript | undefined }) 
   const label = source === "ai" ? "AI 生成" : source === "manual" ? "人工创作" : "来源未记录";
   const icon = source === "ai" ? "ai" : source === "manual" ? "manual" : null;
   const providerKey = script?.providerKey;
-  const provider = providerKey && Object.hasOwn(TITLE_WRITING_PROVIDER_LABELS, providerKey)
-    ? TITLE_WRITING_PROVIDER_LABELS[providerKey as keyof typeof TITLE_WRITING_PROVIDER_LABELS]
-    : providerKey;
+  const provider = providerKey && storedTitleWritingProviderLabel(providerKey);
   return <div className={styles.scriptSource}>
     <span className={styles.sourceBadge} data-source={source}>
       {icon ? <img src={`/design/tailadmin-v2/icon-script-${icon}.svg`} width={15} height={15} alt="" /> : null}

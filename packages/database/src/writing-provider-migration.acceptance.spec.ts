@@ -14,10 +14,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { TitleCallRecord, TitleRunRecord, TitleWritingStoredProviderKey } from "@ai-drama/contracts";
+import { FF_API_WRITING_ADAPTER, type TitleCallRecord, type TitleRunRecord, type TitleWritingStoredProviderKey } from "@ai-drama/contracts";
 import {
   AUTO_CREATION_MIGRATION, BASE_MIGRATIONS, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_PROVIDER_MIGRATION, runMigrations,
-  SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, type MigrationResult,
+  SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, GUARDED_SINGLE_MIGRATIONS, type MigrationResult,
 } from "./migrations";
 import { TextChainService } from "./text-chain";
 import { checkTitleWritingAcceptanceEnv, verifyTitleWritingAcceptanceDatabase } from "./title-writing-acceptance-guard";
@@ -56,7 +56,7 @@ async function history(): Promise<string> {
   return JSON.stringify({ runs: runs.rows, calls: calls.rows });
 }
 
-function titleRun(workspaceId: string, projectId: string, providerKey: TitleWritingStoredProviderKey, model: string): TitleRunRecord {
+function titleRun(workspaceId: string, projectId: string, providerKey: TitleWritingStoredProviderKey | "ff-api", model: string): TitleRunRecord {
   const at = now();
   return {
     id: randomUUID(), workspaceId, projectId, actorId: "server-owner", idempotencyKey: randomUUID(), inputHash: randomUUID().replace(/-/g, "").padEnd(64, "0"),
@@ -143,8 +143,8 @@ describe(`provider migration on the ${scenario} schema`, () => {
     applied = await runMigrations(pool, undefined, { only });
     expect(applied.applied).toEqual([WRITING_PROVIDER_MIGRATION]);
     // The independent candidate migration stays pending too: the guarded command applies exactly one migration.
-    expect(applied.leftPending).toEqual(scenario === "base" ? [SCRIPT_BREAKDOWN_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION]
-      : [WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION]);
+    expect(applied.leftPending).toEqual(scenario === "base" ? [SCRIPT_BREAKDOWN_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION]
+      : [WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION]);
     const ledger = await ledgerNames();
     expect(ledger).toEqual(scenario === "base" ? [...BASE_MIGRATIONS, WRITING_PROVIDER_MIGRATION]
       : [...BASE_MIGRATIONS, SCRIPT_BREAKDOWN_MIGRATION, WRITING_PROVIDER_MIGRATION]);
@@ -200,12 +200,95 @@ describe(`provider migration on the ${scenario} schema`, () => {
 
   it("a later default migrate takes the remaining migrations without repeating this one, and Claude runs stay readable", async () => {
     const later = await runMigrations(pool);
-    expect(later.applied).toEqual(scenario === "base" ? [SCRIPT_BREAKDOWN_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION]
-      : [WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION]);
+    expect(later.applied).toEqual(scenario === "base" ? [SCRIPT_BREAKDOWN_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION]
+      : [WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION]);
     expect(later.alreadyApplied).toContain(WRITING_PROVIDER_MIGRATION);
     expect(await store.breakdownStorageReady()).toBe(true);
     expect(await store.providerStorageReady("anthropic")).toBe(true);
     expect(await count("SELECT count(*)::int AS n FROM title_writing_run WHERE provider_key = 'anthropic'")).toBe(1);
     evidence.laterDefaultRun = later;
+  });
+});
+
+const onlyProvider = (name: string) => ({ only: { name, requires: GUARDED_SINGLE_MIGRATIONS[name]! } });
+const migrate = (pool: Pool) => runMigrations(pool, undefined, onlyProvider(FF_API_WRITING_MIGRATION));
+
+async function isolated(test: (pool: Pool, store: PostgresTitleWritingStore) => Promise<void>) {
+  if (!decision.ok) throw new Error("Missing guarded acceptance database");
+  const connectionString = decision.url;
+  const schema = `ff_writing_${randomUUID().replaceAll("-", "")}`;
+  const admin = new Pool({ connectionString });
+  const pool = new Pool({ connectionString, options: `-c search_path=${schema}` });
+  try {
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    await admin.query("CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public");
+    await pool.query("CREATE FUNCTION digest(text,text) RETURNS bytea LANGUAGE SQL IMMUTABLE AS 'SELECT public.digest($1,$2)'");
+    await runMigrations(pool, undefined, { before: SCRIPT_BREAKDOWN_MIGRATION });
+    await runMigrations(pool, undefined, onlyProvider(WRITING_PROVIDER_MIGRATION));
+    await test(pool, new PostgresTitleWritingStore(pool, new TextChainService(pool)));
+  } finally {
+    await pool.end();
+    try { await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`); } finally { await admin.end(); }
+  }
+}
+
+async function recorded(pool: Pool, store: PostgresTitleWritingStore, providerKey: "ff-api" | "anthropic") {
+  const workspaceId = (await pool.query("INSERT INTO workspace (name) VALUES ('编剧验收') RETURNING id")).rows[0].id;
+  const title = "末班车";
+  const projectId = (await pool.query("INSERT INTO project (workspace_id,title) VALUES ($1,$2) RETURNING id", [workspaceId, title])).rows[0].id;
+  const now = new Date().toISOString();
+  const model = "synthetic/Model:1";
+  const run = titleRun(workspaceId, projectId, providerKey, model);
+  if (providerKey === "ff-api") Object.assign(run.input, { providerAdapter: FF_API_WRITING_ADAPTER });
+  expect((await store.createRun(run, { maxActiveRuns: 1 })).kind).toBe("created");
+  const lease = new Date(Date.now() + 60_000).toISOString();
+  expect(await store.claimRun(workspaceId, run.id, "test", now, lease)).toBe(true);
+  expect((await store.reserveCall({ id: randomUUID(), workspaceId, runId: run.id, stepKey: "concept", attemptNo: 1,
+    providerKey, model, state: "reserved", requestHash: "bb".repeat(32), executorId: "test", providerRequestId: null,
+    responseModel: null, usage: {status: "unknown", inputTokens: null, outputTokens: null, totalTokens: null},
+    errorCode: null, createdAt: now, finishedAt: null,
+  }, {sinceIso: now, maxCallsPerDay: 4}, now, lease)).kind).toBe("reserved");
+  return () => store.getRun(workspaceId, projectId, run.id);
+}
+
+it.each([true, false])("stores FF API runs and calls without changing existing records or Bailian state (%s)", async (bailian) => {
+  await isolated(async (pool, store) => {
+    if (bailian) {
+      for (const table of ["title_writing_run", "title_writing_call"]) {
+        await pool.query(`ALTER TABLE ${table} DROP CONSTRAINT ${table}_provider_key_check,
+          ADD CHECK (provider_key IN ('qwen','openai','deepseek','anthropic','bailian'))`);
+      }
+    }
+    const read = await recorded(pool, store, "anthropic");
+    const before = await read();
+    expect(await store.ffApiStorageReady()).toBe(false);
+    expect(await store.bailianStorageReady()).toBe(bailian);
+    const first = await migrate(pool);
+    expect(first.applied).toEqual([FF_API_WRITING_MIGRATION]);
+    expect(first.leftPending).toContain(SCRIPT_BREAKDOWN_MIGRATION);
+    expect(await read()).toEqual(before);
+    expect(await store.ffApiStorageReady()).toBe(true);
+    expect(await store.bailianStorageReady()).toBe(bailian);
+    const second = await migrate(pool);
+    expect(second.applied).toEqual([]);
+    expect(second.alreadyApplied).toEqual([FF_API_WRITING_MIGRATION]);
+    const ff = await (await recorded(pool, store, "ff-api"))();
+    expect(ff?.run.input).toMatchObject({ providerKey: "ff-api", providerAdapter: FF_API_WRITING_ADAPTER, model: "synthetic/Model:1" });
+    expect(ff?.calls[0]).toMatchObject({ providerKey: "ff-api", model: "synthetic/Model:1" });
+    await pool.query("ALTER TABLE title_writing_call ADD CHECK (provider_key <> 'ff-api') NOT VALID");
+    expect(await store.ffApiStorageReady()).toBe(false);
+  });
+});
+
+it("rolls back both lists and the ledger when the call constraint differs", async () => {
+  await isolated(async (pool, store) => {
+    await pool.query("ALTER TABLE title_writing_call ADD CHECK (provider_key <> 'ff-api')");
+    const snapshot = async () => (await pool.query(`SELECT oid, pg_get_constraintdef(oid) AS predicate
+      FROM pg_constraint WHERE conrelid IN ('title_writing_run'::regclass, 'title_writing_call'::regclass) ORDER BY oid`)).rows;
+    const before = await snapshot();
+    await expect(migrate(pool)).rejects.toThrow("unexpected provider_key CHECK on title_writing_call");
+    expect(await snapshot()).toEqual(before);
+    expect(await store.ffApiStorageReady()).toBe(false);
+    expect((await pool.query("SELECT 1 FROM schema_migration WHERE name = $1", [FF_API_WRITING_MIGRATION])).rows).toEqual([]);
   });
 });

@@ -1,3 +1,4 @@
+import { minimaxChannelSaveSchema, type MinimaxChannelView } from "@ai-drama/contracts";
 import {
   WRITING_MODEL_CHANNELS, writingModelOptions, adminVendorKeySchema, adminVendorSaveSchema, isBailianWorkspaceId,
   type AdminVendorKey, type AdminVendorSave, type AdminVendorCheck, type AdminVendorCheckResult, type AdminVendorView,
@@ -150,6 +151,22 @@ export class AdminModelsService implements AdminModelsBackend {
   /** Only used for explicit binding of a new feature draft. Running jobs read their own locked credential. */
   async vendorSecret(vendor: AdminVendorKey): Promise<string | null> {
     return vendorRecord(await this.vault.read(), vendor).apiKey;
+  }
+
+  /** An explicit clear stays cleared. Before first channel save, leave historical media keys in their own slots. */
+  async savedChannelSecret(vendor: "openai" | "bailian" | "minimax"): Promise<string | null | undefined> {
+    const doc = await this.vault.read();
+    return vendor === "minimax" ? doc.minimax?.apiKey : doc.vendors?.[vendor]?.apiKey;
+  }
+
+  async minimax(): Promise<MinimaxChannelView> {
+    const { minimax } = await this.vault.read();
+    return { revision: minimax?.revision ?? 0, keyConfigured: Boolean(minimax) };
+  }
+
+  async saveMinimax(input: { expectedRevision: number; apiKey: string }): Promise<MinimaxChannelView> {
+    if (!minimaxChannelSaveSchema.safeParse(input).success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+    return { revision: await this.vault.saveMinimax(input), keyConfigured: true };
   }
 
   async saveVendor(vendor: AdminVendorKey, input: AdminVendorSave): Promise<AdminVendorView> {

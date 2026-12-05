@@ -19,9 +19,10 @@ import {
   openStorageSettingsStore, storageSettingsOptions,
   type PostgresPool,
 } from "@ai-drama/database";
-import { BAILIAN_COMPATIBLE_BASE_URL, featureWritingSdkAdapter, sampleVideoGenerationEnabled, realMediaAccessAllowed, storyboardProviderForVendor, writingProviderForVendor, type ComfyUiAdminCheck, type TitleRunKind } from "@ai-drama/contracts";
+import { writingFeatureBinding } from "./feature-writing-binding";
+import { sampleVideoGenerationEnabled, realMediaAccessAllowed, storyboardProviderForVendor, type ComfyUiAdminCheck, type TitleRunKind } from "@ai-drama/contracts";
 import {
-  ANTHROPIC_MESSAGES_URL, AutoCreationEngine, DEEPSEEK_CHAT_COMPLETIONS_URL, OPENAI_RESPONSES_URL, SeriesWritingEngine, TitleWritingEngine, WritingCandidateExecutor, createFetchTransport, createResearchFetcher, titleWritingProviderConfigs,
+  AutoCreationEngine, SeriesWritingEngine, TitleWritingEngine, WritingCandidateExecutor, createFetchTransport, createResearchFetcher, titleWritingProviderConfigs,
 } from "@ai-drama/providers";
 import { AUTO_CREATION_DEFAULT_ALLOWED_HOSTS, OCEAN_ENGINE_ENTRY_URLS } from "@ai-drama/domain";
 import { AutoCreationService } from "./auto-creation.service";
@@ -40,7 +41,7 @@ import { adminBootstrap } from "../admin/admin-bootstrap";
 import { AdminModelsService, managedProviderConfigs } from "../admin/admin-models.service";
 import { AdminMediaKeysService } from "../admin/admin-media-keys.service";
 import { FeatureConfigService } from "../admin/feature-config.service";
-import { featureWritingProbe } from "../admin/feature-writing-probe";
+import { featureWritingProbe, featureProbeBlockReason } from "../admin/feature-writing-probe";
 import { FeatureConfigVault, featureVaultPath } from "../admin/feature-config-vault";
 import { FeatureUsageStore, featureUsagePath } from "../admin/feature-usage-store";
 import { OperationLogStore, operationLogPath, setOperationJournal } from "../admin/operation-log-store";
@@ -232,6 +233,7 @@ export class StudioRuntime implements OnModuleDestroy {
           vault: await FeatureConfigVault.open({ path: featureVaultPath(admin.path), masterKey: admin.masterKey }),
           usage: new FeatureUsageStore(featureUsagePath(admin.path)),
           probe: featureWritingProbe(globalThis.fetch),
+          directoryFetch: globalThis.fetch,
           homeWorkspaceId: workspaceId,
           legacy: {
             live: async () => {
@@ -250,12 +252,19 @@ export class StudioRuntime implements OnModuleDestroy {
               if (feature === "writing" && adminModels && (vendor === "openai" || vendor === "deepseek" || vendor === "bailian" || vendor === "anthropic")) {
                 return adminModels.vendorSecret(vendor);
               }
+              if ((feature === "storyboard" && (vendor === "openai" || vendor === "bailian"))
+                || (feature === "voice" && (vendor === "bailian" || vendor === "minimax"))) {
+                const saved = await adminModels?.savedChannelSecret(vendor);
+                if (saved !== undefined) return saved;
+              }
               const snapshot = await legacySnapshots();
               return legacySecretFor(feature, vendor, snapshot.models, snapshot.media);
             },
           },
           policy: {
             readSkillRuns: () => readSkillRuns(pool, workspaceId),
+            ffApiWritingStorageReady: () => titleStore.ffApiStorageReady(),
+            probeBlockReason: featureProbeBlockReason,
             bailianWritingStorageReady: () => titleStore.bailianStorageReady(),
             writingAllowlist: async (vendor) => {
               const settings = adminModels?.runtimeSettings();
@@ -278,7 +287,7 @@ export class StudioRuntime implements OnModuleDestroy {
     if (scriptBreakdownEnabled) allowedRunKinds.push("script_breakdown");
     // Only the real fetch transport is wired. A missing configuration never falls back to a Mock answer. One engine
     // drives runs of both kinds, so recovery and the per-run in-process guard cover title writing and breakdowns alike.
-    const writingUrl = { openai: OPENAI_RESPONSES_URL, anthropic: ANTHROPIC_MESSAGES_URL, deepseek: DEEPSEEK_CHAT_COMPLETIONS_URL };
+    const writingBinding = writingFeatureBinding(featureConfig, workspaceId);
     const { installCreatorMembership } = await import("../membership/creator-task-guard");
     const { PostgresMembershipStore } = await import("../membership/membership-store");
     const membership = new PostgresMembershipStore(pool);
@@ -291,14 +300,8 @@ export class StudioRuntime implements OnModuleDestroy {
       sdkFetch: globalThis.fetch,
       maxCallsPerDay,
       allowedRunKinds,
+      ...writingBinding.engine,
       ...(featureConfig ? {
-        featureCredential: async (run) => {
-          const locked = await featureConfig!.credentialForTask("writing", workspaceId, run.id);
-          const providerKey = writingProviderForVendor(locked?.vendor ?? "");
-          if (!locked || !providerKey || providerKey !== run.providerKey || locked.model !== run.model) return null;
-          const url = providerKey === "bailian" ? BAILIAN_COMPATIBLE_BASE_URL : writingUrl[providerKey];
-          return { apiKey: locked.apiKey, url, models: [locked.model] };
-        },
         onProductionExchange: async (event) => {
           const locked = await featureConfig!.credentialForTask("writing", workspaceId, event.runId);
           const usage = event.usage.status === "present" && event.usage.totalTokens !== null
@@ -318,7 +321,7 @@ export class StudioRuntime implements OnModuleDestroy {
             configVersion: locked?.versionId ?? null,
             credentialRef: locked?.credentialRef ?? null,
             vendorRequestId: event.vendorRequestId,
-            result: event.ok ? "succeeded" : "failed",
+            result: event.result,
             usage,
             cost: { status: "pending" },
           });
@@ -343,35 +346,7 @@ export class StudioRuntime implements OnModuleDestroy {
       maxCallsPerDay,
       maxActiveRuns,
       ...(configurationPending ? { configurationPending } : {}),
-      ...(featureConfig ? { featureWritingLock: async () => {
-        const binding = await featureConfig!.readBinding("writing");
-        if (!binding || binding.source !== "enabled") return null;
-        const providerKey = writingProviderForVendor(binding.vendor);
-        if (!providerKey) return null;
-        const providerAdapter = featureWritingSdkAdapter(binding.vendor);
-        return {
-          providerKey,
-          model: binding.model,
-          configVersion: binding.configVersion,
-          credentialRef: binding.credentialRef,
-          apiKey: binding.secret,
-          ...(providerAdapter ? { providerAdapter } : {}),
-        };
-      }, featureWritingCommit: async (input) => {
-        const binding = await featureConfig!.readBinding("writing");
-        if (!binding || binding.source !== "enabled" || binding.credentialRef !== input.credentialRef) return;
-        await featureConfig!.rememberLock({
-          workspaceId,
-          taskId: input.runId,
-          feature: "writing",
-          versionId: input.configVersion,
-          credentialRef: input.credentialRef,
-          vendor: binding.vendor,
-          model: input.model,
-          projectId: input.projectId,
-          episodeId: null,
-        });
-      } } : {}),
+      ...writingBinding.service,
     });
     const scriptBreakdown = new ScriptBreakdownService({
       workspaceId,

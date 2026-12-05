@@ -303,6 +303,14 @@ describe("progress and results page", () => {
     expect(screen.queryByText(/已经退役/)).toBeNull();
   });
 
+  it("shows the real FF API channel and model on a stored run, even after the channel becomes unavailable", async () => {
+    server(() => json({ run: run({ state: "needs_attention", errorCode: "provider_unconfigured",
+      providerKey: "ff-api", model: "namespace/text-model" }, ["completed", "pending", "pending", "pending", "pending"]) }));
+    render(<TitleWritingRun projectId={P1} client={new TitleWritingClient()} />);
+    expect(await screen.findByText(/FF API · namespace\/text-model/)).toBeTruthy();
+    expect(screen.queryByText(/已经退役/)).toBeNull();
+  });
+
   it("cancel asks the server and shows the stopping state from its answer", async () => {
     const posts: string[] = [];
     server((call) => {

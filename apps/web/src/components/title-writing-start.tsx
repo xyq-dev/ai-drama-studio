@@ -2,12 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  TITLE_WRITING_PROVIDER_LABELS, TITLE_WRITING_STORED_PROVIDER_KEYS, titleWritingCallCap, titleWritingRequiredCalls,
-  type TitleWritingProviderKey, type TitleWritingStoredProviderKey,
+  FF_API_WRITING_PROVIDER_KEY, TITLE_WRITING_START_PROVIDER_KEYS, storedTitleWritingProviderLabel, titleWritingCallCap, titleWritingRequiredCalls,
+  type TitleWritingChoice, type TitleWritingStartProviderKey,
 } from "@ai-drama/contracts";
 import { ApiError, StudioClient } from "../lib/studio-client";
 import {
   TitleWritingClient,
+  WRITING_MODEL_UNAVAILABLE,
   TitleWritingError,
   TitleWritingUnconfirmedError,
   isEntityId,
@@ -35,7 +36,7 @@ const SECONDS: ReadonlyArray<{ value: number; label: string }> = [{ value: 60, l
  * A stored start may name a retired provider: it stays readable and can still be replayed (the server answers from the
  * run it created, or refuses without creating anything); it is never dropped as damaged.
  */
-const STORED_PROVIDERS: readonly string[] = TITLE_WRITING_STORED_PROVIDER_KEYS;
+const STORED_PROVIDERS: readonly string[] = TITLE_WRITING_START_PROVIDER_KEYS;
 
 /**
  * One start whose result is not confirmed yet: the frozen request exactly as sent, and the keys of both writes.
@@ -146,7 +147,12 @@ function startError(caught: unknown, projectCreated: boolean): string {
       // Refused only after the server found no run for this request identity: nothing was created or sent, now or before.
       return `${work}上次请求选择的模型服务（${String(caught.details?.label ?? caught.details?.providerKey ?? "")}）已经退役。服务端没有找到这次请求创建的任务，也没有发出模型调用。可以放弃上次请求，改用 DeepSeek、Claude 或 OpenAI 重新开始。`;
     }
+    if (caught.code === "TITLE_WRITING_MODEL_UNAVAILABLE" && caught.status === 409) {
+      if (caught.details?.providerKey === FF_API_WRITING_PROVIDER_KEY) return work + WRITING_MODEL_UNAVAILABLE;
+      return `${work}编剧配置已更新，本次没有发出模型调用。请先查看作品进度，重新开始前确认模型。`;
+    }
     if (caught.code === "TITLE_WRITING_PROVIDER_STORAGE_UNAVAILABLE") {
+      if (caught.details?.providerKey === FF_API_WRITING_PROVIDER_KEY) return `${work}编剧存储尚未就绪，请联系运维。`;
       return `${work}所选模型服务的数据库迁移还没有执行，本次请求没有创建任务，也没有发出模型调用。可以改用其他已就绪的模型服务。`;
     }
     if (caught.code === "TITLE_WRITING_DAILY_QUOTA_LOW") {
@@ -173,7 +179,7 @@ export function TitleWritingStart() {
   const [seconds, setSeconds] = useState(90);
   const [style, setStyle] = useState("");
   // A replayed start may still carry a retired provider; the picker only ever offers ready active providers.
-  const [providerKey, setProviderKey] = useState<TitleWritingStoredProviderKey | "">("");
+  const [providerKey, setProviderKey] = useState<TitleWritingStartProviderKey | "">("");
   // True once the person picked a provider themselves; the configured default is never replaced on their behalf.
   const [providerExplicit, setProviderExplicit] = useState(false);
   const [model, setModel] = useState("");
@@ -242,7 +248,7 @@ export function TitleWritingStart() {
   const chosen = target.kind === "ready" ? target.option : null;
   const locked = busy || pending !== null;
 
-  function chooseProvider(next: TitleWritingProviderKey) {
+  function chooseProvider(next: TitleWritingChoice) {
     setProviderKey(next);
     setProviderExplicit(true);
     setModel(readyProviders.find((item) => item.providerKey === next)?.defaultModel ?? "");
@@ -439,14 +445,14 @@ export function TitleWritingStart() {
           {pending?.request.providerKey ? (
             <p className={styles.fixed}>
               模型服务：{options?.providers.find((item) => item.providerKey === pending.request.providerKey)?.label
-                ?? TITLE_WRITING_PROVIDER_LABELS[pending.request.providerKey as TitleWritingStoredProviderKey] ?? pending.request.providerKey}
+                ?? storedTitleWritingProviderLabel(pending.request.providerKey)}
               {" · "}{pending.request.model ?? "默认模型"}（上次提交的选择）
             </p>
-          ) : readyProviders.length > 0 ? (
+          ) : readyProviders.length > 0 && options?.defaultProvider !== FF_API_WRITING_PROVIDER_KEY ? (
             <>
               <label className={styles.label} htmlFor="ai-provider">模型服务</label>
               <select id="ai-provider" className={styles.input} value={providerKey} disabled={locked}
-                onChange={(event) => chooseProvider(event.target.value as TitleWritingProviderKey)}>
+                onChange={(event) => chooseProvider(event.target.value as TitleWritingChoice)}>
                 {target.kind === "blocked" ? <option value={providerKey} disabled>{options?.providers.find((item) => item.providerKey === providerKey)?.label}（暂不可用）</option> : null}
                 {readyProviders.map((item) => <option key={item.providerKey} value={item.providerKey}>{item.label}</option>)}
               </select>

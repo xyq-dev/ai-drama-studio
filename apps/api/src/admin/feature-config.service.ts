@@ -1,3 +1,4 @@
+import { FfApiConnectionService } from "./ff-api-connection";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   CREATOR_SKILL_RELEASES,
@@ -6,6 +7,7 @@ import {
   type SkillRunView,
   BAILIAN_PLAN_KEY_MESSAGE,
   WRITING_MODEL_CHANNELS,
+  writingModelOptions,
   isBailianPlanKey,
   FEATURE_CAPABILITIES,
   FEATURE_KEYS,
@@ -52,6 +54,7 @@ import {
 } from "./feature-usage-store";
 
 export interface FeatureServerBinding {
+  modelUnavailable?: boolean;
   source: "enabled" | "legacy";
   feature: FeatureKey;
   vendor: string;
@@ -97,6 +100,8 @@ export interface LegacyFeatureSource {
 }
 
 export interface FeaturePolicy {
+  ffApiWritingStorageReady?: () => Promise<boolean>;
+  probeBlockReason?: (feature: FeatureKey, vendor: string) => string | null;
   readSkillRuns?: () => Promise<SkillRunView[]>;
   bailianWritingStorageReady?: () => Promise<boolean>;
   writingAllowlist?: (vendor: string) => Promise<readonly string[] | null>;
@@ -137,6 +142,7 @@ function assertWritingCredential(feature: FeatureKey, vendor: string, secret: st
   }
 }
 
+const KEY_CHANGED = "渠道密钥已变更，请重新绑定并验证草稿。";
 const WRITING_STORAGE_UNAVAILABLE = "编剧存储尚未就绪，请联系运维";
 
 function emptySlot(): FeatureSlotRecord {
@@ -147,6 +153,7 @@ function emptySlot(): FeatureSlotRecord {
 }
 
 export class FeatureConfigService {
+  readonly ffApi: FfApiConnectionService;
   private readonly inflight = new Map<string, { revision: number; promise: Promise<FeatureMutationResult> }>();
   private readonly productionFlights = new Map<string, Promise<{ ok: boolean; message: string; configVersion: string; vendor: string; model: string; credentialRef: string }>>();
 
@@ -158,12 +165,16 @@ export class FeatureConfigService {
     private readonly policy: FeaturePolicy,
     private readonly now: () => Date,
     private readonly homeWorkspaceId: string,
-  ) {}
+    directoryFetch?: typeof fetch,
+  ) {
+    this.ffApi = new FfApiConnectionService(vault, directoryFetch);
+  }
 
   static async open(options: {
     vault: FeatureConfigVault;
     usage: FeatureUsageStore;
     probe?: FeatureProbe;
+    directoryFetch?: typeof fetch;
     legacy?: LegacyFeatureSource | null;
     policy?: FeaturePolicy;
     now?: () => Date;
@@ -177,6 +188,7 @@ export class FeatureConfigService {
       options.policy ?? {},
       options.now ?? (() => new Date()),
       options.homeWorkspaceId ?? "",
+      options.directoryFetch,
     );
   }
 
@@ -225,12 +237,16 @@ export class FeatureConfigService {
   }
 
   async saveDraft(feature: FeatureKey, body: FeatureDraftSave): Promise<FeatureConfigView> {
-    await this.assertChoice(feature, body.vendor, body.model);
+    if (body.vendor === "ff-api" && body.secretAction === "replace") {
+      throw new FeatureConfigError(400, "FEATURE_VENDOR_KEY_REQUIRED", "请先在「AI 大模型」保存 FF API 的通用密钥。");
+    }
+    const before = await this.vault.read();
+    await this.assertChoice(feature, body.vendor, body.model, before);
     let boundSecret: string | null = null;
     if (body.secretAction === "bind_vendor") {
-      boundSecret = await this.vendorSecret(feature, body.vendor);
+      boundSecret = await this.vendorSecret(feature, body.vendor, before);
       if (!boundSecret) {
-        throw new FeatureConfigError(400, "FEATURE_VENDOR_KEY_MISSING", "请先在「AI 大模型」保存这一家的 API Key，或在此填写新密钥。");
+        throw new FeatureConfigError(400, "FEATURE_VENDOR_KEY_MISSING", "请先在「AI 大模型」保存此渠道的密钥。");
       }
       if (feature === "writing" && body.vendor === "deepseek" && deepseekKeyProblem(boundSecret) !== null) {
         throw new FeatureConfigError(400, "FEATURE_VENDOR_KEY_FORMAT", "已保存的 DeepSeek 密钥格式无法使用，请重新填写。");
@@ -253,6 +269,8 @@ export class FeatureConfigService {
       } else if (body.secretAction === "clear") {
         slot.credentialRef = null;
       }
+      if (body.secretAction === "bind_vendor") slot.boundVendor = true;
+      if (body.secretAction === "replace" || body.secretAction === "clear") delete slot.boundVendor;
       const changed = slot.model !== body.model || body.secretAction !== "keep";
       slot.model = body.model;
       if (!slot.credentialRef || changed || slot.draftStatus === "blank" || slot.draftStatus === "testing") {
@@ -292,7 +310,8 @@ export class FeatureConfigService {
     if (slot.testedFingerprint !== fingerprint(feature, body.vendor, slot.model, slot.credentialRef)) {
       throw new FeatureConfigError(409, "FEATURE_TEST_STALE", "草稿在测试之后有变动，请重新测试。");
     }
-    await this.assertChoice(feature, body.vendor, slot.model);
+    await this.assertChoice(feature, body.vendor, slot.model, doc);
+    await this.assertBoundKey(feature, body.vendor, slot, doc);
     await this.assertCanActivate(feature, body.vendor, doc.credentials[slot.credentialRef]);
     const next = await this.vault.update((current) => {
       const fresh = current.features[feature].slots[body.vendor];
@@ -331,8 +350,11 @@ export class FeatureConfigService {
       const before = await this.vault.read();
       if (before.revision !== body.expectedRevision) throw new FeatureConfigError(409, "ADMIN_CONFIG_CONFLICT", "配置已更新，请重新读取。");
       const previous = before.features.writing.previousLive;
-      if (previous?.vendor === "bailian") {
-        await this.assertChoice(feature, previous.vendor, previous.model);
+      if (previous?.vendor === "bailian" || previous?.vendor === "ff-api") {
+        await this.assertChoice(feature, previous.vendor, previous.model, before);
+        if (previous.vendor === "ff-api" && before.credentials[previous.credentialRef] !== before.ffApi?.apiKey) {
+          throw new FeatureConfigError(409, "FEATURE_VENDOR_KEY_CHANGED", KEY_CHANGED);
+        }
         await this.assertCanActivate(feature, previous.vendor, before.credentials[previous.credentialRef]);
       }
     }
@@ -354,6 +376,7 @@ export class FeatureConfigService {
       if (!secret) return null;
       return {
         source: "enabled", feature, vendor: live.vendor, model: live.model,
+        ...(live.modelUnavailable ? { modelUnavailable: true } : {}),
         configVersion: live.versionId, credentialRef: live.credentialRef, secret,
       };
     }
@@ -520,18 +543,23 @@ export class FeatureConfigService {
     if (before.revision !== body.expectedRevision) throw new FeatureConfigError(409, "ADMIN_CONFIG_CONFLICT", "配置已更新，请重新读取后再测试。");
     const slot = before.features[feature].slots[body.vendor] ?? emptySlot();
     if (!slot.model || !slot.credentialRef) throw new FeatureConfigError(400, "FEATURE_DRAFT_INCOMPLETE", "请先保存草稿，再测试这一份配置。");
-    await this.assertChoice(feature, body.vendor, slot.model);
+    await this.assertChoice(feature, body.vendor, slot.model, before);
+    await this.assertBoundKey(feature, body.vendor, slot, before);
+    const blocked = this.policy.probeBlockReason?.(feature, body.vendor);
+    if (blocked) throw new FeatureConfigError(503, "FEATURE_PROBE_REFUSED", blocked);
     const secret = before.credentials[slot.credentialRef];
     if (!secret) throw new FeatureConfigError(409, "FEATURE_DRAFT_INCOMPLETE", "草稿密钥不可用，没有发起调用。");
     assertWritingCredential(feature, body.vendor, secret);
     if (slot.draftStatus === "testing") throw new FeatureConfigError(409, "FEATURE_TEST_STALE", "已发起检测，请核对原检测结果。");
-    const marked = await this.vault.update((current) => {
+    const vendorRequestId = `probe_${randomUUID()}`;
+    await this.vault.update((current) => {
       const fresh = this.slot(current, feature, body.vendor);
       fresh.draftStatus = "testing";
+      fresh.testToken = vendorRequestId;
+      fresh.testedFingerprint = null;
       fresh.failureMessage = null;
       fresh.updatedAt = this.now().toISOString();
     }, body.expectedRevision);
-    const vendorRequestId = `probe_${randomUUID()}`;
     const result = await this.callProbe({
       feature, vendor: body.vendor, model: slot.model, apiKey: secret, vendorRequestId, kind: "admin_test",
     }, secret);
@@ -559,10 +587,16 @@ export class FeatureConfigService {
     }, [secret]);
     let view: FeatureConfigView;
     try {
+      const keyChanged = slot.boundVendor && secret !== await this.vendorSecret(feature, body.vendor, before);
       const finished = await this.vault.update((current) => {
         const fresh = current.features[feature].slots[body.vendor];
         if (!fresh || fresh.credentialRef !== slot.credentialRef || fresh.model !== slot.model || fresh.draftStatus !== "testing") {
           throw new FeatureConfigError(409, "FEATURE_TEST_STALE", "草稿在测试期间有变动，这次结果不能启用。");
+        }
+        if (keyChanged) {
+          fresh.testToken = null;
+          fresh.draftStatus = "saved";
+          return;
         }
         fresh.testedFingerprint = finger;
         fresh.updatedAt = this.now().toISOString();
@@ -575,7 +609,8 @@ export class FeatureConfigService {
           fresh.testToken = null;
           fresh.failureMessage = message;
         }
-      }, marked.revision);
+      }, { feature, vendor: body.vendor, probeId: vendorRequestId });
+      if (keyChanged) throw new FeatureConfigError(409, "FEATURE_TEST_STALE", KEY_CHANGED);
       view = await this.toView(finished);
     } catch (error) {
       if (error instanceof FeatureConfigError && error.code === "FEATURE_TEST_STALE") throw error;
@@ -603,6 +638,7 @@ export class FeatureConfigService {
     if (found) return found;
     const binding = await this.readBinding(input.feature);
     if (!binding) throw new FeatureConfigError(409, "FEATURE_NOT_CONFIGURED", "这项功能还没有可启用的配置，没有发起调用。");
+    if (binding.modelUnavailable) throw new FeatureConfigError(409, "FEATURE_MODEL_NOT_APPROVED", "当前模型不可用，请联系管理员更换。");
     const lock: StoredLock = {
       workspaceId: input.workspaceId,
       taskId: input.taskId,
@@ -640,7 +676,7 @@ export class FeatureConfigService {
       doc.records.push({
         ...input,
         vendorLabel: FEATURE_VENDOR_LABELS[input.vendor as FeatureVendor] ?? input.vendor,
-        modelLabel: featureModelLabel(input.model),
+        modelLabel: featureModelLabel(input.model, input.vendor),
         id: randomUUID(),
         attempt,
         startedAt,
@@ -649,17 +685,32 @@ export class FeatureConfigService {
     }, secrets);
   }
 
-  private async vendorSecret(feature: FeatureKey, vendor: string): Promise<string | null> {
+  private async vendorSecret(feature: FeatureKey, vendor: string, doc: FeatureVaultDocument): Promise<string | null> {
+    if (vendor === "ff-api") return feature === "writing" ? doc.ffApi?.apiKey ?? null : null;
     if (!this.legacy) return null;
     return this.legacy.vendorSecret ? this.legacy.vendorSecret(feature, vendor) : this.legacy.secret(feature, vendor);
   }
 
-  private async assertChoice(feature: FeatureKey, vendor: string, model: string): Promise<void> {
+  private async assertBoundKey(feature: FeatureKey, vendor: string, slot: FeatureSlotRecord, doc: FeatureVaultDocument): Promise<void> {
+    if ((!slot.boundVendor && vendor !== "ff-api") || !slot.credentialRef) return;
+    const key = await this.vendorSecret(feature, vendor, doc);
+    if (!key || doc.credentials[slot.credentialRef] !== key) {
+      throw new FeatureConfigError(409, "FEATURE_VENDOR_KEY_CHANGED", KEY_CHANGED);
+    }
+  }
+
+  private writingAllowlist(feature: FeatureKey, vendor: string, doc: FeatureVaultDocument) {
+    if (feature !== "writing") return null;
+    if (vendor === "ff-api") return doc.ffApi?.status === "listed" ? doc.ffApi.models : [];
+    return this.policy.writingAllowlist?.(vendor);
+  }
+
+  private async assertChoice(feature: FeatureKey, vendor: string, model: string, doc: FeatureVaultDocument): Promise<void> {
     const block = featureChoiceBlock({
       feature,
       vendor,
       model,
-      writingAllowlist: feature === "writing" && this.policy.writingAllowlist ? await this.policy.writingAllowlist(vendor) : null,
+      writingAllowlist: await this.writingAllowlist(feature, vendor, doc),
       writingCallsRemaining: feature === "writing" && this.policy.writingCallsRemaining ? await this.policy.writingCallsRemaining() : null,
     });
     if (!block.ok) throw new FeatureConfigError(400, block.code, block.message);
@@ -727,7 +778,7 @@ export class FeatureConfigService {
         vendor: locked.vendor,
         vendorLabel: FEATURE_VENDOR_LABELS[locked.vendor as FeatureVendor] ?? locked.vendor,
         model: locked.model,
-        modelLabel: featureModelLabel(locked.model),
+        modelLabel: featureModelLabel(locked.model, locked.vendor),
         configVersion: locked.versionId,
         credentialRef: locked.credentialRef,
         result: "unknown",
@@ -788,10 +839,10 @@ export class FeatureConfigService {
   }
 
   private async assertCanActivate(feature: FeatureKey, vendor: string, secret: string | undefined): Promise<void> {
-    if (feature !== "writing" || vendor !== "bailian") return;
+    if (feature !== "writing" || (vendor !== "bailian" && vendor !== "ff-api")) return;
     if (!secret) throw new FeatureConfigError(409, "FEATURE_DRAFT_INCOMPLETE", "草稿密钥不可用。");
     assertWritingCredential(feature, vendor, secret);
-    if (!await this.policy.bailianWritingStorageReady?.()) {
+    if (!await (vendor === "ff-api" ? this.policy.ffApiWritingStorageReady?.() : this.policy.bailianWritingStorageReady?.())) {
       throw new FeatureConfigError(503, "FEATURE_WRITING_STORAGE_UNAVAILABLE", WRITING_STORAGE_UNAVAILABLE);
     }
   }
@@ -810,21 +861,32 @@ export class FeatureConfigService {
         vendor: record.live.vendor,
         vendorLabel: feature === "writing" && record.live.vendor === "bailian" ? WRITING_MODEL_CHANNELS.bailian.label : FEATURE_VENDOR_LABELS[record.live.vendor],
         model: record.live.model,
-        modelLabel: featureModelLabel(record.live.model),
+        modelLabel: featureModelLabel(record.live.model, record.live.vendor),
+        ...(record.live.modelUnavailable ? { modelUnavailable: true } : {}),
         version: record.live.versionId,
       }
       : legacyView(legacy);
     const slots = await Promise.all(FEATURE_CAPABILITIES[feature].map(async (capability) => {
-      const writingAllowlist = feature === "writing" ? await this.policy.writingAllowlist?.(capability.vendor) : null;
-      const models = capability.models.filter(({ id: model }) => featureChoiceBlock({
-        feature, vendor: capability.vendor, model, writingAllowlist,
-      }).ok);
-      const vendorKeyConfigured = Boolean(await this.vendorSecret(feature, capability.vendor));
-      const slot = this.slotView(feature, { ...capability, models }, record.slots[capability.vendor] ?? emptySlot(), record.live ?? null, vendorKeyConfigured);
-      if (feature === "writing" && capability.vendor === "bailian" && slot.draftStatus === "passed" && !slot.isLive) {
-        const ref = record.slots.bailian?.credentialRef;
+      const writingAllowlist = await this.writingAllowlist(feature, capability.vendor, doc);
+      const models = capability.vendor === "ff-api"
+        ? writingModelOptions("ff-api", WRITING_MODEL_CHANNELS["ff-api"].id, writingAllowlist)
+        : capability.models.filter(({ id: model }) => featureChoiceBlock({
+          feature, vendor: capability.vendor, model, writingAllowlist,
+        }).ok);
+      const shared = await this.vendorSecret(feature, capability.vendor, doc);
+      const saved = record.slots[capability.vendor] ?? emptySlot();
+      const slot = this.slotView(feature, { ...capability, models }, saved, record.live ?? null, Boolean(shared));
+      slot.probeBlockReason = this.policy.probeBlockReason?.(feature, capability.vendor) ?? null;
+      const key = saved.credentialRef ? doc.credentials[saved.credentialRef] : null;
+      slot.vendorKeyChanged = Boolean(shared && key && shared !== key);
+      if (saved.boundVendor && key && shared !== key) {
+        slot.draftStatus = "saved";
+        slot.probeBlockReason = KEY_CHANGED;
+        slot.testToken = slot.failureMessage = null;
+      }
+      if (feature === "writing" && slot.draftStatus === "passed" && !slot.isLive) {
         try {
-          await this.assertCanActivate(feature, "bailian", ref ? doc.credentials[ref] : undefined);
+          await this.assertCanActivate(feature, capability.vendor, key ?? undefined);
         } catch (error) {
           if (!(error instanceof FeatureConfigError)) throw error;
           slot.enableBlockReason = error.message;
@@ -885,7 +947,7 @@ function toUsageView(row: StoredUsage): UsageRecordView {
     vendor: row.vendor,
     model: row.model,
     vendorLabel: row.vendorLabel || (FEATURE_VENDOR_LABELS[row.vendor as FeatureVendor] ?? row.vendor),
-    modelLabel: row.modelLabel || featureModelLabel(row.model),
+    modelLabel: row.modelLabel || featureModelLabel(row.model, row.vendor),
     configVersion: row.configVersion,
     result: row.result,
     startedAt: row.startedAt,

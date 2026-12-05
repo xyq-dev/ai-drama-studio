@@ -3,6 +3,7 @@ export * from "./admin-models";
 export * from "./admin-media-keys";
 export * from "./episode-quality";
 export * from "./feature-config";
+export * from "./ff-api";
 export * from "./auto-creation";
 export * from "./series-writing";
 
@@ -255,6 +256,9 @@ export {
   TITLE_WRITING_PROVIDER_LABELS,
   TITLE_WRITING_RETIRED_PROVIDER_KEYS,
   TITLE_WRITING_STORED_PROVIDER_KEYS,
+  TITLE_WRITING_START_PROVIDER_KEYS,
+  type TitleWritingStartProviderKey,
+  type TitleWritingChoice,
   isActiveTitleWritingProvider,
   TITLE_WRITING_STEP_KEYS,
   TITLE_WRITING_TITLE_MAX_CHARS,
