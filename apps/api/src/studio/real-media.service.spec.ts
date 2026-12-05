@@ -1,5 +1,5 @@
 import { describe,expect,it,vi } from "vitest";
-import { adoptAutoStoryboardImage, TextChainService, type DatabasePool } from "@ai-drama/database";
+import { adoptAutoStoryboardImage, runWithStoreCreatorAccess, TextChainService, type DatabasePool } from "@ai-drama/database";
 import * as creatorTasks from "../membership/creator-task-guard";
 import type { RealMediaServiceOptions } from "./real-media.service";
 import { RealMediaService } from "./real-media.service";
@@ -9,6 +9,42 @@ function options(){
   return {raw,typed:raw as unknown as RealMediaServiceOptions};
 }
 describe("enabled feature configuration",()=>{
+  it("quotes the saved manual shot through the enabled storyboard vendor and rejects an obsolete quote before queueing", async () => {
+    const o = options();
+    const client = { query: vi.fn(async () => ({ rows: [] })) };
+    const image = { capability: "image.generate", enabled: true, providerKey: "dashscope-media", model: "qwen-image-3.0" };
+    let bound = image.providerKey;
+    const configurationForImageProvider = vi.fn(async (providerKey: string) => ({ ...image, providerKey }));
+    const prepare = vi.fn(async () => ({ promptText: "  少年递出湿透的照片。  " }));
+    const frozen = { capability: "image.generate", shotRevisionId: "shot", sourceText: "少年递出湿透的照片。", configuration: image };
+    const service = new RealMediaService({ ...o.typed, featureImageProvider: async () => bound, configurationForImageProvider,
+      store: { ...o.raw.store, transaction: async (work: (c: unknown) => Promise<unknown>) => work(client),
+        consumeAuthorization: async () => frozen },
+      assets: { prepareRealShotGenerationInTransaction: prepare },
+    } as unknown as RealMediaServiceOptions);
+    expect(await service.capabilities("project")).toMatchObject({ capabilities: ["image.generate"] });
+    await expect(service.quote("project", "shot", { capability: "image.generate" }, "creator"))
+      .resolves.toMatchObject({ imageModel: "qwen-image-3.0" });
+    expect(o.raw.store.createQuote).toHaveBeenCalledWith(expect.objectContaining({ frozen: expect.objectContaining(frozen) }));
+    expect(o.raw.configurationFor).not.toHaveBeenCalledWith("image.generate", undefined);
+    expect(o.raw.jobs.createAndQueueWorkflowJob).not.toHaveBeenCalled();
+    bound = "openai-media";
+    o.raw.jobs.createAndQueueWorkflowJob.mockImplementation(async (_request, resolve) => resolve(client));
+    await expect(service.generate("project", "shot", {
+      quoteId: "11111111-1111-4111-8111-111111111111", budgetAuthorizationId: "22222222-2222-4222-8222-222222222222",
+    }, { actorId: "creator", traceId: "trace", idempotencyKey: "single-shot-image" })).rejects.toMatchObject({ code: "REAL_MEDIA_CONFIGURATION_CHANGED" });
+    expect(prepare).toHaveBeenCalledTimes(1);
+  });
+  it("keeps the manual model option unavailable if the bound provider is missing, even with a healthy default", async () => {
+    const o = options();
+    const configurationFor = vi.fn(async (capability: string) => capability === "image.generate"
+      ? { providerKey: "openai-media", capability, enabled: true } : null);
+    const service = new RealMediaService({ ...o.typed, configurationFor, featureImageProvider: async () => "dashscope-media",
+      configurationForImageProvider: async () => null } as unknown as RealMediaServiceOptions);
+    expect(await service.capabilities("project")).toMatchObject({ available: false, capabilities: [] });
+    await expect(service.quote("project", "shot", { capability: "image.generate" })).rejects.toMatchObject({ code: "REAL_MEDIA_PROVIDER_DISABLED" });
+    expect(o.raw.store.createQuote).not.toHaveBeenCalled();
+  });
   it("uses the enabled storyboard vendor instead of the browser choice",async()=>{
     const o=options();
     const configurationForImageProvider=vi.fn(async()=>null);
@@ -30,6 +66,21 @@ describe("enabled feature configuration",()=>{
   });
 });
 describe("explicit real-media budget API",()=>{
+  it("loads preview candidates and reference labels only for the current creator's project", async () => {
+    const o = options();
+    const owner = "33333333-3333-4333-8333-333333333333";
+    const query = vi.fn(async (sql: string, values?: unknown[]) => {
+      if (sql.includes("information_schema.columns")) return { rows: [{ present: true }] };
+      expect(sql).toContain("p.owner_account_id = $4::uuid");
+      expect(values).toEqual(["workspace", "another-project", "shot", owner]);
+      return { rows: [] };
+    });
+    const service = new RealMediaService({ ...o.typed, store: { ...o.raw.store,
+      transaction: async (work: (client: unknown) => Promise<unknown>) => work({ query }) } } as unknown as RealMediaServiceOptions);
+    await expect(runWithStoreCreatorAccess({ kind: "scoped", actorId: `creator:${owner}`, ownerAccountId: owner },
+      () => service.comfyUiShot("another-project", "shot"))).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(query).toHaveBeenCalledTimes(2);
+  });
   it("projects the same retained OpenAI candidate in both readers once the shot is approved", async () => {
     const o = options();
     const scope = { workspaceId: "workspace", projectId: "project", runId: "auto-run" };

@@ -1,3 +1,8 @@
+export function storyboardPlanHref(projectId: string, episodeNo: number, revisionId: string) {
+  const query = new URLSearchParams({ focus: "script", episode: String(episodeNo), fromScript: revisionId });
+  return `/projects/${projectId}?${query}#storyboard-plan`;
+}
+
 export const LIMITS = {
   title: 200,
   premise: 4000,

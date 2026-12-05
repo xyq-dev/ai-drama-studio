@@ -450,6 +450,7 @@ describe("writing shots under an edited, approved scene", () => {
     expect(of(second!.sceneId).length).toBeGreaterThan(0);
     expect(of(second!.sceneId).every((shot) => shot.sourceSceneRevisionId === noTime && shot.promptText.startsWith("旧仓库；"))).toBe(true);
     expect(store.shots.some((shot) => /便利店|天台/.test(shot.promptText))).toBe(false);
+    expect(of(first!.sceneId).every(shot => shot.promptText.includes(shot.camera))).toBe(true);
     // Shot plan, dialogue and action stay as proposed.
     expect(of(first!.sceneId).map((shot) => shot.action)).toEqual(runOf(await service.get(P1, episode.episodeId, runId)).output!.shots.slice(0, 2).map((shot) => shot.action));
     const count = store.shots.length;

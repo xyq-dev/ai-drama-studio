@@ -343,7 +343,7 @@ async function storyboardPage(client: PoolClient, collection: string, values: un
         FROM asset WHERE asset.workspace_id = $1 AND asset.project_id = $2
           AND asset.source_shot_revision_id = revision.id AND asset.status IN ('ACTIVE', 'STALE', 'SUPERSEDED')
           AND asset.storage_provider IN ('mock-object-store', 's3')
-          AND ((asset.kind = 'IMAGE' AND asset.mime_type IN ('image/png', 'image/jpeg'))
+          AND ((asset.kind = 'IMAGE' AND asset.mime_type IN ('image/png', 'image/jpeg', 'image/webp'))
             OR (asset.kind = 'VIDEO' AND asset.mime_type = 'video/mp4'))
         ORDER BY selected DESC, asset.created_at DESC, asset.id DESC LIMIT 9
       ) item) media ON true

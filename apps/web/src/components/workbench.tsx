@@ -228,6 +228,8 @@ function InspectSlot({ children }: { children: ReactNode }) {
   );
 }
 
+const scriptSections = ["#script-breakdown", "#storyboard-plan", "#episode-speech", "#episode-scenes"];
+
 function focusQuery(focus: Focus): string {
   const params = new URLSearchParams();
   params.set("focus", focus.kind);
@@ -243,6 +245,7 @@ export function Workbench({ projectId }: { projectId: string }) {
     reloadBase } = base;
   const [focus, setFocus] = useState<Focus>({ kind: "story" });
   const [focusInitialized, setFocusInitialized] = useState(false);
+  const [scriptHandoff, setScriptHandoff] = useState<{ episodeNo: number; hash: string; revisionId: string | null } | null>(null);
   const [navOpen, setNavOpen] = useState(false);
   const [wide, setWide] = useState(false);
   const [narrowOpen, setNarrowOpen] = useState(false);
@@ -285,7 +288,12 @@ export function Workbench({ projectId }: { projectId: string }) {
     const episodeNo = Number(params.get("episode") ?? "1");
     const sceneId = params.get("scene") ?? "";
     const shotId = params.get("shot") ?? "";
-    if (kind === "script") setFocus({ kind, episodeNo });
+    if (kind === "script") {
+      setFocus({ kind, episodeNo });
+      if (scriptSections.includes(window.location.hash)) {
+        setScriptHandoff({ episodeNo, hash: window.location.hash, revisionId: params.get("fromScript") });
+      }
+    }
     else if (kind === "episode-compose") setFocus({ kind, episodeNo });
     else if (kind === "scene" && sceneId) setFocus({ kind, episodeNo, sceneId });
     else if (kind === "shot" && sceneId && shotId) setFocus({ kind, episodeNo, sceneId, shotId });
@@ -296,9 +304,11 @@ export function Workbench({ projectId }: { projectId: string }) {
   useEffect(() => {
     if (!focusInitialized) return;
     const query = focusQuery(focus);
-    const section = ["#script-breakdown", "#episode-speech", "#episode-scenes"].includes(window.location.hash) ? window.location.hash : "";
-    window.history.replaceState(null, "", `/projects/${projectId}?${query}${section}`);
-  }, [focus, focusInitialized, projectId]);
+    const section = focus.kind === "script" && scriptHandoff?.episodeNo === focus.episodeNo ? scriptHandoff : null;
+    const revision = section?.hash === "#storyboard-plan" && section.revisionId ? `&fromScript=${encodeURIComponent(section.revisionId)}` : "";
+    window.history.replaceState(null, "", `/projects/${projectId}?${query}${revision}${section?.hash ?? ""}`);
+    if (scriptHandoff && !section) setScriptHandoff(null);
+  }, [focus, focusInitialized, projectId, scriptHandoff]);
 
   function choose(next: Focus) {
     setFocus(next);
@@ -416,6 +426,8 @@ export function Workbench({ projectId }: { projectId: string }) {
               projectVersion={project.version}
               episodeCount={episodeNumbers.length}
               episode={focusedEpisode}
+              directorHandoff={scriptHandoff?.hash === "#storyboard-plan" && scriptHandoff.episodeNo === focus.episodeNo ? scriptHandoff : undefined}
+              textOnly={project.writingMode === "series"}
               storyCurrent={storyCurrent}
               premise={project.premise}
               refreshEpoch={refreshEpoch}
@@ -563,6 +575,7 @@ interface ScriptPaneProps {
   onStatus: (value: string) => void;
   onOpenScene: (sceneId: string) => void;
   premise: string;
+  directorHandoff?: { revisionId: string | null };
   /** Text only (a series work): the script editor and its reviews, without the breakdown and scene panels or their reads. */
   textOnly?: boolean;
 }
@@ -618,7 +631,7 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
   useEffect(() => {
     if (props.textOnly || scripts === null) return;
     const anchor = window.location.hash.slice(1);
-    if (!["script-breakdown", "episode-speech", "episode-scenes"].includes(anchor)) return;
+    if (!scriptSections.includes(`#${anchor}`)) return;
     const target = `${episodeId}:${anchor}`;
     if (openedHandoffSection.current === target) return;
     const section = document.getElementById(anchor);
@@ -756,20 +769,27 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
               await load();
             }}
           /></div>
-          <VimaxPreviewPanel
-            refreshEpoch={props.refreshEpoch}
-            projectId={props.projectId}
-            episodeId={episode.id}
-            scriptReady={episode.currentScriptRevisionId !== null
-              && episode.currentScriptRevisionId === episode.approvedScriptRevisionId
-              && episode.currentScriptReviewStatus === "APPROVED"
-              && episode.currentScriptFreshnessStatus === "CURRENT"}
-            onOpenScene={props.onOpenScene}
-            onChanged={async () => {
-              await props.onSaved();
-              await load();
-            }}
-          />
+          <div id="storyboard-plan">
+            <VimaxPreviewPanel
+              directorHandoff={props.directorHandoff}
+              refreshEpoch={props.refreshEpoch}
+              projectId={props.projectId}
+              episodeId={episode.id}
+              scriptReady={episode.currentScriptRevisionId !== null
+                && episode.currentScriptRevisionId === episode.approvedScriptRevisionId
+                && episode.currentScriptReviewStatus === "APPROVED"
+                && episode.currentScriptFreshnessStatus === "CURRENT"}
+              onOpenScene={props.onOpenScene}
+              onChanged={async () => {
+                await props.onSaved();
+                await load();
+              }}
+            />
+            {props.directorHandoff && <nav aria-label="其他拆镜方式" className="mt-2 flex flex-wrap gap-4 text-sm">
+              <a className="underline" href="#script-breakdown">按整集拆解</a>
+              <a className="underline" href="#episode-scenes">手动建立场景和分镜</a>
+            </nav>}
+          </div>
           <div id="episode-speech"><SpeechBatchPanel projectId={props.projectId} episodeId={episode.id} refreshEpoch={props.refreshEpoch}
             onChanged={() => { void props.onSaved().catch(() => props.onStatus("配音批次已受理，任务列表暂未刷新，请稍后重新读取。")); }} /></div>
           <div id="episode-scenes"><SceneList
@@ -1675,7 +1695,8 @@ export function ScenePane(props: {
   const displayedShots = useRef(shots);
   displayedShots.current = shots;
   const createdShot = useRef<{ sceneId: string; id: string } | null>(null);
-  const [shotHistory, setShotHistory] = useState<{ aggregate: Aggregate & { archived?: boolean }; items: ShotRevision[] } | null>(null);
+  type ShotHistory = { aggregate: Aggregate & { archived?: boolean }; items: ShotRevision[] };
+  const [shotHistory, setShotHistory] = useState<ShotHistory | null>(null);
   const [error, setError] = useState<string | null>(null);
   // A reused result creates no job, so nothing bumps imageEpoch; this refreshes the compose candidates instead.
   const [reuseEpoch, setReuseEpoch] = useState(0);
@@ -1716,23 +1737,27 @@ export function ScenePane(props: {
       const previousCount = displayedShots.current?.scope === props.sceneId ? displayedShots.current.items.length : 0;
       const created = createdShot.current?.sceneId === props.sceneId ? createdShot.current : null;
       let page = await client.get<ShotPage>(url);
+      if (!shouldApplyLoad(request, loadToken.current)) return false;
       const items = [...page.items];
-      while (page.nextCursor && (items.length < previousCount || (created && !items.some(shot => shot.entityId === created.id)))) {
+      setHistory(scene);
+      // Keep the scene list readable if a bookmarked shot has since been deleted.
+      if (!previousCount) setShots(applyPage(null, { scope: props.sceneId, ...page, append: false }));
+      const selected = props.shotId ? await client.get<ShotHistory>(
+        `/projects/${props.projectId}/episodes/${episodeId}/scenes/${props.sceneId}/shots/${props.shotId}/revisions`,
+      ) : null;
+      const wanted = [created?.id, selected && !selected.aggregate.archived ? selected.aggregate.entityId : null];
+      const cursors = new Set<string>();
+      while (page.nextCursor && (items.length < previousCount || wanted.some(id => id && !items.some(shot => shot.entityId === id)))) {
         if (!shouldApplyLoad(request, loadToken.current)) return false;
+        if (cursors.has(page.nextCursor)) throw new Error("分镜分页无法完整读取");
+        cursors.add(page.nextCursor);
         page = await client.get<ShotPage>(`${url}&cursor=${encodeURIComponent(page.nextCursor)}`);
         items.push(...page.items);
       }
       if (!shouldApplyLoad(request, loadToken.current)) return false;
       if (created === createdShot.current) createdShot.current = null;
-      setHistory(scene);
       setShots(applyPage(null, { scope: props.sceneId, items, nextCursor: page.nextCursor, append: false }));
-      if (props.shotId) {
-        const nextShot = await client.get<{ aggregate: Aggregate & { archived?: boolean }; items: ShotRevision[] }>(`/projects/${props.projectId}/episodes/${episodeId}/scenes/${props.sceneId}/shots/${props.shotId}/revisions`);
-        if (!shouldApplyLoad(request, loadToken.current)) return false;
-        setShotHistory(nextShot);
-      } else {
-        setShotHistory(null);
-      }
+      setShotHistory(selected);
       setError(null);
       return true;
     } catch (caught) {
@@ -1954,6 +1979,15 @@ export function ScenePane(props: {
             }}
             onSaved={async () => { await Promise.all([reloadAfterWrite(), props.onSaved()]); }}
           />);
+    const realMedia = !visibleShot.aggregate.archived && (
+      <RealMediaPanel projectId={props.projectId} shotRevisionId={shotCurrent.id} dialogue={shotCurrent.dialogue} promptText={shotCurrent.promptText}
+        usable={imageGate.usable} reason={imageGate.reason} approved={approvedMediaGate.usable}
+        refreshEpoch={props.refreshEpoch + props.imageEpoch + reuseEpoch}
+        onChanged={() => {
+          setReuseEpoch(value => value + 1); props.onMediaChanged?.();
+          void props.onSaved().catch(() => props.onStatus("任务列表暂未刷新，请稍后重新读取。"));
+        }} />
+    );
     const media = !visibleShot.aggregate.archived ? (
       <>
         <ShotImagePanel
@@ -1977,13 +2011,7 @@ export function ScenePane(props: {
             onAccepted={props.onSaved}
             onReused={() => setReuseEpoch((value) => value + 1)}
           />
-          <RealMediaPanel projectId={props.projectId} shotRevisionId={shotCurrent.id} dialogue={shotCurrent.dialogue} promptText={shotCurrent.promptText}
-            usable={imageGate.usable} reason={imageGate.reason} approved={approvedMediaGate.usable}
-            refreshEpoch={props.refreshEpoch + props.imageEpoch + reuseEpoch}
-            onChanged={() => {
-              setReuseEpoch(value => value + 1); props.onMediaChanged?.();
-              void props.onSaved().catch(() => props.onStatus("任务已受理，任务列表刷新暂未完成，请稍后重新读取。"));
-            }} />
+
           <ComposePreflight revisionId={shotCurrent.id} refreshEpoch={props.imageEpoch + reuseEpoch} onChanged={props.onMediaChanged}
             composeJobs={props.runs.flatMap(run => run.jobs.filter(job => job.kind === "MEDIA_COMPOSE" && job.sourceShotRevisionId === shotCurrent.id))}
             blocked={props.shotComposeBlocked ?? null} />
@@ -2024,6 +2052,7 @@ export function ScenePane(props: {
           <StoryboardShotPreview shot={activeShot} />
           {editor}
         </div>
+        {realMedia}
         {(media || activeShot?.storyboard) && <details className="storyboard-disclosure">
           <summary>素材与生成</summary>
           <div className="space-y-4">
@@ -2036,7 +2065,7 @@ export function ScenePane(props: {
     ) : <>
       {visibleShot.aggregate.archived && <p className="text-sm" role="status">该分镜已从当前列表删除，以下为历史版本。</p>}
       <EditorGrid>
-        <div className="min-w-0 space-y-4">{editor}{media}</div>
+        <div className="min-w-0 space-y-4">{editor}{realMedia}{media}</div>
         {versions}
       </EditorGrid>
     </>;

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { runWithStoreCreatorAccess } from "./creator-access-context";
 import { readAutoEpisodeStoryboardSources, requireAutoEpisodeStoryboardShot } from "./auto-episode-storyboard-source";
 
 type QueryClient = Parameters<typeof readAutoEpisodeStoryboardSources>[0];
@@ -51,6 +52,17 @@ function fakeClient(rows: MockSourceRow[], projectExists = true) {
 }
 
 describe("automatic writing storyboard sources", () => {
+  it("scopes saved storyboard captions to the signed-in creator before returning episode data", async () => {
+    const owner = "10000000-0000-4000-8000-000000000200";
+    const query = vi.fn(async (sql: string, values?: unknown[]) => {
+      if (sql.includes("information_schema.columns")) return { rows: [{ present: true }] };
+      expect(sql).toContain("project.owner_account_id = $5::uuid");
+      expect(values).toEqual([scope.workspaceId, scope.projectId, scope.runId, null, owner]);
+      return { rows: [] };
+    });
+    await expect(runWithStoreCreatorAccess({ kind: "scoped", actorId: `creator:${owner}`, ownerAccountId: owner },
+      () => readAutoEpisodeStoryboardSources({ query } as unknown as QueryClient, scope))).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
   it("exposes an eligible current shot with a bounded caption derived from the saved shot", async () => {
     const client = fakeClient([eligible]);
     expect(await readAutoEpisodeStoryboardSources(client, scope)).toEqual([{

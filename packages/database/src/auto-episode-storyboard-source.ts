@@ -1,3 +1,4 @@
+import { ownedProjectBind } from "./creator-access-context";
 import { PersistenceError, type DatabasePool } from "./job-service";
 
 type StoryboardQueryClient = Pick<Awaited<ReturnType<DatabasePool["connect"]>>, "query">;
@@ -45,7 +46,7 @@ interface SourceRow {
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
-const SOURCE_QUERY = `
+const sourceQuery = (ownerSql: string) => `
   WITH RECURSIVE scoped AS (
     SELECT run.id, run.workspace_id, run.project_id, project.approved_story_revision_id,
            CASE WHEN run.input_json->>'episodeCount' ~ '^[1-6]$'
@@ -71,7 +72,7 @@ const SOURCE_QUERY = `
       AND own_story.workspace_id = run.workspace_id AND own_story.project_id = run.project_id
     LEFT JOIN story_revision approved_story ON approved_story.id = project.approved_story_revision_id
       AND approved_story.workspace_id = run.workspace_id AND approved_story.project_id = run.project_id
-    WHERE run.workspace_id = $1 AND run.project_id = $2 AND run.id = $3
+    WHERE run.workspace_id = $1 AND run.project_id = $2 AND run.id = $3 ${ownerSql}
   ), episodes AS (
     SELECT numbers.episode_no, episode.id, episode.current_script_revision_id, episode.approved_script_revision_id,
            stage.stage_key, stage.script_save, stage.script_revision_id
@@ -189,7 +190,8 @@ function scopeValues(scope: AutoEpisodeStoryboardScope): [string, string, string
 }
 
 async function findSources(client: StoryboardQueryClient, values: [string, string, string], target: string | null): Promise<AutoEpisodeStoryboardSource[]> {
-  const { rows } = await client.query<SourceRow>(SOURCE_QUERY, [...values, target]);
+  const owner = await ownedProjectBind(client, undefined, 5, "project");
+  const { rows } = await client.query<SourceRow>(sourceQuery(owner.sql), [...values, target, ...owner.params]);
   if (!rows.length) throw new PersistenceError("NOT_FOUND", "Automatic writing run not found");
   const episodes = new Map<number, { source: AutoEpisodeStoryboardSource; missingShot: boolean; staleSource: boolean }>();
   for (const row of rows) {

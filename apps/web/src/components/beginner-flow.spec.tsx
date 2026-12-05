@@ -186,6 +186,8 @@ describe("beginner flow", () => {
     expect((await screen.findByLabelText("正文") as HTMLTextAreaElement).value).toBe(saved);
     expect(screen.getByText(/第 1 版 · .*当前/)).toBeTruthy();
     expect(screen.getByText("保存状态：没有未保存的修改")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "从定稿制作分镜" }).getAttribute("href"))
+      .toBe(`/projects/${P1}?focus=script&episode=1&fromScript=script-1#storyboard-plan`);
   });
 
   it("opens the first step that needs the user and explains it", async () => {

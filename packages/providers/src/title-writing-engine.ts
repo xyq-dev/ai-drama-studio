@@ -510,7 +510,7 @@ export class TitleWritingEngine {
       const breakdown = run.input as ScriptBreakdownFrozenInput;
       if (next.stepKey !== SCRIPT_BREAKDOWN_STEP_KEY) return this.finish(runId, "failed", "invalid_step");
       prompt = buildScriptBreakdownPrompt(breakdown);
-      schema = scriptBreakdownJsonSchema(breakdown.episodeNo);
+      schema = scriptBreakdownJsonSchema(breakdown.episodeNo, breakdown.promptVersion);
     }
     const request = {
       model: run.input.model,
@@ -603,7 +603,7 @@ export class TitleWritingEngine {
       const breakdown = run.input as ScriptBreakdownFrozenInput;
       if (next.stepKey !== SCRIPT_BREAKDOWN_STEP_KEY) return this.finish(runId, "failed", "invalid_step");
       prompt = buildScriptBreakdownPrompt(breakdown);
-      schema = scriptBreakdownJsonSchema(breakdown.episodeNo);
+      schema = scriptBreakdownJsonSchema(breakdown.episodeNo, breakdown.promptVersion);
     }
     const request: WritingRequest = {
       model: run.input.model,
@@ -1443,7 +1443,8 @@ export class InMemoryTitleWritingStore implements TitleWritingStore {
         outcome.unavailable.push(link.sceneKey); continue;
       }
       // Scene-change consent accepts an edited scene of this script, never a newer script or existing manual shots.
-      if (approved.id !== link.sceneRevisionId && !options.acceptSceneChanged) { outcome.sceneChanged.push(link.sceneKey); continue; }
+      const sceneChanged = approved.id !== link.sceneRevisionId;
+      if (sceneChanged && !options.acceptSceneChanged) { outcome.sceneChanged.push(link.sceneKey); continue; }
       if (this.shots.some((shot) => shot.sceneId === scene.sceneId && !shot.archived)) {
         outcome.unavailable.push(link.sceneKey); continue;
       }
@@ -1459,7 +1460,7 @@ export class InMemoryTitleWritingStore implements TitleWritingStore {
         this.shots.push({ shotId: randomUUID(), sceneId: scene.sceneId, rowVersion: 1, archived: false, revisionId: randomUUID(),
           sourceSceneRevisionId: approved.id, ordinal: index + 1, shotType: shot.shotType, camera: shot.camera, action: shot.action,
           dialogue: breakdownDialogueText(shot), plannedDurationMs: shot.plannedSeconds * 1000,
-          promptText: breakdownShotPromptText(approvedScene, shot), characterRevisionIds: characterRevisions[index]!.map((item) => item.revisionId),
+          promptText: breakdownShotPromptText(approvedScene, shot, sceneChanged ? null : shot.firstFrame), characterRevisionIds: characterRevisions[index]!.map((item) => item.revisionId),
           freshnessStatus: "CURRENT" });
         scene.rowVersion += 1;
       });

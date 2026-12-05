@@ -686,6 +686,21 @@ describe("five-stage script workbench", () => {
     ).toBeNull();
   });
 
+  it("hands off only the selected current approved episode to director planning without writing", async () => {
+    const state = fixture();
+    const { writes } = api(state);
+    render(<ScriptWorkbench projectId={PROJECT} />);
+    await screen.findByLabelText("本集标题");
+    fireEvent.click(screen.getByRole("tab", { name: /定稿交接/ }));
+    const select = screen.getByLabelText("选择交接集数");
+    fireEvent.change(select, { target: { value: E1 } });
+    expect(screen.getByRole("link", { name: "从定稿制作分镜" }).getAttribute("href"))
+      .toBe(`/projects/${PROJECT}?focus=script&episode=1&fromScript=${S1}#storyboard-plan`);
+    fireEvent.change(select, { target: { value: E2 } });
+    expect(screen.queryByRole("link", { name: "从定稿制作分镜" })).toBeNull();
+    expect(writes).toHaveLength(0);
+  });
+
   it("keeps series works text-only even when scripts have been approved", async () => {
     const state = fixture();
     state.project.writingMode = "series";
@@ -696,7 +711,7 @@ describe("five-stage script workbench", () => {
     expect(
       screen.getByText("系列模式当前支持文本写作与定稿，分镜、配音及视频制作暂未开放。"),
     ).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "分镜" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "从定稿制作分镜" })).toBeNull();
     expect(screen.queryByRole("link", { name: "配音" })).toBeNull();
   });
 });

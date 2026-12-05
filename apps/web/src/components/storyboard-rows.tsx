@@ -209,7 +209,7 @@ function ShotRow({ shot, grid, active, select, open, archive, compact }: {
     <div className={styles.compactLine}>
       {selection}
       {thumbnail && <div className={styles.thumbnail}>
-        <HoverMediaPreview kind={thumbnail.kind === "VIDEO" ? "video" : "image"} label={`查看${label}缩略画面`} src={candidateSource(thumbnail)} />
+        <HoverMediaPreview kind={thumbnail.kind === "VIDEO" ? "video" : "image"} label={`查看${label}${thumbnail.storageProvider === "mock-object-store" ? "演示" : ""}缩略画面`} src={candidateSource(thumbnail)} />
       </div>}
       <button className={styles.shotOpen} type="button" onClick={open} aria-label={label}
         aria-describedby={statusId} aria-current={active ? "true" : undefined}>
@@ -257,8 +257,10 @@ function candidateSource(asset: Candidate) {
 }
 
 function previewCandidate(info: StoryboardShot["storyboard"]) {
-  return info?.candidates.find(item => item.id === info.selectedAssetId && item.status === "ACTIVE")
-    ?? info?.candidates.find(item => item.status === "ACTIVE");
+  const active = info?.candidates.filter(item => item.status === "ACTIVE") ?? [];
+  return active.find(item => item.id === info?.selectedAssetId)
+    ?? active.find(item => item.kind === "IMAGE" && item.storageProvider === "s3")
+    ?? active[0];
 }
 
 export function StoryboardShotPreview({ shot }: { shot: StoryboardShot | undefined }) {
@@ -269,7 +271,7 @@ export function StoryboardShotPreview({ shot }: { shot: StoryboardShot | undefin
   const selected = asset.id === info?.selectedAssetId;
   return <figure className={styles.currentPreview}>
     <HoverMediaPreview kind={kind} label={`预览${shotLabel(shot)}${kind === "video" ? "视频" : "图片"}`} src={candidateSource(asset)} />
-    <figcaption>{selected ? "已选用" : "候选画面"}</figcaption>
+    <figcaption>{asset.storageProvider === "mock-object-store" ? "演示画面" : selected ? "已选用" : "候选画面"}</figcaption>
   </figure>;
 }
 
@@ -294,7 +296,7 @@ function ShotMediaAndCast({ shot, grid }: { shot: StoryboardShot; grid: number }
             <HoverMediaPreview kind={asset.kind === "VIDEO" ? "video" : "image"}
               label={`${label} · 候选 ${index + 1} · ${asset.kind === "VIDEO" ? "视频" : "图片"}`}
               src={candidateSource(asset)} />
-            {asset.id === info.selectedAssetId ? <span>已选用</span> : asset.status !== "ACTIVE" ? <span>历史</span> : null}
+            {asset.storageProvider === "mock-object-store" ? <span>演示{asset.status !== "ACTIVE" ? " · 历史" : ""}</span> : asset.id === info.selectedAssetId ? <span>已选用</span> : asset.status !== "ACTIVE" ? <span>历史</span> : null}
           </div>)}
         </div>
         {info.candidates.length === 0 ? <p className={styles.empty}>暂无候选画面</p> : null}

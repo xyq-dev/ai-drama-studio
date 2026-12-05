@@ -51,6 +51,63 @@ function storageFake(){const map=new Map<string,string>();const storage:Storage=
 beforeEach(()=>{vi.stubGlobal("sessionStorage",storageFake());speech.props=[];speech.preflight=preflight();});
 afterEach(()=>{cleanup();vi.restoreAllMocks();vi.unstubAllGlobals();});
 describe("real media panel explicit paid send and scoped recovery",()=>{
+  it("opens the approved shot's image workspace, submits once after confirmation, and reopens the saved result", async () => {
+    const h = setup();
+    h.api.quote.mockResolvedValue({ ...quote(), imageModel: "fixture-image-v1" });
+    h.api.generate.mockImplementation(async () => {
+      h.items.push({ ...h.items[0]!, id: NEWKEY, sourceGenerationJobId: J });
+      return { jobId: J, workflowRunId: W };
+    });
+    const view = render(<RealMediaPanel {...h.props} approved promptText="少年把全家福递给司机。" />);
+    fireEvent.click(screen.getByRole("button", { name: "制作分镜图" }));
+    await screen.findByText("少年把全家福递给司机。");
+    expect(await screen.findByAltText("镜头图片 " + A.slice(0, 8))).toBeTruthy();
+    expect(screen.queryByAltText("已生成图片 " + NEWKEY.slice(0, 8))).toBeNull();
+    expect(screen.queryByLabelText("本次制作")).toBeNull();
+    expect(screen.queryByTestId("speech-child")).toBeNull();
+    expect(h.api.characters).not.toHaveBeenCalled();
+    expect(h.api.quote).not.toHaveBeenCalled();
+    await requestQuote();
+    expect(await screen.findByText("生图模型 fixture-image-v1")).toBeTruthy();
+    expect(h.api.quote).toHaveBeenCalledExactlyOnceWith(P, S, "image.generate", undefined);
+    expect(h.api.generate).not.toHaveBeenCalled();
+    expect((screen.getByRole("button", { name: "确认生成图片" }) as HTMLButtonElement).disabled).toBe(true);
+    confirm();
+    const send = screen.getByRole("button", { name: "确认生成图片" });
+    fireEvent.click(send);
+    fireEvent.click(send);
+    await screen.findByText(/任务已受理/);
+    expect(h.api.authorize).toHaveBeenCalledOnce();
+    expect(h.api.generate).toHaveBeenCalledOnce();
+    view.unmount();
+    render(<RealMediaPanel {...h.props} approved promptText="少年把全家福递给司机。" />);
+    fireEvent.click(screen.getByRole("button", { name: "制作分镜图" }));
+    expect((await screen.findByAltText("已生成图片 " + NEWKEY.slice(0, 8))).getAttribute("src")).toBe("/api/v1/real-media/assets/" + NEWKEY + "/content");
+    expect(h.api.generate).toHaveBeenCalledOnce();
+  });
+  it("retries an incomplete asset read without requesting a new image or exposing a stale quote", async () => {
+    const h = setup();
+    h.api.assets.mockRejectedValueOnce(new Error("分镜图读取失败"));
+    render(<RealMediaPanel {...h.props} approved promptText="候车少年" />);
+    fireEvent.click(screen.getByRole("button", { name: "制作分镜图" }));
+    fireEvent.click(await screen.findByRole("button", { name: "重新读取制作选项" }));
+    expect(await screen.findByAltText("镜头图片 " + A.slice(0, 8))).toBeTruthy();
+    expect(h.api.assets).toHaveBeenCalledTimes(2);
+    expect(h.api.quote).not.toHaveBeenCalled();
+    expect(h.api.generate).not.toHaveBeenCalled();
+  });
+  it("keeps a pending-review shot or missing saved prompt readable without offering a new image quote", async () => {
+    const h = setup();
+    const view = render(<RealMediaPanel {...h.props} approved={false} promptText="等车。" />);
+    fireEvent.click(screen.getByRole("button", { name: "制作分镜图" }));
+    await screen.findByText("请先审核通过当前镜头及其来源。");
+    const getQuote = screen.getByRole("button", { name: "查看本次费用" }) as HTMLButtonElement;
+    expect(getQuote.disabled).toBe(true);
+    view.rerender(<RealMediaPanel {...h.props} approved promptText=" " />);
+    await screen.findByText("请先为当前镜头保存图片提示词并通过审核。");
+    expect(getQuote.disabled).toBe(true);
+    expect(h.api.quote).not.toHaveBeenCalled();
+  });
   it("uses the existing provider by default and quotes only allowlisted ComfyUI options after explicit selection",async()=>{
     const h=setupComfy({references:[{id:OTHER,label:"本作品参考图",mimeType:"image/png"}],jobs:[],selectedAssetId:null});
     h.api.quote.mockResolvedValue({...quote(),estimateBasis:"self-hosted-resource-estimate"});
@@ -86,6 +143,21 @@ describe("real media panel explicit paid send and scoped recovery",()=>{
     view.unmount();sessionStorage.clear();
     render(<RealMediaPanel {...h.props}/>);await open();
     expect(await screen.findByText("已采用到当前镜头")).toBeTruthy();
+    expect(h.api.generate).not.toHaveBeenCalled();
+  });
+  it("refreshes the shot preview once when a ComfyUI job finishes", async () => {
+    const shot: ComfyUiShot = { references: [], jobs: [{ jobId: J, state: "RUNNING" }], selectedAssetId: null };
+    const h = setupComfy(shot);
+    render(<RealMediaPanel {...h.props} approved promptText="归还照片" />);
+    fireEvent.click(screen.getByRole("button", { name: "制作分镜图" }));
+    const refresh = await screen.findByRole("button", { name: "刷新 ComfyUI 任务" });
+    expect(h.changed).not.toHaveBeenCalled();
+    shot.jobs = [{ jobId: J, state: "SUCCEEDED" }];
+    fireEvent.click(refresh);
+    await waitFor(() => expect(h.changed).toHaveBeenCalledOnce());
+    fireEvent.click(refresh);
+    await waitFor(() => expect(h.api.comfyuiShot).toHaveBeenCalledTimes(3));
+    expect(h.changed).toHaveBeenCalledOnce();
     expect(h.api.generate).not.toHaveBeenCalled();
   });
   it("suggests the adopted image as the existing video first frame and respects a manual override",async()=>{
@@ -150,7 +222,7 @@ describe("real media panel explicit paid send and scoped recovery",()=>{
   it("keeps historical assets and local mix available while new paid sending is disabled",async()=>{
     const h=setup();h.api.capabilities.mockResolvedValue({available:false,readAvailable:true,reasonCode:"REAL_MEDIA_NOT_READY",capabilities:[]});
     render(<RealMediaPanel {...h.props}/>);fireEvent.click(screen.getByRole("button",{name:/图片、视频与角色配音/}));
-    await screen.findByTestId("speech-child");expect(await screen.findByAltText("已生成图片 "+A.slice(0,8))).toBeTruthy();
+    await screen.findByTestId("speech-child");expect(await screen.findByAltText("镜头图片 "+A.slice(0,8))).toBeTruthy();
     // Upload stays available without image Provider keys; paid model quote/generate stay hidden.
     expect(await screen.findByTestId("workbench-storyboard-source")).toBeTruthy();
     expect((screen.getByLabelText("自己上传图片") as HTMLInputElement).checked).toBe(true);
@@ -229,7 +301,7 @@ describe("real media panel explicit paid send and scoped recovery",()=>{
   });
   it("ignores an old cursor page that returns after a fresh asset reload",async()=>{
     const h=setup(),late=deferred<Awaited<ReturnType<RealMediaClient["assets"]>>>();h.api.assets.mockResolvedValueOnce({items:[h.items[0]!],nextCursor:"old-cursor"}).mockReturnValueOnce(late.promise).mockResolvedValueOnce({items:[h.items[2]!],nextCursor:null});
-    const view=render(<RealMediaPanel {...h.props}/>);await open();fireEvent.click(screen.getByRole("button",{name:"加载更多制作结果"}));view.rerender(<RealMediaPanel {...h.props} refreshEpoch={1}/>);await waitFor(()=>expect(h.api.assets).toHaveBeenCalledTimes(3));late.resolve({items:[h.items[1]!],nextCursor:null});await new Promise<void>(resolve=>setTimeout(resolve,0));expect(screen.queryByAltText("已生成图片 "+OTHER.slice(0,8))).toBeNull();
+    const view=render(<RealMediaPanel {...h.props}/>);await open();fireEvent.click(screen.getByRole("button",{name:"加载更多制作结果"}));view.rerender(<RealMediaPanel {...h.props} refreshEpoch={1}/>);await waitFor(()=>expect(h.api.assets).toHaveBeenCalledTimes(3));late.resolve({items:[h.items[1]!],nextCursor:null});await new Promise<void>(resolve=>setTimeout(resolve,0));expect(screen.queryByAltText("镜头图片 "+OTHER.slice(0,8))).toBeNull();
   });
   it("does not let a late manual read replace the newly accepted job",async()=>{
     const h=setup(),late=deferred<{id:string;state:string;errorCode:string|null}>();rememberRealMediaPending(pending());sessionStorage.setItem(h.storageKey+":job",JSON.stringify({projectId:P,shotRevisionId:S,jobId:OTHER}));h.api.job.mockReturnValueOnce(late.promise);

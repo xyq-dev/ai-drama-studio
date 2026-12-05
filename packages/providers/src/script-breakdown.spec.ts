@@ -366,6 +366,10 @@ describe("writing proposed shots", () => {
       [first!.sceneId, 1, 3000, null],
       [first!.sceneId, 2, 4000, "林夏：第 1 集第 1 句。"],
     ]);
+    expect(store.shots.map(shot => shot.promptText)).toEqual([
+      "地点1-1 夜（夜）；中景；林夏在第 1 集第 1 场停下。",
+      "地点1-1 夜（夜）；近景；林夏抬眼，脸朝对话方向",
+    ]);
     expect(store.shots[1]!.characterRevisionIds).toEqual([store.characters[0]!.revisionId]);
     // Repeating writes nothing twice.
     await place();

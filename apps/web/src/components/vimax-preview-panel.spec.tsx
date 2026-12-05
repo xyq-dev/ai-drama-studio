@@ -36,6 +36,14 @@ describe("single-scene platform preview", () => {
     expect(h.client.preview).not.toHaveBeenCalled();
     expect(screen.queryByLabelText("或粘贴分镜方案 JSON")).toBeNull();
   });
+  it("stops a handoff if the current approved version changed since the creator left the script", async () => {
+    const h = harness();
+    render(<VimaxPreviewPanel {...h.props} directorHandoff={{ revisionId: crypto.randomUUID() }} />);
+    expect(await screen.findByText("本集定稿版本已变化，请回到剧本选择最新定稿。")).toBeTruthy();
+    expect(h.client.source).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("region", { name: "从原文准备在线规划" })).toBeNull();
+    expect(h.client.preview).not.toHaveBeenCalled();
+  });
   it("keeps the approved-script gate before source or preview requests", async () => {
     const h = harness(); render(<VimaxPreviewPanel {...h.props} scriptReady={false} />);
     fireEvent.click(screen.getByRole("button", { name: "单场景分镜预览" }));

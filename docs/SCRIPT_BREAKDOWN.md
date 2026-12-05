@@ -23,7 +23,7 @@
 本轮**不放宽**，改用与“故事批准后才写入分集剧本”相同的两段式：
 
 1. 拆解结果先写入场景草稿；镜头方案保存在这次任务的结果里（可查看，不可编辑）。
-2. 创作者审核并批准场景后，点“写入镜头”，系统把该场景的镜头方案写成镜头草稿。之后镜头可以按现有方式编辑、审核。
+2. 创作者审核并批准场景后，点“写入镜头”，系统把该场景的镜头方案写成镜头草稿。创作者可编辑镜头的画面提示词、审核镜头，再生成分镜图。新任务按批准场景的地点、时段、景别和本镜首帧生成画面提示词。若场景已经人工修改，沿用批准场景与镜头机位、动作生成提示词，避免带回修改前的布景。
 
 这样 AI 不替人审核，也不绕过任何现有门槛。代价是：镜头要在场景批准之后才能编辑。
 
@@ -34,7 +34,7 @@
 ```ts
 {
   schema: "ads.script-breakdown.input.v1",
-  promptVersion: "ads.script-breakdown.prompt.v1",
+  promptVersion: "ads.script-breakdown.prompt.v2",
   episodeId, episodeNo,               // 所选集
   scriptRevisionId, scriptRevisionNo, // 冻结的剧本版本
   scriptContentHash,                  // 该版本的内容哈希
@@ -60,6 +60,7 @@
     key: "S1-1", sceneKey: "S1",
     shotType,            // 景别
     camera,              // 镜头描述：机位、构图、运镜
+    firstFrame,          // 镜头开始时可见的人物、位置、视线和道具。v1 冻结任务无此字段
     action,              // 动作
     dialogue: [{ speaker, line }], // 对白
     characterKeys: ["C1"],         // 引用冻结角色

@@ -745,6 +745,7 @@ function BreakdownResult(props: { run: ScriptBreakdownRunView; output: ScriptBre
                 {shots.map((shot) => (
                   <li key={shot.key} className="rounded bg-neutral-50 p-2 text-sm [overflow-wrap:anywhere]">
                     <p className="font-medium">{shot.key} · {shot.shotType} · 预计 {shot.plannedSeconds} 秒</p>
+                    {shot.firstFrame ? <p>首帧画面：{shot.firstFrame}</p> : null}
                     <p>镜头描述：{shot.camera}</p>
                     <p>动作：{shot.action}</p>
                     {shot.dialogue.length > 0 ? (

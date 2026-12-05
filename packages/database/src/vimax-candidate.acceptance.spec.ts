@@ -275,7 +275,10 @@ describe("ViMax E2-B on an explicitly authorized disposable PostgreSQL database"
   });
 
   it("requires exact human approval, then writes all draft shots, original dialogue, timing and character references once", async () => {
-    const w = await world(); const candidate = (await create(w)).candidate;
+    const w = await world();
+    w.body.request.candidate.shot_descriptions[0]!.ff_desc = "林晚右手捏住信角。";
+    w.body.request.candidate.shot_descriptions[1]!.ff_desc = "桌面上摊着一封信。";
+    const candidate = (await create(w)).candidate;
     const saveKey = randomUUID();
     const saved = await Promise.all([save(w, candidate, saveKey), save(w, candidate, saveKey)]);
     expect(saved[0]!.receipt).toEqual(saved[1]!.receipt);
@@ -286,12 +289,14 @@ describe("ViMax E2-B on an explicitly authorized disposable PostgreSQL database"
     const key = randomUUID(); const placed = await Promise.all([place(w, candidate.candidateId, key), place(w, candidate.candidateId, key)]);
     expect(placed[0]!.receipt).toEqual(placed[1]!.receipt);
     expect(placed[0]!.receipt).toMatchObject({ state: "shots_saved", sceneRevisionId: saved[0]!.receipt.sceneRevisionId, rowVersion: 3 });
-    const shots = (await pool.query(`SELECT r.ordinal,r.dialogue,r.planned_duration_ms,r.review_status,r.source_scene_revision_id,
+    const shots = (await pool.query(`SELECT r.ordinal,r.dialogue,r.planned_duration_ms,r.review_status,r.source_scene_revision_id,r.prompt_text,
       (SELECT count(*)::int FROM shot_character_reference ref WHERE ref.shot_revision_id=r.id) AS characters
       FROM shot s JOIN shot_revision r ON r.id=s.current_revision_id WHERE s.scene_id=$1 ORDER BY r.ordinal`, [w.target.entityId])).rows;
     expect(shots).toEqual(fixture.supplements.shots.map((shot, index) => ({ ordinal: index + 1,
       dialogue: shot.dialogue.map((line) => `${line.speaker}：${line.line}`).join("\n") || null,
       planned_duration_ms: shot.plannedSeconds * 1000, review_status: "DRAFT", source_scene_revision_id: saved[0]!.receipt.sceneRevisionId,
+      prompt_text: [fixture.input.sceneSpans[0]!.heading + "（夜）", shot.shotType, fixture.input.requirements.style,
+        w.body.request.candidate.shot_descriptions[index]!.ff_desc.replace(/[<>]/gu, "")].join("；"),
       characters: shot.characterKeys.length })));
     const beforeReplay = await counts(w);
     await expect(place(w, candidate.candidateId)).rejects.toMatchObject({ code: "VIMAX_CANDIDATE_ALREADY_SAVED" });

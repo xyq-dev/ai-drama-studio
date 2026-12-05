@@ -64,7 +64,7 @@ export class VimaxPreviewSourceStore {
     if (!revision || revision.review_status !== "APPROVED" || revision.freshness_status !== "CURRENT") {
       return { kind: "script_review_required" };
     }
-    const scriptText = scriptTextOf(revision.content_json, revision.source_story_content);
+    const scriptText = scriptTextOf(revision.content_json, revision.source_story_content, "storyboard");
     const episodeNo = Number(ep.episode_no);
     if (scriptText === null || scriptText.trim().length === 0 || scriptText.includes("\u0000")
       || scriptText.length > SCRIPT_BREAKDOWN_LIMITS.scriptMaxChars
@@ -89,7 +89,7 @@ export class VimaxPreviewSourceStore {
     return { kind: "ok", source: {
       schema: "ads.vimax-platform-source.v1", projectId, episodeId, episodeNo,
       scriptRevisionId: currentId, scriptRevisionNo: Number(revision.revision_no), scriptText,
-      // The revision's structured content hash is intentionally not used for the raw UTF-8 text identity.
+      // The planner's offsets address these exact UTF-8-hashed source bytes, including for structured scripts.
       scriptContentHash: createHash("sha256").update(scriptText, "utf8").digest("hex"),
       characters: characters.rows.map((character, index) => ({ key: `C${String(index + 1)}`,
         characterId: String(character.id), revisionId: String(character.current_revision_id), name: String(character.name) })),

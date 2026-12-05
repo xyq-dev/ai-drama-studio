@@ -27,6 +27,7 @@ export interface VimaxPreviewPanelProps {
   episodeId: string;
   scriptReady: boolean;
   refreshEpoch?: number;
+  directorHandoff?: { revisionId: string | null };
   client?: Pick<VimaxPreviewClient, "source" | "preview">;
   candidateClient?: Pick<VimaxCandidateClient, "targets" | "list" | "get" | "create" | "saveScene" | "placeShots">;
   planningClient?: Pick<VimaxPlanningClient, "options" | "list" | "get" | "start" | "cancel">;
@@ -95,14 +96,19 @@ function PreviewSession(props: VimaxPreviewPanelProps) {
     try {
       const value = await client.source(props.projectId, props.episodeId, controller.signal);
       if (mounted.current && request === sourceRequest.current && requestGeneration === current.current.generation && current.current.scriptReady) {
-        setSource({ value, generation: requestGeneration });
+        if (props.directorHandoff?.revisionId && props.directorHandoff.revisionId !== value.scriptRevisionId) {
+          setSource(null);
+          setSourceError("本集定稿版本已变化，请回到剧本选择最新定稿。");
+        } else {
+          setSource({ value, generation: requestGeneration });
+        }
       }
     } catch (caught) {
       if (mounted.current && request === sourceRequest.current && requestGeneration === current.current.generation && !controller.signal.aborted) setSourceError(errorText(caught));
     } finally {
       if (mounted.current && request === sourceRequest.current) setSourceBusy(false);
     }
-  }, [client, props.projectId, props.episodeId, invalidatePreview]);
+  }, [client, props.projectId, props.episodeId, props.directorHandoff?.revisionId, invalidatePreview]);
 
   useEffect(() => {
     sourceRequest.current += 1;
@@ -112,11 +118,11 @@ function PreviewSession(props: VimaxPreviewPanelProps) {
   }, [epoch, props.scriptReady, invalidatePreview]);
 
   useEffect(() => {
-    if (!launch) return;
+    if (!launch && !props.directorHandoff) return;
     setOpened(true);
     heading.current?.focus();
-  }, [launch]);
-  const assistantActive = Boolean(launch);
+  }, [launch, props.directorHandoff]);
+  const assistantActive = Boolean(launch || props.directorHandoff);
   useEffect(() => {
     if (assistantActive && props.scriptReady) void loadSource();
   }, [assistantActive, generation, props.scriptReady, loadSource]);
@@ -217,39 +223,42 @@ function PreviewSession(props: VimaxPreviewPanelProps) {
   const sourceReady = source !== null && source.generation === generation && props.scriptReady && !sourceError && !sourceBusy;
   const stale = result !== null && (result.generation !== generation || !props.scriptReady || !sourceReady);
 
-  return <section className={styles.panel} aria-label="单场景分镜预览">
+  const title = props.directorHandoff ? "从定稿制作分镜" : "单场景分镜预览";
+  return <section className={styles.panel} aria-label={title}>
     <h3 className={styles.heading}><button type="button" ref={heading} className={styles.toggle} aria-expanded={opened} onClick={open}>
-      <span>单场景分镜预览</span><span aria-hidden="true">{opened ? "收起" : "展开"}</span>
+      <span>{title}</span><span aria-hidden="true">{opened ? "收起" : "展开"}</span>
     </button></h3>
     {opened ? <div className={styles.body}>
-      <p className={styles.muted}>导入一个场景的分镜方案，对照当前已批准的剧本和角色。校验只做预览，不调用模型；需要保存时，请使用下方独立的候选与审核操作。</p>
       {!props.scriptReady ? <p className={styles.notice} role="status">请先批准本集当前剧本，再读取来源和预览方案。</p> : null}
       <div className={styles.controls}>
         <button className={styles.button} type="button" disabled={!props.scriptReady || sourceBusy} onClick={() => { void loadSource(); }}>{sourceBusy ? "正在读取来源…" : "重新读取来源"}</button>
-        <button className={styles.button} type="button" disabled={!sourceReady} onClick={downloadTemplate}>下载来源模板（待补全）</button>
       </div>
       {sourceError ? <p className={styles.error} role="alert">{sourceError}</p> : null}
       {source ? <div className={styles.card}>
         <p>当前来源：第 {source.value.episodeNo} 集 · 剧本第 {source.value.scriptRevisionNo} 版</p>
         <p className={styles.muted}>角色：{source.value.characters.map((character) => `${character.key} ${character.name}`).join("、") || "未登记角色"}</p>
-        <details className={styles.details}><summary>查看已读取的剧本原文</summary><pre className={styles.pre}>{source.value.scriptText}</pre></details>
+        <details className={styles.details}><summary>查看本次分镜使用的剧本</summary><pre className={styles.pre}>{source.value.scriptText}</pre></details>
         {!sourceReady ? <p className={styles.notice}>来源可能已变化，请重新读取后再校验；不会自动替换导入方案记录的来源。</p> : null}
       </div> : null}
       {sourceReady && source ? <VimaxPlanningSetup key={`${generation}:${source.value.scriptRevisionId}:${source.value.scriptContentHash}:${JSON.stringify(source.value.characters)}`}
-        source={source.value} launch={launch} targetsClient={props.candidateClient} planningClient={props.planningClient}
+        source={source.value} launch={launch} fromScriptHandoff={Boolean(props.directorHandoff)} targetsClient={props.candidateClient} planningClient={props.planningClient}
         onCandidate={(candidate) => { void acceptPlanningCandidate(candidate); }} /> : null}
-      <p className={styles.muted}>来源模板尚未包含场景边界、对白目录、分镜候选及补充字段，填完整后再导入。方案须为平台格式，最大 300 KB；离线评估报告不能直接导入。</p>
-      <label className={styles.label}>导入分镜方案 JSON
-        <input className={styles.file} type="file" accept=".json,application/json" onChange={(event) => { void importFile(event); }} />
-      </label>
-      <label className={styles.label}>或粘贴分镜方案 JSON
-        <textarea className={styles.json} value={text} onChange={(event) => changeText(event.currentTarget.value)} spellCheck={false} />
-      </label>
+      <details className={styles.details} open={!props.directorHandoff}>
+        <summary>导入已有分镜方案</summary>
+        <button className={styles.button} type="button" disabled={!sourceReady} onClick={downloadTemplate}>下载来源模板（待补全）</button>
+        <p className={styles.muted}>使用平台格式的 JSON，最大 300 KB。</p>
+        <label className={styles.label}>导入分镜方案 JSON
+          <input className={styles.file} type="file" accept=".json,application/json" onChange={(event) => { void importFile(event); }} />
+        </label>
+        <label className={styles.label}>或粘贴分镜方案 JSON
+          <textarea className={styles.json} value={text} onChange={(event) => changeText(event.currentTarget.value)} spellCheck={false} />
+        </label>
+        <div className={styles.controls}><button className={`${styles.button} ${styles.primary}`} type="button"
+          disabled={!sourceReady || previewBusy || fileBusy || text.trim().length === 0} onClick={() => { void preview(); }}>
+          {fileBusy ? "正在读取文件…" : previewBusy ? "正在校验…" : "校验并预览"}
+        </button><span className={styles.muted}>本次校验调用模型 0 次 · 校验不保存</span></div>
+      </details>
       {error ? <p className={styles.error} role="alert">{error}</p> : null}
-      <div className={styles.controls}><button className={`${styles.button} ${styles.primary}`} type="button"
-        disabled={!sourceReady || previewBusy || fileBusy || text.trim().length === 0} onClick={() => { void preview(); }}>
-        {fileBusy ? "正在读取文件…" : previewBusy ? "正在校验…" : "校验并预览"}
-      </button><span className={styles.muted}>本次校验调用模型 0 次 · 校验不保存</span></div>
       {stale ? <p className={styles.notice} role="status">来源可能已变化，以下是此前的预览。请重新读取来源并再次校验。</p> : null}
       {result ? <VimaxStoryboardReview report={result.value.report} source={result.value.source} stale={stale} /> : null}
       <VimaxCandidatePanel projectId={props.projectId} episodeId={props.episodeId} scriptReady={props.scriptReady}

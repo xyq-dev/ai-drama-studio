@@ -1,4 +1,4 @@
-import { canRequestComfyUiCancellation, COMFYUI_REFERENCE_ASSET_FILTER, PersistenceError,
+import { canRequestComfyUiCancellation, COMFYUI_REFERENCE_ASSET_FILTER, ownedProjectBind, PersistenceError,
   RETAINED_AUTO_STORYBOARD_IMAGE_FILTER, type MediaAssetStore } from "@ai-drama/database";
 
 type Client = Parameters<MediaAssetStore["prepareRealShotGenerationInTransaction"]>[0];
@@ -23,8 +23,9 @@ async function selectionInstalled(client: Client): Promise<boolean> {
 
 export async function listComfyUiShotMedia(client: Client, scope: Scope, targetedCancel: boolean) {
   const values = scopeValues(scope);
-  const result = await client.query(`SELECT 1 FROM shot_revision
-    WHERE workspace_id=$1 AND project_id=$2 AND id=$3`, values);
+  const owner = await ownedProjectBind(client, undefined, 4);
+  const result = await client.query(`SELECT 1 FROM shot_revision r JOIN project p ON p.id=r.project_id AND p.workspace_id=r.workspace_id
+    WHERE r.workspace_id=$1 AND r.project_id=$2 AND r.id=$3 ${owner.sql}`, [...values, ...owner.params]);
   if (!result.rows[0]) throw new PersistenceError("NOT_FOUND", "Shot revision not found");
   const references = await client.query(`SELECT asset.id,asset.mime_type,
       COALESCE('镜头 ' || revision.ordinal::text || ' · ' || left(revision.action,48),'项目图片') AS label

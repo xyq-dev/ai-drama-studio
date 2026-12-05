@@ -21,7 +21,7 @@ import {
   type VimaxPlatformInput,
   type VimaxPlatformPreviewReport,
 } from "@ai-drama/contracts";
-import { validateScriptBreakdownOutput } from "./script-breakdown";
+import { unsafeBreakdownText, validateScriptBreakdownOutput } from "./script-breakdown";
 
 const GAPS = [
   "semantic_review_required",
@@ -146,6 +146,16 @@ function sourceCheck(input: PlanningInput): VimaxEvaluationDiagnostic | null {
     }
   }
   return null;
+}
+
+/** Resolve the director's <role> markers with the candidate's verified role-to-project mapping. */
+export function vimaxFrameText(description: string, candidate: VimaxPlanCandidate, supplements: VimaxEvaluationSupplements,
+  sourceCharacters: VimaxPlatformInput["characters"]): string {
+  return description.trim().replace(/<([^<>]+)>/gu, (tag, name: string) => {
+    const role = candidate.characters.find(character => character.identifier_in_scene === name);
+    const key = role === undefined ? undefined : supplements.characters[role.idx]?.characterKey;
+    return sourceCharacters.find(character => character.key === key)?.name ?? tag;
+  });
 }
 
 function candidateCheck(candidate: VimaxPlanCandidate): VimaxEvaluationDiagnostic | null {
@@ -315,6 +325,12 @@ function evaluatePlan(inputValue: unknown, candidateValue: unknown, supplementsV
   const supplements = parsedSupplements.data;
   const failure = candidateCheck(candidate) ?? supplementCheck(input, candidate, supplements) ?? secondaryCheck(input, supplements);
   if (failure) return blocked(failure);
+  if (platform) {
+    if (unsafeBreakdownText(input.requirements.style)) return blocked(diagnostic("unsafe_content", "input.requirements.style"));
+    const unsafeFrame = candidate.shot_descriptions.find(shot =>
+      unsafeBreakdownText(vimaxFrameText(shot.ff_desc, candidate, supplements, input.characters)));
+    if (unsafeFrame) return blocked(diagnostic("unsafe_content", `candidate.shot_descriptions[${String(unsafeFrame.idx)}].ff_desc`));
+  }
   const cameraGenerationOrder: number[] = [];
   const addCamera = (idx: number): void => {
     if (cameraGenerationOrder.includes(idx)) return;

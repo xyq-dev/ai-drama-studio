@@ -1,6 +1,7 @@
 import {
   SCRIPT_BREAKDOWN_LIMITS,
   SCRIPT_BREAKDOWN_OUTPUT_SCHEMA,
+  SCRIPT_BREAKDOWN_PROMPT_VERSION,
   SCRIPT_WORKBENCH_SCHEMA,
   scriptWorkbenchPlanSchema,
   scriptWorkbenchScriptSchema,
@@ -11,7 +12,7 @@ import {
   type ScriptBreakdownScene,
   type ScriptBreakdownShot,
 } from "@ai-drama/contracts";
-import { workbenchScriptText } from "./script-workbench";
+import { workbenchScriptText, workbenchStoryboardText } from "./script-workbench";
 
 /**
  * Prompt, output checks and stored text of a script breakdown. Provider-neutral, like title writing: adapters only
@@ -32,7 +33,7 @@ export interface ScriptBreakdownPrompt {
 }
 
 /** Read the legacy text editor or the validated v1 workbench envelope; unknown structures remain unsupported. */
-export function scriptTextOf(content: unknown, sourceStoryContent?: unknown): string | null {
+export function scriptTextOf(content: unknown, sourceStoryContent?: unknown, format: "screenplay" | "storyboard" = "screenplay"): string | null {
   if (!content || typeof content !== "object" || Array.isArray(content)) return null;
   const record = content as Record<string, unknown>;
   if (!Object.hasOwn(record, "text") || typeof record.text !== "string") return null;
@@ -58,12 +59,14 @@ export function scriptTextOf(content: unknown, sourceStoryContent?: unknown): st
   const namedText = workbenchScriptText(script.data, characters);
   // Approval checks the structured script. Accept the original v1 ID projection only when byte-exact, then resolve
   // both old and new revisions with their immutable source story. Never trust unrelated stored text or a current plan.
-  return record.text === namedText || record.text === workbenchScriptText(script.data) ? namedText : null;
+  if (record.text !== namedText && record.text !== workbenchScriptText(script.data)) return null;
+  return format === "storyboard" ? workbenchStoryboardText(script.data, characters) : namedText;
 }
 
 const L = SCRIPT_BREAKDOWN_LIMITS;
 
 export function buildScriptBreakdownPrompt(input: ScriptBreakdownFrozenInput): ScriptBreakdownPrompt {
+  const withFrames = input.promptVersion === SCRIPT_BREAKDOWN_PROMPT_VERSION;
   const characters = input.characters.length === 0
     ? ["（作品还没有角色设定：characterKeys 一律输出空数组 []）"]
     : input.characters.map((item) => `${item.key}：${item.name}`);
@@ -83,6 +86,7 @@ export function buildScriptBreakdownPrompt(input: ScriptBreakdownFrozenInput): S
       `- plannedSeconds 为 ${String(L.minShotSeconds)}–${String(L.maxShotSeconds)} 的整数秒；全集合计 ${String(L.minTotalSeconds)}–${String(L.maxTotalSeconds)} 秒。`,
       `- heading ≤${String(L.headingMaxChars)} 字（如“内景 咖啡馆”），timeOfDay ≤${String(L.timeOfDayMaxChars)} 字（不知道时给空字符串），description ≤${String(L.descriptionMaxChars)} 字。`,
       `- shotType ≤${String(L.shotTypeMaxChars)} 字（如远景、全景、中景、近景、特写），camera 写机位、构图和运镜 ≤${String(L.cameraMaxChars)} 字，action ≤${String(L.actionMaxChars)} 字。`,
+      ...(withFrames ? [`- firstFrame 写镜头开始时能画成一张图的构图（≤${String(L.firstFrameMaxChars)} 字）：谁在画面什么位置、视线朝向、手里持什么；接前一镜的动作结果。只写剧本支持的可见细节，运镜和动作发展分别写入 camera 和 action。`] : []),
       `- dialogue 每镜最多 ${String(L.maxLinesPerShot)} 句：line 必须逐字摘自剧本正文，speaker 必须是剧本里出现的说话人名字；没有对白时给 []。`,
       "- speaker 和 line 必须来自同一处明确的“说话人（可选表演提示）：对白”标注；旁白也须明确标注。不得换说话人或把动作说明当对白。",
       "- characterKeys 只能使用下面角色表里的键；表里没有的人物不要引用。对白的 speaker 是角色表里的角色时，该镜 characterKeys 必须包含这个角色的键（同名角色时写明其中一个）。",
@@ -95,7 +99,7 @@ export function buildScriptBreakdownPrompt(input: ScriptBreakdownFrozenInput): S
       "剧本正文（结束）",
       "",
       `episodeNo 必须是 ${String(input.episodeNo)}，schema 必须是 "${SCRIPT_BREAKDOWN_OUTPUT_SCHEMA}"。`,
-      `示例结构：{"schema":"${SCRIPT_BREAKDOWN_OUTPUT_SCHEMA}","episodeNo":${String(input.episodeNo)},"scenes":[{"key":"S1","heading":"…","timeOfDay":"夜","description":"…"}],"shots":[{"key":"S1-1","sceneKey":"S1","shotType":"中景","camera":"…","action":"…","dialogue":[{"speaker":"…","line":"…"}],"characterKeys":["C1"],"plannedSeconds":4}]}`,
+      `示例结构：{"schema":"${SCRIPT_BREAKDOWN_OUTPUT_SCHEMA}","episodeNo":${String(input.episodeNo)},"scenes":[{"key":"S1","heading":"…","timeOfDay":"夜","description":"…"}],"shots":[{"key":"S1-1","sceneKey":"S1","shotType":"中景","camera":"…","action":"…",${withFrames ? '"firstFrame":"…",' : ""}"dialogue":[{"speaker":"…","line":"…"}],"characterKeys":["C1"],"plannedSeconds":4}]}`,
     ].join("\n"),
   };
 }
@@ -104,7 +108,7 @@ export type ScriptBreakdownValidation =
   | { ok: true; output: ScriptBreakdownOutput }
   | { ok: false; code: ScriptBreakdownRejection };
 
-function unsafeText(value: string): boolean {
+export function unsafeBreakdownText(value: string): boolean {
   return /<\/?[a-zA-Z]/.test(value)
     || /javascript\s*:/i.test(value)
     || /https?:\/\//i.test(value)
@@ -112,7 +116,7 @@ function unsafeText(value: string): boolean {
 }
 
 function containsUnsafe(value: unknown): boolean {
-  if (typeof value === "string") return unsafeText(value);
+  if (typeof value === "string") return unsafeBreakdownText(value);
   if (Array.isArray(value)) return value.some((item) => containsUnsafe(item));
   if (value && typeof value === "object") return Object.values(value as Record<string, unknown>).some((item) => containsUnsafe(item));
   return false;
@@ -181,7 +185,7 @@ function duplicates(values: readonly string[]): boolean {
  * speaker in the frozen script, the key of every speaking frozen character referenced by its shot, and a total planned
  * duration inside the range.
  */
-export function validateScriptBreakdownOutput(content: string, input: Pick<ScriptBreakdownFrozenInput, "episodeNo" | "scriptText" | "characters">): ScriptBreakdownValidation {
+export function validateScriptBreakdownOutput(content: string, input: Pick<ScriptBreakdownFrozenInput, "episodeNo" | "scriptText" | "characters"> & Partial<Pick<ScriptBreakdownFrozenInput, "promptVersion">>): ScriptBreakdownValidation {
   if (content.trim().length === 0) return { ok: false, code: "invalid_json" };
   let parsed: unknown;
   try {
@@ -196,6 +200,7 @@ export function validateScriptBreakdownOutput(content: string, input: Pick<Scrip
   if (!result.success) return { ok: false, code: "invalid_output" };
   const output = result.data;
   if (output.episodeNo !== input.episodeNo) return { ok: false, code: "episode_mismatch" };
+  if (output.shots.some(shot => (shot.firstFrame !== undefined) !== (input.promptVersion === SCRIPT_BREAKDOWN_PROMPT_VERSION))) return { ok: false, code: "invalid_output" };
   if (containsUnsafe(output)) return { ok: false, code: "unsafe_content" };
   if (duplicates(output.scenes.map((scene) => scene.key)) || duplicates(output.shots.map((shot) => shot.key))) {
     return { ok: false, code: "duplicate_key" };
@@ -267,7 +272,15 @@ export function breakdownDialogueText(shot: ScriptBreakdownShot): string | null 
 }
 
 /** The visual prompt column of a shot revision, composed from the separate fields; nothing is invented. */
-export function breakdownShotPromptText(scene: ScriptBreakdownScene, shot: ScriptBreakdownShot): string {
+export function breakdownShotPromptText(scene: ScriptBreakdownScene, shot: ScriptBreakdownShot, firstFrame: string | null | undefined = shot.firstFrame, style?: string): string {
   const time = scene.timeOfDay.trim();
-  return [`${scene.heading.trim()}${time ? `（${time}）` : ""}`, shot.shotType.trim(), shot.camera.trim(), shot.action.trim()].join("；");
+  const setting = `${scene.heading.trim()}${time ? `（${time}）` : ""}`;
+  if (firstFrame) {
+    const prompt = [setting, shot.shotType.trim(), style?.trim(), firstFrame.trim()].filter(Boolean).join("；");
+    // Long imported frame descriptions remain intact in the frozen candidate. The editable shot prompt is
+    // also used by the 800 UTF-16-unit first-frame video profile; keep the ellipsis and surrogate pairs intact.
+    if (prompt.length > 800) return prompt.slice(0, 799).replace(/[\uD800-\uDBFF]$/u, "") + "…";
+    return prompt;
+  }
+  return [setting, shot.shotType.trim(), shot.camera.trim(), shot.action.trim()].join("；");
 }

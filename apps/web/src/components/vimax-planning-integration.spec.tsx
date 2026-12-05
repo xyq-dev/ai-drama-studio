@@ -42,6 +42,20 @@ describe("mounted first-time ViMax planning in the existing workbench preview",(
     fireEvent.click(screen.getByRole("button",{name:"保存与审核分镜候选"}));await screen.findByRole("button",{name:"保存候选"});
     expect(h.candidates.targets.mock.calls.length).toBeGreaterThanOrEqual(2);expect(h.candidates.create).not.toHaveBeenCalled();
   });
+  it("uses the pinned director skill for a script handoff after explicit confirmation", async () => {
+    const h = setup();
+    render(<VimaxPreviewPanel {...h.props} directorHandoff={{ revisionId: h.source.scriptRevisionId }} />);
+    await screen.findByRole("option", { name: /1\. 内景/ });
+    fireEvent.change(screen.getByLabelText("选择空场景及原文范围"), { target: { value: h.target.sceneId } });
+    fireEvent.click(screen.getByLabelText("我已核对选中原文范围、每句对白与具体角色身份"));
+    await screen.findByText(/最近 24 小时共享额度/);
+    expect(h.planning.start).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText("我确认发送当前单场景文本，接受一次规划费用未知"));
+    fireEvent.click(screen.getByRole("button", { name: "预约并生成分镜规划" }));
+    await screen.findByRole("button", { name: "导入候选供人工核对" });
+    expect(h.planning.start).toHaveBeenCalledTimes(1);
+    expect(h.planning.start.mock.calls[0]![2]).toMatchObject({ skill: "short-drama-storyboard", target: h.body.target });
+  });
   it("passes the assistant's instruction into the scoped planning request only after the editor confirms source and billing", async () => {
     const h = setup();
     render(<CreatorSkillContext.Provider value={{ id: "launch", projectId: h.source.projectId, episodeId: h.source.episodeId,

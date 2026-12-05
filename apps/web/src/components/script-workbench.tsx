@@ -14,6 +14,7 @@ import type {
 } from "@ai-drama/contracts";
 import { canBindShortSequelFirstPlan, shortSequelDraftIsExpired } from "@ai-drama/contracts";
 import { completedShortSequelOutline } from "@ai-drama/domain/short-sequel-plan";
+import { storyboardPlanHref } from "../lib/studio-model";
 import { ApiError, StudioClient } from "../lib/studio-client";
 import {
   expandedShortSequelPlan,
@@ -1602,7 +1603,7 @@ export function ScriptWorkbench({
                                 ))}
                               </select>
                             </label>
-                            {episode && approved(episode.script) && !scriptDirty && !planDirty ? (
+                            {episode?.script && approved(episode.script) && episode.approvedScriptRevisionId === episode.script.id && episode.currentScriptRevisionId === episode.script.id && !scriptDirty && !planDirty ? (
                               <>
                                 <p className={styles.success}>
                                   第{episode.episodeNo}集 v{episode.script!.revisionNo} 已定稿
@@ -1610,9 +1611,9 @@ export function ScriptWorkbench({
                                 <div className={styles.handoffGrid}>
                                   <a
                                     className={styles.button}
-                                    href={`/projects/${projectId}?focus=script&episode=${episode.episodeNo}#script-breakdown`}
+                                    href={storyboardPlanHref(projectId, episode.episodeNo, episode.script.id)}
                                   >
-                                    分镜
+                                    从定稿制作分镜
                                   </a>
                                   <a
                                     className={styles.button}
