@@ -621,6 +621,13 @@ describe("FF API writing binding", () => {
     expect(seen.map(x => [x.url, x.body.model, x.authorization])).toEqual(Array(3).fill([url, model, `Bearer ${apiKey}`]));
     expect(saved.calls.every(call => call.providerKey === "ff-api" && call.responseModel === model)).toBe(true);
     expect(JSON.stringify({ saved, options, started })).not.toContain(apiKey);
+    expect((await service.placeScripts(P1, saved.run.id, {}, CONTEXT())).body)
+      .toMatchObject({ error: { code: "TITLE_WRITING_STORY_NOT_APPROVED" } });
+    store.approveCurrentStory(P1);
+    expect((await service.placeScripts(P1, saved.run.id, {}, CONTEXT())).status).toBe(200);
+    const episodes = store.projects.get(P1)!.episodes;
+    expect(episodes.size).toBe(1);
+    expect(episodes.get(1)?.scripts[0]?.text).toContain(fixtureEpisode(1).screenplay);
     expect((await service.start(P1, request, TOKEN, CONTEXT("ff-freeze"))).status).toBe(200);
     await settle();
     expect(seen).toHaveLength(3);

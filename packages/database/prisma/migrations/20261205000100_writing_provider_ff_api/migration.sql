@@ -11,6 +11,7 @@ DECLARE
   predicate text;
   validated boolean;
   previous text;
+  providers text[];
   original constant text := $list$(provider_key = ANY (ARRAY['qwen'::text, 'openai'::text, 'deepseek'::text, 'anthropic'::text]))$list$;
   with_bailian constant text := $list$(provider_key = ANY (ARRAY['qwen'::text, 'openai'::text, 'deepseek'::text, 'anthropic'::text, 'bailian'::text]))$list$;
 BEGIN
@@ -25,7 +26,11 @@ BEGIN
       RAISE EXCEPTION 'unexpected provider_key CHECK on %', target;
     END IF;
     previous := predicate;
-    EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I, ADD CONSTRAINT %I CHECK %s',
-                   target, names[1], names[1], replace(predicate, ']))', ', ''ff-api''::text]))'));
+    providers := ARRAY['qwen', 'openai', 'deepseek', 'anthropic'];
+    IF predicate = with_bailian THEN providers := array_append(providers, 'bailian'); END IF;
+    providers := array_append(providers, 'ff-api');
+    EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I, ADD CONSTRAINT %I CHECK (provider_key IN (%s))',
+                   target, names[1], names[1],
+                   (SELECT string_agg(quote_literal(key), ', ') FROM unnest(providers) AS p(key)));
   END LOOP;
 END $$;
