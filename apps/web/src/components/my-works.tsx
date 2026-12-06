@@ -469,8 +469,10 @@ export function MyWorks() {
                       <h3><a href={scriptHref ?? `${projectPath}/create`} title={title}>{title}</a></h3>
                       <ScriptSource script={item.script} />
                       <p className={styles.workMeta} title={workMeta}>{workMeta}{item.episodeCount ? ` · ${item.episodeCount} 集` : ""}</p>
-                      {!scriptHref ? <a className={styles.scriptLink} href={`${projectPath}/script`}>剧本工作台</a> : null}
-                      <a className={styles.scriptLink} href={`${projectPath}/film`}>自动制作</a>
+                      <div className={styles.workLinks}>
+                        {!scriptHref ? <a className={styles.scriptLink} href={`${projectPath}/script`}>剧本工作台</a> : null}
+                        <a className={styles.scriptLink} href={`${projectPath}/film`}>自动制作</a>
+                      </div>
                     </div>
                   </div></td>
                   <td className={styles.categoryCell} data-label="分类"><span className={styles.categoryBadge}>{item.categoryName ?? "未分类"}</span></td>

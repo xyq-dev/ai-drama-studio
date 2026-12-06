@@ -19,7 +19,7 @@ const { FILM_TEST_PROJECT: projectId, FILM_TEST_RUN: runId, filmFixtureId } = f;
 const path = `/projects/${projectId}/film-runs`;
 const runPath = `${path}/${runId}`;
 const output = resolve(root, process.env.FILM_BROWSER_EVIDENCE ?? "test-results/film-production-browser");
-const screenshotOutput = resolve(root, "docs/design/screenshots/yangzi-studio-v1");
+const screenshotOutput = resolve(root, process.env.FILM_BROWSER_SCREENSHOTS ?? "docs/design/screenshots/yangzi-studio-v1");
 await mkdir(output, { recursive: true });
 await mkdir(screenshotOutput, { recursive: true });
 const csrf = "f".repeat(43);
@@ -33,8 +33,10 @@ let nextId = 900;
 const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="540" height="960" viewBox="0 0 540 960"><rect width="540" height="960" fill="#d9c9b8"/><rect x="36" y="60" width="468" height="520" rx="12" fill="#263745"/><path d="M44 178h452M44 326h452M200 66v506M354 66v506" stroke="#d3b582" stroke-width="12"/><path d="M85 90l-25 100m100-70-25 100m280-80-25 100M85 365l-25 100m100-30-25 100m280-90-25 100" stroke="#95afbf" stroke-width="5"/><path fill="#75624e" d="M0 620l300-80 240 80v340H0z"/><path fill="#f6eddc" stroke="#544431" stroke-width="4" d="M100 730l180-80 155 70-200 95z"/><path fill="none" stroke="#a8957c" stroke-width="4" d="m100 730 160 5 20-85"/><text x="270" y="900" text-anchor="middle" fill="#fff" font-family="sans-serif" font-size="23">ISOLATED TEST FRAME</text></svg>');
 const sharp = createRequire(webRequire.resolve("next/package.json"))("sharp");
 const png = await sharp(svg).png().toBuffer();
-const videoFile = resolve(output, "synthetic-video.mp4");
-execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x263745:s=270x480:r=24", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=44100", "-t", "12", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", videoFile]);
+// Playwright's default Chromium omits proprietary H.264/AAC support on some builds.
+// Keep this offline fixture decodable without depending on a system Chrome codec bundle.
+const videoFile = resolve(output, "synthetic-video.webm");
+execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x263745:s=270x480:r=24", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000", "-t", "12", "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "200k", "-pix_fmt", "yuv420p", "-c:a", "libopus", videoFile]);
 const video = await readFile(videoFile);
 const pngHash = createHash("sha256").update(png).digest("hex");
 const zip = execFileSync(process.env.CODEX_PRIMARY_RUNTIME_PYTHON ?? "python", ["-c", "import io,zipfile,sys; b=io.BytesIO(); z=zipfile.ZipFile(b,'w'); z.writestr('manifest.json','{\"fixture\":true}'); z.writestr('shot-01.txt','Isolated acceptance prompt'); z.close(); sys.stdout.buffer.write(b.getvalue())"]);
@@ -52,7 +54,7 @@ async function handle(req, res) {
     if (route === `${runPath}/media`) { syncVersion(); return send(res, media); }
     if (/\/media\/[^/]+\/content$/.test(route)) {
       const isVideo = media?.deliveries.some((item) => route.includes(item.artifactId)) || media?.uploads.some((item) => item.videoArtifactId && route.includes(item.videoArtifactId));
-      res.writeHead(200, { "Content-Type": isVideo ? "video/mp4" : "image/png", "Content-Length": isVideo ? video.length : png.length, "Cache-Control": "no-store" }); return res.end(isVideo ? video : png);
+      res.writeHead(200, { "Content-Type": isVideo ? "video/webm" : "image/png", "Content-Length": isVideo ? video.length : png.length, "Cache-Control": "no-store" }); return res.end(isVideo ? video : png);
     }
     if (/\/packages\/[^/]+\/download$/.test(route)) { res.writeHead(200, { "Content-Type": "application/zip", "Content-Disposition": 'attachment; filename="film-scene-fixture.zip"' }); return res.end(zip); }
     return send(res, { error: { code: "FIXTURE_ROUTE_NOT_FOUND", message: route } }, 404);
@@ -108,7 +110,7 @@ async function handle(req, res) {
     assert.equal(input.expectedVersion, run.rowVersion); const pack = media.packages.find((item) => item.artifactId === input.packageArtifactId); assert.ok(pack && !pack.stale); assert.equal(input.manifestHash, pack.manifest.manifestHash);
     const upload = { id: filmFixtureId(nextId++), runId, packageArtifactId: input.packageArtifactId, unitId: input.unitId, fileName: input.fileName, byteSize: input.byteSize, receivedBytes: 0, contentType: input.contentType, state: "CREATED", error: null, probe: null, videoArtifactId: null, createdAt: f.FILM_TEST_DATE, expiresAt: "2027-01-01T00:00:00.000Z" }; media.uploads.push(upload); uploadSessions.set(upload.id, input); reply = { upload };
   } else if (route.endsWith("/complete") && route.includes("/video-uploads/")) {
-    const upload = media.uploads.find((item) => route.includes(item.id)); assert.ok(upload); upload.state = "READY"; upload.videoArtifactId = filmFixtureId(nextId++); upload.probe = { width: 270, height: 480, durationMs: 12000, frameRate: 24, videoCodec: "h264", audioCodec: "aac", hasAudio: true, decoded: true, checksumSha256: createHash("sha256").update(video).digest("hex"), byteSize: video.length };
+    const upload = media.uploads.find((item) => route.includes(item.id)); assert.ok(upload); upload.state = "READY"; upload.videoArtifactId = filmFixtureId(nextId++); upload.probe = { width: 270, height: 480, durationMs: 12000, frameRate: 24, videoCodec: "vp8", audioCodec: "opus", hasAudio: true, decoded: true, checksumSha256: createHash("sha256").update(video).digest("hex"), byteSize: video.length };
     const pack = media.packages.find((item) => item.artifactId === upload.packageArtifactId); const unit = pack.manifest.units.find((item) => item.unitId === upload.unitId);
     for (const ref of unit.shots) { const shot = media.shots.find((item) => item.shot.shotId === ref.shotId); shot.video = { artifactId: upload.videoArtifactId, contentUrl: `/api/v1${runPath}/media/${upload.videoArtifactId}/content`, startMs: ref.startMs, endMs: ref.endMs }; }
     run.rowVersion++; syncVersion(); reply = { upload, run };
@@ -192,14 +194,25 @@ try {
   // Size/transport gate only. The isolated mock does not claim to probe this padded sample.
   const largeVideo = Buffer.alloc(12 * 1024 * 1024); video.copy(largeVideo);
   await page.getByRole("button", { name: "上传视频", exact: true }).click();
-  await page.getByLabel("选择回传视频").setInputFiles({ name: "transport-only-12mib.mp4", mimeType: "video/mp4", buffer: largeVideo });
+  await page.getByLabel("选择回传视频").setInputFiles({ name: "transport-only-12mib.webm", mimeType: "video/webm", buffer: largeVideo });
   await page.getByRole("button", { name: "开始上传", exact: true }).click();
   await page.getByRole("dialog", { name: "回传镜头视频" }).waitFor({ state: "hidden" });
   const largeReceipt = calls.find((call) => call.route.endsWith("/object") && call.byteSize === largeVideo.length);
   assert.ok(largeReceipt, "Next must forward all 12 MiB, above its general rewrite buffer threshold");
   assert.equal(largeReceipt.sha256, createHash("sha256").update(largeVideo).digest("hex"), "streamed bytes must arrive unchanged");
   await nav("成片预览").click(); await page.getByRole("heading", { name: "等待成片", exact: true }).waitFor(); await shot("09-delivery-waiting-1440");
-  const deliveryId = filmFixtureId(nextId++); media.deliveries.push({ artifactId: deliveryId, episodeNo: 1, contentUrl: `/api/v1${runPath}/media/${deliveryId}/content`, object: { objectKey: "fixture/delivery.mp4", checksumSha256: createHash("sha256").update(video).digest("hex"), byteSize: video.length, mimeType: "video/mp4", durationMs: 12000, width: 270, height: 480 }, quality: { decoded: true, hasAudio: true, passed: true } }); run.rowVersion++; run.state = "PREVIEW_READY"; syncVersion(); await page.reload(); await page.locator("video").waitFor(); await page.waitForFunction(() => document.querySelector("video")?.readyState >= 1); await shot("10-delivery-preview-1440");
+  const deliveryId = filmFixtureId(nextId++); media.deliveries.push({ artifactId: deliveryId, episodeNo: 1, contentUrl: `/api/v1${runPath}/media/${deliveryId}/content`, object: { objectKey: "fixture/delivery.webm", checksumSha256: createHash("sha256").update(video).digest("hex"), byteSize: video.length, mimeType: "video/webm", durationMs: 12000, width: 270, height: 480 }, quality: { decoded: true, hasAudio: true, passed: true } }); run.rowVersion++; run.state = "PREVIEW_READY"; syncVersion();
+  await page.reload(); await page.locator("video").waitFor();
+  await page.waitForFunction(() => { const video = document.querySelector("video"); return video?.error || video?.readyState >= 1; });
+  const metadata = await page.locator("video").evaluate((video) => ({ error: video.error && { code: video.error.code, message: video.error.message }, duration: video.duration, width: video.videoWidth, height: video.videoHeight, codecSupport: video.canPlayType('video/webm; codecs="vp8, opus"') }));
+  assert.equal(metadata.error, null, `candidate video decoding failed: ${JSON.stringify(metadata)}`);
+  assert.ok(metadata.codecSupport && Math.abs(metadata.duration - 12) < 0.1 && metadata.width === 270 && metadata.height === 480, `candidate metadata must match actual fixture: ${JSON.stringify(metadata)}`);
+  await page.locator("video").evaluate(async (video) => { video.muted = true; await video.play(); });
+  await page.waitForFunction(() => { const video = document.querySelector("video"); return video?.error || (video && video.currentTime >= 0.25 && video.getVideoPlaybackQuality().totalVideoFrames > 0); });
+  const playback = await page.locator("video").evaluate((video) => { video.pause(); return { error: video.error && { code: video.error.code, message: video.error.message }, currentTime: video.currentTime, decodedFrames: video.getVideoPlaybackQuality().totalVideoFrames, duration: video.duration, width: video.videoWidth, height: video.videoHeight }; });
+  assert.equal(playback.error, null, `candidate playback failed: ${JSON.stringify(playback)}`);
+  assert.ok(playback.currentTime >= 0.25 && playback.decodedFrames > 0, `candidate must actually play decoded frames: ${JSON.stringify(playback)}`);
+  await shot("10-delivery-preview-1440");
   for (const viewport of [{ width: 1280, height: 1024 }, { width: 390, height: 844 }]) {
     await page.context().close(); installReady(); media = f.filmFixtureMedia(run, false); page = await openPage(viewport.width, viewport.height, "shots"); await page.getByText("分镜图待生成").first().waitFor(); await shot(`11-shots-empty-${viewport.width}`);
     installReady(); await page.reload(); await page.getByRole("button", { name: "查看镜头 1：雨夜便利店", exact: true }).waitFor(); await shot(`12-shots-ready-${viewport.width}`);
@@ -209,7 +222,7 @@ try {
     await page.keyboard.press("Escape"); assert.equal(await page.getByRole("button", { name: "上传视频", exact: true }).evaluate((button) => button === document.activeElement), true);
   }
   assert.equal(errors.length, 0, errors.join("\n")); assert.equal(externalRequests.length, 0); assert.equal(calls.some((call) => /VIDEO_GENERATE|video\.generate/.test(call.route)), false);
-  const evidence = JSON.stringify({ kind: "real-next-chromium-with-stateful-mock-api", note: "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates a local playable sample only. The 12 MiB padded File checks transport integrity only, not media acceptance. No real provider or production data is used.", screenshots, calls, errors, externalRequests, paidCalls: 0, videoGenerationCalls: 0, uploadStreamBytes: largeReceipt.byteSize, uploadStreamSha256: largeReceipt.sha256, checks: ["four-entry setup and explicit budget", "pause/resume keep same task", "editable screenplay saves unadopted candidate", "real image bytes rendered", "image change invalidates prompt/package", "scene ZIP download", "File video upload and one-file/two-shot mapping", "12 MiB browser File through Next streaming route reaches API byte-for-byte", "candidate video metadata playback", "1440/1280/390 no document overflow", "shared top navigation without creator sidebar", "upload dialog Escape returns focus"] }, null, 2);
+  const evidence = JSON.stringify({ kind: "real-next-chromium-with-stateful-mock-api", note: "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates a local playable VP8/Opus WebM sample only. The 12 MiB padded File checks transport integrity only, not media acceptance. No real provider or production data is used.", browser: browser.version(), playback, screenshots, calls, errors, externalRequests, paidCalls: 0, videoGenerationCalls: 0, uploadStreamBytes: largeReceipt.byteSize, uploadStreamSha256: largeReceipt.sha256, checks: ["four-entry setup and explicit budget", "pause/resume keep same task", "editable screenplay saves unadopted candidate", "real image bytes rendered", "image change invalidates prompt/package", "scene ZIP download", "File video upload and one-file/two-shot mapping", "12 MiB browser File through Next streaming route reaches API byte-for-byte", "candidate video metadata and advancing decoded playback", "1440/1280/390 no document overflow", "shared top navigation without creator sidebar", "upload dialog Escape returns focus"] }, null, 2);
   await writeFile(resolve(output, "evidence.json"), evidence);
   await writeFile(resolve(screenshotOutput, "evidence.json"), evidence);
   console.log(JSON.stringify({ passed: true, screenshots: screenshots.length, writes: calls.length, paidCalls: 0, videoGenerationCalls: 0, output, screenshotOutput }));

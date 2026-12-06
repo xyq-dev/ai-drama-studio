@@ -71,6 +71,7 @@
 .sourceBadge img { flex: 0 0 15px; }
 .model { min-width: 0; color: var(--studio-muted); font-size: 14px; overflow-wrap: anywhere; }
 .workMeta { max-width: 100%; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--studio-muted); font-size: 13px; line-height: 1.45; }
+.workLinks { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; }
 .scriptLink { color: var(--studio-muted); font-size: 12px; line-height: 18px; text-decoration: none; }
 .scriptLink:hover { text-decoration: underline; text-underline-offset: 3px; }
 .categoryBadge { color: var(--studio-muted); font-size: 13px; overflow-wrap: anywhere; }
