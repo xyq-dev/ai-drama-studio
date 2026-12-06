@@ -1,5 +1,7 @@
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { verifiedMediaFile, withMediaStreamFile, type MediaFilePut, type MediaStreamPut } from "./media-object-stream";
 export interface MediaS3Configuration {
   endpoint: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string; forcePathStyle: boolean;
 }
@@ -34,6 +36,22 @@ export class MediaS3Client {
       return response.Body as AsyncIterable<Uint8Array>;
     } catch { throw new Error("MEDIA_OBJECT_STORAGE_UNAVAILABLE"); }
   }
+  async putFile(input: MediaFilePut): Promise<"created" | "exists"> {
+    await verifiedMediaFile(input);
+    const stream = createReadStream(input.path);
+    try {
+      await this.#client.send(new PutObjectCommand({ Bucket: this.#configuration.bucket, Key: input.key,
+        Body: stream, ContentType: input.contentType, ContentLength: input.byteSize, IfNoneMatch: "*",
+        ChecksumSHA256: Buffer.from(input.checksumSha256, "hex").toString("base64") }), { abortSignal: AbortSignal.timeout(10 * 60_000) });
+      return "created";
+    } catch (error) {
+      if (error && typeof error === "object" && "$metadata" in error
+        && (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 412) return "exists";
+      // eslint-disable-next-line preserve-caught-error -- SDK errors can contain credentials and signed URLs; expose only the fixed public code.
+      throw new Error("MEDIA_OBJECT_STORAGE_UNAVAILABLE");
+    } finally { stream.destroy(); }
+  }
+  async putStream(input: MediaStreamPut): Promise<"created" | "exists"> { return withMediaStreamFile(input, file => this.putFile(file)); }
   destroy(): void { this.#client.destroy(); }
 }
 

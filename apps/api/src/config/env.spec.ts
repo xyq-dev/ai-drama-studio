@@ -13,6 +13,26 @@ const valid = {
 };
 
 describe("loadApiEnv", () => {
+  it("keeps film paid-production authorization and image capabilities process-only", () => {
+    const file = { FILM_PRODUCTION_ENABLED: "true", FILM_PRODUCTION_ALLOW_PRODUCTION: "true",
+      FILM_VISION_MODELS: "openai:fixture-vision", FILM_MEDIA_WORKER_ROOT: "/untrusted-release-worker" };
+    const fromFile = loadApiEnv({ ...valid, NODE_ENV: "production" }, file);
+    expect(fromFile.FILM_PRODUCTION_ENABLED).toBe(true);
+    expect(fromFile.FILM_PRODUCTION_ALLOW_PRODUCTION).toBe(false);
+    expect(fromFile.FILM_VISION_MODELS).toBeUndefined();
+    expect(fromFile.FILM_MEDIA_WORKER_ROOT).toBeUndefined();
+    const fromProcess = loadApiEnv({ ...valid, ...file });
+    expect(fromProcess.FILM_PRODUCTION_ALLOW_PRODUCTION).toBe(true);
+    expect(fromProcess.FILM_VISION_MODELS).toBe("openai:fixture-vision");
+    expect(loadApiEnv(valid).FILM_PRODUCTION_ENABLED).toBe(false);
+  });
+
+  it("rejects invalid film process authorization and unbounded global limits", () => {
+    expect(() => loadApiEnv({ ...valid, FILM_PRODUCTION_ALLOW_PRODUCTION: "yes" })).toThrow(/FILM_PRODUCTION_ALLOW_PRODUCTION/);
+    expect(() => loadApiEnv({ ...valid, FILM_PRODUCTION_MAX_CALLS_PER_DAY: "5001" })).toThrow(/FILM_PRODUCTION_MAX_CALLS_PER_DAY/);
+    expect(() => loadApiEnv({ ...valid, FILM_PRODUCTION_MAX_ACTIVE_RUNS: "11" })).toThrow(/FILM_PRODUCTION_MAX_ACTIVE_RUNS/);
+  });
+
   it("accepts production title authorization only from the process environment", () => {
     expect(loadApiEnv(valid, { TITLE_WRITING_ALLOW_PRODUCTION: "true" }).TITLE_WRITING_ALLOW_PRODUCTION).toBe(false);
     expect(loadApiEnv({ ...valid, TITLE_WRITING_ALLOW_PRODUCTION: "false" },

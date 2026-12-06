@@ -16,6 +16,8 @@ export {
   UPLOAD_SESSION_MIGRATION,
   STAFF_MEMBERSHIP_MIGRATION,
   ADMIN_WORK_ACTIONS_MIGRATION,
+  FILM_PRODUCTION_MIGRATION,
+  FILM_MEDIA_UPLOAD_MIGRATION,
   runMigrations,
   type MigrationClient,
   type MigrationOptions,
@@ -242,3 +244,4 @@ export {
   type CreatorPlanStatus,
   type UsagePlanCatalogRecord,
 } from "./creator-plan-ledger-store";
+export * from "./film-production-store";

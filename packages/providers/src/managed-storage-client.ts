@@ -1,6 +1,8 @@
 import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { request as httpsRequest } from "node:https";
+import { createReadStream, type ReadStream } from "node:fs";
+import { verifiedMediaFile, withMediaStreamFile, type MediaFilePut, type MediaStreamPut } from "./media-object-stream";
 
 export interface ManagedStorageConfiguration {
   provider: "cos" | "oss" | "s3" | "minio";
@@ -9,7 +11,9 @@ export interface ManagedStorageConfiguration {
 }
 export interface ManagedStorageRequest {
   method: "GET" | "HEAD" | "PUT" | "DELETE";
-  url: URL; headers: Record<string, string>; body?: Uint8Array;
+  url: URL; headers: Record<string, string>; body?: Uint8Array | ReadStream;
+  /** Internal transport deadline; ordinary legacy objects retain the existing ten-second bound. */
+  timeoutMs?: number;
 }
 export interface ManagedStorageResponse {
   status: number; headers: Record<string, string | undefined>; body: AsyncIterable<Uint8Array>;
@@ -26,6 +30,8 @@ export interface ManagedStoragePut {
 }
 export interface ManagedStorageClient {
   put(input: ManagedStoragePut): Promise<"created" | "exists">;
+  putFile(input: MediaFilePut): Promise<"created" | "exists">;
+  putStream(input: MediaStreamPut): Promise<"created" | "exists">;
   get(key: string): Promise<AsyncIterable<Uint8Array>>;
   /** Writes, verifies and deletes one random 32-byte probe. Never touches an application object. */
   test(): Promise<void>;
@@ -85,19 +91,21 @@ function nativeTransport(input: ManagedStorageRequest): Promise<ManagedStorageRe
       for (const [key, value] of Object.entries(response.headers)) headers[key] = Array.isArray(value) ? value.join(",") : value;
       resolve({ status: response.statusCode ?? 0, headers, body: response });
     });
-    const timeout = setTimeout(() => req.destroy(unavailable()), TIMEOUT_MS);
+    const timeout = setTimeout(() => req.destroy(unavailable()), input.timeoutMs ?? (input.body && !(input.body instanceof Uint8Array) ? 10 * 60_000 : TIMEOUT_MS));
     req.on("error", () => { clearTimeout(timeout); reject(unavailable()); });
     req.on("close", () => clearTimeout(timeout));
-    req.end(input.body);
+    if (input.body && !(input.body instanceof Uint8Array)) {
+      input.body.on("error", () => req.destroy(unavailable())); input.body.pipe(req);
+    } else req.end(input.body);
   });
 }
 
 /** Bound stalled iterators as well as bytes; callers still verify their expected asset size/hash. */
-async function* safeStream(body: AsyncIterable<Uint8Array>, maxBytes = MAX_OBJECT_BYTES): AsyncIterable<Uint8Array> {
+async function* safeStream(body: AsyncIterable<Uint8Array>, maxBytes = MAX_OBJECT_BYTES, timeoutMs = TIMEOUT_MS): AsyncIterable<Uint8Array> {
   let size = 0;
   const iterator = body[Symbol.asyncIterator]();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(unavailable()), TIMEOUT_MS); });
+  const timeout = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(unavailable()), timeoutMs); });
   try {
     for (;;) {
       const item = await Promise.race([iterator.next(), timeout]);
@@ -173,13 +181,13 @@ class Client implements ManagedStorageClient {
     if (full.length > 1024) throw new Error("MANAGED_STORAGE_INPUT_INVALID");
     return full;
   }
-  async #native(method: ManagedStorageRequest["method"], key = "", body?: Uint8Array,
-    extra: Record<string, string> = {}, query = ""): Promise<ManagedStorageResponse> {
+  async #native(method: ManagedStorageRequest["method"], key = "", body?: Uint8Array | ReadStream,
+    extra: Record<string, string> = {}, query = "", timeoutMs = TIMEOUT_MS): Promise<ManagedStorageResponse> {
     if (this.#destroyed) throw unavailable();
     const endpoint = new URL(this.#c.endpoint);
     const url = new URL(`https://${this.#c.bucket}.${endpoint.host}/${key}${query}`);
-    const request: ManagedStorageRequest = { method, url, body, headers: { host: url.host, ...extra } };
-    if (body) request.headers["content-length"] = String(body.byteLength);
+    const request: ManagedStorageRequest = { method, url, body, timeoutMs, headers: { host: url.host, ...extra } };
+    if (body instanceof Uint8Array) request.headers["content-length"] = String(body.byteLength);
     if (this.#c.provider === "cos") signCos(this.#c, request, this.#now());
     else signOss(this.#c, request, this.#now());
     try { return await this.#transport(request); } catch { throw unavailable(); }
@@ -227,17 +235,43 @@ class Client implements ManagedStorageClient {
     if (!this.#s3 && result.versionId) throw new Error("MANAGED_STORAGE_VERSIONING_UNSUPPORTED");
     return result.result;
   }
-  async get(key: string): Promise<AsyncIterable<Uint8Array>> {
-    const fullKey = this.#key(key);
+  async putFile(input: MediaFilePut): Promise<"created" | "exists"> {
+    const key = this.#key(input.key), { md5 } = await verifiedMediaFile(input);
+    if (!this.#s3) await this.#unversioned();
+    const stream = createReadStream(input.path);
     try {
       if (this.#s3) {
-        const response = await this.#s3.send(new GetObjectCommand({ Bucket: this.#c.bucket, Key: fullKey }), { abortSignal: AbortSignal.timeout(TIMEOUT_MS) });
-        if (!response.Body || !(Symbol.asyncIterator in response.Body)) throw unavailable();
-        return safeStream(response.Body as AsyncIterable<Uint8Array>);
+        await this.#s3.send(new PutObjectCommand({ Bucket: this.#c.bucket, Key: key, Body: stream,
+          ContentLength: input.byteSize, ContentType: input.contentType, IfNoneMatch: "*",
+          ChecksumSHA256: Buffer.from(input.checksumSha256, "hex").toString("base64") }), { abortSignal: AbortSignal.timeout(10 * 60_000), requestTimeout: 10 * 60_000 });
+        return "created";
       }
-      const response = await this.#native("GET", fullKey);
+      const p = this.#c.provider;
+      const response = await this.#native("PUT", key, stream, { "content-type": input.contentType,
+        "content-length": String(input.byteSize), "content-md5": md5,
+        [`x-${p}-forbid-overwrite`]: "true", [`x-${p}-${p === "oss" ? "object-" : ""}acl`]: "private" }, "", 10 * 60_000);
+      const body = (await smallBody(response.body)).toString("utf8");
+      if (response.status === 409 && /<Code>FileAlreadyExists<\/Code>/.test(body)) return "exists";
+      if (response.status !== 200 || response.headers[`x-${p}-version-id`]) throw unavailable();
+      return "created";
+    } catch (error) {
+      if (this.#s3 && error && typeof error === "object" && "$metadata" in error
+        && (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 412) return "exists";
+      throw unavailable();
+    } finally { stream.destroy(); }
+  }
+  async putStream(input: MediaStreamPut): Promise<"created" | "exists"> { return withMediaStreamFile(input, file => this.putFile(file)); }
+  async get(key: string): Promise<AsyncIterable<Uint8Array>> {
+    const fullKey = this.#key(key), timeoutMs = key.startsWith("film-media/") ? 10 * 60_000 : TIMEOUT_MS;
+    try {
+      if (this.#s3) {
+        const response = await this.#s3.send(new GetObjectCommand({ Bucket: this.#c.bucket, Key: fullKey }), { abortSignal: AbortSignal.timeout(timeoutMs), requestTimeout: timeoutMs });
+        if (!response.Body || !(Symbol.asyncIterator in response.Body)) throw unavailable();
+        return safeStream(response.Body as AsyncIterable<Uint8Array>, MAX_OBJECT_BYTES, timeoutMs);
+      }
+      const response = await this.#native("GET", fullKey, undefined, {}, "", timeoutMs);
       if (response.status !== 200) { await smallBody(response.body); throw unavailable(); }
-      return safeStream(response.body);
+      return safeStream(response.body, MAX_OBJECT_BYTES, timeoutMs);
     } catch { throw unavailable(); }
   }
   async #deleteProbe(key: string, versionId?: string): Promise<void> {

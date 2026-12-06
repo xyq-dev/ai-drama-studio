@@ -1,0 +1,227 @@
+/** Real Next.js + Chromium; all business replies below are explicit, isolated API fixtures. No provider is called. */
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { chromium } from "playwright";
+
+const root = resolve(import.meta.dirname, "..");
+const web = resolve(root, "apps/web");
+const webRequire = createRequire(resolve(web, "package.json"));
+const apiRequire = createRequire(resolve(root, "apps/api/package.json"));
+const loadTs = apiRequire("tsx/cjs/api").require;
+const f = loadTs(resolve(web, "src/components/film-production.test-fixtures.ts"), import.meta.url);
+const { FILM_TEST_PROJECT: projectId, FILM_TEST_RUN: runId, filmFixtureId } = f;
+const path = `/projects/${projectId}/film-runs`;
+const runPath = `${path}/${runId}`;
+const output = resolve(root, process.env.FILM_BROWSER_EVIDENCE ?? "test-results/film-production-browser");
+const screenshotOutput = resolve(root, "docs/design/screenshots/yangzi-studio-v1");
+await mkdir(output, { recursive: true });
+await mkdir(screenshotOutput, { recursive: true });
+const csrf = "f".repeat(43);
+let run = null, media = null, options = f.filmFixtureOptions(), lastWrite = null;
+const calls = [], errors = [], externalRequests = [], screenshots = [];
+const receipts = new Map();
+const uploadSessions = new Map();
+const imageSessions = new Map();
+let uploadedAsset = null;
+let nextId = 900;
+const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="540" height="960" viewBox="0 0 540 960"><rect width="540" height="960" fill="#d9c9b8"/><rect x="36" y="60" width="468" height="520" rx="12" fill="#263745"/><path d="M44 178h452M44 326h452M200 66v506M354 66v506" stroke="#d3b582" stroke-width="12"/><path d="M85 90l-25 100m100-70-25 100m280-80-25 100M85 365l-25 100m100-30-25 100m280-90-25 100" stroke="#95afbf" stroke-width="5"/><path fill="#75624e" d="M0 620l300-80 240 80v340H0z"/><path fill="#f6eddc" stroke="#544431" stroke-width="4" d="M100 730l180-80 155 70-200 95z"/><path fill="none" stroke="#a8957c" stroke-width="4" d="m100 730 160 5 20-85"/><text x="270" y="900" text-anchor="middle" fill="#fff" font-family="sans-serif" font-size="23">ISOLATED TEST FRAME</text></svg>');
+const sharp = createRequire(webRequire.resolve("next/package.json"))("sharp");
+const png = await sharp(svg).png().toBuffer();
+const videoFile = resolve(output, "synthetic-video.mp4");
+execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x263745:s=270x480:r=24", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=44100", "-t", "12", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", videoFile]);
+const video = await readFile(videoFile);
+const pngHash = createHash("sha256").update(png).digest("hex");
+const zip = execFileSync(process.env.CODEX_PRIMARY_RUNTIME_PYTHON ?? "python", ["-c", "import io,zipfile,sys; b=io.BytesIO(); z=zipfile.ZipFile(b,'w'); z.writestr('manifest.json','{\"fixture\":true}'); z.writestr('shot-01.txt','Isolated acceptance prompt'); z.close(); sys.stdout.buffer.write(b.getvalue())"]);
+function send(res, body, status = 200, headers = {}) { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers }); res.end(JSON.stringify(body)); }
+async function body(req) { const chunks = []; for await (const chunk of req) chunks.push(chunk); return Buffer.concat(chunks); }
+function syncVersion() { if (media && run) { media.runVersion = run.rowVersion; media.runState = run.state; } }
+function installReady() { run = f.filmFixtureRun(); media = f.filmFixtureMedia(run); syncVersion(); }
+async function handle(req, res) {
+  const url = new URL(req.url, "http://127.0.0.1"), route = url.pathname.replace(/^\/api\/v1/, ""), method = req.method;
+  if (method === "GET") {
+    if (route === "/auth/session") return send(res, { enabled: true, authenticated: true, role: "creator", username: "隔离验收", accountId: filmFixtureId(4) });
+    if (route === `/projects/${projectId}`) return send(res, { id: projectId, title: "雨夜便利店 · 隔离验收示例", version: 1 });
+    if (route === "/film-runs/options") return send(res, options);
+    if (route === `${path}/latest` || route === runPath) return send(res, { run });
+    if (route === `${runPath}/media`) { syncVersion(); return send(res, media); }
+    if (/\/media\/[^/]+\/content$/.test(route)) {
+      const isVideo = media?.deliveries.some((item) => route.includes(item.artifactId)) || media?.uploads.some((item) => item.videoArtifactId && route.includes(item.videoArtifactId));
+      res.writeHead(200, { "Content-Type": isVideo ? "video/mp4" : "image/png", "Content-Length": isVideo ? video.length : png.length, "Cache-Control": "no-store" }); return res.end(isVideo ? video : png);
+    }
+    if (/\/packages\/[^/]+\/download$/.test(route)) { res.writeHead(200, { "Content-Type": "application/zip", "Content-Disposition": 'attachment; filename="film-scene-fixture.zip"' }); return res.end(zip); }
+    return send(res, { error: { code: "FIXTURE_ROUTE_NOT_FOUND", message: route } }, 404);
+  }
+  assert.equal(req.headers["x-csrf-token"], csrf, "writes must carry the existing session CSRF token");
+  const bytes = await body(req);
+  const idempotencyKey = req.headers["idempotency-key"];
+  calls.push({ method, route, idempotencyKey: idempotencyKey ?? null, byteSize: bytes.length, ...(route.endsWith("/object") ? { sha256: createHash("sha256").update(bytes).digest("hex") } : {}) });
+  assert.ok(!/video.generate|VIDEO_GENERATE/.test(route));
+  const receiptKey = `${method}:${route}:${idempotencyKey}`;
+  if (idempotencyKey && receipts.has(receiptKey)) return send(res, receipts.get(receiptKey));
+  if (route.endsWith("/object")) {
+    if (route.startsWith("/asset-upload-sessions/")) {
+      const session = imageSessions.get(route.split("/")[2]); assert.ok(session); session.status = "UPLOADED";
+      return send(res, { uploadSession: session });
+    }
+    const upload = media.uploads.find((item) => route.includes(item.id)); assert.ok(upload); upload.receivedBytes = bytes.length; upload.state = "UPLOADED"; return send(res, { upload });
+  }
+  const input = bytes.length ? JSON.parse(bytes.toString()) : {};
+  lastWrite = { route, input };
+  let reply;
+  if (route === path) {
+    installReady(); run.input = input; run.state = "RUNNING"; run.currentStage = "screenplay"; run.stages = run.stages.map((stage) => ({ ...stage, state: stage.key === "screenplay" ? "running" : stage.state })); syncVersion(); reply = { run };
+  } else if (/\/(pause|resume|cancel)$/.test(route)) {
+    assert.equal(input.expectedVersion, run.rowVersion); run.rowVersion++; run.state = route.endsWith("/pause") ? "PAUSED" : route.endsWith("/cancel") ? "CANCELED" : "RUNNING"; syncVersion(); reply = { run };
+  } else if (route.endsWith("/revisions")) {
+    assert.equal(input.expectedVersion, run.rowVersion); const old = run.artifacts.find((item) => route.includes(item.id)); assert.ok(old);
+    run.artifacts.push({ ...old, id: filmFixtureId(nextId++), revisionNo: old.revisionNo + 1, current: false, acceptance: "generated", validation: { status: "not_checked", checks: [] }, content: input.content }); run.rowVersion++; syncVersion(); reply = { run };
+  } else if (route.endsWith("/accept")) {
+    assert.equal(input.expectedVersion, run.rowVersion); const candidate = run.artifacts.find((item) => route.includes(item.id)); assert.ok(candidate);
+    const current = run.artifacts.find((item) => item.stage === candidate.stage && item.key === candidate.key && item.current);
+    assert.equal(input.expectedCurrentArtifactId, current?.id ?? null); assert.equal(input.contentHash, candidate.contentHash);
+    if (current) current.current = false; candidate.current = true; candidate.acceptance = "human_approved";
+    if (candidate.kind === "frame") { const shot = media.shots.find((item) => candidate.key === `frame:${item.shot.shotId}`); assert.ok(shot); shot.frame = { artifactId: candidate.id, object: candidate.content.object, contentUrl: `/api/v1${runPath}/media/${candidate.id}/content`, acceptance: candidate.acceptance }; shot.prompt.stale = true; shot.state = "stale"; media.packages.forEach((pack) => { if (pack.manifest.shots.some((item) => item.shot.shotId === shot.shot.shotId)) pack.stale = true; }); }
+    run.rowVersion++; syncVersion(); reply = { run };
+  } else if (route.endsWith("/prompt")) {
+    assert.equal(input.expectedVersion, run.rowVersion); const shot = media.shots.find((item) => route.includes(item.shot.shotId)); assert.ok(shot);
+    assert.equal(input.frameArtifactId, shot.frame.artifactId); assert.equal(input.frameSha256, shot.frame.object.checksumSha256);
+    shot.prompt.value.text = input.text; shot.prompt.artifactId = filmFixtureId(nextId++); shot.prompt.manual = true; run.rowVersion++; syncVersion(); reply = { run };
+  } else if (route.endsWith("/regenerate")) {
+    assert.equal(input.expectedVersion, run.rowVersion); const shot = media.shots.find((item) => route.includes(item.shot.shotId)); assert.ok(shot);
+    if (input.kind === "image") { shot.frame.artifactId = filmFixtureId(nextId++); shot.frame.object.checksumSha256 = pngHash; shot.prompt.stale = true; shot.state = "stale"; media.packages.forEach((pack) => { if (pack.manifest.shots.some((item) => item.shot.shotId === shot.shot.shotId)) pack.stale = true; }); }
+    else { shot.prompt.value.frameArtifactId = shot.frame.artifactId; shot.prompt.value.frameSha256 = shot.frame.object.checksumSha256; shot.prompt.artifactId = filmFixtureId(nextId++); shot.prompt.stale = false; shot.state = "ready"; }
+    run.rowVersion++; syncVersion(); reply = { run };
+  } else if (route === "/assets/uploads") {
+    const id = filmFixtureId(nextId++); const session = { id, projectId, storageProvider: "fixture", temporaryStorageKey: `fixture/${id}`, expectedMimeType: input.mimeType, expectedByteSize: input.byteSize, expectedContentHash: input.contentHash, status: "PENDING", expiresAt: "2027-01-01T00:00:00.000Z", createdBy: "fixture", createdAt: f.FILM_TEST_DATE, completedAt: null, completedAssetId: null, sourceShotRevisionId: null };
+    imageSessions.set(id, session); reply = { uploadSession: session, uploadUrl: `/api/v1/asset-upload-sessions/${id}/object` };
+  } else if (route.startsWith("/asset-upload-sessions/") && route.endsWith("/complete")) {
+    const session = imageSessions.get(route.split("/")[2]); assert.ok(session); session.status = "COMPLETED"; uploadedAsset = filmFixtureId(nextId++); session.completedAssetId = uploadedAsset; reply = { assetId: uploadedAsset };
+  } else if (route.endsWith("/frame")) {
+    assert.equal(input.assetId, uploadedAsset); const shot = media.shots.find((item) => route.includes(item.shot.shotId)); assert.ok(shot); shot.frame.artifactId = filmFixtureId(nextId++); shot.frame.object.checksumSha256 = pngHash; shot.prompt.stale = true; shot.state = "stale"; run.rowVersion++; syncVersion(); reply = { run };
+  } else if (route === `${runPath}/video-uploads`) {
+    assert.equal(input.expectedVersion, run.rowVersion); const pack = media.packages.find((item) => item.artifactId === input.packageArtifactId); assert.ok(pack && !pack.stale); assert.equal(input.manifestHash, pack.manifest.manifestHash);
+    const upload = { id: filmFixtureId(nextId++), runId, packageArtifactId: input.packageArtifactId, unitId: input.unitId, fileName: input.fileName, byteSize: input.byteSize, receivedBytes: 0, contentType: input.contentType, state: "CREATED", error: null, probe: null, videoArtifactId: null, createdAt: f.FILM_TEST_DATE, expiresAt: "2027-01-01T00:00:00.000Z" }; media.uploads.push(upload); uploadSessions.set(upload.id, input); reply = { upload };
+  } else if (route.endsWith("/complete") && route.includes("/video-uploads/")) {
+    const upload = media.uploads.find((item) => route.includes(item.id)); assert.ok(upload); upload.state = "READY"; upload.videoArtifactId = filmFixtureId(nextId++); upload.probe = { width: 270, height: 480, durationMs: 12000, frameRate: 24, videoCodec: "h264", audioCodec: "aac", hasAudio: true, decoded: true, checksumSha256: createHash("sha256").update(video).digest("hex"), byteSize: video.length };
+    const pack = media.packages.find((item) => item.artifactId === upload.packageArtifactId); const unit = pack.manifest.units.find((item) => item.unitId === upload.unitId);
+    for (const ref of unit.shots) { const shot = media.shots.find((item) => item.shot.shotId === ref.shotId); shot.video = { artifactId: upload.videoArtifactId, contentUrl: `/api/v1${runPath}/media/${upload.videoArtifactId}/content`, startMs: ref.startMs, endMs: ref.endMs }; }
+    run.rowVersion++; syncVersion(); reply = { upload, run };
+  } else return send(res, { error: { code: "FIXTURE_WRITE_UNKNOWN", message: route } }, 404);
+  if (idempotencyKey) receipts.set(receiptKey, structuredClone(reply));
+  send(res, reply);
+}
+const api = createServer((req, res) => { void handle(req, res).catch((error) => { errors.push(String(error)); send(res, { error: { code: "FIXTURE_FAILURE", message: String(error) } }, 500); }); });
+await new Promise((ready) => api.listen(0, "127.0.0.1", ready));
+const port = Number(process.env.FILM_BROWSER_WEB_PORT ?? 3934), origin = `http://127.0.0.1:${port}`;
+const typePath = resolve(web, "next-env.d.ts"), originalTypes = await readFile(typePath, "utf8");
+const generatedAgentFiles = await Promise.all(["AGENTS.md", "CLAUDE.md"].map(async (name) => {
+  const path = resolve(web, name);
+  try { return { path, original: await readFile(path, "utf8") }; }
+  catch (error) { if (error.code === "ENOENT") return { path, original: null }; throw error; }
+}));
+const next = spawn(process.execPath, [webRequire.resolve("next/dist/bin/next"), "dev", "--webpack", "--hostname", "127.0.0.1", "--port", String(port)], { cwd: web, env: { ...process.env, NEXT_PUBLIC_API_BASE_URL: `http://127.0.0.1:${api.address().port}`, NEXT_TELEMETRY_DISABLED: "1" }, stdio: ["ignore", "pipe", "pipe"] });
+let log = "", browser, page;
+next.stdout.on("data", (chunk) => { log += chunk; if (process.env.DEBUG_UI) process.stderr.write(chunk); });
+next.stderr.on("data", (chunk) => { log += chunk; if (process.env.DEBUG_UI) process.stderr.write(chunk); });
+async function openPage(width, height, view = "flow") {
+  const context = await browser.newContext({ viewport: { width, height }, locale: "zh-CN", hasTouch: width === 390 });
+  await context.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === origin || ["data:", "blob:"].includes(url.protocol)) return route.continue();
+    externalRequests.push(url.origin); return route.abort();
+  });
+  await context.addCookies([{ name: "ads_csrf", value: csrf, url: origin }]);
+  const nextPage = await context.newPage(); nextPage.setDefaultTimeout(20000);
+  nextPage.on("pageerror", (error) => errors.push(error.message));
+  await nextPage.goto(`${origin}/projects/${projectId}/film?view=${view}`);
+  await nextPage.getByTestId("film-production-workspace").waitFor();
+  return nextPage;
+}
+async function shot(name) {
+  await page.addStyleTag({ content: "nextjs-portal{display:none!important}" });
+  await page.evaluate(() => document.fonts.ready);
+  const overflow = await page.evaluate(() => ({ width: innerWidth, actual: document.documentElement.scrollWidth, offenders: [...document.querySelectorAll("body *")].filter((node) => node.getBoundingClientRect().right > innerWidth + 1 && getComputedStyle(node).position !== "fixed").slice(0, 12).map((node) => ({ tag: node.tagName, className: node.className, text: node.textContent?.slice(0, 80) })) }));
+  assert.ok(overflow.actual <= overflow.width + 1, `${name}: document overflow ${JSON.stringify(overflow)}`);
+  assert.equal(await page.locator('[data-navigation="top"]').count(), 1);
+  const file = `${name}.png`; await page.screenshot({ path: resolve(screenshotOutput, file), animations: "disabled" }); screenshots.push(file);
+}
+const nav = (label) => page.getByRole("navigation", { name: "制作导航" }).getByRole("button", { name: label, exact: true });
+try {
+  for (let i = 0; i < 60; i++) { if (next.exitCode !== null) throw new Error(`Next exited: ${log.slice(-2000)}`); try { const response = await fetch(`${origin}/projects/${projectId}/film`); if (response.ok) break; } catch {} await delay(500); }
+  browser = await chromium.launch({ ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}), args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+  page = await openPage(1440, 1000);
+  await page.getByLabel("故事想法").waitFor();
+  const startButton = await page.getByRole("button", { name: "开始自动制作", exact: true }).boundingBox();
+  assert.ok(startButton && startButton.y + startButton.height <= 1000, "setup primary action remains in the 1440 × 1000 first viewport");
+  await shot("01-settings-1440");
+  await page.getByLabel("故事想法").fill("雨夜，便利店店员收到一封来自明天的信。");
+  await page.getByLabel("费用上限", { exact: true }).fill("10.00");
+  await page.getByRole("checkbox", { name: /我确认上述范围/ }).check();
+  await page.getByRole("button", { name: "开始自动制作", exact: true }).click();
+  await page.getByRole("button", { name: "暂停任务", exact: true }).waitFor(); await shot("02-running-1440");
+  await page.getByRole("button", { name: "暂停任务", exact: true }).click(); await page.getByRole("button", { name: "继续任务", exact: true }).waitFor();
+  await page.getByRole("button", { name: "继续任务", exact: true }).click(); await page.getByRole("button", { name: "暂停任务", exact: true }).waitFor();
+  await nav("剧本").click(); await page.getByTestId("film-artifact-body").filter({ hasText: "雨夜来信" }).waitFor(); await shot("03-screenplay-1440");
+  await page.getByRole("button", { name: "编辑正文", exact: true }).click(); await page.getByLabel("编辑剧本正文").fill("第1集 · 雨夜来信\n林晚：我知道你会来。");
+  await page.getByRole("button", { name: "保存新候选", exact: true }).click(); await page.getByRole("button", { name: "采用此版本", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "采用此版本", exact: true }).isEnabled(), false); assert.equal(lastWrite.input.content.body, "第1集 · 雨夜来信\n林晚：我知道你会来。");
+  installReady(); media = f.filmFixtureMedia(run, false); await page.reload(); await nav("分镜与提示词").click(); await page.getByText("分镜图待生成").first().waitFor(); await shot("04-shots-empty-1440");
+  installReady(); await page.reload(); await page.getByLabel("视频提示词正文").waitFor(); await page.locator('img[alt="镜头 1 的分镜图"]').first().evaluate((img) => img.decode()); await shot("05-shots-ready-1440");
+  const downloadEvent = page.waitForEvent("download"); await page.getByRole("button", { name: "下载本场制作包", exact: true }).click(); const download = await downloadEvent; assert.equal(download.suggestedFilename(), "film-scene-fixture.zip");
+  await page.getByLabel("视频提示词正文").fill("以当前分镜图为首帧，人物缓缓回头，固定镜头，保持服装与空间一致。");
+  await page.getByRole("button", { name: "保存提示词版本", exact: true }).click(); await page.getByRole("button", { name: "复制视频提示词", exact: true }).waitFor();
+  await page.getByRole("button", { name: "重做画面", exact: true }).first().click(); await page.getByText("来源已更新", { exact: true }).first().waitFor(); assert.equal(await page.getByRole("button", { name: "下载本场制作包", exact: true }).isEnabled(), false); await shot("06-stale-frame-1440");
+  installReady(); run.input.policy.autoAccept = false;
+  const originalFrame = { ...f.filmFixtureArtifact("cinedance", 100, ""), kind: "frame", key: `frame:${media.shots[0].shot.shotId}`, content: { object: media.shots[0].frame.object } };
+  const candidateFrame = { ...originalFrame, id: filmFixtureId(nextId++), revisionNo: 2, current: false, acceptance: "validated" };
+  run.artifacts.push(originalFrame, candidateFrame); await page.reload(); await page.getByLabel("分镜图版本").selectOption(candidateFrame.id);
+  await page.getByRole("img", { name: "镜头 1 的分镜图候选", exact: true }).evaluate((img) => img.decode());
+  assert.equal(await page.getByRole("button", { name: "复制视频提示词", exact: true }).count(), 0); await shot("06a-frame-candidate-1440");
+  await page.getByRole("button", { name: "采用这张分镜图", exact: true }).click(); await page.getByText("来源已更新", { exact: true }).first().waitFor();
+  assert.equal(lastWrite.input.expectedCurrentArtifactId, originalFrame.id); await shot("06b-frame-adopted-1440");
+  installReady(); await page.reload(); await nav("视频回传").click(); await page.getByRole("button", { name: "上传视频", exact: true }).waitFor(); await shot("07-video-return-1440");
+  await page.getByRole("button", { name: "上传视频", exact: true }).click(); await page.getByLabel("选择回传视频").waitFor(); await shot("07a-upload-dialog-1440");
+  await page.getByLabel("选择回传视频").setInputFiles(videoFile); await page.getByRole("button", { name: "开始上传", exact: true }).click(); await page.getByText("2 / 3 镜已就绪", { exact: true }).waitFor(); await shot("08-video-partial-1440");
+  assert.equal(media.uploads.length, 1); assert.equal(new Set(media.shots.filter((item) => item.video).map((item) => item.video.artifactId)).size, 1, "one uploaded source must cover both mapped shots");
+  // Size/transport gate only. The isolated mock does not claim to probe this padded sample.
+  const largeVideo = Buffer.alloc(12 * 1024 * 1024); video.copy(largeVideo);
+  await page.getByRole("button", { name: "上传视频", exact: true }).click();
+  await page.getByLabel("选择回传视频").setInputFiles({ name: "transport-only-12mib.mp4", mimeType: "video/mp4", buffer: largeVideo });
+  await page.getByRole("button", { name: "开始上传", exact: true }).click();
+  await page.getByRole("dialog", { name: "回传镜头视频" }).waitFor({ state: "hidden" });
+  const largeReceipt = calls.find((call) => call.route.endsWith("/object") && call.byteSize === largeVideo.length);
+  assert.ok(largeReceipt, "Next must forward all 12 MiB, above its general rewrite buffer threshold");
+  assert.equal(largeReceipt.sha256, createHash("sha256").update(largeVideo).digest("hex"), "streamed bytes must arrive unchanged");
+  await nav("成片预览").click(); await page.getByRole("heading", { name: "等待成片", exact: true }).waitFor(); await shot("09-delivery-waiting-1440");
+  const deliveryId = filmFixtureId(nextId++); media.deliveries.push({ artifactId: deliveryId, episodeNo: 1, contentUrl: `/api/v1${runPath}/media/${deliveryId}/content`, object: { objectKey: "fixture/delivery.mp4", checksumSha256: createHash("sha256").update(video).digest("hex"), byteSize: video.length, mimeType: "video/mp4", durationMs: 12000, width: 270, height: 480 }, quality: { decoded: true, hasAudio: true, passed: true } }); run.rowVersion++; run.state = "PREVIEW_READY"; syncVersion(); await page.reload(); await page.locator("video").waitFor(); await page.waitForFunction(() => document.querySelector("video")?.readyState >= 1); await shot("10-delivery-preview-1440");
+  for (const viewport of [{ width: 1280, height: 1024 }, { width: 390, height: 844 }]) {
+    await page.context().close(); installReady(); media = f.filmFixtureMedia(run, false); page = await openPage(viewport.width, viewport.height, "shots"); await page.getByText("分镜图待生成").first().waitFor(); await shot(`11-shots-empty-${viewport.width}`);
+    installReady(); await page.reload(); await page.getByRole("button", { name: "查看镜头 1：雨夜便利店", exact: true }).waitFor(); await shot(`12-shots-ready-${viewport.width}`);
+    if (viewport.width === 390) { await page.getByRole("group", { name: "镜头内容" }).getByRole("button", { name: "视频提示词", exact: true }).click(); await page.getByLabel("视频提示词正文").waitFor(); await shot("13-prompt-390"); await page.getByRole("button", { name: "← 返回分镜列表", exact: true }).click(); }
+    await nav("视频回传").click(); await page.getByRole("button", { name: "上传视频", exact: true }).waitFor(); await shot(`14-video-return-${viewport.width}`);
+    await page.getByRole("button", { name: "上传视频", exact: true }).click(); await page.getByRole("dialog", { name: "回传镜头视频" }).waitFor(); await shot(`15-upload-dialog-${viewport.width}`);
+    await page.keyboard.press("Escape"); assert.equal(await page.getByRole("button", { name: "上传视频", exact: true }).evaluate((button) => button === document.activeElement), true);
+  }
+  assert.equal(errors.length, 0, errors.join("\n")); assert.equal(externalRequests.length, 0); assert.equal(calls.some((call) => /VIDEO_GENERATE|video\.generate/.test(call.route)), false);
+  const evidence = JSON.stringify({ kind: "real-next-chromium-with-stateful-mock-api", note: "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates a local playable sample only. The 12 MiB padded File checks transport integrity only, not media acceptance. No real provider or production data is used.", screenshots, calls, errors, externalRequests, paidCalls: 0, videoGenerationCalls: 0, uploadStreamBytes: largeReceipt.byteSize, uploadStreamSha256: largeReceipt.sha256, checks: ["four-entry setup and explicit budget", "pause/resume keep same task", "editable screenplay saves unadopted candidate", "real image bytes rendered", "image change invalidates prompt/package", "scene ZIP download", "File video upload and one-file/two-shot mapping", "12 MiB browser File through Next streaming route reaches API byte-for-byte", "candidate video metadata playback", "1440/1280/390 no document overflow", "shared top navigation without creator sidebar", "upload dialog Escape returns focus"] }, null, 2);
+  await writeFile(resolve(output, "evidence.json"), evidence);
+  await writeFile(resolve(screenshotOutput, "evidence.json"), evidence);
+  console.log(JSON.stringify({ passed: true, screenshots: screenshots.length, writes: calls.length, paidCalls: 0, videoGenerationCalls: 0, output, screenshotOutput }));
+} catch (error) {
+  if (page) await page.screenshot({ path: resolve(output, "failure.png"), fullPage: true }).catch(() => {});
+  console.error(error); process.exitCode = 1;
+} finally {
+  await writeFile(resolve(output, "next.log"), log);
+  await writeFile(typePath, originalTypes);
+  await browser?.close(); next.kill("SIGTERM"); api.closeAllConnections(); api.close();
+  for (const file of generatedAgentFiles) {
+    if (file.original !== null) await writeFile(file.path, file.original);
+    else await rm(file.path, { force: true });
+  }
+}

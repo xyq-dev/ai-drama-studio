@@ -1,0 +1,123 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  FILM_STAGE_LABELS,
+  FILM_REUSABLE_KINDS,
+  filmPolicySchema,
+  filmProductionStartSchema,
+  filmSettingsSchema,
+  type FilmEntryMode,
+  type FilmProductionOptions,
+  type FilmProductionRun,
+  type FilmProductionStart,
+} from "@ai-drama/contracts";
+import styles from "./film-production.module.css";
+
+export function emptyFilmStart(): FilmProductionStart {
+  return { entry: "idea", idea: "", sourceArtifacts: [], scope: { episodeNos: [], sceneIds: [], shotIds: [] }, settings: filmSettingsSchema.parse({}), policy: filmPolicySchema.parse({ maxCalls: 40 }) };
+}
+const MODES: Array<{ key: FilmEntryMode; title: string; description: string }> = [
+  { key: "idea", title: "一句话创作", description: "从想法自动推进" },
+  { key: "script", title: "已有完整剧本", description: "保留原稿，进入制作" },
+  { key: "continue", title: "继续已有成果", description: "从有效版本接力" },
+  { key: "rework", title: "局部优化", description: "只改指定集、场或镜头" },
+];
+
+export function FilmProductionStartForm({ value, onChange, onStart, options, sourceRun, busy, onCancel }: {
+  value: FilmProductionStart;
+  onChange: (next: FilmProductionStart) => void;
+  onStart: (input: FilmProductionStart) => Promise<void>;
+  options: FilmProductionOptions | null;
+  sourceRun: FilmProductionRun | null;
+  busy: boolean;
+  onCancel?: () => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [accepted, setAccepted] = useState(false);
+  const [rights, setRights] = useState(false);
+  const [budgetMode, setBudgetMode] = useState<"amount" | "calls">(value.policy.allowUnpricedCalls && !value.policy.maximumAmount ? "calls" : "amount");
+  useEffect(() => { if (value.policy.allowUnpricedCalls && !value.policy.maximumAmount) setBudgetMode("calls"); }, [value.policy.allowUnpricedCalls, value.policy.maximumAmount]);
+  const ready = options?.enabled && options.storageReady && options.executorReady;
+  const needsSources = value.entry === "continue" || value.entry === "rework";
+  const sources = sourceRun?.artifacts.filter((a) => (FILM_REUSABLE_KINDS as readonly string[]).includes(a.kind) && a.current && !a.stale && (a.acceptance === "policy_accepted" || a.acceptance === "human_approved")) ?? [];
+  const update = (part: Partial<FilmProductionStart>) => { onChange({ ...value, ...part }); setError(null); setAccepted(false); };
+  const setting = (part: Partial<FilmProductionStart["settings"]>) => update({ settings: { ...value.settings, ...part } });
+  const policy = (part: Partial<FilmProductionStart["policy"]>) => update({ policy: { ...value.policy, ...part } });
+  function selectSource(id: string, selected: boolean) {
+    const artifact = sources.find((a) => a.id === id);
+    if (!artifact) return;
+    const refs = value.sourceArtifacts.filter((a) => a.artifactId !== id);
+    if (selected) refs.push({ artifactId: id, contentHash: artifact.contentHash });
+    const selectedArtifacts = sources.filter((a) => refs.some((ref) => ref.artifactId === a.id));
+    update({ sourceRunId: sourceRun?.id, sourceArtifacts: refs,
+      scope: value.entry === "rework" ? {
+        episodeNos: [...new Set(selectedArtifacts.flatMap((a) => a.scope.episodeNos))],
+        sceneIds: [...new Set(selectedArtifacts.flatMap((a) => a.scope.sceneIds))],
+        shotIds: [...new Set(selectedArtifacts.flatMap((a) => a.scope.shotIds))],
+      } : { episodeNos: [], sceneIds: [], shotIds: [] } });
+  }
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!ready || busy) return;
+    const parsed = filmProductionStartSchema.safeParse(value);
+    if (!parsed.success) { setError(parsed.error.issues[0]?.message ?? "请检查创作设置。"); return; }
+    if (budgetMode === "amount" && (!value.policy.maximumAmount || !Number.isFinite(Number(value.policy.maximumAmount)) || Number(value.policy.maximumAmount) <= 0)) { setError("请填写本次自动制作的费用上限。"); return; }
+    if (budgetMode === "calls" && !value.policy.allowUnpricedCalls) { setError("请明确确认按调用次数执行，费用未知且本次不设金额上限。"); return; }
+    if (value.entry === "script" && !rights) { setError("请确认你拥有原稿的使用权限。"); return; }
+    if (!accepted) { setError("请确认本次自动制作范围与费用策略。"); return; }
+    await onStart(parsed.data);
+  }
+  return <form className={styles.startLayout} onSubmit={(event) => { void submit(event); }}>
+    <section className={`${styles.card} ${styles.startStory}`} aria-labelledby="film-start-title">
+      <div className={styles.cardHeader}><div><h2 id="film-start-title">从你的故事开始</h2><p className={styles.muted}>视频在外部生成并回传，其余按本次策略自动推进。</p></div></div>
+      <div className={styles.modeGrid} aria-label="创作入口">
+        {MODES.map((mode) => <button key={mode.key} type="button" className={styles.mode} aria-pressed={value.entry === mode.key} disabled={busy || (!!options && !options.entryModes.includes(mode.key))}
+          onClick={() => update({ entry: mode.key, sourceRunId: undefined, sourceArtifacts: [], scope: { episodeNos: [], sceneIds: [], shotIds: [] } })}>
+          <strong>{mode.title}</strong><span>{mode.description}</span>
+        </button>)}
+      </div>
+      <div className={styles.form}>
+        {value.entry === "script" ? <>
+          <label className={styles.field}>完整作者剧本<textarea rows={8} maxLength={120000} value={value.authorScript ?? ""} disabled={busy} placeholder="粘贴完整原稿。系统保留正文，检查制作缺项后继续。" onChange={(event) => update({ authorScript: event.target.value })} /></label>
+          <label className={styles.check}><input type="checkbox" checked={rights} onChange={(event) => setRights(event.target.checked)} disabled={busy} />我拥有此剧本的使用权限，允许用于本作品制作。</label>
+        </> : <label className={styles.field}>{value.entry === "idea" ? "故事想法" : "本次目标"}<textarea rows={5} maxLength={12000} value={value.idea} disabled={busy}
+          placeholder={value.entry === "idea" ? "例如：雨夜，便利店店员收到一封写着明天日期的信……" : "说明想继续到哪一步，或指定需要修改的内容。"}
+          onChange={(event) => update({ idea: event.target.value })} /></label>}
+        {needsSources ? <fieldset className={styles.card} style={{ padding: 16, margin: 0 }}><legend>选用已有成果的确切版本</legend>
+          {sources.length ? sources.map((artifact) => <label className={styles.check} key={artifact.id}><input type="checkbox" disabled={busy} checked={value.sourceArtifacts.some((a) => a.artifactId === artifact.id)} onChange={(event) => selectSource(artifact.id, event.target.checked)} />
+            <span>{artifact.stage === "postprocess" ? "后期" : FILM_STAGE_LABELS[artifact.stage]} · {artifact.key} · v{artifact.revisionNo}</span>
+          </label>) : <p className={styles.muted}>当前作品还没有可采用的制作成果。完成并采用前序成果后，可从这里接力。</p>}
+          {value.entry === "rework" ? <p className={`${styles.muted} ${styles.small}`}>修改范围依据所选成果绑定的集、场次和镜头；不会重写范围外的剧情。</p> : null}
+        </fieldset> : null}
+        <div className={styles.fieldRow}>
+          <label className={styles.field}>集数<input type="number" min={1} max={60} value={value.settings.episodeCount} disabled={busy} onChange={(event) => setting({ episodeCount: Number(event.target.value) })} /></label>
+          <label className={styles.field}>单集目标时长（秒）<input type="number" min={15} max={600} value={value.settings.episodeSeconds} disabled={busy} onChange={(event) => setting({ episodeSeconds: Number(event.target.value) })} /></label>
+          <label className={styles.field}>画幅<select value={value.settings.aspectRatio} disabled={busy} onChange={(event) => setting({ aspectRatio: event.target.value as FilmProductionStart["settings"]["aspectRatio"] })}><option value="9:16">9:16 竖屏</option><option value="16:9">16:9 横屏</option><option value="1:1">1:1 方形</option></select></label>
+        </div>
+        <label className={styles.field}>视觉风格<input value={value.settings.style} maxLength={1000} disabled={busy} onChange={(event) => setting({ style: event.target.value })} /></label>
+      </div>
+    </section>
+    <aside className={styles.startAside} aria-label="自动制作策略"><h2>本次自动制作策略</h2><p className={`${styles.muted} ${styles.small}`}>范围和预算在启动时保存；异常暂停，已有成果保留。</p><div className={styles.form}>
+        <label className={styles.field}>费用控制方式<select value={budgetMode} disabled={busy} onChange={(event) => { setBudgetMode(event.target.value as "amount" | "calls"); policy({ maximumAmount: undefined, allowUnpricedCalls: false }); }}><option value="amount">按金额上限</option><option value="calls">按调用次数（费用未知）</option></select></label>
+        <div className={styles.fieldRow} style={{ gridTemplateColumns: "1fr 1fr" }}>
+          {budgetMode === "amount" ? <label className={styles.field}>费用上限<input type="number" inputMode="decimal" min="0.01" step="any" placeholder="输入本次上限" required value={value.policy.maximumAmount ?? ""} disabled={busy} onChange={(event) => policy({ maximumAmount: event.target.value || undefined, allowUnpricedCalls: false })} /></label> : null}
+          <label className={styles.field}>计价币种<select value={value.policy.currency} disabled={busy} onChange={(event) => policy({ currency: event.target.value as "CNY" | "USD" })}><option value="CNY">人民币 CNY</option><option value="USD">美元 USD</option></select></label>
+          <label className={styles.field}>最多调用次数<input type="number" min={1} max={1000} value={value.policy.maxCalls} disabled={busy} onChange={(event) => policy({ maxCalls: Number(event.target.value) })} /></label>
+        </div>
+        {budgetMode === "calls" ? <label className={`${styles.check} ${styles.notice}`}><input type="checkbox" checked={value.policy.allowUnpricedCalls} disabled={busy} onChange={(event) => policy({ allowUnpricedCalls: event.target.checked, maximumAmount: undefined })} /><span>我同意按调用次数执行：会产生费用，实际金额未知，本次未设置金额上限。</span></label> : <p className={`${styles.muted} ${styles.small}`}>单次费用无法确认时暂停，不会自动改为按次数执行。</p>}
+        <label className={styles.field}>回传视频的声音处理<select value={value.policy.audioPolicy} disabled={busy} onChange={(event) => policy({ audioPolicy: event.target.value as FilmProductionStart["policy"]["audioPolicy"] })}><option value="replace-dialogue">重新配音，关闭原视频声音</option><option value="preserve-original">保留原视频声音，不重复配音</option></select><small>{value.policy.audioPolicy === "replace-dialogue" ? "配音实际时长不适配镜头时暂停，不截断台词。" : "保留原声与已有内嵌字幕，不自动识别或校准字幕。"}</small></label>
+        <label className={styles.check}><input type="checkbox" checked={value.policy.includeWorldbuilding} disabled={busy} onChange={(event) => policy({ includeWorldbuilding: event.target.checked })} />需要独立世界观设定（奇幻、科幻等题材）</label>
+        <label className={styles.check}><input type="checkbox" checked={value.policy.autoAccept} disabled={busy} onChange={(event) => policy({ autoAccept: event.target.checked })} />在本次范围与预算内，检查通过后自动采用并继续</label>
+        <label className={styles.check}><input type="checkbox" checked={value.policy.autoPostprocess} disabled={busy} onChange={(event) => policy({ autoPostprocess: event.target.checked })} />{value.policy.audioPolicy === "replace-dialogue" ? "视频就绪后，自动配音、字幕和合成" : "视频就绪后，保留原声与内嵌字幕并合成"}</label>
+        <label className={styles.check}><input type="checkbox" checked={accepted} disabled={busy || !ready} onChange={(event) => setAccepted(event.target.checked)} />
+          <span>我确认上述范围、音轨策略及费用控制方式。系统不生成视频；出现预算、来源或质量问题时暂停。</span>
+        </label>
+    </div></aside>
+    <div className={styles.startActions}>
+      {error ? <p className={styles.error} role="alert">{error}</p> : null}
+      {!ready ? <div className={styles.notice} role="status"><strong>自动制作暂未就绪</strong><p>{options?.blockers.map((b) => b.message).join("；") || "正在确认服务端配置，暂时不能启动。"}</p></div> : null}
+      <div className={styles.actions}><button type="submit" className={styles.primary} disabled={busy || !ready || !accepted}>{busy ? "正在启动…" : "开始自动制作"}</button>{onCancel ? <button type="button" className={styles.secondary} onClick={onCancel} disabled={busy}>返回当前任务</button> : null}</div>
+    </div>
+  </form>;
+}

@@ -1,0 +1,116 @@
+name: Film production isolated acceptance
+
+on:
+  push:
+    branches: [main, feat/yangzi-creator-workspace]
+    paths: &film_paths
+      - ".github/workflows/film-production-acceptance.yml"
+      - "apps/**"
+      - "packages/**"
+      - "services/media-worker/**"
+      - "scripts/film-production-browser-check.mjs"
+      - "package.json"
+      - "pnpm-lock.yaml"
+  pull_request:
+    branches: [main]
+    paths: *film_paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: film-acceptance-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  postgres:
+    name: Film schema and concurrent store
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.17.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.21.0
+          cache: pnpm
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build database and dependencies
+        run: pnpm --filter '@ai-drama/database...' build
+      - name: Run core domain tests
+        run: pnpm --filter @ai-drama/domain exec vitest run src/film-production.spec.ts
+      - name: Create one empty disposable database
+        run: |
+          name="ads_film_acceptance_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${name}"
+      - name: Test real migrations and transactions (no production URL or provider)
+        run: |
+          name="ads_film_acceptance_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          FILM_ACCEPTANCE_AUTHORIZED=true \
+          FILM_ACCEPTANCE_DATABASE_NAME="${name}" \
+          FILM_ACCEPTANCE_DATABASE_URL="postgresql://postgres@127.0.0.1:5432/${name}" \
+          pnpm --filter @ai-drama/database film-production:acceptance
+
+  pipeline:
+    name: Film pipeline, media and browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.17.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.21.0
+          cache: pnpm
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install offline media and browser prerequisites
+        run: |
+          sudo bash scripts/ci/apt-official-https.sh
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+          pnpm exec playwright install --with-deps chromium
+      - name: Build API and Web with workspace dependencies
+        run: |
+          pnpm --filter '@ai-drama/api...' build
+          pnpm --filter '@ai-drama/web...' build
+      - name: Validate API and streaming upload types
+        run: |
+          pnpm --filter @ai-drama/api typecheck
+          pnpm --filter @ai-drama/web typecheck
+      - name: Test bounded calls, real image payloads and streamed storage
+        run: |
+          pnpm --filter @ai-drama/providers exec vitest run src/film-vision-transport.spec.ts src/media-object-stream.spec.ts
+          pnpm --filter @ai-drama/api exec vitest run src/studio/film-production.service.spec.ts src/studio/film-production-pipeline.spec.ts src/studio/film-model-gateway.spec.ts src/studio/film-media.spec.ts
+      - name: Test Web states and streaming proxy
+        run: pnpm --filter @ai-drama/web exec vitest run src/components/film-production.spec.tsx src/lib/film-production-client.spec.ts src/lib/film-video-upload-proxy.spec.ts
+      - name: Compare real browser states at 1440, 1280 and 390 and upload 12 MiB
+        run: node scripts/film-production-browser-check.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: film-browser-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-results/film-production-browser
+            docs/design/screenshots/yangzi-studio-v1
+          if-no-files-found: ignore

@@ -36,6 +36,10 @@ const apiEnvSchema = z.object({
   AUTO_CREATION_ENABLED: z.enum(["true", "false"]).default("false"),
   AUTO_CREATION_RESEARCH_FETCH: z.enum(["true", "false"]).default("false"),
   SERIES_WRITING_ENABLED: z.enum(["true", "false"]).default("false"),
+  FILM_PRODUCTION_ENABLED: z.enum(["true", "false"]).default("false"),
+  FILM_PRODUCTION_ALLOW_PRODUCTION: z.enum(["true", "false"]).default("false"),
+  FILM_PRODUCTION_MAX_CALLS_PER_DAY: z.coerce.number().int().min(1).max(5000).default(200),
+  FILM_PRODUCTION_MAX_ACTIVE_RUNS: z.coerce.number().int().min(1).max(10).default(1),
   VIMAX_PLANNING_ENABLED: z.enum(["true", "false"]).default("false"),
   VIMAX_ALLOW_PRODUCTION: z.enum(["true", "false"]).default("false"),
   AUTO_CREATION_RESEARCH_HOSTS: z.string().max(500)
@@ -104,6 +108,15 @@ export interface ApiEnv {
   AUTO_CREATION_RESEARCH_HOSTS?: string;
   /** Series writing (1–60 episodes); also needs title writing to be on (same production gate, providers and operator). Off by default. */
   SERIES_WRITING_ENABLED: boolean;
+  /** Independent professional workflow. Production authorization is process-only; default off. */
+  FILM_PRODUCTION_ENABLED?: boolean;
+  FILM_PRODUCTION_ALLOW_PRODUCTION?: boolean;
+  FILM_PRODUCTION_MAX_CALLS_PER_DAY?: number;
+  FILM_PRODUCTION_MAX_ACTIVE_RUNS?: number;
+  /** Comma-separated administrator-verified vendor:model image-input capabilities; no implicit models. */
+  FILM_VISION_MODELS?: string;
+  FILM_MEDIA_WORK_DIR?: string;
+  FILM_MEDIA_WORKER_ROOT?: string;
   /** Process environment only, never the .env file. Server-side secrets and model allowlists. */
   OPENAI_API_KEY?: string;
   TITLE_WRITING_OPENAI_MODELS?: string;
@@ -139,6 +152,7 @@ export interface ApiEnv {
  * never used again.
  */
 const PROCESS_ONLY_KEYS = [
+  "FILM_VISION_MODELS", "FILM_MEDIA_WORK_DIR", "FILM_MEDIA_WORKER_ROOT",
   "STORAGE_SETTINGS_ENABLED", "STORAGE_SETTINGS_KEY", "STORAGE_SETTINGS_ALLOWED_ENDPOINTS",
   "OPENAI_API_KEY",
   "TITLE_WRITING_OPENAI_MODELS",
@@ -191,6 +205,9 @@ const API_KEYS = [
   "AUTO_CREATION_RESEARCH_FETCH",
   "AUTO_CREATION_RESEARCH_HOSTS",
   "SERIES_WRITING_ENABLED",
+  "FILM_PRODUCTION_ENABLED",
+  "FILM_PRODUCTION_MAX_CALLS_PER_DAY",
+  "FILM_PRODUCTION_MAX_ACTIVE_RUNS",
   "VIMAX_PLANNING_ENABLED",
 ] as const;
 
@@ -230,6 +247,7 @@ export function loadApiEnv(
     // A release directory's .env must never authorize paid production execution.
     TITLE_WRITING_ALLOW_PRODUCTION: processEnv.TITLE_WRITING_ALLOW_PRODUCTION,
     VIMAX_ALLOW_PRODUCTION: processEnv.VIMAX_ALLOW_PRODUCTION,
+    FILM_PRODUCTION_ALLOW_PRODUCTION: processEnv.FILM_PRODUCTION_ALLOW_PRODUCTION,
   });
   if (!parsed.success) {
     const fields = parsed.error.issues.map((issue) => issue.path.map(String).join(".") || "environment");
@@ -271,6 +289,8 @@ export function loadApiEnv(
     AUTO_CREATION_ENABLED: parsed.data.AUTO_CREATION_ENABLED === "true",
     AUTO_CREATION_RESEARCH_FETCH: parsed.data.AUTO_CREATION_RESEARCH_FETCH === "true",
     SERIES_WRITING_ENABLED: parsed.data.SERIES_WRITING_ENABLED === "true",
+    FILM_PRODUCTION_ENABLED: parsed.data.FILM_PRODUCTION_ENABLED === "true",
+    FILM_PRODUCTION_ALLOW_PRODUCTION: parsed.data.FILM_PRODUCTION_ALLOW_PRODUCTION === "true",
     VIMAX_PLANNING_ENABLED: parsed.data.VIMAX_PLANNING_ENABLED === "true",
     VIMAX_ALLOW_PRODUCTION: parsed.data.VIMAX_ALLOW_PRODUCTION === "true",
     ...(Object.keys(mediaEnvironment).length ? { REAL_MEDIA_ENV: mediaEnvironment } : {}),

@@ -1,0 +1,130 @@
+{
+  "kind": "real-next-chromium-with-stateful-mock-api",
+  "note": "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates a local playable sample only. The 12 MiB padded File checks transport integrity only, not media acceptance. No real provider or production data is used.",
+  "screenshots": [
+    "01-settings-1440.png",
+    "02-running-1440.png",
+    "03-screenplay-1440.png",
+    "04-shots-empty-1440.png",
+    "05-shots-ready-1440.png",
+    "06-stale-frame-1440.png",
+    "06a-frame-candidate-1440.png",
+    "06b-frame-adopted-1440.png",
+    "07-video-return-1440.png",
+    "07a-upload-dialog-1440.png",
+    "08-video-partial-1440.png",
+    "09-delivery-waiting-1440.png",
+    "10-delivery-preview-1440.png",
+    "11-shots-empty-1280.png",
+    "12-shots-ready-1280.png",
+    "14-video-return-1280.png",
+    "15-upload-dialog-1280.png",
+    "11-shots-empty-390.png",
+    "12-shots-ready-390.png",
+    "13-prompt-390.png",
+    "14-video-return-390.png",
+    "15-upload-dialog-390.png"
+  ],
+  "calls": [
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs",
+      "idempotencyKey": "fd7db41a-a29d-4e5f-ae71-05723d4795a8",
+      "byteSize": 607
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/pause",
+      "idempotencyKey": "61a0b85d-5e71-4c14-9569-256c21fa229b",
+      "byteSize": 21
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/resume",
+      "idempotencyKey": "8cd0835a-7cdf-41df-b21d-dddc11cd1aa4",
+      "byteSize": 21
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/artifacts/00000000-0000-4000-8000-000000000014/revisions",
+      "idempotencyKey": "77c7f2ee-5fa2-497b-b786-011a10b3f49b",
+      "byteSize": 99
+    },
+    {
+      "method": "PUT",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/shots/S01-SH01/prompt",
+      "idempotencyKey": "b6b7148a-ac70-4718-b0fd-dbd72e075e6b",
+      "byteSize": 265
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/shots/S01-SH01/regenerate",
+      "idempotencyKey": "d3688eb5-ac5c-47cf-88f5-e31b8df8bbb3",
+      "byteSize": 53
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/artifacts/00000000-0000-4000-8000-000000000903/accept",
+      "idempotencyKey": "6ecc01a8-4c78-459a-80dc-ef5ed20ede1f",
+      "byteSize": 169
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/video-uploads",
+      "idempotencyKey": "25a9dca2-fae9-462b-9218-753b52256c0c",
+      "byteSize": 261
+    },
+    {
+      "method": "PUT",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/video-uploads/00000000-0000-4000-8000-000000000904/object",
+      "idempotencyKey": null,
+      "byteSize": 120976,
+      "sha256": "114c50d2f5c647eb5146bfe07d3e805bfbe837aac44b07a3f92200b21ea05448"
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/video-uploads/00000000-0000-4000-8000-000000000904/complete",
+      "idempotencyKey": "7fad103d-e253-4162-80e7-6f2e0ecf2e47",
+      "byteSize": 2
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/video-uploads",
+      "idempotencyKey": "f8c66086-ec3e-4466-be33-0941ba72de88",
+      "byteSize": 268
+    },
+    {
+      "method": "PUT",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/video-uploads/00000000-0000-4000-8000-000000000906/object",
+      "idempotencyKey": null,
+      "byteSize": 12582912,
+      "sha256": "b67f8d5dad27842f0158b5631b707ab4ad0d3158f5c500dcabc9d5ac7976d00f"
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/video-uploads/00000000-0000-4000-8000-000000000906/complete",
+      "idempotencyKey": "1a5c5198-6903-4df8-bf2f-3a1d13638b60",
+      "byteSize": 2
+    }
+  ],
+  "errors": [],
+  "externalRequests": [],
+  "paidCalls": 0,
+  "videoGenerationCalls": 0,
+  "uploadStreamBytes": 12582912,
+  "uploadStreamSha256": "b67f8d5dad27842f0158b5631b707ab4ad0d3158f5c500dcabc9d5ac7976d00f",
+  "checks": [
+    "four-entry setup and explicit budget",
+    "pause/resume keep same task",
+    "editable screenplay saves unadopted candidate",
+    "real image bytes rendered",
+    "image change invalidates prompt/package",
+    "scene ZIP download",
+    "File video upload and one-file/two-shot mapping",
+    "12 MiB browser File through Next streaming route reaches API byte-for-byte",
+    "candidate video metadata playback",
+    "1440/1280/390 no document overflow",
+    "shared top navigation without creator sidebar",
+    "upload dialog Escape returns focus"
+  ]
+}

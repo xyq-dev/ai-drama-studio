@@ -181,3 +181,7 @@ export {
   assertComfyUiImageInput, assertComfyUiPromptText, COMFYUI_IMAGE_MAX_BYTES, COMFYUI_IMAGE_PROVIDER_KEY, comfyUiRequiredNodes, comfyUiWorkflowDescriptors,
   isComfyUiCheckpoint, type ComfyUiImageInput, type ComfyUiImageSnapshot, type ComfyUiWorkflowDescriptor,
 } from "./comfyui-workflows";
+export * from "./film-production-executor";
+export * from "./film-production-prompts";
+export * from "./media-object-stream";
+export * from "./film-media-io";

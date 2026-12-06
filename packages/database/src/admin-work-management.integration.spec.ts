@@ -5,7 +5,7 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AdminOpsStore } from "./admin-ops-store";
 import { runWithStoreCreatorAccess } from "./creator-access-context";
-import { FF_API_WRITING_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, GUARDED_SINGLE_MIGRATIONS, STAFF_MEMBERSHIP_MIGRATION, runMigrations } from "./migrations";
+import { FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, GUARDED_SINGLE_MIGRATIONS, STAFF_MEMBERSHIP_MIGRATION, runMigrations } from "./migrations";
 import { ScriptWorkbenchTrashStore } from "./script-workbench-trash";
 
 if (!process.env.DATABASE_URL) throw new Error("An isolated integration DATABASE_URL is required");
@@ -68,7 +68,7 @@ describe("admin management of works in private PostgreSQL schema", () => {
     expect(await admin.listAdminWorkLogs(ws)).toEqual([]);
     await expect(trash(ws,id,1)).rejects.toMatchObject({code:"WORKBENCH_UNAVAILABLE"});
     await pool.query(await readFile(draftPath,"utf8"));
-    expect((await runMigrations(pool)).applied).toEqual([ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION]);
+    expect((await runMigrations(pool)).applied).toEqual([ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION]);
     expect((await runMigrations(pool)).applied).toEqual([]);
     expect(await readRoles()).toEqual(priorRoles.map(role => role.code === "super_admin"
       ? { ...role, permissions: [...role.permissions, "manage_works"] } : role));

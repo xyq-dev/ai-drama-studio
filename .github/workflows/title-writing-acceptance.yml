@@ -194,7 +194,7 @@ jobs:
           provider="$(DATABASE_URL="${url}" pnpm --silent --filter @ai-drama/database migrate -- --only 20261016000100_writing_provider_anthropic)"
           echo "provider: ${provider}"
           printf '%s\n' "${provider}" | grep -Eq "(^|[^0-9])Applied 1 migration\(s\)\.$"
-          printf '%s\n' "${provider}" | grep -q '"leftPending":\["20261012000100_script_breakdown","20261016000200_writing_candidate","20261017000100_writing_candidate_deepseek","20261019000100_auto_creation","20261023000100_series_writing","20261118000100_creator_account_plan","20261119000100_upload_session","20261123000100_staff_membership","20261123000200_admin_work_actions","20261205000100_writing_provider_ff_api"\]'
+          printf '%s\n' "${provider}" | grep -q '"leftPending":\["20261012000100_script_breakdown","20261016000200_writing_candidate","20261017000100_writing_candidate_deepseek","20261019000100_auto_creation","20261023000100_series_writing","20261118000100_creator_account_plan","20261119000100_upload_session","20261123000100_staff_membership","20261123000200_admin_work_actions","20261205000100_writing_provider_ff_api","20261207000100_film_production","20261207000200_film_media_upload"\]'
           # Before the candidate table exists the DeepSeek command refuses and records nothing.
           if DATABASE_URL="${url}" pnpm --silent --filter @ai-drama/database migrate -- --only 20261017000100_writing_candidate_deepseek; then exit 1; fi
           early="$(psql -h 127.0.0.1 -U postgres -d "${name}" -v ON_ERROR_STOP=1 -At -c "SELECT count(*) FROM schema_migration WHERE name = '20261017000100_writing_candidate_deepseek'")"
@@ -202,20 +202,20 @@ jobs:
           candidate="$(DATABASE_URL="${url}" pnpm --silent --filter @ai-drama/database migrate -- --only 20261016000200_writing_candidate)"
           echo "candidate: ${candidate}"
           printf '%s\n' "${candidate}" | grep -Eq "(^|[^0-9])Applied 1 migration\(s\)\.$"
-          printf '%s\n' "${candidate}" | grep -q '"leftPending":\["20261012000100_script_breakdown","20261017000100_writing_candidate_deepseek","20261019000100_auto_creation","20261023000100_series_writing","20261118000100_creator_account_plan","20261119000100_upload_session","20261123000100_staff_membership","20261123000200_admin_work_actions","20261205000100_writing_provider_ff_api"\]'
+          printf '%s\n' "${candidate}" | grep -q '"leftPending":\["20261012000100_script_breakdown","20261017000100_writing_candidate_deepseek","20261019000100_auto_creation","20261023000100_series_writing","20261118000100_creator_account_plan","20261119000100_upload_session","20261123000100_staff_membership","20261123000200_admin_work_actions","20261205000100_writing_provider_ff_api","20261207000100_film_production","20261207000200_film_media_upload"\]'
           again="$(DATABASE_URL="${url}" pnpm --silent --filter @ai-drama/database migrate -- --only 20261016000200_writing_candidate)"
           printf '%s\n' "${again}" | grep -Eq "(^|[^0-9])Applied 0 migration\(s\)\.$"
           deepseek="$(DATABASE_URL="${url}" pnpm --silent --filter @ai-drama/database migrate -- --only 20261017000100_writing_candidate_deepseek)"
           echo "deepseek: ${deepseek}"
           printf '%s\n' "${deepseek}" | grep -Eq "(^|[^0-9])Applied 1 migration\(s\)\.$"
-          printf '%s\n' "${deepseek}" | grep -q '"leftPending":\["20261012000100_script_breakdown","20261019000100_auto_creation","20261023000100_series_writing","20261118000100_creator_account_plan","20261119000100_upload_session","20261123000100_staff_membership","20261123000200_admin_work_actions","20261205000100_writing_provider_ff_api"\]'
+          printf '%s\n' "${deepseek}" | grep -q '"leftPending":\["20261012000100_script_breakdown","20261019000100_auto_creation","20261023000100_series_writing","20261118000100_creator_account_plan","20261119000100_upload_session","20261123000100_staff_membership","20261123000200_admin_work_actions","20261205000100_writing_provider_ff_api","20261207000100_film_production","20261207000200_film_media_upload"\]'
           deepseekAgain="$(DATABASE_URL="${url}" pnpm --silent --filter @ai-drama/database migrate -- --only 20261017000100_writing_candidate_deepseek)"
           printf '%s\n' "${deepseekAgain}" | grep -Eq "(^|[^0-9])Applied 0 migration\(s\)\.$"
           # Fourth release command: the automatic creation tables, alone; the script breakdown and series writing stay pending.
           auto="$(DATABASE_URL="${url}" pnpm --silent --filter @ai-drama/database migrate -- --only 20261019000100_auto_creation)"
           echo "auto: ${auto}"
           printf '%s\n' "${auto}" | grep -Eq "(^|[^0-9])Applied 1 migration\(s\)\.$"
-          printf '%s\n' "${auto}" | grep -q '"leftPending":\["20261012000100_script_breakdown","20261023000100_series_writing","20261118000100_creator_account_plan","20261119000100_upload_session","20261123000100_staff_membership","20261123000200_admin_work_actions","20261205000100_writing_provider_ff_api"\]'
+          printf '%s\n' "${auto}" | grep -q '"leftPending":\["20261012000100_script_breakdown","20261023000100_series_writing","20261118000100_creator_account_plan","20261119000100_upload_session","20261123000100_staff_membership","20261123000200_admin_work_actions","20261205000100_writing_provider_ff_api","20261207000100_film_production","20261207000200_film_media_upload"\]'
           autoAgain="$(DATABASE_URL="${url}" pnpm --silent --filter @ai-drama/database migrate -- --only 20261019000100_auto_creation)"
           printf '%s\n' "${autoAgain}" | grep -Eq "(^|[^0-9])Applied 0 migration\(s\)\.$"
           autoTables="$(psql -h 127.0.0.1 -U postgres -d "${name}" -v ON_ERROR_STOP=1 -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('auto_creation_run', 'auto_creation_stage', 'auto_creation_call', 'auto_creation_resume')")"

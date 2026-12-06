@@ -440,8 +440,9 @@ describe.skipIf(process.platform === "win32")("StudioRuntime managed model start
     const clear = vi.spyOn(globalThis, "clearInterval");
     const runtime = await open(await environment());
     const timers = interval.mock.results.filter((result) => result.type === "return").map((result) => result.value);
-    // Title, online candidate, automatic creation, series writing and ViMax planning recovery.
-    expect(timers).toHaveLength(5);
+    // Title, online candidate, automatic creation, series, ViMax and independent film recovery.
+    expect(runtime.filmProduction).not.toBeNull();
+    expect(timers).toHaveLength(6);
     await close(runtime);
     for (const timer of timers) expect(clear).toHaveBeenCalledWith(timer);
     expect(pools.at(-1)!.end).toHaveBeenCalledExactlyOnceWith();

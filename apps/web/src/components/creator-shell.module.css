@@ -86,3 +86,34 @@
   .topbarActions { min-width: 0; gap: 0; }
 }
 @media (prefers-reduced-motion: reduce) { .navLink { transition: none; } }
+
+/* Production workspaces keep navigation above the canvas; the works library retains its sidebar. */
+.topShell { display: block; min-height: 100dvh; }
+.topShell > #main { min-width: 0; }
+.productionHeader { display: flex; align-items: center; gap: 24px; min-height: 64px; padding: 8px 24px; border-bottom: 1px solid var(--studio-line); background: var(--studio-card); }
+.productionIdentity { display: flex; align-items: center; flex: 0 0 auto; gap: 24px; }
+.productionBrand { display: inline-flex; align-items: center; min-height: 44px; color: var(--studio-accent); font-size: 20px; font-weight: 700; white-space: nowrap; text-decoration: none; }
+.productionIdentity .brand { font-size: 19px; line-height: 26px; }
+.productionIdentity .brand small { display: none; }
+.productionIdentity .brandMark { flex-basis: 32px; height: 32px; border-radius: 8px; }
+.backToWorks { display: inline-flex; align-items: center; gap: 16px; min-height: 44px; color: var(--studio-muted); text-decoration: none; font-size: 13px; white-space: nowrap; }
+.backToWorks span { color: var(--studio-text); font-size: 20px; }
+.backToWorks:hover { color: var(--studio-accent); }
+.productionTitle { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; color: var(--studio-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.productionNavigation { background: var(--studio-card); border-bottom: 1px solid var(--studio-line); }
+.productionAccount { position: relative; flex: 0 0 auto; z-index: 30; }
+.productionAccount summary { display: flex; align-items: center; justify-content: center; min-height: 44px; min-width: 100px; padding: 0 16px; border: 1px solid var(--studio-line); border-radius: 8px; background: white; color: var(--studio-text); font-size: 13px; font-weight: 600; list-style: none; cursor: pointer; }
+.productionAccount summary::-webkit-details-marker { display: none; }
+.accountMenu { position: absolute; top: calc(100% + 8px); right: 0; width: 288px; padding: 16px; border: 1px solid var(--studio-line); border-radius: 12px; background: white; box-shadow: 0 8px 24px rgb(16 24 40 / .12); }
+.accountMenu > div { padding-top: 0; border-top: 0; }
+.accountMenu > a { display: flex; align-items: center; min-height: 44px; margin-top: 8px; color: var(--studio-accent-hover); font-size: 13px; text-decoration: none; }
+@media (max-width: 767px) {
+  .productionHeader { min-height: 56px; gap: 12px; padding: 6px 16px; }
+  .productionIdentity { gap: 10px; }
+  .productionIdentity .brand { font-size: 17px; }
+  .productionIdentity .brandMark { display: none; }
+  .backToWorks { display: none; }
+  .productionTitle { display: block; font-size: 13px; }
+  .productionAccount summary { min-width: 64px; padding: 0 12px; font-size: 12px; }
+  .productionHeader > :last-child { margin-left: auto; }
+}

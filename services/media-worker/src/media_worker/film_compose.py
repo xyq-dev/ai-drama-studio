@@ -1,0 +1,160 @@
+"""Independent film-run composition. Uses only verified local inputs, never a video generator.
+
+Dialogue placement is measured from actual WAVs. An overlong utterance is refused;
+original audio and generated dialogue are mutually exclusive.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+from media_worker.compose_cli import ComposeFailure, _die_with_parent, _directory, _file, _run_tool
+from media_worker.episode_quality import check_episode
+
+
+def probe(path: Path) -> dict:
+    result = _run_tool(["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-show_streams", "-show_format", "-of", "json", str(path)], 30)
+    if result.returncode:
+        raise ComposeFailure("FILM_MEDIA_PROBE_FAILED", False)
+    return json.loads(result.stdout)
+
+
+def duration(info: dict) -> float:
+    value = float(info.get("format", {}).get("duration", 0))
+    if not 0 < value <= 600:
+        raise ComposeFailure("FILM_MEDIA_DURATION_INVALID", False)
+    return value
+
+
+def run(command: list[str], timeout: int = 300) -> None:
+    result = _run_tool(command, timeout)
+    if result.returncode:
+        raise ComposeFailure("FILM_COMPOSE_FAILED", False, result.stderr.decode("utf-8", "replace")[-400:])
+
+
+def vtt_time(ms: int) -> str:
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d}.{ms % 1000:03d}"
+
+
+def ass_time(ms: int) -> str:
+    return f"{ms // 3600000}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d}.{ms % 1000 // 10:02d}"
+
+
+def render(input_dir: Path, output: Path) -> dict:
+    root = _directory(input_dir)
+    plan = json.loads(_file(root, "plan.json").read_text("utf-8"))
+    shots = plan.get("shots")
+    policy = plan.get("audioPolicy")
+    ratio = plan.get("aspectRatio")
+    if policy not in ("replace-dialogue", "preserve-original") or ratio not in ("9:16", "16:9", "1:1") or not isinstance(shots, list) or not 1 <= len(shots) <= 100:
+        raise ComposeFailure("FILM_COMPOSE_PLAN_INVALID", False)
+    width, height = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (960, 960)}[ratio]
+    total_ms = 0
+    cues: list[dict] = []
+    segments: list[Path] = []
+    for index, shot in enumerate(shots):
+        video = _file(root, shot["videoFile"])
+        info = probe(video)
+        video_streams = [s for s in info["streams"] if s["codec_type"] == "video"]
+        audio_streams = [s for s in info["streams"] if s["codec_type"] == "audio"]
+        if len(video_streams) != 1 or len(audio_streams) > 1:
+            raise ComposeFailure("FILM_MEDIA_STREAM_INVALID", False)
+        start_ms, end_ms = shot["startMs"], shot["endMs"]
+        if not isinstance(start_ms, int) or not isinstance(end_ms, int) or start_ms < 0 or end_ms <= start_ms or end_ms > duration(info) * 1000 + 40:
+            raise ComposeFailure("FILM_MEDIA_SEGMENT_INVALID", False)
+        clip_ms = end_ms - start_ms
+        if clip_ms > 90000 or total_ms + clip_ms > 600000:
+            raise ComposeFailure("FILM_COMPOSE_DURATION_LIMIT", False)
+        speech = shot.get("speech", [])
+        if policy == "preserve-original" and speech:
+            raise ComposeFailure("FILM_DOUBLE_DIALOGUE_REFUSED", False)
+        if not isinstance(speech, list) or len(speech) > 50:
+            raise ComposeFailure("FILM_SPEECH_PLAN_INVALID", False)
+        inputs = ["-threads", "2", "-i", str(video)]
+        filters = [f"[0:v]trim=start={start_ms / 1000:.6f}:end={end_ms / 1000:.6f},setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=25[v]"]
+        spoken_ms = 0
+        if policy == "replace-dialogue" and speech:
+            parts = []
+            for number, line in enumerate(speech):
+                wav = _file(root, line["file"])
+                measured = probe(wav)
+                if len(measured["streams"]) != 1 or measured["streams"][0]["codec_type"] != "audio" or measured["streams"][0]["codec_name"] != "pcm_s16le":
+                    raise ComposeFailure("FILM_SPEECH_PROFILE_INVALID", False)
+                line_ms = round(duration(measured) * 1000)
+                if abs(line_ms - line["durationMs"]) > 20 or spoken_ms + line_ms > clip_ms:
+                    raise ComposeFailure("FILM_DIALOGUE_TOO_LONG", False, "actual speech exceeds shot duration; no truncation performed")
+                text = line["text"]
+                if not isinstance(text, str) or not text.strip() or len(text) > 2000 or "\x00" in text:
+                    raise ComposeFailure("FILM_SUBTITLE_INVALID", False)
+                cues.append({"startMs": total_ms + spoken_ms, "endMs": total_ms + spoken_ms + line_ms, "text": text, "lineId": line["lineId"]})
+                inputs.extend(["-threads", "2", "-i", str(wav)])
+                filters.append(f"[{number + 1}:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay={spoken_ms}|{spoken_ms}[speech{number}]")
+                parts.append(f"[speech{number}]")
+                spoken_ms += line_ms
+            filters.append(f"{''.join(parts)}amix=inputs={len(parts)}:normalize=0:dropout_transition=0,apad=whole_dur={clip_ms / 1000:.6f},atrim=0:{clip_ms / 1000:.6f}[a]")
+        elif policy == "preserve-original" and audio_streams:
+            filters.append(f"[0:a]atrim=start={start_ms / 1000:.6f}:end={end_ms / 1000:.6f},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur={clip_ms / 1000:.6f},atrim=0:{clip_ms / 1000:.6f}[a]")
+        else:
+            filters.append(f"anullsrc=r=48000:cl=stereo,atrim=0:{clip_ms / 1000:.6f}[a]")
+        segment = root / f"render-{index:03d}.mp4"
+        run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-n", "-protocol_whitelist", "file", "-filter_complex_threads", "2", *inputs,
+             "-filter_complex", ";".join(filters), "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(segment)])
+        actual = round(duration(probe(segment)) * 1000)
+        if abs(actual - clip_ms) > 80:
+            raise ComposeFailure("FILM_COMPOSE_TIMING_INVALID", False)
+        segments.append(segment)
+        total_ms += clip_ms
+    (root / "concat.txt").write_text("\n".join(f"file '{p.name}'" for p in segments), "utf-8")
+    joined = root / "joined.mp4"
+    run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-n", "-protocol_whitelist", "file", "-f", "concat", "-safe", "1", "-i", str(root / "concat.txt"), "-c", "copy", str(joined)])
+    vtt = "WEBVTT\n\n" + "\n\n".join(f"{vtt_time(c['startMs'])} --> {vtt_time(c['endMs'])}\n{c['text'].replace('-->', '→')}" for c in cues) + "\n"
+    subtitle_path = root / "subtitles.vtt"
+    subtitle_path.write_text(vtt, "utf-8")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if output.exists():
+        raise ComposeFailure("FILM_OUTPUT_CONFLICT", False)
+    if cues:
+        header = f"[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Noto Sans CJK SC,34,&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,0,0,0,0,100,100,0,0,1,2,1,2,32,32,48,1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        events = []
+        for cue in cues:
+            text = cue["text"].replace("\\", "").replace("{", "（").replace("}", "）").replace("\r", "").replace("\n", "\\N")
+            events.append(f"Dialogue: 0,{ass_time(cue['startMs'])},{ass_time(cue['endMs'])},Default,,0,0,0,,{text}")
+        ass = root / "subtitles.ass"
+        ass.write_text(header + "\n".join(events), "utf-8")
+        escaped = str(ass).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+        run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-n", "-protocol_whitelist", "file", "-i", str(joined), "-vf", f"subtitles='{escaped}'", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "23", "-c:a", "copy", "-movflags", "+faststart", str(output)])
+    else:
+        joined.rename(output)
+    final = probe(output)
+    actual_ms = round(duration(final) * 1000)
+    if abs(actual_ms - total_ms) > max(100, len(shots) * 40) or output.stat().st_size > 512 * 1024 * 1024:
+        raise ComposeFailure("FILM_OUTPUT_INVALID", False)
+    run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-threads", "2", "-protocol_whitelist", "file", "-i", str(output), "-map", "0:v", "-map", "0:a", "-f", "null", "-"], 300)
+    sha = hashlib.sha256()
+    with output.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            sha.update(chunk)
+    quality = check_episode(output, actual_ms, video_present=True, audio_present=True)
+    return {"ok": True, "checksumSha256": sha.hexdigest(), "byteSize": output.stat().st_size, "width": width, "height": height,
+            "durationMs": actual_ms, "decoded": True, "audioPolicy": policy, "subtitles": cues, "subtitleFile": "subtitles.vtt", "quality": quality}
+
+
+def main() -> int:
+    _die_with_parent()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--input-dir", required=True)
+    parser.add_argument("--output", required=True)
+    args = parser.parse_args()
+    try:
+        result = render(Path(args.input_dir), Path(args.output))
+    except (ComposeFailure, ValueError, KeyError, TypeError) as error:
+        print(json.dumps({"ok": False, "code": getattr(error, "code", "FILM_COMPOSE_INVALID")}), flush=True)
+        return 2
+    print(json.dumps(result), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -29,10 +29,13 @@ type CreatorShellProps = {
   activePath?: string;
   workspaceNavigation?: ReactNode;
   headerContent?: ReactNode;
+  /** Full-width production workspaces share this shell without the works/category sidebar. */
+  navigationMode?: "sidebar" | "top";
+  topNavigation?: ReactNode;
 };
 
 /** Presentation frame only. The existing editors own all project state and business actions. */
-export function CreatorShell({ children, activePath, workspaceNavigation, headerContent }: CreatorShellProps) {
+export function CreatorShell({ children, activePath, workspaceNavigation, headerContent, navigationMode = "sidebar", topNavigation }: CreatorShellProps) {
   const [open, setOpen] = useState(false);
   const [wide, setWide] = useState(true);
   const [collapsed, setCollapsed] = useState(false);
@@ -40,6 +43,7 @@ export function CreatorShell({ children, activePath, workspaceNavigation, header
   const panel = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
   const sidebarId = useId();
+  const account = useRef<HTMLDetailsElement>(null);
   const drawerOpen = open && !wide;
   const sidebarHidden = wide ? collapsed : !open;
   const currentSection = LINKS.find((link) => link.href === activePath)?.label
@@ -68,6 +72,15 @@ export function CreatorShell({ children, activePath, workspaceNavigation, header
     }
   }, [drawerOpen]);
 
+  useEffect(() => {
+    if (navigationMode !== "top") return;
+    const closeOutside = (event: PointerEvent) => {
+      if (account.current?.open && event.target instanceof Node && !account.current.contains(event.target)) account.current.open = false;
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    return () => document.removeEventListener("pointerdown", closeOutside);
+  }, [navigationMode]);
+
   const navigation = <nav aria-label="主导航" className={styles.navigation} onClick={(event) => {
     if (drawerOpen && event.target instanceof Element && event.target.closest("a[href], button:not([disabled])")) setOpen(false);
   }}><ul>
@@ -79,6 +92,19 @@ export function CreatorShell({ children, activePath, workspaceNavigation, header
       {workspaceNavigation}
     </li>)}
   </ul></nav>;
+
+  if (navigationMode === "top") return <div className={`creator-app ${styles.shell} ${styles.topShell}`} data-ui="hongguo" data-navigation="top">
+    <a className={styles.skip} href="#main">跳到正文</a>
+    <header className={styles.productionHeader} aria-label="工作区页眉">
+      <div className={styles.productionIdentity}><a className={styles.productionBrand} href="/studio" aria-label="红果，返回我的作品">红果</a><a className={styles.backToWorks} href="/studio"><span aria-hidden="true">←</span>返回作品</a></div>
+      <div className={styles.productionTitle}>{headerContent}</div>
+      <details ref={account} className={styles.productionAccount} onKeyDown={(event) => { if (event.key === "Escape" && account.current) { account.current.open = false; account.current.querySelector("summary")?.focus(); } }}>
+        <summary>我的账号</summary><div className={styles.accountMenu}><AccountControl variant="drawer" /><a href="/account">打开账号与用量</a></div>
+      </details>
+    </header>
+    {topNavigation ? <div className={styles.productionNavigation}>{topNavigation}</div> : null}
+    <div id="main" tabIndex={-1}>{children}</div>
+  </div>;
 
   return <div className={`creator-app ${styles.shell} ${collapsed ? styles.collapsed : ""}`} data-ui="hongguo">
     <a className={styles.skip} href="#main">跳到正文</a>

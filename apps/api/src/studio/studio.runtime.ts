@@ -9,6 +9,7 @@ import {
   PostgresSeriesWritingStore,
   PostgresTitleWritingStore,
   PostgresWritingCandidateStore,
+  PostgresFilmProductionStore, PersistenceError,
   RuntimeStore,
   ShortSequelStore,
   TextChainService,
@@ -20,9 +21,9 @@ import {
   type PostgresPool,
 } from "@ai-drama/database";
 import { writingFeatureBinding } from "./feature-writing-binding";
-import { sampleVideoGenerationEnabled, realMediaAccessAllowed, storyboardProviderForVendor, type ComfyUiAdminCheck, type TitleRunKind } from "@ai-drama/contracts";
+import { sampleVideoGenerationEnabled, realMediaAccessAllowed, storyboardProviderForVendor, filmMediaObjectSchema, type FilmProductionRun, type ComfyUiAdminCheck, type TitleRunKind } from "@ai-drama/contracts";
 import {
-  AutoCreationEngine, SeriesWritingEngine, TitleWritingEngine, WritingCandidateExecutor, createFetchTransport, createResearchFetcher, titleWritingProviderConfigs,
+  AutoCreationEngine, SeriesWritingEngine, TitleWritingEngine, WritingCandidateExecutor, DefaultFilmProductionExecutor, createFetchTransport, createResearchFetcher, titleWritingProviderConfigs,
 } from "@ai-drama/providers";
 import { AUTO_CREATION_DEFAULT_ALLOWED_HOSTS, OCEAN_ENGINE_ENTRY_URLS } from "@ai-drama/domain";
 import { AutoCreationService } from "./auto-creation.service";
@@ -58,6 +59,12 @@ import { RealMediaService } from "./real-media.service";
 import { SpeechService } from "./speech.service";
 import { VoiceComposeService } from "./voice-compose.service";
 import { AssetUploadService } from "./asset-upload.service";
+import { FilmProductionService } from "./film-production.service";
+import { FilmModelGateway } from "./film-model-gateway";
+import { FilmMediaService } from "./film-media.service";
+import { PostgresFilmMediaStore } from "./film-media-store";
+import { createFilmMediaProduction } from "./film-media-production";
+import { openCreatorHold, requireWritingForNewProject } from "../membership/creator-task-guard";
 
 /** Title writing recovery pass. Only expired leases are fenced, so a live run is never touched. */
 const TITLE_WRITING_MAINTENANCE_MS = 15_000;
@@ -72,6 +79,7 @@ export class StudioRuntime implements OnModuleDestroy {
   private readonly autoMaintenance: NodeJS.Timeout | null;
   private readonly seriesMaintenance: NodeJS.Timeout | null;
   private readonly planningMaintenance: NodeJS.Timeout | null;
+  private readonly filmMaintenance: NodeJS.Timeout | null;
 
   constructor(
     readonly pool: PostgresPool,
@@ -107,6 +115,8 @@ export class StudioRuntime implements OnModuleDestroy {
     readonly assetUpload: AssetUploadService | null = null,
     /** Per-feature drafts. Null when the encrypted admin directory is not configured. */
     readonly featureConfig: FeatureConfigService | null = null,
+    readonly filmProduction: FilmProductionService | null = null,
+    readonly filmMedia: FilmMediaService | null = null,
   ) {
     this.service = service;
     this.store = store;
@@ -135,6 +145,10 @@ export class StudioRuntime implements OnModuleDestroy {
       ? setInterval(() => { void vimaxPlanning.maintain().catch(() => undefined); }, TITLE_WRITING_MAINTENANCE_MS)
       : null;
     this.planningMaintenance?.unref();
+    this.filmMaintenance = filmProduction
+      ? setInterval(() => { void filmProduction.maintain().catch(() => undefined); }, TITLE_WRITING_MAINTENANCE_MS)
+      : null;
+    this.filmMaintenance?.unref();
   }
 
   static async open(env: ApiEnv): Promise<StudioRuntime> {
@@ -631,6 +645,40 @@ export class StudioRuntime implements OnModuleDestroy {
     const voiceCompose = new VoiceComposeService({ workspaceId,
       enabled: realComposeAllowed && env.M4_LOCAL_COMPOSE_ENABLED && Boolean(composeObjectDir), jobs,
       store: new PostgresVoiceComposeStore(pool, jobs), speech: speechStore });
+    const filmEnabled = () => Boolean(env.FILM_PRODUCTION_ENABLED)
+      && (nonProduction || (siteLoginValid && Boolean(env.FILM_PRODUCTION_ALLOW_PRODUCTION)));
+    const authorizeFilmOperation = async (run: FilmProductionRun, kind: "text" | "vision" | "image" | "tts", operationKey: string) => {
+      if (!filmEnabled()) throw new PersistenceError("FILM_DISABLED", "创作流程已关闭，未发起新调用。");
+      const feature = kind === "image" ? "image" : kind === "tts" ? "voice" : "writing";
+      const hold = await openCreatorHold(membership, workspaceId, { actorId: run.actorId, idempotencyKey: operationKey }, feature,
+        run.projectId, `film-${kind}`);
+      if (hold.denied) throw new PersistenceError(hold.denied.code, hold.denied.message);
+      hold.keep();
+    };
+    const filmWorkDir = env.FILM_MEDIA_WORK_DIR ?? "/tmp/ai-drama-film-media";
+    const filmModels = new FilmModelGateway({ workspaceId, config: featureConfig, enabled: filmEnabled,
+      visionModels: (env.FILM_VISION_MODELS ?? "").split(",").map(v => v.trim()).filter(Boolean),
+      authorizeOperation: authorizeFilmOperation });
+    const filmMediaPort = createFilmMediaProduction({ workspaceId, objects: objectStore, mediaRuntime: realRuntime,
+      workDir: filmWorkDir, ...(env.FILM_MEDIA_WORKER_ROOT ? { mediaWorkerRoot: env.FILM_MEDIA_WORKER_ROOT } : {}),
+      featureConfig, authorizeOperation: authorizeFilmOperation });
+    const filmProduction = new FilmProductionService({ workspaceId, store: new PostgresFilmProductionStore(pool),
+      executor: new DefaultFilmProductionExecutor(filmModels, filmMediaPort), enabled: filmEnabled,
+      limits: { maxActiveRuns: env.FILM_PRODUCTION_MAX_ACTIVE_RUNS ?? 1, maxCallsPerDay: env.FILM_PRODUCTION_MAX_CALLS_PER_DAY ?? 200 },
+      authorizeStart: async (_projectId, _input, context) => { await requireWritingForNewProject(workspaceId, context.actorId, undefined, membership); } });
+    const filmMedia = new FilmMediaService({ core: filmProduction, workspaceId, store: new PostgresFilmMediaStore(pool), objects: objectStore,
+      workDir: filmWorkDir, uploadedAsset: async (projectId, assetId) => {
+        // A completed upload in the same owned project is the authority, never an arbitrary object key from the client.
+        const result = await pool.query(
+          `SELECT a.object_key,a.checksum_sha256,a.byte_size::text,a.mime_type FROM asset a
+           JOIN upload_session u ON u.completed_asset_id=a.id AND u.project_id=a.project_id AND u.workspace_id=a.workspace_id
+           WHERE a.id=$1 AND a.project_id=$2 AND a.workspace_id=$3 AND a.kind='IMAGE' AND a.source_kind='UPLOAD' AND u.status='COMPLETED'`,
+          [assetId, projectId, workspaceId]);
+        const asset = (result as { rows: Array<{ object_key: string; checksum_sha256: string; byte_size: string; mime_type: string }> }).rows[0];
+        if (!asset) throw new PersistenceError("NOT_FOUND", "未找到本作品已完成的原图上传。");
+        return filmMediaObjectSchema.parse({ objectKey: asset.object_key, checksumSha256: asset.checksum_sha256,
+          byteSize: Number(asset.byte_size), mimeType: asset.mime_type });
+      } });
     if (admin) setOperationJournal(new OperationLogStore(operationLogPath(admin.path)));
     return new StudioRuntime(pool,
       new StudioService(jobs, store, textChain, workspaceId, new MockTextService(pool), new MediaAssetStore(pool),
@@ -648,7 +696,7 @@ export class StudioRuntime implements OnModuleDestroy {
       new VimaxPreviewService({ workspaceId, nodeEnv: env.NODE_ENV, allowProduction: vimaxProductionAllowed, source: new VimaxPreviewSourceStore(pool) }),
       new VimaxCandidateService({ workspaceId, nodeEnv: env.NODE_ENV, allowProduction: vimaxProductionAllowed, store: new VimaxCandidateStore(pool, textChain) }),
       vimaxPlanning, realMedia, speech, voiceCompose, () => objectStore.destroy(), storageSettings, checkComfyUi,
-      shortSequelAi, assetUpload, featureConfig);
+      shortSequelAi, assetUpload, featureConfig, filmProduction, filmMedia);
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -657,6 +705,7 @@ export class StudioRuntime implements OnModuleDestroy {
     if (this.autoMaintenance) clearInterval(this.autoMaintenance);
     if (this.seriesMaintenance) clearInterval(this.seriesMaintenance);
     if (this.planningMaintenance) clearInterval(this.planningMaintenance);
+    if (this.filmMaintenance) clearInterval(this.filmMaintenance);
     this.closeMediaStorage?.();
     await closePostgresPool(this.pool);
   }

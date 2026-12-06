@@ -28,12 +28,14 @@ const nextConfig: NextConfig = {
     }];
   },
   async rewrites() {
-    return [
+    // Let explicit streaming route handlers run before the generic API proxy.
+    // Array rewrites precede dynamic filesystem routes and clone/truncate video bodies at 10 MiB.
+    return { fallback: [
       {
         source: "/api/v1/:path*",
         destination: `${apiOrigin}/api/v1/:path*`,
       },
-    ];
+    ] };
   },
 };
 
