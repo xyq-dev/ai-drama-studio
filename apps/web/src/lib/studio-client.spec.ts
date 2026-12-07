@@ -111,6 +111,16 @@ describe("StudioClient", () => {
     await expect(cancelled.get("/projects/p", { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
     expect(aborted).toBe(1);
   });
+
+  it("does not retry a browser connection reset, so the page can show its own retry", async () => {
+    let calls = 0;
+    const client = new StudioClient(async () => {
+      calls += 1;
+      throw new TypeError("Failed to fetch");
+    });
+    await expect(client.get("/projects/p")).rejects.toBeInstanceOf(TypeError);
+    expect(calls).toBe(1);
+  });
 });
 
 describe("StudioClient.get optional signal (Issue #54 C)", () => {

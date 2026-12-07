@@ -334,6 +334,23 @@ describe("useProjectBase keeps one loading identity per project (Issue #52 item 
 });
 
 describe("useProjectBase recovers polling after a failed visible refresh (Issue #52 item 7)", () => {
+  it("a connection reset on the visible reread still raises the retry notice, then clears", async () => {
+    const server: Server = { runs: [composeRun("RUNNING")], project: [], calls: [] };
+    install(server);
+    const { result } = renderHook(() => useProjectBase(P1, "失败"));
+    await settle();
+    setVisibility("hidden");
+    await advance(2000);
+    server.project.push(async () => { throw new TypeError("Failed to fetch"); });
+    setVisibility("visible");
+    await settle();
+    expect(result.current.refreshFailed).toBe(true);
+    expect(result.current.project?.id).toBe(P1);
+    expect(result.current.error).toBeNull();
+    await advance(10_000);
+    expect(result.current.refreshFailed).toBe(false);
+  });
+
   it("hidden, visible, one 503, and the terminal state still appears by itself", async () => {
     const server: Server = { runs: [composeRun("RUNNING")], project: [], calls: [] };
     install(server);

@@ -36,6 +36,8 @@ export class StudioClient {
    * options.signal (optional) cancels the request; without it the call is unchanged.
    * One retry when the rewrite proxy drops the upstream socket. Next turns that reset into a non-JSON 500
    * (`Internal Server Error`) before the API logs a request. A JSON error from the API is returned as-is.
+   * A browser fetch failure (TypeError, including a connection reset the page is meant to notice) is not retried:
+   * the workbench and beginner flow already retry those and show their own notice.
    */
   async get<T>(path: string, options?: { signal?: AbortSignal; idempotencyKey?: string }): Promise<T> {
     const input = `${this.prefix}${path}`;
@@ -47,16 +49,7 @@ export class StudioClient {
     });
     let allowRetry = true;
     for (;;) {
-      let response: Response;
-      try {
-        response = await this.request(input, init());
-      } catch (error) {
-        if (allowRetry && retryableGetTransport(error, options?.signal)) {
-          allowRetry = false;
-          continue;
-        }
-        throw error;
-      }
+      const response = await this.request(input, init());
       const text = await response.text();
       if (allowRetry && isRewriteProxyFailure(response.status, text) && !options?.signal?.aborted) {
         allowRetry = false;
@@ -183,12 +176,6 @@ function isRewriteProxyFailure(status: number, text: string): boolean {
   } catch {
     return true;
   }
-}
-
-function retryableGetTransport(error: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted) return false;
-  if (error instanceof Error && error.name === "AbortError") return false;
-  return error instanceof TypeError;
 }
 
 function parseText<T>(status: number, ok: boolean, text: string): T {
