@@ -64,7 +64,8 @@ function harness(options: { episodes?: number; readFailure?: boolean; unknownKin
     return { outcome: "answered", content: JSON.stringify(kind === "text" && options.stageResult ? options.stageResult(r, value) : value), errorCode: null, providerRequestId: `fixture-${r.call.id}`, responseModel: "fixture",
       usage: { status: "present", inputTokens: 10, outputTokens: 10, totalTokens: 20 } };
   });
-  const models: FilmModelPort = { ready: async () => ({ ready: true, blockers: [] }), freeze: async () => ({ fixture: true }), send };
+  const modelFreeze = vi.fn(async () => ({ fixture: true })), mediaFreeze = vi.fn(async () => ({ fixture: true }));
+  const models: FilmModelPort = { ready: async () => ({ ready: true, blockers: [] }), freeze: modelFreeze, send };
   const image = vi.fn(async (r: FilmExecutionRequest, input: Parameters<FilmMediaPort["image"]>[1]): Promise<FilmExecutionResult> => {
     if (options.unknownKind === "image") return { outcome: "unknown", code: "FILM_MEDIA_REQUEST_UNKNOWN", message: "fixture lost media receipt", providerRequestId: `fixture-${r.call.id}` };
     const data = Buffer.from(`fixture image ${r.call.id}`), checksumSha256 = createHash("sha256").update(data).digest("hex");
@@ -76,7 +77,7 @@ function harness(options: { episodes?: number; readFailure?: boolean; unknownKin
       validation: { status: "passed" as const, checks: [{ code: "FIXTURE", passed: true, message: "fixture media only" }] } }] };
   });
   const poll = vi.fn(async (): Promise<FilmExecutionResult> => ({ outcome: "rejected", code: "FILM_MEDIA_RECEIPT_INVALID", message: "fixture has no matching media checkpoint" }));
-  const media: FilmMediaPort = { ready: async () => ({ ready: true, blockers: [] }), freeze: async () => ({ fixture: true }), quote: async () => ({}), image,
+  const media: FilmMediaPort = { ready: async () => ({ ready: true, blockers: [] }), freeze: mediaFreeze, quote: async () => ({}), image,
     speech: async () => { throw new Error("not expected before uploads"); }, compose: async () => { throw new Error("not expected before uploads"); },
     poll,
     readImage: async (_run, object) => { if (options.readFailure) throw new Error("fixture object missing"); const data = bytes.get(object.objectKey)!; expect(createHash("sha256").update(data).digest("hex")).toBe(object.checksumSha256); return { mimeType: "image/png", base64: data.toString("base64") }; } };
@@ -91,7 +92,7 @@ function harness(options: { episodes?: number; readFailure?: boolean; unknownKin
     }
     throw new Error("pipeline did not settle within bounded fixture work");
   };
-  return { service, projectId, start, send, image, poll, executor, store, drain };
+  return { service, projectId, start, send, image, poll, executor, store, drain, modelFreeze, mediaFreeze };
 }
 
 function scopedAssets() {
@@ -533,16 +534,49 @@ describe("professional film pipeline using controlled model/media ports", () => 
     const scenes = filmFindArtifact(current, "screenplay:1")!.content.scenes as Array<{ sourceExcerpt: string; dialogue: Array<{ text: string }> }>;
     expect(scenes.every(s => original.includes(s.sourceExcerpt) && s.dialogue.every(l => s.sourceExcerpt.includes(l.text)))).toBe(true);
   });
+  it.each([
+    ["continue", 1, 2], ["rework", 1, 2], ["continue", 2, 1], ["rework", 2, 1],
+  ] as const)("rejects a new %s from %i to %i episodes before persistence, freezing or any supplier call", async (entry, sourceCount, successorCount) => {
+    const h = harness({ episodes: sourceCount }), { run } = await h.start(); await h.drain(run.id);
+    const source = (await h.service.get(h.projectId, run.id)).run;
+    expect(source.state).toBe("WAITING_EXTERNAL_VIDEO"); expect(source.blockers).toEqual([]);
+    for (const stage of ["treatment", "screenplay", "assets", "acting"] as const) expect(source.stages.find(s => s.key === stage)?.state).toBe("complete");
+    expect(filmFindArtifact(source, "asset_catalog")?.current).toBe(true);
+    const create = vi.spyOn(h.store, "create"); h.send.mockClear(); h.image.mockClear(); h.modelFreeze.mockClear(); h.mediaFreeze.mockClear();
+    await expect(h.start({ entry, sourceRunId: run.id, settings: { episodeSeconds: 20, episodeCount: successorCount }, scope: { episodeNos: [1] },
+      sourceArtifacts: source.artifacts.filter(a => a.current && !a.stale && (FILM_REUSABLE_KINDS as readonly string[]).includes(a.kind))
+        .map(a => ({ artifactId: a.id, contentHash: a.contentHash })) })).rejects.toMatchObject({ code: "FILM_SOURCE_SETTINGS_MISMATCH",
+      message: expect.stringContaining("恢复来源设置") });
+    expect(h.store.runs.size).toBe(1); expect(create).not.toHaveBeenCalled();
+    expect(h.modelFreeze).not.toHaveBeenCalled(); expect(h.mediaFreeze).not.toHaveBeenCalled(); expect(h.send).not.toHaveBeenCalled(); expect(h.image).not.toHaveBeenCalled();
+    expect((await h.service.get(h.projectId, run.id)).run).toEqual(source);
+  });
+  it.each(["duration", "style", "worldbuilding"] as const)("rejects changed %s when inheriting completed plans and frames without creating or charging a successor", async mode => {
+    const h = harness(), { run } = await h.start(); await h.drain(run.id);
+    const source = (await h.service.get(h.projectId, run.id)).run, image = filmFindArtifact(source, "frame:shot_1")!;
+    expect(source.state).toBe("WAITING_EXTERNAL_VIDEO"); expect(filmAllShots(source).reduce((sum, s) => sum + s.shot.durationMs, 0)).toBe(20000);
+    const create = vi.spyOn(h.store, "create"); h.send.mockClear(); h.image.mockClear(); h.modelFreeze.mockClear(); h.mediaFreeze.mockClear();
+    await expect(h.start({ entry: "continue", sourceRunId: source.id, settings: { ...source.input.settings,
+      ...(mode === "duration" ? { episodeSeconds: 30 } : mode === "style" ? { style: "水彩动画" } : {}) },
+      policy: { ...source.input.policy, ...(mode === "worldbuilding" ? { includeWorldbuilding: true } : {}) },
+      sourceArtifacts: source.artifacts.filter(a => a.current && !a.stale && (FILM_REUSABLE_KINDS as readonly string[]).includes(a.kind))
+        .map(a => ({ artifactId: a.id, contentHash: a.contentHash })) })).rejects.toMatchObject({ code: "FILM_SOURCE_SETTINGS_MISMATCH" });
+    expect(h.store.runs.size).toBe(1); expect(create).not.toHaveBeenCalled(); expect(h.modelFreeze).not.toHaveBeenCalled(); expect(h.mediaFreeze).not.toHaveBeenCalled();
+    expect(h.send).not.toHaveBeenCalled(); expect(h.image).not.toHaveBeenCalled(); expect((await h.service.get(h.projectId, run.id)).run).toEqual(source);
+    expect(filmFindArtifact(source, "frame:shot_1")?.contentHash).toBe(image.contentHash);
+  });
   it("reuses inherited images while rebuilding configuration, image-aware prompts and package references for the new run", async () => {
     const h = harness(), { run } = await h.start(); await h.drain(run.id);
     const source = (await h.service.get(h.projectId, run.id)).run, sourceImage = filmFindArtifact(source, "frame:shot_1")!;
-    const next = await h.start({ entry: "continue", sourceRunId: run.id, sourceArtifacts: source.artifacts
+    const next = await h.start({ entry: "continue", sourceRunId: run.id, policy: { maxCalls: 40, allowUnpricedCalls: true, autoPostprocess: false, audioPolicy: "preserve-original" }, sourceArtifacts: source.artifacts
       .filter(a => a.current && !a.stale && (FILM_REUSABLE_KINDS as readonly string[]).includes(a.kind)).map(a => ({ artifactId: a.id, contentHash: a.contentHash })) });
     await h.drain(next.run.id); const continued = (await h.service.get(h.projectId, next.run.id)).run;
     expect(continued.blockers).toEqual([]); expect(continued.state).toBe("WAITING_EXTERNAL_VIDEO");
     const image = filmFindArtifact(continued, "frame:shot_1")!, prompt = filmFindArtifact(continued, "video_prompt:shot_1")!;
     expect(image.contentHash).toBe(sourceImage.contentHash); expect(image.id).not.toBe(sourceImage.id);
     expect(prompt.content.frameArtifactId).toBe(image.id); expect(h.image).toHaveBeenCalledTimes(3);
+    expect(continued.input.policy).toMatchObject({ maxCalls: 40, autoPostprocess: false, audioPolicy: "preserve-original" });
+    expect(prompt.content.audioPolicy).toBe("preserve-original");
     expect(filmFindArtifact(continued, "configuration")?.source).toBe("generated");
     expect((filmFindArtifact(continued, "video_package:scene_1")!.content as unknown as FilmPackageManifest).runId).toBe(continued.id);
   });
@@ -718,7 +752,9 @@ describe("professional film pipeline using controlled model/media ports", () => 
     const projectedValidation = await h.executor.validateArtifact(context, { key, kind, content, scope: original.scope });
     expect(projectedValidation.checks.find(c => c.code === "PROJECTION_IDENTITIES")?.passed).toBe(false);
     const added = structuredClone(original.content), additions = added[field] as Array<Record<string, unknown>>;
-    const extra = { ...structuredClone(additions[0]!), [id]: `${String(additions[0]![id])}_new` };
+    // A new trailing shot belongs to the final locked scene, preserving the screenplay order.
+    const basis = kind === "shot_plan" ? additions.at(-1)! : additions[0]!;
+    const extra = { ...structuredClone(basis), [id]: `${String(basis[id])}_new` };
     if (kind === "shot_plan") Object.assign(extra, { dialogue: [], shotNo: 3, durationMs: 1000 });
     additions.push(extra);
     expect((await h.executor.validateArtifact({ ...context, run: before, artifacts: before.artifacts }, { key, kind, content: added, scope: original.scope })).status).toBe("passed");

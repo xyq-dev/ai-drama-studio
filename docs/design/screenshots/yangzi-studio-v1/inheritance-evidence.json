@@ -1,0 +1,510 @@
+{
+  "kind": "real-next-chromium-with-stateful-mock-api",
+  "case": "inheritance",
+  "note": "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates local playable VP8/Opus WebM and PCM WAV samples only. No real provider or production data is used. Any padded 12 MiB File checks transport integrity only, not media acceptance.",
+  "browser": "140.0.7339.186",
+  "manualVideoAdoptions": [],
+  "manualPostprocess": [],
+  "inheritanceCases": [
+    {
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "entry": "continue",
+      "sourceSettings": {
+        "episodeCount": 1,
+        "episodeSeconds": 20,
+        "aspectRatio": "9:16",
+        "style": "写实电影",
+        "language": "zh-CN",
+        "maxCharacters": 8,
+        "maxScenes": 24,
+        "maxShots": 100
+      },
+      "sourceWorldbuilding": true,
+      "before": {
+        "entry": "continue",
+        "idea": "保留人物和结局，调整对白节奏。",
+        "sourceArtifacts": [
+          {
+            "artifactId": "00000000-0000-4000-8000-000000000014",
+            "contentHash": "0000000000000000000000000000000000000000000000000000000000000014"
+          }
+        ],
+        "scope": {
+          "episodeNos": [],
+          "sceneIds": [],
+          "shotIds": []
+        },
+        "settings": {
+          "episodeCount": 2,
+          "episodeSeconds": 30,
+          "aspectRatio": "9:16",
+          "style": "水彩",
+          "language": "zh-CN",
+          "maxCharacters": 8,
+          "maxScenes": 24,
+          "maxShots": 100
+        },
+        "policy": {
+          "maxCalls": 40,
+          "maxRevisionRounds": 2,
+          "autoAccept": false,
+          "includeWorldbuilding": false,
+          "autoPostprocess": false,
+          "audioPolicy": "preserve-original",
+          "maximumAmount": "18.00",
+          "currency": "CNY",
+          "allowUnpricedCalls": false,
+          "knowledgeEnabled": false,
+          "expertMethods": []
+        },
+        "sourceRunId": "00000000-0000-4000-8000-000000000002"
+      },
+      "restored": {
+        "entry": "continue",
+        "idea": "保留人物和结局，调整对白节奏。",
+        "sourceArtifacts": [
+          {
+            "artifactId": "00000000-0000-4000-8000-000000000014",
+            "contentHash": "0000000000000000000000000000000000000000000000000000000000000014"
+          }
+        ],
+        "scope": {
+          "episodeNos": [],
+          "sceneIds": [],
+          "shotIds": []
+        },
+        "settings": {
+          "episodeCount": 1,
+          "episodeSeconds": 20,
+          "aspectRatio": "9:16",
+          "style": "写实电影",
+          "language": "zh-CN",
+          "maxCharacters": 8,
+          "maxScenes": 24,
+          "maxShots": 100
+        },
+        "policy": {
+          "maxCalls": 40,
+          "maxRevisionRounds": 2,
+          "autoAccept": false,
+          "includeWorldbuilding": true,
+          "autoPostprocess": false,
+          "audioPolicy": "preserve-original",
+          "maximumAmount": "18.00",
+          "currency": "CNY",
+          "allowUnpricedCalls": false,
+          "knowledgeEnabled": false,
+          "expertMethods": []
+        },
+        "sourceRunId": "00000000-0000-4000-8000-000000000002"
+      },
+      "blockedWrites": 0,
+      "startRequest": {
+        "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs",
+        "input": {
+          "entry": "continue",
+          "idea": "保留人物和结局，调整对白节奏。",
+          "sourceRunId": "00000000-0000-4000-8000-000000000002",
+          "sourceArtifacts": [
+            {
+              "artifactId": "00000000-0000-4000-8000-000000000014",
+              "contentHash": "0000000000000000000000000000000000000000000000000000000000000014"
+            }
+          ],
+          "scope": {
+            "episodeNos": [],
+            "sceneIds": [],
+            "shotIds": []
+          },
+          "settings": {
+            "episodeCount": 1,
+            "episodeSeconds": 20,
+            "aspectRatio": "9:16",
+            "style": "写实电影",
+            "language": "zh-CN",
+            "maxCharacters": 8,
+            "maxScenes": 24,
+            "maxShots": 100
+          },
+          "policy": {
+            "maxCalls": 40,
+            "maxRevisionRounds": 2,
+            "autoAccept": false,
+            "includeWorldbuilding": true,
+            "autoPostprocess": false,
+            "audioPolicy": "preserve-original",
+            "maximumAmount": "18.00",
+            "currency": "CNY",
+            "allowUnpricedCalls": false,
+            "knowledgeEnabled": false,
+            "expertMethods": []
+          },
+          "expectedProjectVersion": 1
+        }
+      },
+      "replay": {
+        "key": "inheritance-replay-1440",
+        "body": {
+          "entry": "continue",
+          "idea": "保留人物和结局，调整对白节奏。",
+          "sourceArtifacts": [
+            {
+              "artifactId": "00000000-0000-4000-8000-000000000014",
+              "contentHash": "0000000000000000000000000000000000000000000000000000000000000014"
+            }
+          ],
+          "scope": {
+            "episodeNos": [],
+            "sceneIds": [],
+            "shotIds": []
+          },
+          "settings": {
+            "episodeCount": 2,
+            "episodeSeconds": 30,
+            "aspectRatio": "9:16",
+            "style": "水彩",
+            "language": "zh-CN",
+            "maxCharacters": 8,
+            "maxScenes": 24,
+            "maxShots": 100
+          },
+          "policy": {
+            "maxCalls": 40,
+            "maxRevisionRounds": 2,
+            "autoAccept": false,
+            "includeWorldbuilding": false,
+            "autoPostprocess": false,
+            "audioPolicy": "preserve-original",
+            "maximumAmount": "18.00",
+            "currency": "CNY",
+            "allowUnpricedCalls": false,
+            "knowledgeEnabled": false,
+            "expertMethods": []
+          },
+          "sourceRunId": "00000000-0000-4000-8000-000000000002",
+          "expectedProjectVersion": 1
+        },
+        "receivedKey": "inheritance-replay-1440",
+        "receivedBody": {
+          "entry": "continue",
+          "idea": "保留人物和结局，调整对白节奏。",
+          "sourceArtifacts": [
+            {
+              "artifactId": "00000000-0000-4000-8000-000000000014",
+              "contentHash": "0000000000000000000000000000000000000000000000000000000000000014"
+            }
+          ],
+          "scope": {
+            "episodeNos": [],
+            "sceneIds": [],
+            "shotIds": []
+          },
+          "settings": {
+            "episodeCount": 2,
+            "episodeSeconds": 30,
+            "aspectRatio": "9:16",
+            "style": "水彩",
+            "language": "zh-CN",
+            "maxCharacters": 8,
+            "maxScenes": 24,
+            "maxShots": 100
+          },
+          "policy": {
+            "maxCalls": 40,
+            "maxRevisionRounds": 2,
+            "autoAccept": false,
+            "includeWorldbuilding": false,
+            "autoPostprocess": false,
+            "audioPolicy": "preserve-original",
+            "maximumAmount": "18.00",
+            "currency": "CNY",
+            "allowUnpricedCalls": false,
+            "knowledgeEnabled": false,
+            "expertMethods": []
+          },
+          "sourceRunId": "00000000-0000-4000-8000-000000000002",
+          "expectedProjectVersion": 1
+        }
+      }
+    },
+    {
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "entry": "rework",
+      "sourceSettings": {
+        "episodeCount": 2,
+        "episodeSeconds": 20,
+        "aspectRatio": "9:16",
+        "style": "写实电影",
+        "language": "zh-CN",
+        "maxCharacters": 8,
+        "maxScenes": 24,
+        "maxShots": 100
+      },
+      "sourceWorldbuilding": false,
+      "before": {
+        "entry": "rework",
+        "idea": "保留人物和结局，调整对白节奏。",
+        "sourceArtifacts": [
+          {
+            "artifactId": "00000000-0000-4000-8000-000000000014",
+            "contentHash": "0000000000000000000000000000000000000000000000000000000000000014"
+          }
+        ],
+        "scope": {
+          "episodeNos": [
+            1
+          ],
+          "sceneIds": [],
+          "shotIds": []
+        },
+        "settings": {
+          "episodeCount": 1,
+          "episodeSeconds": 30,
+          "aspectRatio": "9:16",
+          "style": "水彩",
+          "language": "zh-CN",
+          "maxCharacters": 8,
+          "maxScenes": 24,
+          "maxShots": 100
+        },
+        "policy": {
+          "maxCalls": 40,
+          "maxRevisionRounds": 2,
+          "autoAccept": false,
+          "includeWorldbuilding": true,
+          "autoPostprocess": false,
+          "audioPolicy": "preserve-original",
+          "maximumAmount": "18.00",
+          "currency": "CNY",
+          "allowUnpricedCalls": false,
+          "knowledgeEnabled": false,
+          "expertMethods": []
+        },
+        "sourceRunId": "00000000-0000-4000-8000-000000000002"
+      },
+      "restored": {
+        "entry": "rework",
+        "idea": "保留人物和结局，调整对白节奏。",
+        "sourceArtifacts": [
+          {
+            "artifactId": "00000000-0000-4000-8000-000000000014",
+            "contentHash": "0000000000000000000000000000000000000000000000000000000000000014"
+          }
+        ],
+        "scope": {
+          "episodeNos": [
+            1
+          ],
+          "sceneIds": [],
+          "shotIds": []
+        },
+        "settings": {
+          "episodeCount": 2,
+          "episodeSeconds": 20,
+          "aspectRatio": "9:16",
+          "style": "写实电影",
+          "language": "zh-CN",
+          "maxCharacters": 8,
+          "maxScenes": 24,
+          "maxShots": 100
+        },
+        "policy": {
+          "maxCalls": 40,
+          "maxRevisionRounds": 2,
+          "autoAccept": false,
+          "includeWorldbuilding": false,
+          "autoPostprocess": false,
+          "audioPolicy": "preserve-original",
+          "maximumAmount": "18.00",
+          "currency": "CNY",
+          "allowUnpricedCalls": false,
+          "knowledgeEnabled": false,
+          "expertMethods": []
+        },
+        "sourceRunId": "00000000-0000-4000-8000-000000000002"
+      },
+      "blockedWrites": 0,
+      "startRequest": {
+        "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs",
+        "input": {
+          "entry": "rework",
+          "idea": "保留人物和结局，调整对白节奏。",
+          "sourceRunId": "00000000-0000-4000-8000-000000000002",
+          "sourceArtifacts": [
+            {
+              "artifactId": "00000000-0000-4000-8000-000000000014",
+              "contentHash": "0000000000000000000000000000000000000000000000000000000000000014"
+            }
+          ],
+          "scope": {
+            "episodeNos": [
+              1
+            ],
+            "sceneIds": [],
+            "shotIds": []
+          },
+          "settings": {
+            "episodeCount": 2,
+            "episodeSeconds": 20,
+            "aspectRatio": "9:16",
+            "style": "写实电影",
+            "language": "zh-CN",
+            "maxCharacters": 8,
+            "maxScenes": 24,
+            "maxShots": 100
+          },
+          "policy": {
+            "maxCalls": 40,
+            "maxRevisionRounds": 2,
+            "autoAccept": false,
+            "includeWorldbuilding": false,
+            "autoPostprocess": false,
+            "audioPolicy": "preserve-original",
+            "maximumAmount": "18.00",
+            "currency": "CNY",
+            "allowUnpricedCalls": false,
+            "knowledgeEnabled": false,
+            "expertMethods": []
+          },
+          "expectedProjectVersion": 1
+        }
+      },
+      "replay": {
+        "key": "inheritance-replay-390",
+        "body": {
+          "entry": "rework",
+          "idea": "保留人物和结局，调整对白节奏。",
+          "sourceArtifacts": [
+            {
+              "artifactId": "00000000-0000-4000-8000-000000000014",
+              "contentHash": "0000000000000000000000000000000000000000000000000000000000000014"
+            }
+          ],
+          "scope": {
+            "episodeNos": [
+              1
+            ],
+            "sceneIds": [],
+            "shotIds": []
+          },
+          "settings": {
+            "episodeCount": 1,
+            "episodeSeconds": 30,
+            "aspectRatio": "9:16",
+            "style": "水彩",
+            "language": "zh-CN",
+            "maxCharacters": 8,
+            "maxScenes": 24,
+            "maxShots": 100
+          },
+          "policy": {
+            "maxCalls": 40,
+            "maxRevisionRounds": 2,
+            "autoAccept": false,
+            "includeWorldbuilding": true,
+            "autoPostprocess": false,
+            "audioPolicy": "preserve-original",
+            "maximumAmount": "18.00",
+            "currency": "CNY",
+            "allowUnpricedCalls": false,
+            "knowledgeEnabled": false,
+            "expertMethods": []
+          },
+          "sourceRunId": "00000000-0000-4000-8000-000000000002",
+          "expectedProjectVersion": 1
+        },
+        "receivedKey": "inheritance-replay-390",
+        "receivedBody": {
+          "entry": "rework",
+          "idea": "保留人物和结局，调整对白节奏。",
+          "sourceArtifacts": [
+            {
+              "artifactId": "00000000-0000-4000-8000-000000000014",
+              "contentHash": "0000000000000000000000000000000000000000000000000000000000000014"
+            }
+          ],
+          "scope": {
+            "episodeNos": [
+              1
+            ],
+            "sceneIds": [],
+            "shotIds": []
+          },
+          "settings": {
+            "episodeCount": 1,
+            "episodeSeconds": 30,
+            "aspectRatio": "9:16",
+            "style": "水彩",
+            "language": "zh-CN",
+            "maxCharacters": 8,
+            "maxScenes": 24,
+            "maxShots": 100
+          },
+          "policy": {
+            "maxCalls": 40,
+            "maxRevisionRounds": 2,
+            "autoAccept": false,
+            "includeWorldbuilding": true,
+            "autoPostprocess": false,
+            "audioPolicy": "preserve-original",
+            "maximumAmount": "18.00",
+            "currency": "CNY",
+            "allowUnpricedCalls": false,
+            "knowledgeEnabled": false,
+            "expertMethods": []
+          },
+          "sourceRunId": "00000000-0000-4000-8000-000000000002",
+          "expectedProjectVersion": 1
+        }
+      }
+    }
+  ],
+  "screenshots": [
+    "21-inherited-settings-1440.png",
+    "21-inherited-settings-390.png"
+  ],
+  "calls": [
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs",
+      "idempotencyKey": "fc6399ce-9e6f-4a83-9f3f-f86b5b73a096",
+      "byteSize": 788
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs",
+      "idempotencyKey": "inheritance-replay-1440",
+      "byteSize": 783
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs",
+      "idempotencyKey": "ce017448-bc0d-40bc-93c2-7bb3f02c1be2",
+      "byteSize": 788
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs",
+      "idempotencyKey": "inheritance-replay-390",
+      "byteSize": 781
+    }
+  ],
+  "errors": [],
+  "externalRequests": [],
+  "paidCalls": 0,
+  "videoGenerationCalls": 0,
+  "checks": [
+    "1440/390 continue and rework preserve incompatible draft values and send no write",
+    "creative fields and worldbuilding stay read-only in inheritance modes",
+    "explicit restoration changes only normalized settings and worldbuilding",
+    "start requires renewed consent and preserves objective/source refs/other policy",
+    "historical pending requests replay their exact body and key",
+    "no document overflow and shared top navigation"
+  ]
+}

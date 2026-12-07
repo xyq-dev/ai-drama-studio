@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { FilmArtifact, FilmMediaObject, FilmProductionRun, FilmVideoPrompt, FilmVideoUpload } from "@ai-drama/contracts";
+import type { FilmArtifact, FilmMediaObject, FilmProductionRun, FilmProductionStart, FilmVideoPrompt, FilmVideoUpload } from "@ai-drama/contracts";
 import { filmAdoptArtifact, filmMakeArtifact } from "@ai-drama/domain";
 import { FilmProductionClient, rememberFilmPending } from "../lib/film-production-client";
 import { StudioClient } from "../lib/studio-client";
@@ -105,17 +105,29 @@ it.each(["16:9", "1:1"] as const)("keeps an unsupported %s draft unchanged until
   expect(fixture.writes[0]?.body.settings).toMatchObject({ aspectRatio: "9:16" });
 });
 
-it("preserves an inherited horizontal setting and blocks a new relay until the user changes it", async () => {
+it.each(["idea", "script"] as const)("preserves an unsupported source aspect and allows a separate %s task after explicit mode selection", async entry => {
   const historical = filmFixtureRun(); historical.input.settings.aspectRatio = "16:9";
   const fixture = fixtureClient({ initialRun: historical });
   render(<FilmProductionWorkspace projectId={FILM_TEST_PROJECT} client={fixture.client} />);
   fireEvent.click(await screen.findByRole("button", { name: "新建接力任务" }));
   expect((screen.getByRole("combobox", { name: "画幅" }) as HTMLSelectElement).value).toBe("16:9");
-  expect(screen.getByText("当前自动制作支持 9:16 竖屏，请改选。")).toBeTruthy();
+  expect(screen.getByText("当前自动制作支持 9:16 竖屏，请从想法或原稿新建。")).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "画幅" }).hasAttribute("disabled")).toBe(true);
   expect(historical.input.settings.aspectRatio).toBe("16:9");
   expect(screen.getByRole("button", { name: "开始自动制作" }).hasAttribute("disabled")).toBe(true);
   fireEvent.submit(screen.getByRole("button", { name: "开始自动制作" }).closest("form")!);
   expect(fixture.writes).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: entry === "idea" ? /一句话创作/ : /已有完整剧本/ }));
+  expect(screen.getByRole("combobox", { name: "画幅" }).hasAttribute("disabled")).toBe(false);
+  expect((screen.getByRole("combobox", { name: "画幅" }) as HTMLSelectElement).value).toBe("16:9");
+  fireEvent.change(screen.getByRole("combobox", { name: "画幅" }), { target: { value: "9:16" } });
+  fireEvent.change(screen.getByRole("textbox", { name: entry === "idea" ? "故事想法" : "完整作者剧本" }), { target: { value: "独立新任务的故事原文。" } });
+  if (entry === "script") fireEvent.click(screen.getByRole("checkbox", { name: /我拥有此剧本的使用权限/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /我确认上述范围/ })); fireEvent.click(screen.getByRole("button", { name: "开始自动制作" }));
+  await waitFor(() => expect(fixture.writes).toHaveLength(1));
+  expect(fixture.writes[0]!.body).toMatchObject({ entry, settings: { aspectRatio: "9:16" }, sourceArtifacts: [] });
+  expect(fixture.writes[0]!.body).not.toHaveProperty("sourceRunId");
+  expect(historical.input.settings.aspectRatio).toBe("16:9");
 });
 
 it("blocks form submission when the server removes aspect capability after consent without changing the draft", () => {
@@ -231,6 +243,106 @@ it.each(["continue", "rework"] as const)("preserves the visible %s objective and
     sourceArtifacts: [{ artifactId: artifact.id, contentHash: artifact.contentHash }],
     scope: entry === "rework" ? artifact.scope : { episodeNos: [], sceneIds: [], shotIds: [] } });
   expect(fixture.writes[0]?.body).not.toHaveProperty("authorScript");
+});
+
+const inheritedSettingChanges: Array<{ field: string; entry: "continue" | "rework"; settings: Partial<FilmProductionStart["settings"]>; sourceCount?: number; worldbuilding?: boolean }> = [
+  { field: "episodeCount increase", entry: "continue", settings: { episodeCount: 2 } },
+  { field: "episodeCount decrease", entry: "rework", sourceCount: 2, settings: { episodeCount: 1 } },
+  { field: "episodeSeconds", entry: "continue", settings: { episodeSeconds: 30 } },
+  { field: "aspectRatio", entry: "rework", settings: { aspectRatio: "1:1" } },
+  { field: "style", entry: "continue", settings: { style: "水彩" } },
+  { field: "language", entry: "rework", settings: { language: "en-US" } },
+  { field: "imageProvider", entry: "continue", settings: { imageProvider: "other-image" } },
+  { field: "visionModel", entry: "rework", settings: { visionModel: "other-vision" } },
+  { field: "textModel", entry: "continue", settings: { textModel: "other-text" } },
+  { field: "maxCharacters", entry: "rework", settings: { maxCharacters: 9 } },
+  { field: "maxScenes", entry: "continue", settings: { maxScenes: 25 } },
+  { field: "maxShots", entry: "rework", settings: { maxShots: 101 } },
+  { field: "includeWorldbuilding", entry: "continue", settings: {}, worldbuilding: true },
+];
+it.each(inheritedSettingChanges)("preserves a $entry draft's changed $field until explicit restoration of creative settings", async ({ entry, sourceCount, settings, worldbuilding }) => {
+  const source = filmFixtureRun(); source.input.settings.episodeCount = sourceCount ?? 1;
+  const artifact = source.artifacts.find(item => item.kind === "screenplay")!;
+  const draft: FilmProductionStart = { ...structuredClone(source.input), entry, idea: "保留我填写的目标和独立费用、后期策略。", sourceRunId: source.id,
+    sourceArtifacts: [{ artifactId: artifact.id, contentHash: artifact.contentHash }], scope: structuredClone(artifact.scope),
+    settings: { ...source.input.settings, ...settings }, policy: { ...source.input.policy, maximumAmount: "15.00", autoAccept: false,
+      autoPostprocess: false, audioPolicy: "preserve-original", includeWorldbuilding: worldbuilding ?? source.input.policy.includeWorldbuilding } };
+  const original = structuredClone(draft), change = vi.fn(), start = vi.fn(async () => undefined);
+  const props = { value: draft, onChange: change, onStart: start, sourceRun: source, options: filmFixtureOptions(), busy: false };
+  const view = render(<FilmProductionStartForm {...props} />);
+  const count = screen.getByRole("spinbutton", { name: "集数" }) as HTMLInputElement;
+  expect(count.value).toBe(String(draft.settings.episodeCount)); expect(count.readOnly).toBe(true);
+  expect((screen.getByRole("spinbutton", { name: "单集目标时长（秒）" }) as HTMLInputElement).readOnly).toBe(true);
+  expect((screen.getByRole("textbox", { name: "视觉风格" }) as HTMLInputElement).readOnly).toBe(true);
+  expect(screen.getByRole("combobox", { name: "画幅" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("checkbox", { name: /需要独立世界观设定/ }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByText("当前草稿与来源创作设置不一致。请沿用来源设置，或从想法、原稿新建任务。")).toBeTruthy();
+  const submit = screen.getByRole("button", { name: "开始自动制作" });
+  expect(submit.hasAttribute("disabled")).toBe(true);
+  fireEvent.change(count, { target: { value: "9" } }); fireEvent.submit(submit.closest("form")!);
+  expect(change).not.toHaveBeenCalled(); expect(start).not.toHaveBeenCalled(); expect(draft).toEqual(original);
+  fireEvent.click(screen.getByRole("button", { name: "沿用来源创作设置" }));
+  const restored = { ...original, settings: { ...source.input.settings }, policy: { ...original.policy, includeWorldbuilding: source.input.policy.includeWorldbuilding } };
+  expect(change).toHaveBeenCalledExactlyOnceWith(restored);
+  view.rerender(<FilmProductionStartForm {...props} value={restored} />);
+  expect((screen.getByRole("spinbutton", { name: "集数" }) as HTMLInputElement).value).toBe(String(source.input.settings.episodeCount));
+  expect(screen.queryByRole("button", { name: "沿用来源创作设置" })).toBeNull();
+  expect((screen.getByRole("checkbox", { name: /我确认上述范围/ }) as HTMLInputElement).checked).toBe(false);
+  expect(submit.hasAttribute("disabled")).toBe(true); fireEvent.click(submit); expect(start).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("checkbox", { name: /我确认上述范围/ })); fireEvent.click(submit);
+  await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith(restored));
+});
+
+it.each(["missing", "different"] as const)("does not start an inherited draft while its source task is %s", reason => {
+  const source = filmFixtureRun(), artifact = source.artifacts[0]!, change = vi.fn(), start = vi.fn(async () => undefined);
+  const draft = { ...source.input, entry: "continue" as const, sourceRunId: reason === "different" ? filmFixtureId(934) : source.id,
+    sourceArtifacts: [{ artifactId: artifact.id, contentHash: artifact.contentHash }] };
+  render(<FilmProductionStartForm value={draft} sourceRun={reason === "missing" ? null : source} options={filmFixtureOptions()} busy={false} onChange={change} onStart={start} />);
+  expect(screen.getByText("尚未确认来源任务的创作设置，请重新选择已有成果。")).toBeTruthy();
+  const button = screen.getByRole("button", { name: "开始自动制作" });
+  expect(button.hasAttribute("disabled")).toBe(true); fireEvent.submit(button.closest("form")!);
+  expect(change).not.toHaveBeenCalled(); expect(start).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "沿用来源创作设置" })).toBeNull();
+});
+
+it("compares inherited settings after schema defaults and key ordering are normalized", () => {
+  const source = filmFixtureRun(), artifact = source.artifacts[0]!, settings = { ...source.input.settings };
+  delete (settings as Partial<typeof settings>).language; delete (settings as Partial<typeof settings>).maxCharacters;
+  const draft = { ...source.input, entry: "continue" as const, sourceRunId: source.id,
+    sourceArtifacts: [{ artifactId: artifact.id, contentHash: artifact.contentHash }], settings: Object.fromEntries(Object.entries(settings).reverse()) as typeof settings };
+  render(<FilmProductionStartForm value={draft} sourceRun={source} options={filmFixtureOptions()} busy={false} onChange={vi.fn()} onStart={async () => undefined} />);
+  expect(screen.queryByRole("button", { name: "沿用来源创作设置" })).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: /我确认上述范围/ }));
+  expect(screen.getByRole("button", { name: "开始自动制作" }).hasAttribute("disabled")).toBe(false);
+});
+
+it.each(["idea", "script"] as const)("keeps creative settings editable for an independent %s task", entry => {
+  const change = vi.fn(), draft = { ...filmFixtureRun().input, entry };
+  render(<FilmProductionStartForm value={draft} sourceRun={null} options={filmFixtureOptions()} busy={false} onChange={change} onStart={async () => undefined} />);
+  const input = screen.getByRole("spinbutton", { name: "集数" }) as HTMLInputElement;
+  expect(input.readOnly).toBe(false); fireEvent.change(input, { target: { value: "3" } });
+  expect(change).toHaveBeenCalledOnce(); expect(change.mock.calls[0]![0].settings.episodeCount).toBe(3);
+  expect((screen.getByRole("spinbutton", { name: "单集目标时长（秒）" }) as HTMLInputElement).readOnly).toBe(false);
+  expect((screen.getByRole("textbox", { name: "视觉风格" }) as HTMLInputElement).readOnly).toBe(false);
+  expect(screen.getByRole("combobox", { name: "画幅" }).hasAttribute("disabled")).toBe(false);
+  const world = screen.getByRole("checkbox", { name: /需要独立世界观设定/ });
+  expect(world.hasAttribute("disabled")).toBe(false); fireEvent.click(world);
+  expect(change.mock.calls.at(-1)![0].policy.includeWorldbuilding).toBe(true);
+});
+
+it.each(["continue", "rework"] as const)("replays an uncertain %s creation with its original differing episode count and key", async entry => {
+  const source = filmFixtureRun(), replay = filmFixtureRun(), artifact = source.artifacts.find(item => item.kind === "screenplay")!;
+  replay.id = filmFixtureId(935); replay.input = { ...replay.input, entry, sourceRunId: source.id,
+    sourceArtifacts: [{ artifactId: artifact.id, contentHash: artifact.contentHash }], scope: structuredClone(artifact.scope), settings: { ...replay.input.settings, episodeCount: 2 } };
+  const f = fixtureClient({ initialRun: source, startRun: replay }), pending = f.client.startRequest(FILM_TEST_PROJECT, replay.input);
+  const originalBody = structuredClone(pending.body); rememberFilmPending(sessionStorage, pending);
+  render(<FilmProductionWorkspace projectId={FILM_TEST_PROJECT} client={f.client} />);
+  fireEvent.click(await screen.findByRole("button", { name: "核实原请求" }));
+  await waitFor(() => expect(f.writes).toHaveLength(1));
+  expect(f.writes[0]).toMatchObject({ body: originalBody, key: pending.key });
+  expect(f.writes[0]!.body.settings).toMatchObject({ episodeCount: 2 });
+  await waitFor(() => expect(screen.queryByRole("region", { name: "请求待核实" })).toBeNull());
+  expect(pending.body).toEqual(originalBody); expect(source.input.settings.episodeCount).toBe(1);
 });
 
 it("saves authoritative scene changes and derived prose in one candidate without implicitly adopting it", async () => {

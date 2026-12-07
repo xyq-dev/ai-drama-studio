@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
-import { filmProductionStartSchema, type FilmArtifactDraft, type FilmProductionRun } from "@ai-drama/contracts";
+import { filmProductionStartSchema, type FilmArtifactDraft, type FilmProductionRun, type FilmSettings } from "@ai-drama/contracts";
 import { filmAdoptArtifact, filmCompleteStage, filmCurrentArtifacts, filmHash, filmInheritArtifacts, filmLockConfiguration, filmMakeArtifact, filmNewCall, filmRecoverExpired, newFilmRun } from "./film-production";
 
 const now = "2026-12-07T00:00:00.000Z";
@@ -88,6 +88,54 @@ describe("film production exact versions and authority", () => {
     expect(() => filmInheritArtifacts(successor(), old, [ref(config)], now)).toThrow(/配置/);
     const media = add(old, "frame:unsafe");
     expect(() => filmInheritArtifacts(successor(), old, [ref(media)], now)).toThrow(/媒体/);
+  });
+  it.each([[1, 2], [2, 1]])("refuses inherited coverage from %i to %i episodes before copying artifacts or completing stages", (sourceCount, successorCount) => {
+    const base = run(), old = newFilmRun({ workspaceId: base.workspaceId, projectId: base.projectId, actorId: base.actorId, ownerAccountId: null,
+      input: { ...base.input, settings: { ...base.input.settings, episodeCount: sourceCount } }, now });
+    for (const stage of ["treatment", "screenplay", "assets", "acting"] as const) {
+      const artifact = filmMakeArtifact(old, stage, { key: stage, kind: stage === "assets" ? "asset_catalog" : stage,
+        content: { sourceEpisodeCount: sourceCount }, validation: passed }, now);
+      old.artifacts.push(artifact); filmAdoptArtifact(old, artifact.id, null, "policy_accepted");
+      const progress = old.stages.find(s => s.key === stage)!; progress.state = "complete"; progress.artifactIds = [artifact.id];
+    }
+    const next = newFilmRun({ workspaceId: old.workspaceId, projectId: old.projectId, actorId: old.actorId, ownerAccountId: null,
+      input: { ...old.input, settings: { ...old.input.settings, episodeCount: successorCount } }, now });
+    const before = structuredClone(next), sourceBefore = structuredClone(old);
+    expect(() => filmInheritArtifacts(next, old, old.artifacts.map(ref), now)).toThrow(expect.objectContaining({ code: "FILM_SOURCE_SETTINGS_MISMATCH" }));
+    expect(next).toEqual(before); expect(old).toEqual(sourceBefore);
+  });
+  it.each([
+    ["episodeSeconds", 30], ["style", "水彩动画"], ["aspectRatio", "16:9"], ["language", "en-US"],
+    ["maxCharacters", 9], ["maxScenes", 25], ["maxShots", 101], ["imageProvider", "different-image"],
+    ["visionModel", "different-vision"], ["textModel", "different-text"],
+  ] as const)("refuses changed inherited %s before copying even a partial source", (field, value) => {
+    const old = run(), source = filmMakeArtifact(old, "synopsis", { key: "synopsis", kind: "synopsis", content: { body: "原概念" }, validation: passed }, now);
+    old.artifacts.push(source); filmAdoptArtifact(old, source.id, null, "policy_accepted");
+    const next = newFilmRun({ workspaceId: old.workspaceId, projectId: old.projectId, actorId: old.actorId, ownerAccountId: null,
+      input: { ...old.input, settings: { ...old.input.settings, [field]: value } }, now });
+    const before = structuredClone(next), sourceBefore = structuredClone(old);
+    expect(() => filmInheritArtifacts(next, old, [ref(source)], now)).toThrow(expect.objectContaining({ code: "FILM_SOURCE_SETTINGS_MISMATCH" }));
+    expect(next).toEqual(before); expect(old).toEqual(sourceBefore);
+  });
+  it.each([true, false])("refuses changing the source worldbuilding scope from %s", includeWorldbuilding => {
+    const old = run({ includeWorldbuilding }), next = newFilmRun({ workspaceId: old.workspaceId, projectId: old.projectId, actorId: old.actorId, ownerAccountId: null,
+      input: { ...old.input, policy: { ...old.input.policy, includeWorldbuilding: !includeWorldbuilding } }, now });
+    const before = structuredClone(next);
+    expect(() => filmInheritArtifacts(next, old, [], now)).toThrow(expect.objectContaining({ code: "FILM_SOURCE_SETTINGS_MISMATCH" }));
+    expect(next).toEqual(before);
+  });
+  it("normalizes creative settings without rewriting source history and allows independent execution policies", () => {
+    const old = run(), source = filmMakeArtifact(old, "synopsis", { key: "synopsis", kind: "synopsis", content: { body: "原概念" }, validation: passed }, now);
+    old.artifacts.push(source); filmAdoptArtifact(old, source.id, null, "human_approved");
+    const next = newFilmRun({ workspaceId: old.workspaceId, projectId: old.projectId, actorId: old.actorId, ownerAccountId: null,
+      input: { ...old.input, policy: { ...old.input.policy, maxCalls: 20, maximumAmount: "1.50", currency: "USD", allowUnpricedCalls: false,
+        maxRevisionRounds: 1, autoAccept: false, autoPostprocess: false, audioPolicy: "preserve-original", knowledgeEnabled: true, expertMethods: ["new-method"] } }, now });
+    // A historical settings record with omitted defaults is equivalent to the normalized new input.
+    old.input.settings = {} as FilmSettings;
+    const sourceBefore = structuredClone(old), policy = structuredClone(next.input.policy);
+    filmInheritArtifacts(next, old, [ref(source)], now);
+    expect(next.artifacts[0]).toMatchObject({ contentHash: source.contentHash, source: "inherited", current: true, adoption: { mode: "inheritance" } });
+    expect(next.input.policy).toEqual(policy); expect(next.input.settings.episodeSeconds).toBe(60); expect(old).toEqual(sourceBefore);
   });
   it("inherits immutable frame/asset images only within the owned project and with matching object checksum identity", () => {
     const old = run(), checksum = filmHash("immutable bytes");

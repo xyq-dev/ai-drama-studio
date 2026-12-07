@@ -510,6 +510,12 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       check("SHOT_SCOPE", value.shots.length <= run.input.settings.maxShots && value.shots.every(s => s.episodeNo === episodeNo && scenes.some(scene => scene.sceneId === s.sceneId)), "镜头必须属于本集有效场次且数量不得超限。");
       check("SHOT_SCENE_COVERAGE", scenes.length > 0 && scenes.every(scene => value.shots.some(shot => shot.sceneId === scene.sceneId)), "本集每个已锁定剧本场次都必须至少有一个镜头，包括无对白场次。");
       check("SHOT_IDS", new Set(value.shots.map(s => s.shotId)).size === value.shots.length, "镜头ID必须唯一。");
+      check("SHOT_NUMBER_ORDER", value.shots.every((shot, index) => index === 0 || shot.shotNo > value.shots[index - 1]!.shotNo),
+        "镜头编号须在整集内按列表顺序递增，不能每场重新编号、重复或倒序。");
+      const sceneOrder = new Map(scenes.map((scene, index) => [scene.sceneId, index]));
+      check("SHOT_SCENE_ORDER", value.shots.every((shot, index) => sceneOrder.has(shot.sceneId)
+        && (index === 0 || sceneOrder.get(shot.sceneId)! >= sceneOrder.get(value.shots[index - 1]!.sceneId)!)),
+        "镜头须按已锁定的剧本场次顺序排列，同一场的镜头不能与其他场交错。");
       const expected = scenes.flatMap(s => s.dialogue), actual = value.shots.flatMap(s => s.dialogue);
       check("SHOT_DIALOGUE", expected.length === actual.length && expected.every(l => actual.filter(a => a.lineId === l.lineId && a.characterId === l.characterId && a.text === l.text).length === 1), "镜头对白必须一对一保留剧本对白，不得遗漏、重复或改写。");
       check("SHOT_DIALOGUE_SCENE", value.shots.every(shot => shot.dialogue.every(line => scenes.some(scene => scene.sceneId === shot.sceneId

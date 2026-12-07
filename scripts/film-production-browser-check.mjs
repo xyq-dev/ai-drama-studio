@@ -21,13 +21,14 @@ const path = `/projects/${projectId}/film-runs`;
 const runPath = `${path}/${runId}`;
 const onlyPostprocess = process.env.FILM_BROWSER_CASE === "postprocess";
 const onlyAspect = process.env.FILM_BROWSER_CASE === "aspect";
-const output = resolve(root, process.env.FILM_BROWSER_EVIDENCE ?? (onlyAspect ? "test-results/film-aspect-browser" : "test-results/film-production-browser"));
-const screenshotOutput = resolve(root, process.env.FILM_BROWSER_SCREENSHOTS ?? (onlyAspect ? resolve(output, "screenshots") : "docs/design/screenshots/yangzi-studio-v1"));
+const onlyInheritance = process.env.FILM_BROWSER_CASE === "inheritance";
+const output = resolve(root, process.env.FILM_BROWSER_EVIDENCE ?? (onlyInheritance ? "test-results/film-inheritance-browser" : onlyAspect ? "test-results/film-aspect-browser" : "test-results/film-production-browser"));
+const screenshotOutput = resolve(root, process.env.FILM_BROWSER_SCREENSHOTS ?? (onlyAspect || onlyInheritance ? resolve(output, "screenshots") : "docs/design/screenshots/yangzi-studio-v1"));
 await mkdir(output, { recursive: true });
 await mkdir(screenshotOutput, { recursive: true });
 const csrf = "f".repeat(43);
 let run = null, media = null, options = f.filmFixtureOptions(), lastWrite = null, postprocessScenario = null;
-const calls = [], errors = [], externalRequests = [], screenshots = [], manualVideoAdoptions = [], manualPostprocess = [], aspectSelections = [];
+const calls = [], errors = [], externalRequests = [], screenshots = [], manualVideoAdoptions = [], manualPostprocess = [], aspectSelections = [], inheritanceCases = [];
 const receipts = new Map();
 const uploadSessions = new Map();
 const imageSessions = new Map();
@@ -240,7 +241,7 @@ const nav = (label) => page.getByRole("navigation", { name: "制作导航" }).ge
 try {
   for (let i = 0; i < 60; i++) { if (next.exitCode !== null) throw new Error(`Next exited: ${log.slice(-2000)}`); try { const response = await fetch(`${origin}/projects/${projectId}/film`); if (response.ok) break; } catch {} await delay(500); }
   browser = await chromium.launch({ ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}), args: ["--no-sandbox", "--disable-dev-shm-usage"] });
-  if (!onlyPostprocess && !onlyAspect) {
+  if (!onlyPostprocess && !onlyAspect && !onlyInheritance) {
   page = await openPage(1440, 1000);
   await page.getByLabel("故事想法").waitFor();
   const startButton = await page.getByRole("button", { name: "开始自动制作", exact: true }).boundingBox();
@@ -354,7 +355,7 @@ try {
     manualVideoAdoptions.push({ viewport, artifactId: candidate.id, request: structuredClone(lastWrite), preview: previewMetadata, result: { state: run.state, currentStage: run.currentStage, readyShots: media.shots.filter(shot => shot.video).length } });
   }
   }
-  if (!onlyAspect) for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+  if (!onlyAspect && !onlyInheritance) for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
     if (page) await page.context().close();
     const { speech, delivery } = installManualPostprocess(), steps = [];
     page = await openPage(viewport.width, viewport.height, "delivery");
@@ -449,10 +450,73 @@ try {
     assert.equal(lastWrite.input.settings.aspectRatio, "9:16");
     aspectSelections.push({ viewport, originalAspect, storedAspect, enabled, blockedWrites: 0, unsupportedControls, supportedControls, request: structuredClone(lastWrite) });
   }
+  if (onlyInheritance) for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+    if (page) await page.context().close();
+    installReady(); options = f.filmFixtureOptions();
+    const entry = viewport.width === 1440 ? "continue" : "rework", sourceCount = viewport.width === 1440 ? 1 : 2, draftCount = sourceCount === 1 ? 2 : 1;
+    run.input.settings = { ...run.input.settings, episodeCount: sourceCount, episodeSeconds: 20, style: "写实电影" };
+    run.input.policy.includeWorldbuilding = viewport.width === 1440;
+    // Keep this focused source selector short; archived artifacts remain available to the synthetic media DTO.
+    for (const artifact of run.artifacts) artifact.current = artifact.kind === "screenplay";
+    const sourceSettings = structuredClone(run.input.settings), sourceWorldbuilding = run.input.policy.includeWorldbuilding;
+    page = await openPage(viewport.width, viewport.height);
+    await page.getByRole("button", { name: "新建接力任务", exact: true }).click();
+    await page.getByRole("button", { name: /一句话创作/ }).click();
+    await page.getByRole("textbox", { name: "故事想法", exact: true }).fill("保留人物和结局，调整对白节奏。");
+    await page.getByRole("spinbutton", { name: "集数", exact: true }).fill(String(draftCount));
+    await page.getByRole("spinbutton", { name: "单集目标时长（秒）", exact: true }).fill("30");
+    await page.getByRole("textbox", { name: "视觉风格", exact: true }).fill("水彩");
+    await page.getByRole("checkbox", { name: /需要独立世界观设定/ }).setChecked(!sourceWorldbuilding);
+    await page.getByRole("spinbutton", { name: "费用上限", exact: true }).fill("18.00");
+    await page.getByRole("checkbox", { name: /在本次范围与预算内/ }).uncheck();
+    await page.getByRole("combobox", { name: /^回传视频的声音处理/ }).selectOption("preserve-original");
+    await page.getByRole("checkbox", { name: /视频就绪后/ }).uncheck();
+    await page.getByRole("button", { name: entry === "continue" ? /继续已有成果/ : /局部优化/ }).click();
+    await page.getByRole("checkbox", { name: /编剧 · screenplay:1/ }).check();
+    const draftKey = `ads-workbench-draft:film:start:${projectId}`, before = await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)), draftKey);
+    const count = page.getByRole("spinbutton", { name: "集数", exact: true });
+    assert.equal(await count.inputValue(), String(draftCount)); assert.equal(await count.getAttribute("readonly"), "");
+    assert.equal(await page.getByRole("spinbutton", { name: "单集目标时长（秒）", exact: true }).inputValue(), "30");
+    assert.equal(await page.getByRole("textbox", { name: "视觉风格", exact: true }).inputValue(), "水彩");
+    assert.equal(await page.getByRole("combobox", { name: "画幅", exact: true }).isEnabled(), false);
+    assert.equal(await page.getByRole("checkbox", { name: /需要独立世界观设定/ }).isEnabled(), false);
+    const start = page.getByRole("button", { name: "开始自动制作", exact: true }), beforeWrites = calls.length;
+    assert.equal(await start.isEnabled(), false); await start.evaluate(button => button.form.requestSubmit());
+    assert.equal(calls.length, beforeWrites);
+    await page.getByText("当前草稿与来源创作设置不一致。请沿用来源设置，或从想法、原稿新建任务。", { exact: true }).waitFor();
+    await page.getByRole("textbox", { name: "视觉风格", exact: true }).scrollIntoViewIfNeeded();
+    await shot(`21-inherited-settings-${viewport.width}`);
+    await page.getByRole("button", { name: "沿用来源创作设置", exact: true }).click();
+    const restored = await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)), draftKey);
+    assert.deepEqual(restored, { ...before, settings: sourceSettings, policy: { ...before.policy, includeWorldbuilding: sourceWorldbuilding } });
+    assert.equal(await count.inputValue(), String(sourceCount));
+    const consent = page.getByRole("checkbox", { name: /我确认上述范围/ });
+    assert.equal(await consent.isChecked(), false); assert.equal(await start.isEnabled(), false);
+    await consent.check(); await start.click(); await page.getByRole("button", { name: "暂停任务", exact: true }).waitFor();
+    assert.equal(calls.length, beforeWrites + 1);
+    assert.deepEqual(lastWrite, { route: path, input: { ...restored, expectedProjectVersion: 1 } });
+    const startRequest = structuredClone(lastWrite);
+
+    // An already-created historical request is replayed by exact identity, bypassing new-form compatibility checks.
+    const pending = { schema: 1, projectId, runId: null, kind: "start", path, key: `inheritance-replay-${viewport.width}`, body: { ...before, expectedProjectVersion: 1 } };
+    run = { ...run, input: structuredClone(pending.body) }; media = f.filmFixtureMedia(run); syncVersion();
+    receipts.set(`POST:${path}:${pending.key}`, { run: structuredClone(run) });
+    await page.evaluate(({ key, value }) => sessionStorage.setItem(key, JSON.stringify(value)), { key: `ads-workbench-draft:film:pending:${projectId}`, value: pending });
+    await page.reload();
+    const replayRequest = page.waitForRequest(request => request.method() === "POST" && new URL(request.url()).pathname === `/api/v1${path}`);
+    await page.getByRole("button", { name: "核实原请求", exact: true }).click();
+    const replay = await replayRequest;
+    assert.deepEqual(replay.postDataJSON(), pending.body); assert.equal(replay.headers()["idempotency-key"], pending.key);
+    await page.getByRole("button", { name: "核实原请求", exact: true }).waitFor({ state: "hidden" });
+    assert.equal(calls.length, beforeWrites + 2);
+    inheritanceCases.push({ viewport, entry, sourceSettings, sourceWorldbuilding, before, restored, blockedWrites: 0, startRequest,
+      replay: { key: pending.key, body: pending.body, receivedKey: replay.headers()["idempotency-key"], receivedBody: replay.postDataJSON() } });
+  }
   assert.equal(errors.length, 0, errors.join("\n")); assert.equal(externalRequests.length, 0); assert.equal(calls.some((call) => /VIDEO_GENERATE|video\.generate/.test(call.route)), false);
   const postprocessChecks = ["1440/390 manual speech preview and exact adoption CAS", "adoption preserves policy and does not implicitly resume", "explicit resume exposes the next delivery candidate", "manual delivery preview/adoption and decoded playback", "explicit final resume reaches PREVIEW_READY without changing generation", "no document overflow and shared top navigation"];
-  const evidence = JSON.stringify({ kind: "real-next-chromium-with-stateful-mock-api", case: onlyAspect ? "aspect" : onlyPostprocess ? "postprocess" : "all", note: "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates local playable VP8/Opus WebM and PCM WAV samples only. No real provider or production data is used. Any padded 12 MiB File checks transport integrity only, not media acceptance.", browser: browser.version(), ...(playback ? { playback } : {}), manualVideoAdoptions, manualPostprocess, ...(onlyAspect ? { aspectSelections } : {}), screenshots, calls, errors, externalRequests, paidCalls: 0, videoGenerationCalls: 0, ...(largeReceipt ? { uploadStreamBytes: largeReceipt.byteSize, uploadStreamSha256: largeReceipt.sha256 } : {}), checks: onlyAspect ? ["1440/390 unsupported historical aspect remains visible and unchanged in draft", "only advertised 9:16 can be selected for a new start", "unsupported submit sends no write", "explicitly choosing 9:16 submits the new selected value", "no document overflow and shared top navigation"] : onlyPostprocess ? postprocessChecks : ["four-entry setup and explicit budget", "pause/resume keep same task", "editable screenplay saves unadopted candidate", "real image bytes rendered", "image change invalidates prompt/package", "scene ZIP download", "File video upload and one-file/two-shot mapping", "12 MiB browser File through Next streaming route reaches API byte-for-byte", "candidate video metadata and advancing decoded playback", "1440/390 manual video preview, exact adoption CAS, and postprocess pause", "1440/1280/390 no document overflow", "shared top navigation without creator sidebar", "upload dialog Escape returns focus", ...postprocessChecks] }, null, 2);
-  const evidenceName = onlyAspect ? "aspect-ratio-evidence.json" : onlyPostprocess ? "postprocess-evidence.json" : "evidence.json";
+  const inheritanceChecks = ["1440/390 continue and rework preserve incompatible draft values and send no write", "creative fields and worldbuilding stay read-only in inheritance modes", "explicit restoration changes only normalized settings and worldbuilding", "start requires renewed consent and preserves objective/source refs/other policy", "historical pending requests replay their exact body and key", "no document overflow and shared top navigation"];
+  const evidence = JSON.stringify({ kind: "real-next-chromium-with-stateful-mock-api", case: onlyInheritance ? "inheritance" : onlyAspect ? "aspect" : onlyPostprocess ? "postprocess" : "all", note: "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates local playable VP8/Opus WebM and PCM WAV samples only. No real provider or production data is used. Any padded 12 MiB File checks transport integrity only, not media acceptance.", browser: browser.version(), ...(playback ? { playback } : {}), manualVideoAdoptions, manualPostprocess, ...(onlyAspect ? { aspectSelections } : {}), ...(onlyInheritance ? { inheritanceCases } : {}), screenshots, calls, errors, externalRequests, paidCalls: 0, videoGenerationCalls: 0, ...(largeReceipt ? { uploadStreamBytes: largeReceipt.byteSize, uploadStreamSha256: largeReceipt.sha256 } : {}), checks: onlyInheritance ? inheritanceChecks : onlyAspect ? ["1440/390 unsupported historical aspect remains visible and unchanged in draft", "only advertised 9:16 can be selected for a new start", "unsupported submit sends no write", "explicitly choosing 9:16 submits the new selected value", "no document overflow and shared top navigation"] : onlyPostprocess ? postprocessChecks : ["four-entry setup and explicit budget", "pause/resume keep same task", "editable screenplay saves unadopted candidate", "real image bytes rendered", "image change invalidates prompt/package", "scene ZIP download", "File video upload and one-file/two-shot mapping", "12 MiB browser File through Next streaming route reaches API byte-for-byte", "candidate video metadata and advancing decoded playback", "1440/390 manual video preview, exact adoption CAS, and postprocess pause", "1440/1280/390 no document overflow", "shared top navigation without creator sidebar", "upload dialog Escape returns focus", ...postprocessChecks] }, null, 2);
+  const evidenceName = onlyInheritance ? "inheritance-evidence.json" : onlyAspect ? "aspect-ratio-evidence.json" : onlyPostprocess ? "postprocess-evidence.json" : "evidence.json";
   await writeFile(resolve(output, evidenceName), evidence);
   await writeFile(resolve(screenshotOutput, evidenceName), evidence);
   console.log(JSON.stringify({ passed: true, screenshots: screenshots.length, writes: calls.length, paidCalls: 0, videoGenerationCalls: 0, output, screenshotOutput }));

@@ -2,8 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { filmAdoptArtifact, filmLockConfiguration, filmMakeArtifact, filmNewCall, newFilmRun } from "@ai-drama/domain";
 import { filmGenerationUnitSchema, filmProductionStartSchema, filmShotPlanSchema, filmVideoPromptSchema, filmVideoUploadStartSchema, type FilmArtifactDraft, type FilmExecutionRequest, type FilmExecutionResult, type FilmOperationPlan, type FilmPackageManifest, type FilmShot } from "@ai-drama/contracts";
-import { DefaultFilmProductionExecutor, type FilmMediaPort, type FilmModelPort } from "./film-production-executor";
-import { filmVisionAnswerSchema } from "./film-production-prompts";
+import { DefaultFilmProductionExecutor, filmAllShots, type FilmMediaPort, type FilmModelPort } from "./film-production-executor";
+import { filmScreenplaySchema, filmVisionAnswerSchema } from "./film-production-prompts";
 import { filmFrameMatchesAspectRatio } from "./film-media-io";
 
 function harness(kind: FilmOperationPlan["kind"], checkpoint: Record<string, unknown> | null, providerRequestId: string | null = "original-request") {
@@ -129,6 +129,68 @@ describe("film package unit identities remain uploadable", () => {
     expect(manifest.units[0]!.unitId).toBe(`${sceneId}_unit_1`);
     expect(manifest.units[8]!.unitId).toBe(`${sceneId}_unit_9`);
     expect(manifest.units[9]!.shots[0]!.shotId).toBe("shot10");
+  });
+});
+
+describe("film shot ordering follows the locked screenplay", () => {
+  const sceneIds = ["scene_z", "scene_a"];
+  const orderedShots = (): FilmShot[] => Array.from({ length: 4 }, (_, index) => ({
+    shotId: `ordered_${index + 1}`, sceneId: sceneIds[Math.floor(index / 2)]!, episodeNo: 1, shotNo: index + 1,
+    title: "Silent action", purpose: "Preserve the scene sequence", durationMs: 5000, imagePrompt: "A still room",
+    action: "A person turns", camera: "Fixed", environment: "Daylight", characterIds: [], dialogue: [],
+  }));
+  async function produce(shots: FilmShot[]) {
+    const run = newFilmRun({ workspaceId: randomUUID(), projectId: randomUUID(), actorId: "creator", ownerAccountId: null,
+      input: filmProductionStartSchema.parse({ idea: "Ordered scenes", settings: { episodeSeconds: 20 }, policy: { allowUnpricedCalls: true } }) });
+    const validation = { status: "passed" as const, checks: [{ code: "FIXTURE", passed: true, message: "Controlled locked screenplay" }] };
+    const adopt = (draft: FilmArtifactDraft, stage: FilmExecutionRequest["stage"] = "cinedance") => {
+      const artifact = filmMakeArtifact(run, stage, draft, new Date().toISOString()); run.artifacts.push(artifact);
+      if (artifact.kind === "configuration") filmLockConfiguration(run, artifact.id, new Date().toISOString());
+      else filmAdoptArtifact(run, artifact.id, null, "policy_accepted"); return artifact;
+    };
+    adopt({ key: "configuration", kind: "configuration", content: { models: {}, media: {}, skillVersion: run.skillVersion, videoMode: "external-upload" }, validation }, "synopsis");
+    const screenplay = filmScreenplaySchema.parse({ episodeNo: 1, title: "Z before A", body: "Scene Z, then scene A.", scenes: sceneIds.map(sceneId => ({
+      sceneId, heading: sceneId, action: "Turn", ending: "Leave", dialogue: [], sound: "", sourceExcerpt: "", estimatedDurationMs: 10000,
+    })) });
+    adopt({ key: "screenplay:1", kind: "screenplay", scope: { episodeNos: [1], sceneIds: [], shotIds: [] }, content: screenplay, validation }, "screenplay");
+    const unused = vi.fn(async () => { throw new Error("No media calls are needed to validate shot order"); });
+    const send = vi.fn<FilmModelPort["send"]>(async (_request, _writing, kind) => {
+      expect(kind).toBe("text"); return { outcome: "answered", content: JSON.stringify({ shots }), providerRequestId: "ordered-plan", responseModel: "fixture", errorCode: null,
+        usage: { status: "present", inputTokens: 10, outputTokens: 10, totalTokens: 20 } };
+    });
+    const executor = new DefaultFilmProductionExecutor({ ready: unused, freeze: unused, send },
+      { ready: unused, freeze: unused, quote: unused, image: unused, speech: unused, compose: unused, poll: unused, readImage: unused });
+    const context = { run, stage: "cinedance" as const, artifacts: run.artifacts, instruction: null }, operation = await executor.plan(context);
+    expect(operation).toMatchObject({ kind: "text", operationKey: "shot_plan:1" });
+    const result = await executor.execute({ ...context, operation, call: filmNewCall(run, "cinedance", operation, new Date().toISOString()) });
+    if (result.outcome !== "answered") throw new Error("A validated or rejected plan candidate is expected");
+    return { run, executor, context, result, unused, send, adopt };
+  }
+
+  it.each([
+    { label: "numbers restarted in each scene", numbers: [1, 2, 1, 2], order: [0, 1, 2, 3], code: "SHOT_NUMBER_ORDER" },
+    { label: "duplicate episode numbers", numbers: [1, 2, 2, 3], order: [0, 1, 2, 3], code: "SHOT_NUMBER_ORDER" },
+    { label: "unique but descending numbers", numbers: [1, 3, 2, 4], order: [0, 1, 2, 3], code: "SHOT_NUMBER_ORDER" },
+    { label: "scenes in reverse screenplay order", numbers: [1, 2, 3, 4], order: [2, 3, 0, 1], code: "SHOT_SCENE_ORDER" },
+    { label: "interleaved scenes with unique numbers", numbers: [1, 2, 3, 4], order: [0, 2, 1, 3], code: "SHOT_SCENE_ORDER" },
+  ])("rejects $label before adoption or media generation", async ({ numbers, order, code }) => {
+    const original = orderedShots(), shots = order.map((index, position) => ({ ...original[index]!, shotNo: numbers[position]! }));
+    const h = await produce(shots), candidate = h.result.artifacts[0]!;
+    expect(h.result.artifacts).toHaveLength(1); expect(candidate.kind).toBe("shot_plan");
+    expect(candidate.validation).toMatchObject({ status: "failed", checks: expect.arrayContaining([{ code, passed: false, message: expect.any(String) }]) });
+    expect((await h.executor.validateArtifact(h.context, candidate)).checks).toContainEqual({ code, passed: false, message: expect.any(String) });
+    expect(() => h.adopt(candidate)).toThrow(); expect(filmAllShots(h.run)).toEqual([]);
+    expect(await h.executor.plan(h.context)).toMatchObject({ kind: "text", operationKey: "shot_plan:1" });
+    expect(h.unused).not.toHaveBeenCalled(); expect(h.send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([1, 10])("preserves locked scene and shot order after adoption with numbering step %s", async step => {
+    const shots = orderedShots().map(shot => ({ ...shot, shotNo: shot.shotNo * step })), h = await produce(shots);
+    expect(h.result.artifacts[0]!.validation.status).toBe("passed"); expect(h.result.artifacts).toHaveLength(5);
+    for (const draft of h.result.artifacts) h.adopt(draft);
+    expect(filmAllShots(h.run).map(value => ({ shotId: value.shot.shotId, sceneId: value.shot.sceneId, shotNo: value.shot.shotNo })))
+      .toEqual(shots.map(({ shotId, sceneId, shotNo }) => ({ shotId, sceneId, shotNo })));
+    expect(h.unused).not.toHaveBeenCalled(); expect(h.send).toHaveBeenCalledTimes(1);
   });
 });
 

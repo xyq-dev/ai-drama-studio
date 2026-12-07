@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  FILM_PRODUCTION_SCHEMA, FILM_SKILL_VERSION, FILM_STAGES, FILM_STAGE_LABELS, FILM_REUSABLE_KINDS, filmMediaObjectSchema,
+  FILM_PRODUCTION_SCHEMA, FILM_SKILL_VERSION, FILM_STAGES, FILM_STAGE_LABELS, FILM_REUSABLE_KINDS, filmMediaObjectSchema, filmSettingsSchema,
   type FilmAcceptance, type FilmArtifact, type FilmArtifactDraft, type FilmArtifactRef,
   type FilmCall, type FilmOperationPlan, type FilmProductionRun, type FilmProductionStart, type FilmScope, type FilmStage,
 } from "@ai-drama/contracts";
@@ -184,6 +184,12 @@ export function filmLockConfiguration(run: FilmProductionRun, artifactId: string
 /** Inherit the explicit source closure, keeping exact content and validation; no generation. */
 export function filmInheritArtifacts(run: FilmProductionRun, source: FilmProductionRun, requested: FilmArtifactRef[], now: string): void {
   if (source.workspaceId !== run.workspaceId || source.projectId !== run.projectId) fail("FILM_SOURCE_INVALID", "接力来源必须属于当前作品。");
+  // Completed plans and immutable images retain their source's creative settings and worldbuilding scope.
+  // This release does not reinterpret inherited content; execution/budget/audio policies remain independent.
+  const settings = filmSettingsSchema.safeParse(run.input.settings), sourceSettings = filmSettingsSchema.safeParse(source.input.settings);
+  if (!settings.success || !sourceSettings.success || filmCanonical(settings.data) !== filmCanonical(sourceSettings.data)
+    || (run.input.policy.includeWorldbuilding ?? false) !== (source.input.policy.includeWorldbuilding ?? false)) fail("FILM_SOURCE_SETTINGS_MISMATCH",
+    "接力与局部优化须沿用来源的创作设置和世界观开关。请恢复来源设置，或从想法、原稿新建任务。");
   assertFilmDependencies(source, requested);
   const reusable = new Set<string>(FILM_REUSABLE_KINDS);
   for (const ref of requested) if (!reusable.has(source.artifacts.find((a) => a.id === ref.artifactId)!.kind)) {

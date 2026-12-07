@@ -200,6 +200,25 @@ describe("durable film orchestration", () => {
     if (entry === "rework") expect(run.rework?.instruction).toBe(goal);
     expect((await h.service.get(h.projectId, source.id)).run).toEqual(preserved); expect(h.executor.execute).not.toHaveBeenCalled();
   });
+  it.each(["continue", "rework"] as const)("replays an exact legacy %s with different creative settings without rewriting its journal", async entry => {
+    const h = setup(), source = (await h.start({ entry: "script", authorScript: "历史来源原稿" })).run;
+    const preserved = (await h.service.pause(h.projectId, source.id, { expectedVersion: source.rowVersion })).run;
+    const original = source.artifacts.find(a => a.kind === "author_script")!;
+    const body = { entry, idea: "历史接力目标", sourceRunId: source.id, settings: { episodeCount: 2, episodeSeconds: 30, style: "水彩动画" }, policy: { includeWorldbuilding: true },
+      sourceArtifacts: [{ artifactId: original.id, contentHash: original.contentHash }], scope: { episodeNos: [1] } };
+    const context = { actorId: "creator", traceId: "legacy-episode-count", idempotencyKey: randomUUID() };
+    const legacy = newFilmRun({ workspaceId: h.workspaceId, projectId: h.projectId, actorId: context.actorId, ownerAccountId: null,
+      input: filmProductionStartSchema.parse(body), now: now.toISOString() }); legacy.state = "PAUSED";
+    const before = (await h.store.create(legacy, context.idempotencyKey)).run, create = vi.spyOn(h.store, "create"), schedule = vi.spyOn(h.deps, "schedule");
+    h.deps.authorizeStart.mockClear(); h.deps.enabled = false;
+    expect(await h.service.start(h.projectId, body, context)).toEqual({ created: false, run: before });
+    expect((await h.service.get(h.projectId, legacy.id)).run).toEqual(before); expect(h.deps.authorizeStart).not.toHaveBeenCalled();
+    await expect(h.service.start(h.projectId, { ...body, settings: { episodeCount: 1 } }, context)).rejects.toMatchObject({ code: "IDEMPOTENCY_KEY_REUSED" });
+    h.deps.enabled = true;
+    await expect(h.service.start(h.projectId, body, { ...context, idempotencyKey: randomUUID() })).rejects.toMatchObject({ code: "FILM_SOURCE_SETTINGS_MISMATCH" });
+    expect((await h.service.get(h.projectId, source.id)).run).toEqual(preserved); expect(h.store.runs.size).toBe(2);
+    expect(create).not.toHaveBeenCalled(); expect(schedule).not.toHaveBeenCalled(); expect(h.executor.execute).not.toHaveBeenCalled();
+  });
   it("replays an exact old unnormalized journal without rewriting its input, state or version", async () => {
     const h = setup(), body = { entry: "idea", idea: "旧请求的想法", authorScript: "旧快照中的非活动字段" };
     const context = { actorId: "creator", traceId: "legacy-replay", idempotencyKey: randomUUID() };

@@ -53,10 +53,22 @@ export function FilmProductionStartForm({ value, onChange, onStart, options, sou
   const ready = options?.enabled && options.storageReady && options.executorReady;
   const supportedAspects = options?.supportedAspectRatios ?? [];
   const aspectSupported = supportedAspects.includes(value.settings.aspectRatio);
-  const aspectError = options && !aspectSupported ? supportedAspects.length
-    ? `当前自动制作支持 ${supportedAspects.map(ratio => ASPECT_LABELS[ratio]).join("、")}，请改选。`
-    : "暂无可用画幅，请稍后重新读取配置。" : null;
   const needsSources = value.entry === "continue" || value.entry === "rework";
+  const knownSource = needsSources && sourceRun && (!value.sourceRunId || value.sourceRunId === sourceRun.id) ? sourceRun : null;
+  const parsedSourceSettings = knownSource ? filmSettingsSchema.safeParse(knownSource.input.settings) : null;
+  const parsedSourceWorld = knownSource ? filmPolicySchema.shape.includeWorldbuilding.safeParse(knownSource.input.policy.includeWorldbuilding) : null;
+  const inherited = parsedSourceSettings?.success && parsedSourceWorld?.success
+    ? { settings: parsedSourceSettings.data, includeWorldbuilding: parsedSourceWorld.data } : null;
+  const parsedSettings = filmSettingsSchema.safeParse(value.settings);
+  const parsedWorld = filmPolicySchema.shape.includeWorldbuilding.safeParse(value.policy.includeWorldbuilding);
+  // Schema normalization fixes defaults and key order before comparing the frozen creative settings.
+  const inheritanceBlocked = needsSources && (!inherited || !parsedSettings.success || !parsedWorld.success
+    || JSON.stringify(parsedSettings.data) !== JSON.stringify(inherited.settings) || parsedWorld.data !== inherited.includeWorldbuilding);
+  const settingDiffers = (key: keyof FilmProductionStart["settings"]) => !!inherited && value.settings[key] !== inherited.settings[key];
+  const worldDiffers = !!inherited && (!parsedWorld.success || parsedWorld.data !== inherited.includeWorldbuilding);
+  const aspectError = options && !aspectSupported ? supportedAspects.length
+    ? `当前自动制作支持 ${supportedAspects.map(ratio => ASPECT_LABELS[ratio]).join("、")}，${!needsSources ? "请改选。" : inherited && supportedAspects.includes(inherited.settings.aspectRatio) ? "请沿用来源创作设置。" : "请从想法或原稿新建。"}`
+    : "暂无可用画幅，请稍后重新读取配置。" : null;
   const sources = sourceRun?.artifacts.filter((a) => (FILM_REUSABLE_KINDS as readonly string[]).includes(a.kind) && a.current && !a.stale && (a.acceptance === "policy_accepted" || a.acceptance === "human_approved")) ?? [];
   const update = (part: Partial<FilmProductionStart>) => { onChange(activeStartInput({ ...value, ...part })); setError(null); setAccepted(false); };
   function changeEntry(entry: FilmEntryMode) {
@@ -82,7 +94,7 @@ export function FilmProductionStartForm({ value, onChange, onStart, options, sou
   }
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!ready || busy || !aspectSupported) return;
+    if (!ready || busy || !aspectSupported || inheritanceBlocked) return;
     const input = activeStartInput(value);
     if (input.entry === "script") input.idea = "";
     const parsed = filmProductionStartSchema.safeParse(input);
@@ -115,16 +127,32 @@ export function FilmProductionStartForm({ value, onChange, onStart, options, sou
           </label>) : <p className={styles.muted}>当前作品还没有可采用的制作成果。完成并采用前序成果后，可从这里接力。</p>}
           {value.entry === "rework" ? <p className={`${styles.muted} ${styles.small}`}>修改范围依据所选成果绑定的集、场次和镜头；不会重写范围外的剧情。</p> : null}
         </fieldset> : null}
+        {needsSources ? <div className={inheritanceBlocked ? styles.notice : `${styles.muted} ${styles.small}`} aria-label="来源创作设置">
+          <p>{!inherited ? "尚未确认来源任务的创作设置，请重新选择已有成果。" : inheritanceBlocked
+            ? "当前草稿与来源创作设置不一致。请沿用来源设置，或从想法、原稿新建任务。"
+            : "接力与局部优化沿用来源创作设置及世界观开关。"}</p>
+          {inherited && inheritanceBlocked ? <button type="button" className={styles.secondary} disabled={busy} onClick={() => update({ settings: { ...inherited.settings }, policy: { ...value.policy, includeWorldbuilding: inherited.includeWorldbuilding } })}>沿用来源创作设置</button> : null}
+        </div> : null}
         <div className={styles.fieldRow}>
-          <label className={styles.field}>集数<input type="number" min={1} max={60} value={value.settings.episodeCount} disabled={busy} onChange={(event) => setting({ episodeCount: Number(event.target.value) })} /></label>
-          <label className={styles.field}>单集目标时长（秒）<input type="number" min={15} max={600} value={value.settings.episodeSeconds} disabled={busy} onChange={(event) => setting({ episodeSeconds: Number(event.target.value) })} /></label>
-          <label className={styles.field}>画幅<select aria-label="画幅" value={value.settings.aspectRatio} disabled={busy || !supportedAspects.length}
-            aria-invalid={aspectError ? true : undefined} aria-describedby={aspectError ? "film-aspect-note" : undefined}
-            onChange={(event) => setting({ aspectRatio: event.target.value as FilmProductionStart["settings"]["aspectRatio"] })}>
+          <div className={styles.field}><label htmlFor="film-episode-count">集数</label><input id="film-episode-count" type="number" min={1} max={60} value={value.settings.episodeCount} disabled={busy} readOnly={needsSources}
+            aria-invalid={settingDiffers("episodeCount") || undefined} aria-describedby={settingDiffers("episodeCount") ? "film-episode-count-note" : undefined}
+            onChange={(event) => { if (!needsSources) setting({ episodeCount: Number(event.target.value) }); }} />
+            {settingDiffers("episodeCount") ? <small id="film-episode-count-note" style={{ color: "var(--studio-error)" }}>来源为 {inherited!.settings.episodeCount} 集。</small> : null}
+          </div>
+          <label className={styles.field}>单集目标时长（秒）<input aria-label="单集目标时长（秒）" type="number" min={15} max={600} value={value.settings.episodeSeconds} disabled={busy} readOnly={needsSources}
+            aria-invalid={settingDiffers("episodeSeconds") || undefined} aria-describedby={settingDiffers("episodeSeconds") ? "film-episode-seconds-note" : undefined}
+            onChange={(event) => { if (!needsSources) setting({ episodeSeconds: Number(event.target.value) }); }} />
+            {settingDiffers("episodeSeconds") ? <small id="film-episode-seconds-note" style={{ color: "var(--studio-error)" }}>来源为 {inherited!.settings.episodeSeconds} 秒。</small> : null}</label>
+          <label className={styles.field}>画幅<select aria-label="画幅" value={value.settings.aspectRatio} disabled={busy || needsSources || !supportedAspects.length}
+            aria-invalid={!!aspectError || settingDiffers("aspectRatio") || undefined} aria-describedby={aspectError || settingDiffers("aspectRatio") ? "film-aspect-note" : undefined}
+            onChange={(event) => { if (!needsSources) setting({ aspectRatio: event.target.value as FilmProductionStart["settings"]["aspectRatio"] }); }}>
             {Object.entries(ASPECT_LABELS).map(([ratio, label]) => <option key={ratio} value={ratio} disabled={!supportedAspects.includes(ratio as FilmProductionStart["settings"]["aspectRatio"])}>{label}</option>)}
-          </select>{aspectError ? <small id="film-aspect-note" style={{ color: "var(--studio-error)" }} aria-live="polite">{aspectError}</small> : null}</label>
+          </select>{aspectError || settingDiffers("aspectRatio") ? <small id="film-aspect-note" style={{ color: "var(--studio-error)" }} aria-live="polite">{aspectError ?? `来源为 ${ASPECT_LABELS[inherited!.settings.aspectRatio]}。`}</small> : null}</label>
         </div>
-        <label className={styles.field}>视觉风格<input value={value.settings.style} maxLength={1000} disabled={busy} onChange={(event) => setting({ style: event.target.value })} /></label>
+        <label className={styles.field}>视觉风格<input aria-label="视觉风格" value={value.settings.style} maxLength={1000} disabled={busy} readOnly={needsSources}
+          aria-invalid={settingDiffers("style") || undefined} aria-describedby={settingDiffers("style") ? "film-style-note" : undefined}
+          onChange={(event) => { if (!needsSources) setting({ style: event.target.value }); }} />
+          {settingDiffers("style") ? <small id="film-style-note" style={{ color: "var(--studio-error)" }}>与来源视觉风格不一致。</small> : null}</label>
       </div>
     </section>
     <aside className={styles.startAside} aria-label="自动制作策略"><h2>本次自动制作策略</h2><p className={`${styles.muted} ${styles.small}`}>范围和预算在启动时保存；异常暂停，已有成果保留。</p><div className={styles.form}>
@@ -136,17 +164,18 @@ export function FilmProductionStartForm({ value, onChange, onStart, options, sou
         </div>
         {budgetMode === "calls" ? <label className={`${styles.check} ${styles.notice}`}><input type="checkbox" checked={value.policy.allowUnpricedCalls} disabled={busy} onChange={(event) => policy({ allowUnpricedCalls: event.target.checked, maximumAmount: undefined })} /><span>我同意按调用次数执行：会产生费用，实际金额未知，本次未设置金额上限。</span></label> : <p className={`${styles.muted} ${styles.small}`}>单次费用无法确认时暂停，不会自动改为按次数执行。</p>}
         <label className={styles.field}>回传视频的声音处理<select value={value.policy.audioPolicy} disabled={busy} onChange={(event) => policy({ audioPolicy: event.target.value as FilmProductionStart["policy"]["audioPolicy"] })}><option value="replace-dialogue">重新配音，关闭原视频声音</option><option value="preserve-original">保留原视频声音，不重复配音</option></select><small>{value.policy.audioPolicy === "replace-dialogue" ? "配音实际时长不适配镜头时暂停，不截断台词。" : "保留原声与已有内嵌字幕，不自动识别或校准字幕。"}</small></label>
-        <label className={styles.check}><input type="checkbox" checked={value.policy.includeWorldbuilding} disabled={busy} onChange={(event) => policy({ includeWorldbuilding: event.target.checked })} />需要独立世界观设定（奇幻、科幻等题材）</label>
+        <label className={styles.check}><input type="checkbox" checked={value.policy.includeWorldbuilding} disabled={busy || needsSources} aria-invalid={worldDiffers || undefined}
+          onChange={(event) => { if (!needsSources) policy({ includeWorldbuilding: event.target.checked }); }} /><span>需要独立世界观设定（奇幻、科幻等题材）{worldDiffers ? <small style={{ display: "block", color: "var(--studio-error)" }}>来源已{inherited!.includeWorldbuilding ? "开启" : "关闭"}世界观设定。</small> : null}</span></label>
         <label className={styles.check}><input type="checkbox" checked={value.policy.autoAccept} disabled={busy} onChange={(event) => policy({ autoAccept: event.target.checked })} />在本次范围与预算内，检查通过后自动采用并继续</label>
         <label className={styles.check}><input type="checkbox" checked={value.policy.autoPostprocess} disabled={busy} onChange={(event) => policy({ autoPostprocess: event.target.checked })} />{value.policy.audioPolicy === "replace-dialogue" ? "视频就绪后，自动配音、字幕和合成" : "视频就绪后，保留原声与内嵌字幕并合成"}</label>
-        <label className={styles.check}><input type="checkbox" checked={accepted} disabled={busy || !ready || !aspectSupported} onChange={(event) => setAccepted(event.target.checked)} />
+        <label className={styles.check}><input type="checkbox" checked={accepted} disabled={busy || !ready || !aspectSupported || inheritanceBlocked} onChange={(event) => setAccepted(event.target.checked)} />
           <span>我确认上述范围、音轨策略及费用控制方式。系统不生成视频；出现预算、来源或质量问题时暂停。</span>
         </label>
     </div></aside>
     <div className={styles.startActions}>
       {error ? <p className={styles.error} role="alert">{error}</p> : null}
       {!ready ? <div className={styles.notice} role="status"><strong>自动制作暂未就绪</strong><p>{options?.blockers.map((b) => b.message).join("；") || "正在确认服务端配置，暂时不能启动。"}</p></div> : null}
-      <div className={styles.actions}><button type="submit" className={styles.primary} disabled={busy || !ready || !aspectSupported || !accepted}>{busy ? "正在启动…" : "开始自动制作"}</button>{onCancel ? <button type="button" className={styles.secondary} onClick={onCancel} disabled={busy}>返回当前任务</button> : null}</div>
+      <div className={styles.actions}><button type="submit" className={styles.primary} disabled={busy || !ready || !aspectSupported || inheritanceBlocked || !accepted}>{busy ? "正在启动…" : "开始自动制作"}</button>{onCancel ? <button type="button" className={styles.secondary} onClick={onCancel} disabled={busy}>返回当前任务</button> : null}</div>
     </div>
   </form>;
 }
