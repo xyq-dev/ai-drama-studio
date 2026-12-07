@@ -15,6 +15,13 @@ describe("film transport and recovery", () => {
     expect(() => checkedFilmOptions({ ...filmFixtureOptions(), videoGenerationEnabled: true })).toThrow(/配置/);
     expect(checkedFilmOptions(filmFixtureOptions()).videoGenerationEnabled).toBe(false);
   });
+  it.each([undefined, null, "9:16", ["2:3"], [undefined], ["9:16", "9:16"]])("refuses unconfirmed aspect capabilities instead of assuming all ratios (%j)", supportedAspectRatios => {
+    expect(() => checkedFilmOptions({ ...filmFixtureOptions(), supportedAspectRatios })).toThrow(/配置/);
+  });
+  it("keeps an empty aspect capability list empty instead of falling back to the default", () => {
+    expect(checkedFilmOptions({ ...filmFixtureOptions(), supportedAspectRatios: [] }).supportedAspectRatios).toEqual([]);
+    expect(checkedFilmOptions(filmFixtureOptions()).supportedAspectRatios).toEqual(["9:16"]);
+  });
   it("preserves the exact identity and CAS body when an accepted start receipt is lost", async () => {
     const run = filmFixtureRun(), sent: RequestInit[] = [];
     const fetcher = vi.fn(async (_path: string, init?: RequestInit) => { sent.push(init!); if (sent.length === 1) throw new TypeError("connection lost"); return json({ run }); });

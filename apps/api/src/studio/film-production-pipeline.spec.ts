@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { InMemoryFilmProductionStore } from "@ai-drama/database";
 import { filmAdoptArtifact, filmInputHash, filmMakeArtifact } from "@ai-drama/domain";
 import { DefaultFilmProductionExecutor, filmAllShots, filmFindArtifact, type FilmMediaPort, type FilmModelPort, type WritingExchange } from "@ai-drama/providers";
-import { FILM_REUSABLE_KINDS, type FilmExecutionRequest, type FilmExecutionResult, type FilmMediaObject, type FilmPackageManifest } from "@ai-drama/contracts";
+import { FILM_REUSABLE_KINDS, type FilmExecutionRequest, type FilmExecutionResult, type FilmMediaObject, type FilmPackageManifest, type FilmProductionRun, type FilmShot } from "@ai-drama/contracts";
 import { FilmProductionService } from "./film-production.service";
 
 const scene = (n: number) => ({ sceneId: `scene_${n}`, heading: `内景 便利店${n} 日`, location: `便利店${n}`, timeOfDay: "日",
@@ -69,7 +69,7 @@ function harness(options: { episodes?: number; readFailure?: boolean; unknownKin
     if (options.unknownKind === "image") return { outcome: "unknown", code: "FILM_MEDIA_REQUEST_UNKNOWN", message: "fixture lost media receipt", providerRequestId: `fixture-${r.call.id}` };
     const data = Buffer.from(`fixture image ${r.call.id}`), checksumSha256 = createHash("sha256").update(data).digest("hex");
     const key = `film-media/${r.run.workspaceId}/${r.run.projectId}/${r.run.id}/${r.call.id}/${checksumSha256}.png`; bytes.set(key, data);
-    const object: FilmMediaObject = { objectKey: key, mimeType: "image/png", byteSize: data.length, checksumSha256 };
+    const object: FilmMediaObject = { objectKey: key, mimeType: "image/png", byteSize: data.length, checksumSha256, width: 90, height: 160 };
     return { outcome: "answered" as const, completeStage: false, artifacts: [{ key: input.key, kind: input.shot ? "frame" : "asset_image",
       content: { ...(input.shot ? { shotId: input.shot.shotId } : { assetId: input.assetId }), object }, dependencies: r.operation.dependencies,
       ...(input.shot ? { scope: { episodeNos: [input.shot.episodeNo], sceneIds: [input.shot.sceneId], shotIds: [input.shot.shotId] } } : {}),
@@ -106,6 +106,25 @@ function assetsFixture(change: (assets: ScopedAssets, request: FilmExecutionRequ
     const previous = filmFindArtifact(r.run, "asset_catalog")?.content.assets as ScopedAssets | undefined;
     const assets = previous ? structuredClone(previous) : scopedAssets(); if (r.run.rework?.stage === "assets") change(assets, r); return { assets };
   };
+}
+function continuityShots(request: FilmExecutionRequest, value: unknown): unknown {
+  if (request.stage !== "cinedance") return value;
+  const [first, last] = (value as { shots: FilmShot[] }).shots;
+  return { shots: [{ ...first!, durationMs: 4000 },
+    { ...first!, shotId: "shot_1b", shotNo: 2, durationMs: 3000, dialogue: [] },
+    { ...first!, shotId: "shot_1c", shotNo: 3, durationMs: 3000, dialogue: [] },
+    { ...last!, shotNo: 4 }] };
+}
+async function approveCurrentStage(h: ReturnType<typeof harness>, current: FilmProductionRun): Promise<FilmProductionRun> {
+  const pending = current.artifacts.filter(a => a.stage === current.currentStage && !a.current && !a.stale && !a.adoption && a.validation.status === "passed");
+  expect(pending.length).toBeGreaterThan(0);
+  for (const candidate of pending) {
+    const previous = current.artifacts.find(a => a.key === candidate.key && a.stage === candidate.stage && a.current);
+    current = (await h.service.acceptArtifact(h.projectId, current.id, candidate.id, { expectedVersion: current.rowVersion,
+      expectedCurrentArtifactId: previous?.id ?? null, contentHash: candidate.contentHash })).run;
+  }
+  await h.service.resume(h.projectId, current.id, { expectedVersion: current.rowVersion }); await h.drain(current.id);
+  return (await h.service.get(h.projectId, current.id)).run;
 }
 
 describe("professional film pipeline using controlled model/media ports", () => {
@@ -382,6 +401,82 @@ describe("professional film pipeline using controlled model/media ports", () => 
     expect(input.prompt).toContain('"shotId":"shot_1"'); expect(input.prompt).toContain('"characterIds":["lin"]');
     expect(input.shot).toMatchObject({ shotId: "shot_1", sceneId: "scene_1", dialogue: scriptScene(1).dialogue });
   });
+  it.each(["frame", "planning"] as const)("rebuilds only the proven next-shot continuity prompt after scoped %s rework changes its preceding frame", async mode => {
+    const h = harness({ stageResult: (request, value) => {
+      const result = continuityShots(request, value);
+      if (mode === "planning" && request.stage === "cinedance" && request.run.rework?.stage === "cinedance")
+        (result as { shots: FilmShot[] }).shots[0]!.imagePrompt += " 第一镜首帧更明亮。";
+      return result;
+    } }), { run } = await h.start(); await h.drain(run.id);
+    const before = (await h.service.get(h.projectId, run.id)).run;
+    const oldNext = filmFindArtifact(before, "video_prompt:shot_1b")!, oldFirst = filmFindArtifact(before, "frame:shot_1")!;
+    expect(oldNext.dependencies).toContainEqual({ artifactId: oldFirst.id, contentHash: oldFirst.contentHash });
+    const untouched = [...(mode === "frame" ? ["shot:shot_1"] : []), "shot:shot_1b", "frame:shot_1b", "frame:shot_1c", "video_prompt:shot_1c", "frame:shot_2", "video_prompt:shot_2", "video_package:scene_2"];
+    await h.service.rework(h.projectId, run.id, { expectedVersion: before.rowVersion, stage: "cinedance", ...(mode === "frame" ? { targetKind: "frame" } : {}),
+      scope: { episodeNos: [], sceneIds: [], shotIds: ["shot_1"] }, instruction: "只把第一镜首帧调亮，保留其他镜头。" });
+    await h.drain(run.id); const after = (await h.service.get(h.projectId, run.id)).run;
+    expect(after).toMatchObject({ state: "WAITING_EXTERNAL_VIDEO", blockers: [], rework: null });
+    const first = filmFindArtifact(after, "frame:shot_1")!, next = filmFindArtifact(after, "video_prompt:shot_1b")!;
+    expect(first.id).not.toBe(oldFirst.id); expect(next.id).not.toBe(oldNext.id);
+    expect(next.dependencies).toContainEqual({ artifactId: first.id, contentHash: first.contentHash });
+    for (const field of ["frameArtifactId", "scriptArtifactId", "planningArtifactId", "actingArtifactId"]) expect(next.content[field]).toBe(oldNext.content[field]);
+    expect(untouched.map(key => filmFindArtifact(after, key)!.id)).toEqual(untouched.map(key => filmFindArtifact(before, key)!.id));
+    expect(h.image.mock.calls.filter(([r]) => r.run.generation > before.generation).map(([, input]) => input.shot?.shotId)).toEqual(["shot_1"]);
+    expect(h.send.mock.calls.filter(([r, , kind]) => r.run.generation > before.generation && kind === "vision").map(([r]) => r.operation.metadata?.shotId)).toEqual(["shot_1", "shot_1b"]);
+    const firstInput = h.send.mock.calls.find(([r, , kind]) => r.run.generation > before.generation && kind === "vision" && r.operation.metadata?.shotId === "shot_1")![1];
+    const nextInput = h.send.mock.calls.find(([r, , kind]) => r.run.generation > before.generation && kind === "vision" && r.operation.metadata?.shotId === "shot_1b")![1];
+    expect(JSON.parse(firstInput.user).instruction).toBe("只把第一镜首帧调亮，保留其他镜头。");
+    expect(JSON.parse(nextInput.user)).toMatchObject({ instruction: null, continuityUpdateOnly: true });
+    expect(nextInput.user).not.toContain("只把第一镜首帧调亮，保留其他镜头。");
+    expect(after.calls.find(c => c.generation > before.generation && c.operationKey === "vision:shot_1b")?.operation.metadata?.continuityRefresh)
+      .toEqual({ originalInstruction: "只把第一镜首帧调亮，保留其他镜头。", sourcePrompt: { artifactId: oldNext.id, contentHash: oldNext.contentHash } });
+    expect(after.calls.some(c => c.errorCode === "FILM_SCOPE_EXCEEDED")).toBe(false);
+    expect(filmFindArtifact(after, "video_package:scene_1")!.content.shots).toHaveLength(3);
+  });
+  it.each(["unrelated-shot", "cross-scene", "changed-own-source", "prompt-only"] as const)("refuses an unproven %s continuity operation before reserving or sending it", async (mode) => {
+    const h = harness({ stageResult: continuityShots }), { run } = await h.start(); await h.drain(run.id);
+    const before = (await h.service.get(h.projectId, run.id)).run, plan = h.executor.plan.bind(h.executor);
+    vi.spyOn(h.executor, "plan").mockImplementation(async context => {
+      const operation = await plan(context);
+      if (mode === "prompt-only" && context.run.generation > before.generation && operation.operationKey.startsWith("package:"))
+        return structuredClone(before.calls.find(c => c.operationKey === "vision:shot_1b")!.operation);
+      if (context.run.generation <= before.generation || operation.kind !== "vision" || operation.metadata?.shotId !== "shot_1b") return operation;
+      if (mode === "changed-own-source") {
+        const previous = filmFindArtifact(context.run, "screenplay_scene:scene_1")!, wrong = filmFindArtifact(context.run, "screenplay_scene:scene_2")!;
+        return { ...operation, dependencies: operation.dependencies!.map(ref => ref.artifactId === previous.id ? { artifactId: wrong.id, contentHash: wrong.contentHash } : ref) };
+      }
+      const shotId = mode === "unrelated-shot" ? "shot_1c" : "shot_2";
+      return { ...operation, operationKey: `vision:${shotId}`, metadata: { ...operation.metadata, shotId } };
+    });
+    await h.service.rework(h.projectId, run.id, { expectedVersion: before.rowVersion, stage: "cinedance", targetKind: mode === "prompt-only" ? "video_prompt" : "frame",
+      scope: { episodeNos: [], sceneIds: [], shotIds: ["shot_1"] }, instruction: "调整第一镜首帧。" });
+    await h.drain(run.id); const after = (await h.service.get(h.projectId, run.id)).run;
+    expect(after).toMatchObject({ state: "NEEDS_ATTENTION", blockers: [{ code: "FILM_SCOPE_EXCEEDED" }] });
+    expect(after.calls.filter(c => c.generation > before.generation).map(c => c.operationKey)).toEqual([...(mode === "prompt-only" ? [] : ["frame:shot_1"]), "vision:shot_1"]);
+    expect(h.send.mock.calls.filter(([r, , kind]) => r.run.generation > before.generation && kind === "vision").map(([r]) => r.operation.metadata?.shotId)).toEqual(["shot_1"]);
+    for (const key of ["frame:shot_1b", "frame:shot_1c", "video_prompt:shot_1c", "video_prompt:shot_2", "video_package:scene_2"])
+      expect(filmFindArtifact(after, key)!.id).toBe(filmFindArtifact(before, key)!.id);
+  });
+  it.each(["scope", "dependencies"] as const)("does not extend continuity authorization to a returned prompt with forged %s", async (field) => {
+    const h = harness({ stageResult: continuityShots }), { run } = await h.start({ policy: { allowUnpricedCalls: true, maxCalls: 80, maxRevisionRounds: 0 } }); await h.drain(run.id);
+    const before = (await h.service.get(h.projectId, run.id)).run, execute = h.executor.execute.bind(h.executor);
+    vi.spyOn(h.executor, "execute").mockImplementation(async request => {
+      const result = await execute(request);
+      if (request.run.generation <= before.generation || request.operation.metadata?.shotId !== "shot_1b" || result.outcome !== "answered") return result;
+      const prompt = result.artifacts[0]!;
+      if (field === "scope") prompt.scope!.shotIds.push("shot_2");
+      else prompt.dependencies = prompt.dependencies!.filter(ref => ref.artifactId !== filmFindArtifact(request.run, "frame:shot_1")!.id);
+      return result;
+    });
+    await h.service.rework(h.projectId, run.id, { expectedVersion: before.rowVersion, stage: "cinedance", targetKind: "frame",
+      scope: { episodeNos: [], sceneIds: [], shotIds: ["shot_1"] }, instruction: "调整第一镜首帧。" });
+    await h.drain(run.id); const after = (await h.service.get(h.projectId, run.id)).run;
+    expect(after.state).toBe("NEEDS_ATTENTION"); expect(after.calls.at(-1)?.errorCode).toBe("FILM_SCOPE_EXCEEDED");
+    expect(filmFindArtifact(after, "video_prompt:shot_1b")).toBeUndefined();
+    expect(after.artifacts.some(a => a.kind === "video_prompt" && a.scope.shotIds.includes("shot_1b") && a.generation > before.generation)).toBe(false);
+    expect(h.send.mock.calls.filter(([r, , kind]) => r.run.generation > before.generation && kind === "vision" && r.operation.metadata?.shotId === "shot_1b")).toHaveLength(1);
+    expect(filmFindArtifact(after, "video_prompt:shot_2")!.id).toBe(filmFindArtifact(before, "video_prompt:shot_2")!.id);
+  });
   it("regenerates a prompt with current image bytes and sends no image generation", async () => {
     const h = harness(), { run } = await h.start(); await h.drain(run.id);
     const before = (await h.service.get(h.projectId, run.id)).run, imageId = filmFindArtifact(before, "frame:shot_1")!.id;
@@ -479,6 +574,60 @@ describe("professional film pipeline using controlled model/media ports", () => 
     expect(current.state).toBe("WAITING_EXTERNAL_VIDEO");
     expect(current.artifacts.filter(a => a.current && a.kind !== "configuration").every(a => a.acceptance === "human_approved")).toBe(true);
     expect(filmFindArtifact(current, "configuration")!.adoption?.mode).toBe("configuration-lock");
+  });
+  it("reschedules an interrupted unadopted shot plan after manually adopting an earlier edited screenplay", async () => {
+    const h = harness(), { run } = await h.start({ policy: { autoAccept: false, allowUnpricedCalls: true, maxCalls: 80 } }); await h.drain(run.id);
+    let current = (await h.service.get(h.projectId, run.id)).run;
+    for (let step = 0; step < 25 && current.currentStage !== "cinedance"; step++) current = await approveCurrentStage(h, current);
+    expect(current).toMatchObject({ currentStage: "cinedance", state: "NEEDS_ATTENTION" });
+    expect(current.stages.find(s => s.key === "cinedance")?.state).toBe("running");
+    const pendingPlan = current.artifacts.find(a => a.kind === "shot_plan" && !a.adoption)!;
+    expect(pendingPlan).toMatchObject({ current: false, stale: false, validation: { status: "passed" } });
+    const priorCall = structuredClone(current.calls.find(c => c.artifactIds.includes(pendingPlan.id))!);
+    const script = filmFindArtifact(current, "screenplay:1")!, unchangedScene = filmFindArtifact(current, "screenplay_scene:scene_2")!.id;
+    const content = structuredClone(script.content) as { body: string; scenes: Array<{ action: string }> };
+    content.body += "\n林把信放入口袋。"; content.scenes[0]!.action += "林把信放入口袋。";
+    current = (await h.service.reviseArtifact(h.projectId, run.id, script.id, { expectedVersion: current.rowVersion, content })).run;
+    const edited = current.artifacts.at(-1)!;
+    current = (await h.service.acceptArtifact(h.projectId, run.id, edited.id, { expectedVersion: current.rowVersion,
+      expectedCurrentArtifactId: script.id, contentHash: edited.contentHash })).run;
+    expect(current).toMatchObject({ currentStage: "screenplay", state: "NEEDS_ATTENTION" });
+    expect(current.stages.find(s => s.key === "cinedance")?.state).toBe("pending");
+    expect(current.stages.find(s => s.key === "worldbuilding")?.state).toBe("skipped");
+    expect(current.stages.find(s => s.key === "synopsis")?.state).toBe("complete");
+    expect(current.calls.find(c => c.id === priorCall.id)).toEqual(priorCall);
+    const screenplayCalls = h.send.mock.calls.filter(([r]) => r.stage === "screenplay").length;
+    await h.service.resume(h.projectId, run.id, { expectedVersion: current.rowVersion }); await h.drain(run.id);
+    current = (await h.service.get(h.projectId, run.id)).run;
+    for (let step = 0; step < 35 && current.state !== "WAITING_EXTERNAL_VIDEO"; step++) current = await approveCurrentStage(h, current);
+    expect(current).toMatchObject({ state: "WAITING_EXTERNAL_VIDEO", currentStage: null, blockers: [] });
+    expect(current.stages.every(s => s.state === "complete" || s.state === "skipped")).toBe(true);
+    expect(filmFindArtifact(current, "screenplay:1")!.id).toBe(edited.id);
+    expect(filmFindArtifact(current, "screenplay_scene:scene_2")!.id).toBe(unchangedScene);
+    expect(current.artifacts.find(a => a.id === pendingPlan.id)).toMatchObject({ current: false, stale: true, adoption: null });
+    expect(current.calls.find(c => c.id === priorCall.id)).toEqual(priorCall);
+    expect(filmFindArtifact(current, "shot_plan:1")!.id).not.toBe(pendingPlan.id);
+    expect(h.send.mock.calls.filter(([r]) => r.stage === "screenplay")).toHaveLength(screenplayCalls);
+    expect(current.calls.some(c => c.errorCode === "FILM_EPISODES_INCOMPLETE")).toBe(false);
+  });
+  it("does not move an interrupted stage or adopt an earlier edit while its original request remains UNKNOWN", async () => {
+    const h = harness(), { run } = await h.start({ policy: { autoAccept: false, allowUnpricedCalls: true, maxCalls: 80 } }); await h.drain(run.id);
+    let current = (await h.service.get(h.projectId, run.id)).run;
+    for (let step = 0; step < 25 && current.currentStage !== "acting"; step++) current = await approveCurrentStage(h, current);
+    const send = h.send.getMockImplementation()!;
+    h.send.mockImplementation(async (request, input, kind) => request.stage === "cinedance" && kind === "text"
+      ? { outcome: "unknown", content: null, errorCode: "LOST_RECEIPT", providerRequestId: "original-shot-plan", responseModel: null,
+        usage: { status: "unknown", inputTokens: null, outputTokens: null, totalTokens: null } }
+      : send(request, input, kind));
+    current = await approveCurrentStage(h, current);
+    expect(current).toMatchObject({ currentStage: "cinedance", state: "NEEDS_ATTENTION" }); expect(current.calls.at(-1)?.state).toBe("unknown");
+    const script = filmFindArtifact(current, "screenplay:1")!, content = structuredClone(script.content) as { body: string; scenes: Array<{ action: string }> };
+    content.body += "\n林把信放入口袋。"; content.scenes[0]!.action += "林把信放入口袋。";
+    current = (await h.service.reviseArtifact(h.projectId, run.id, script.id, { expectedVersion: current.rowVersion, content })).run;
+    const candidate = current.artifacts.at(-1)!;
+    await expect(h.service.acceptArtifact(h.projectId, run.id, candidate.id, { expectedVersion: current.rowVersion,
+      expectedCurrentArtifactId: script.id, contentHash: candidate.contentHash })).rejects.toMatchObject({ code: "FILM_REQUEST_UNSETTLED" });
+    expect((await h.service.get(h.projectId, run.id)).run).toEqual(current);
   });
   it("saves and adopts a manual screenplay edit, then synchronizes projections without paying to rewrite that adopted script", async () => {
     const h = harness(), { run } = await h.start(); await h.drain(run.id);

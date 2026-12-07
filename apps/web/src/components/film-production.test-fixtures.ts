@@ -1,5 +1,5 @@
 import {
-  FILM_MEDIA_SCHEMA, FILM_PACKAGE_SCHEMA, FILM_PRODUCTION_SCHEMA, FILM_SKILL_VERSION, FILM_STAGES, FILM_STAGE_LABELS,
+  FILM_MEDIA_SCHEMA, FILM_PACKAGE_SCHEMA, FILM_PRODUCTION_SCHEMA, FILM_SKILL_VERSION, FILM_STAGES, FILM_STAGE_LABELS, FILM_SUPPORTED_ASPECT_RATIOS,
   filmProductionStartSchema,
   type FilmArtifact, type FilmMediaView, type FilmProductionOptions, type FilmProductionRun, type FilmShot, type FilmVideoPrompt,
 } from "@ai-drama/contracts";
@@ -11,7 +11,7 @@ export const FILM_TEST_RUN = filmFixtureId(2);
 export const FILM_TEST_DATE = "2026-12-07T02:00:00.000Z";
 const hash = (n: number) => String(n).padStart(64, "0");
 export function filmFixtureOptions(): FilmProductionOptions {
-  return { schema: FILM_PRODUCTION_SCHEMA, enabled: true, storageReady: true, executorReady: true, stages: FILM_STAGES.map((key) => ({ key, label: FILM_STAGE_LABELS[key] })), entryModes: ["idea", "script", "continue", "rework"], blockers: [], skillVersion: FILM_SKILL_VERSION, videoGenerationEnabled: false };
+  return { schema: FILM_PRODUCTION_SCHEMA, enabled: true, storageReady: true, executorReady: true, stages: FILM_STAGES.map((key) => ({ key, label: FILM_STAGE_LABELS[key] })), entryModes: ["idea", "script", "continue", "rework"], supportedAspectRatios: FILM_SUPPORTED_ASPECT_RATIOS, blockers: [], skillVersion: FILM_SKILL_VERSION, videoGenerationEnabled: false };
 }
 export function filmFixtureArtifact(stage: FilmArtifact["stage"], n: number, body: string): FilmArtifact {
   return { id: filmFixtureId(n), runId: FILM_TEST_RUN, stage, key: `${stage}:1`, kind: stage, scope: { episodeNos: [1], sceneIds: [], shotIds: [] }, revisionNo: 1, generation: 1, adoption: null, content: { body }, contentHash: hash(n), dependencies: [], validation: { status: "passed", checks: [{ code: "structure", passed: true, message: "场次与人物引用完整" }] }, acceptance: "policy_accepted", current: true, stale: false, source: "generated", skillVersion: FILM_SKILL_VERSION, createdAt: FILM_TEST_DATE };

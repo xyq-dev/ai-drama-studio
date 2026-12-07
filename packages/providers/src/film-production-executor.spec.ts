@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { filmAdoptArtifact, filmMakeArtifact, filmNewCall, newFilmRun } from "@ai-drama/domain";
+import { filmAdoptArtifact, filmLockConfiguration, filmMakeArtifact, filmNewCall, newFilmRun } from "@ai-drama/domain";
 import { filmProductionStartSchema, filmVideoPromptSchema, type FilmArtifactDraft, type FilmExecutionRequest, type FilmExecutionResult, type FilmOperationPlan, type FilmShot } from "@ai-drama/contracts";
 import { DefaultFilmProductionExecutor, type FilmMediaPort, type FilmModelPort } from "./film-production-executor";
 import { filmVisionAnswerSchema } from "./film-production-prompts";
+import { filmFrameMatchesAspectRatio } from "./film-media-io";
 
 function harness(kind: FilmOperationPlan["kind"], checkpoint: Record<string, unknown> | null, providerRequestId: string | null = "original-request") {
   const run = newFilmRun({ workspaceId: randomUUID(), projectId: randomUUID(), actorId: "creator", ownerAccountId: null,
@@ -56,32 +57,64 @@ function visionHarness(response: Record<string, unknown>) {
   const validation = { status: "passed" as const, checks: [{ code: "FIXTURE", passed: true, message: "Controlled source fixture" }] };
   const adopt = (draft: FilmArtifactDraft, stage: FilmExecutionRequest["stage"] = "cinedance") => {
     const artifact = filmMakeArtifact(run, stage, draft, new Date().toISOString()); run.artifacts.push(artifact);
-    filmAdoptArtifact(run, artifact.id, null, "policy_accepted"); return artifact;
+    if (artifact.kind === "configuration") filmLockConfiguration(run, artifact.id, new Date().toISOString());
+    else filmAdoptArtifact(run, artifact.id, null, "policy_accepted"); return artifact;
   };
+  adopt({ key: "configuration", kind: "configuration", content: { models: {}, media: {}, skillVersion: run.skillVersion, videoMode: "external-upload" }, validation }, "synopsis");
   const shot: FilmShot = { shotId: "shot1", sceneId: "scene1", episodeNo: 1, shotNo: 1, title: "Opening", purpose: "Establish the room", durationMs: 10000,
     imagePrompt: "A person in a blue coat stands in a room", action: "The person turns", camera: "Static medium shot", environment: "Daylight", characterIds: [], dialogue: [] };
   const plan = adopt({ key: "shot_plan:1", kind: "shot_plan", content: { shots: [shot] }, validation });
+  adopt({ key: "shot:shot1", kind: "shot", content: { ...shot }, validation });
   const script = adopt({ key: "screenplay:1", kind: "screenplay", content: { body: "A person turns in a room." }, validation }, "screenplay");
   const acting = adopt({ key: "acting:1", kind: "acting", content: { body: "Turn slowly." }, validation }, "acting");
-  const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2s1kAAAAASUVORK5CYII=", image = Buffer.from(base64, "base64");
+  const base64 = "iVBORw0KGgoAAAANSUhEUgAAABIAAAAgCAIAAACQHr+mAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAHUlEQVR4nGNgYPhHFhrVNqptVNuotlFto9oGsTYAxlY7nxcyWtQAAAAASUVORK5CYII=", image = Buffer.from(base64, "base64");
   const frame = adopt({ key: "frame:shot1", kind: "frame", content: { shotId: shot.shotId, object: { objectKey: "fixture/first-frame.png", mimeType: "image/png",
-    checksumSha256: createHash("sha256").update(image).digest("hex"), byteSize: image.length } }, validation });
+    checksumSha256: createHash("sha256").update(image).digest("hex"), byteSize: image.length, width: 18, height: 32 } }, validation });
   const send = vi.fn<FilmModelPort["send"]>(async (_context, request, kind) => {
     expect(kind).toBe("vision"); expect(request.images?.[0]?.base64).toBe(base64);
     return { outcome: "answered", content: JSON.stringify(response), providerRequestId: "vision-receipt", responseModel: "vision-fixture", errorCode: null,
       usage: { status: "present", inputTokens: 10, outputTokens: 20, totalTokens: 30 } };
   });
   const unused = vi.fn(async () => { throw new Error("Only the controlled vision call is expected"); });
+  const readImage = vi.fn<FilmMediaPort["readImage"]>(async () => ({ mimeType: "image/png", base64 }));
   const executor = new DefaultFilmProductionExecutor({ ready: unused, freeze: unused, send },
-    { ready: unused, freeze: unused, quote: unused, image: unused, speech: unused, compose: unused, poll: unused, readImage: async () => ({ mimeType: "image/png", base64 }) });
+    { ready: unused, freeze: unused, quote: unused, image: unused, speech: unused, compose: unused, poll: unused, readImage });
   const request = (operation: FilmOperationPlan): FilmExecutionRequest => ({ run, stage: "cinedance", artifacts: run.artifacts.filter(a => a.current), instruction: null,
     operation, call: filmNewCall(run, "cinedance", operation, new Date().toISOString()) });
   const vision = request({ kind: "vision", operationKey: "vision:shot1", metadata: { shotId: "shot1" },
     dependencies: [frame, script, plan, acting].map(a => ({ artifactId: a.id, contentHash: a.contentHash })) });
-  return { run, executor, vision, send, adopt, package: () => executor.execute(request({ kind: "local", operationKey: "package:scene1", metadata: { sceneId: "scene1" } })) };
+  return { run, executor, vision, send, readImage, frame, adopt, package: () => executor.execute(request({ kind: "local", operationKey: "package:scene1", metadata: { sceneId: "scene1" } })) };
 }
 
 describe("film vision response and stored prompt share one contract", () => {
+  it.each([{ width: 1024, height: 1536 }, { width: 1280, height: 720 }, { width: 960, height: 960 }, {}])("blocks a stored $width x $height frame before planning or sending vision", async (dimensions) => {
+    const h = visionHarness(visionAnswer);
+    const object = h.frame.content.object as Record<string, unknown>; delete object.width; delete object.height; Object.assign(object, dimensions);
+    const original = structuredClone(h.run);
+    await expect(h.executor.plan(h.vision)).rejects.toMatchObject({ name: "FilmNotSentError", code: "FILM_FRAME_ASPECT_RATIO_INVALID" });
+    await expect(h.executor.execute(h.vision)).rejects.toMatchObject({ name: "FilmNotSentError", code: "FILM_FRAME_ASPECT_RATIO_INVALID" });
+    expect(h.send).not.toHaveBeenCalled(); expect(h.readImage).not.toHaveBeenCalled(); expect(h.run).toEqual(original);
+  });
+  it.each(["frame", "prompt"] as const)("rejects an otherwise exact package when its stored %s ratio disagrees with the run", async (kind) => {
+    const h = visionHarness(visionAnswer), result = await h.executor.execute(h.vision);
+    if (result.outcome !== "answered") throw new Error("Answered prompt expected");
+    const candidate = h.adopt(result.artifacts[0]!);
+    if (kind === "frame") Object.assign(h.frame.content.object as object, { width: 1024, height: 1536 });
+    else candidate.content.aspectRatio = "16:9";
+    const original = structuredClone(h.run);
+    await expect(h.package()).resolves.toMatchObject({ outcome: "rejected", code: "FILM_FRAME_ASPECT_RATIO_INVALID" });
+    const checked = await h.executor.validateArtifact(h.vision, { ...result.artifacts[0]!, content: candidate.content });
+    expect(checked).toMatchObject({ status: "failed", checks: [{ code: "FILM_FRAME_ASPECT_RATIO_INVALID" }] });
+    expect(h.send).toHaveBeenCalledTimes(1); expect(h.run).toEqual(original);
+  });
+  it("checks exact positive bounded pixel ratios while retaining validation of historical landscape and square frames", () => {
+    expect(filmFrameMatchesAspectRatio({ width: 720, height: 1280 }, "9:16")).toBe(true);
+    expect(filmFrameMatchesAspectRatio({ width: 1080, height: 1920 }, "9:16")).toBe(true);
+    expect(filmFrameMatchesAspectRatio({ width: 1280, height: 720 }, "16:9")).toBe(true);
+    expect(filmFrameMatchesAspectRatio({ width: 960, height: 960 }, "1:1")).toBe(true);
+    for (const dimensions of [null, {}, { width: 0, height: 0 }, { width: 7.2, height: 12.8 }, { width: 720, height: 1279 }, { width: 9000, height: 16000 }])
+      expect(filmFrameMatchesAspectRatio(dimensions, "9:16")).toBe(false);
+  });
   it.each(visionLimits)("enforces the same $maximum character bound for $field before and after storage", ({ field, maximum, array }) => {
     const responseField = filmVisionAnswerSchema.shape[field], storedField = filmVideoPromptSchema.shape[field];
     expect(responseField).toBe(storedField);

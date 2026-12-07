@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { FilmNotSentError, filmProductionStartSchema, type FilmArtifact, type FilmArtifactDraft, type FilmExecutionRequest, type FilmExecutionResult, type FilmProductionExecutor, type FilmShot } from "@ai-drama/contracts";
+import { FILM_SUPPORTED_ASPECT_RATIOS, FilmNotSentError, filmProductionStartSchema, type FilmArtifact, type FilmArtifactDraft, type FilmExecutionRequest, type FilmExecutionResult, type FilmProductionExecutor, type FilmShot } from "@ai-drama/contracts";
 import { InMemoryFilmProductionStore, runWithStoreCreatorAccess } from "@ai-drama/database";
 import { filmAdoptArtifact, filmLockConfiguration, filmMakeArtifact, newFilmRun } from "@ai-drama/domain";
 import { DefaultFilmProductionExecutor, type FilmMediaPort } from "@ai-drama/providers";
@@ -61,6 +61,31 @@ async function currentExternalVideo(unitIds = ["unit1"]) {
   return { ...h, scope, waiting, video: waiting.artifacts.find(a => a.kind === "external_video")!, scheduled: vi.spyOn(h.deps, "schedule") };
 }
 describe("durable film orchestration", () => {
+  it("advertises the current new-production aspect ratios without narrowing historical settings", async () => {
+    const h = setup();
+    expect((await h.service.options()).supportedAspectRatios).toEqual(FILM_SUPPORTED_ASPECT_RATIOS);
+    expect(FILM_SUPPORTED_ASPECT_RATIOS).toEqual(["9:16"]);
+    for (const aspectRatio of ["9:16", "16:9", "1:1"]) expect(filmProductionStartSchema.parse({ idea: "历史设置", settings: { aspectRatio } }).settings.aspectRatio).toBe(aspectRatio);
+  });
+  it.each(["16:9", "1:1"] as const)("refuses a new %s run before creation, model freezing or any provider send", async aspectRatio => {
+    const h = setup(), freeze = vi.fn(async () => ({})), unused = vi.fn(async () => { throw new Error("Unsupported new aspect ratios must not reach a supplier"); });
+    h.deps.executor = new DefaultFilmProductionExecutor({ ready: async () => ({ ready: true, blockers: [] }), freeze, send: unused },
+      { ready: async () => ({ ready: true, blockers: [] }), freeze, quote: unused, image: unused, speech: unused, compose: unused, poll: unused, readImage: unused });
+    const create = vi.spyOn(h.store, "create"), schedule = vi.spyOn(h.deps, "schedule");
+    await expect(h.start({ settings: { aspectRatio } })).rejects.toMatchObject({ code: "VALIDATION_ERROR", message: expect.stringContaining("9:16") });
+    expect(h.store.runs.size).toBe(0); expect(create).not.toHaveBeenCalled(); expect(schedule).not.toHaveBeenCalled();
+    expect(freeze).not.toHaveBeenCalled(); expect(unused).not.toHaveBeenCalled(); expect(h.deps.authorizeStart).not.toHaveBeenCalled();
+  });
+  it.each(["16:9", "1:1"] as const)("replays an exact existing %s run without rewriting it or enforcing the new-run ratio gate", async aspectRatio => {
+    const h = setup(), body = { idea: "历史比例任务", settings: { aspectRatio } }, context = { actorId: "creator", traceId: "legacy-aspect", idempotencyKey: randomUUID() };
+    const legacy = newFilmRun({ workspaceId: h.workspaceId, projectId: h.projectId, actorId: context.actorId, ownerAccountId: null,
+      input: filmProductionStartSchema.parse(body), now: now.toISOString() }); legacy.state = "PAUSED";
+    const before = (await h.store.create(legacy, context.idempotencyKey)).run, create = vi.spyOn(h.store, "create"); h.deps.enabled = false;
+    expect(await h.service.start(h.projectId, body, context)).toEqual({ created: false, run: before });
+    expect((await h.service.get(h.projectId, legacy.id)).run).toEqual(before); expect(create).not.toHaveBeenCalled();
+    expect(h.deps.authorizeStart).not.toHaveBeenCalled(); expect(h.executor.execute).not.toHaveBeenCalled();
+    await expect(h.service.start(h.projectId, { ...body, settings: { aspectRatio: "9:16" } }, context)).rejects.toMatchObject({ code: "IDEMPOTENCY_KEY_REUSED" });
+  });
   it("normalizes an idea's inactive original text and source references before authorization and persistence", async () => {
     const h = setup(), source = (await h.start({ entry: "script", authorScript: "另一个故事的原稿" })).run;
     const preserved = (await h.service.pause(h.projectId, source.id, { expectedVersion: source.rowVersion })).run;

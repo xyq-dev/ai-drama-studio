@@ -9,7 +9,7 @@ import { pipeline } from "node:stream/promises";
 import { lookup } from "node:dns/promises";
 import { request as httpsRequest } from "node:https";
 import type { LookupFunction } from "node:net";
-import { FILM_IMAGE_MAX_BYTES, FILM_VIDEO_MAX_BYTES, filmMediaObjectSchema, type FilmMediaObject, type FilmVideoProbe } from "@ai-drama/contracts";
+import { FILM_IMAGE_MAX_BYTES, FILM_VIDEO_MAX_BYTES, filmMediaObjectSchema, type FilmMediaObject, type FilmSettings, type FilmVideoProbe } from "@ai-drama/contracts";
 import { blockedAddress } from "./research-fetch";
 import type { MediaFilePut } from "./media-object-stream";
 import type { MediaProviderAdapter, MediaProviderOutput } from "./media-adapter";
@@ -21,6 +21,14 @@ export interface FilmObjectStore {
 }
 export interface FilmMediaTools { workDir: string; ffmpegBin?: string; ffprobeBin?: string }
 export interface FilmMediaScope { workspaceId: string; projectId: string; runId: string }
+/** Match measured image pixels without cropping or stretching. Historical ratios remain readable. */
+export function filmFrameMatchesAspectRatio(dimensions: { width?: number; height?: number } | null | undefined,
+  aspectRatio: FilmSettings["aspectRatio"]): boolean {
+  const ratio = { "9:16": [9, 16], "16:9": [16, 9], "1:1": [1, 1] }[aspectRatio];
+  const width = dimensions?.width, height = dimensions?.height;
+  return Boolean(ratio && Number.isSafeInteger(width) && Number.isSafeInteger(height)
+    && width! > 0 && height! > 0 && width! <= 8192 && height! <= 8192 && width! * ratio[1]! === height! * ratio[0]!);
+}
 const execute = promisify(execFile);
 const invalid = (code = "FILM_MEDIA_INVALID") => new Error(code);
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;

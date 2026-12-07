@@ -43,7 +43,7 @@ function maximumStart() {
     sourceArtifacts: Array.from({ length: 500 }, () => ({ artifactId: PROJECT, contentHash: "a".repeat(64) })),
     scope: { episodeNos: Array.from({ length: 60 }, () => 60), sceneIds: Array.from({ length: 200 }, () => "场".repeat(120)),
       shotIds: Array.from({ length: 500 }, () => "镜".repeat(120)) },
-    settings: { episodeCount: 60, episodeSeconds: 600, aspectRatio: "16:9", style: "风".repeat(1000), language: "语".repeat(40),
+    settings: { episodeCount: 60, episodeSeconds: 600, aspectRatio: "9:16", style: "风".repeat(1000), language: "语".repeat(40),
       imageProvider: "图".repeat(100), visionModel: "视".repeat(160), textModel: "文".repeat(160), maxCharacters: 30, maxScenes: 200, maxShots: 500 },
     policy: { maxCalls: 1000, maxRevisionRounds: 2, autoAccept: false, includeWorldbuilding: false, autoPostprocess: false,
       audioPolicy: "preserve-original", maximumAmount: "999999999.99999999", currency: "CNY", allowUnpricedCalls: false,

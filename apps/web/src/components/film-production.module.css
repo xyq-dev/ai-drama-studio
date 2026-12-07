@@ -53,6 +53,7 @@
 .field textarea, .editor { resize: vertical; min-height: 148px; line-height: 1.75; }
 .field small { color: var(--studio-muted); font-size: 12px; font-weight: 400; }
 .fieldRow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.startStory .fieldRow { align-items: start; }
 .check { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; font-size: 13px; }
 .check input { flex: 0 0 auto; width: 16px; height: 16px; margin-top: 3px; accent-color: var(--studio-accent); }
 .divider { border: 0; border-top: 1px solid var(--studio-line); margin: 4px 0; }

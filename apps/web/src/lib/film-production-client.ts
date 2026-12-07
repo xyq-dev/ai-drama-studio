@@ -8,6 +8,7 @@ import {
   type FilmVideoUpload,
   type FilmVideoUploadStart,
   FILM_RUN_STATES,
+  filmSettingsSchema,
   type FilmArtifact,
   type FilmProductionOptions,
   type FilmProductionRun,
@@ -38,7 +39,11 @@ export function checkedFilmOptions(value: unknown): FilmProductionOptions {
   if (!object(value) || value.schema !== FILM_PRODUCTION_SCHEMA || typeof value.enabled !== "boolean"
     || typeof value.storageReady !== "boolean" || typeof value.executorReady !== "boolean"
     || value.videoGenerationEnabled !== false || !Array.isArray(value.blockers) || !Array.isArray(value.stages)
-    || !Array.isArray(value.entryModes)) throw new ApiError(502, "FILM_OPTIONS_UNAVAILABLE", "暂时无法读取自动制作配置，请稍后重试。");
+    || !Array.isArray(value.entryModes) || !Array.isArray(value.supportedAspectRatios)
+    || value.supportedAspectRatios.length > 3 || new Set(value.supportedAspectRatios).size !== value.supportedAspectRatios.length
+    || value.supportedAspectRatios.some(ratio => typeof ratio !== "string" || !filmSettingsSchema.shape.aspectRatio.safeParse(ratio).success)) {
+    throw new ApiError(502, "FILM_OPTIONS_UNAVAILABLE", "暂时无法读取自动制作配置，请稍后重试。");
+  }
   return value as unknown as FilmProductionOptions;
 }
 

@@ -23,6 +23,7 @@ const MODES: Array<{ key: FilmEntryMode; title: string; description: string }> =
   { key: "continue", title: "继续已有成果", description: "从有效版本接力" },
   { key: "rework", title: "局部优化", description: "只改指定集、场或镜头" },
 ];
+const ASPECT_LABELS = { "9:16": "9:16 竖屏", "16:9": "16:9 横屏", "1:1": "1:1 方形" } as const;
 
 /** Hidden fields from another entry must never become sources for this start, including restored old drafts. */
 function activeStartInput(value: FilmProductionStart): FilmProductionStart {
@@ -50,6 +51,11 @@ export function FilmProductionStartForm({ value, onChange, onStart, options, sou
   const [budgetMode, setBudgetMode] = useState<"amount" | "calls">(value.policy.allowUnpricedCalls && !value.policy.maximumAmount ? "calls" : "amount");
   useEffect(() => { if (value.policy.allowUnpricedCalls && !value.policy.maximumAmount) setBudgetMode("calls"); }, [value.policy.allowUnpricedCalls, value.policy.maximumAmount]);
   const ready = options?.enabled && options.storageReady && options.executorReady;
+  const supportedAspects = options?.supportedAspectRatios ?? [];
+  const aspectSupported = supportedAspects.includes(value.settings.aspectRatio);
+  const aspectError = options && !aspectSupported ? supportedAspects.length
+    ? `当前自动制作支持 ${supportedAspects.map(ratio => ASPECT_LABELS[ratio]).join("、")}，请改选。`
+    : "暂无可用画幅，请稍后重新读取配置。" : null;
   const needsSources = value.entry === "continue" || value.entry === "rework";
   const sources = sourceRun?.artifacts.filter((a) => (FILM_REUSABLE_KINDS as readonly string[]).includes(a.kind) && a.current && !a.stale && (a.acceptance === "policy_accepted" || a.acceptance === "human_approved")) ?? [];
   const update = (part: Partial<FilmProductionStart>) => { onChange(activeStartInput({ ...value, ...part })); setError(null); setAccepted(false); };
@@ -76,7 +82,7 @@ export function FilmProductionStartForm({ value, onChange, onStart, options, sou
   }
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!ready || busy) return;
+    if (!ready || busy || !aspectSupported) return;
     const input = activeStartInput(value);
     if (input.entry === "script") input.idea = "";
     const parsed = filmProductionStartSchema.safeParse(input);
@@ -112,7 +118,11 @@ export function FilmProductionStartForm({ value, onChange, onStart, options, sou
         <div className={styles.fieldRow}>
           <label className={styles.field}>集数<input type="number" min={1} max={60} value={value.settings.episodeCount} disabled={busy} onChange={(event) => setting({ episodeCount: Number(event.target.value) })} /></label>
           <label className={styles.field}>单集目标时长（秒）<input type="number" min={15} max={600} value={value.settings.episodeSeconds} disabled={busy} onChange={(event) => setting({ episodeSeconds: Number(event.target.value) })} /></label>
-          <label className={styles.field}>画幅<select value={value.settings.aspectRatio} disabled={busy} onChange={(event) => setting({ aspectRatio: event.target.value as FilmProductionStart["settings"]["aspectRatio"] })}><option value="9:16">9:16 竖屏</option><option value="16:9">16:9 横屏</option><option value="1:1">1:1 方形</option></select></label>
+          <label className={styles.field}>画幅<select aria-label="画幅" value={value.settings.aspectRatio} disabled={busy || !supportedAspects.length}
+            aria-invalid={aspectError ? true : undefined} aria-describedby={aspectError ? "film-aspect-note" : undefined}
+            onChange={(event) => setting({ aspectRatio: event.target.value as FilmProductionStart["settings"]["aspectRatio"] })}>
+            {Object.entries(ASPECT_LABELS).map(([ratio, label]) => <option key={ratio} value={ratio} disabled={!supportedAspects.includes(ratio as FilmProductionStart["settings"]["aspectRatio"])}>{label}</option>)}
+          </select>{aspectError ? <small id="film-aspect-note" style={{ color: "var(--studio-error)" }} aria-live="polite">{aspectError}</small> : null}</label>
         </div>
         <label className={styles.field}>视觉风格<input value={value.settings.style} maxLength={1000} disabled={busy} onChange={(event) => setting({ style: event.target.value })} /></label>
       </div>
@@ -129,14 +139,14 @@ export function FilmProductionStartForm({ value, onChange, onStart, options, sou
         <label className={styles.check}><input type="checkbox" checked={value.policy.includeWorldbuilding} disabled={busy} onChange={(event) => policy({ includeWorldbuilding: event.target.checked })} />需要独立世界观设定（奇幻、科幻等题材）</label>
         <label className={styles.check}><input type="checkbox" checked={value.policy.autoAccept} disabled={busy} onChange={(event) => policy({ autoAccept: event.target.checked })} />在本次范围与预算内，检查通过后自动采用并继续</label>
         <label className={styles.check}><input type="checkbox" checked={value.policy.autoPostprocess} disabled={busy} onChange={(event) => policy({ autoPostprocess: event.target.checked })} />{value.policy.audioPolicy === "replace-dialogue" ? "视频就绪后，自动配音、字幕和合成" : "视频就绪后，保留原声与内嵌字幕并合成"}</label>
-        <label className={styles.check}><input type="checkbox" checked={accepted} disabled={busy || !ready} onChange={(event) => setAccepted(event.target.checked)} />
+        <label className={styles.check}><input type="checkbox" checked={accepted} disabled={busy || !ready || !aspectSupported} onChange={(event) => setAccepted(event.target.checked)} />
           <span>我确认上述范围、音轨策略及费用控制方式。系统不生成视频；出现预算、来源或质量问题时暂停。</span>
         </label>
     </div></aside>
     <div className={styles.startActions}>
       {error ? <p className={styles.error} role="alert">{error}</p> : null}
       {!ready ? <div className={styles.notice} role="status"><strong>自动制作暂未就绪</strong><p>{options?.blockers.map((b) => b.message).join("；") || "正在确认服务端配置，暂时不能启动。"}</p></div> : null}
-      <div className={styles.actions}><button type="submit" className={styles.primary} disabled={busy || !ready || !accepted}>{busy ? "正在启动…" : "开始自动制作"}</button>{onCancel ? <button type="button" className={styles.secondary} onClick={onCancel} disabled={busy}>返回当前任务</button> : null}</div>
+      <div className={styles.actions}><button type="submit" className={styles.primary} disabled={busy || !ready || !aspectSupported || !accepted}>{busy ? "正在启动…" : "开始自动制作"}</button>{onCancel ? <button type="button" className={styles.secondary} onClick={onCancel} disabled={busy}>返回当前任务</button> : null}</div>
     </div>
   </form>;
 }

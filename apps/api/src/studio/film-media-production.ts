@@ -3,12 +3,12 @@ import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { FilmArtifact, FilmArtifactDraft, FilmExecutionRequest, FilmExecutionResult, FilmMediaObject, FilmProductionRun, FilmScope, FilmShot, RealMediaConfiguration } from "@ai-drama/contracts";
-import { FilmNotSentError, filmMediaObjectSchema, filmScopeSchema } from "@ai-drama/contracts";
+import { FILM_SUPPORTED_ASPECT_RATIOS, FilmNotSentError, filmMediaObjectSchema, filmScopeSchema, isAutoStoryboardDashScopeImageConfiguration } from "@ai-drama/contracts";
 import { PersistenceError } from "@ai-drama/database";
 import { filmHash, filmScopeWithin } from "@ai-drama/domain";
 import {
   MediaSubmissionUnknownError, ServerRealMediaRuntime, filmAllShots, filmCurrentArtifacts, filmDownloadOutput, filmFindArtifact,
-  filmHashFile, filmMaterialize, filmObjectKey, filmReadImage, filmReadObjectFile, filmSha256, filmWriteStream,
+  filmFrameMatchesAspectRatio, filmHashFile, filmMaterialize, filmObjectKey, filmReadImage, filmReadObjectFile, filmSha256, filmWriteStream,
   type FilmMediaPort, type FilmMediaTools, type FilmObjectStore, type MediaProviderAdapter, type MediaProviderOutput,
   type RealMediaEnvironment,
 } from "@ai-drama/providers";
@@ -35,7 +35,7 @@ function fail(code: string, message: string): never { throw new PersistenceError
 const ref = (a: FilmArtifact) => ({ artifactId: a.id, contentHash: a.contentHash });
 const taskId = (r: FilmProductionRun, kind: "image" | "tts") => `${r.id}:media:${kind}`;
 const featureOf = (kind: "image" | "tts") => kind === "image" ? "storyboard" as const : "voice" as const;
-const reject = (code: string, message: string): FilmExecutionResult => ({ outcome: "rejected", code, message, retryable: false });
+const reject = (code: string, message: string): Extract<FilmExecutionResult, { outcome: "rejected" }> => ({ outcome: "rejected", code, message, retryable: false });
 const objectOf = (a: FilmArtifact) => filmMediaObjectSchema.parse(a.content.object);
 const scope = (run: FilmProductionRun) => ({ workspaceId: run.workspaceId, projectId: run.projectId, runId: run.id });
 const RECEIPT_CHUNK_BYTES = 4 * 1024 * 1024;
@@ -68,8 +68,16 @@ export class FilmMediaProduction implements FilmMediaPort {
     if (!this.deps.mediaRuntime.enabled || !this.deps.mediaRuntime.receiptCipher || !this.deps.featureConfig) blockers.push({ code: "FILM_MEDIA_UNAVAILABLE", message: "真实媒体能力或回执加密尚未配置。" });
     const binding = await this.deps.featureConfig?.readBinding("storyboard");
     if (!binding || binding.source !== "enabled" || binding.modelUnavailable || !["openai", "bailian"].includes(binding.vendor)) blockers.push({ code: "FILM_IMAGE_CONFIG_REQUIRED", message: "请在管理端启用可用的分镜生图模型。" });
+    else if (binding.vendor !== "bailian" || binding.model !== "qwen-image-3.0") blockers.push({ code: "FILM_IMAGE_PROFILE_UNSUPPORTED", message: "当前分镜配置无法生成已验证的 9:16 首帧，请在管理端选择兼容配置。" });
     try { await this.toolsReady(); } catch { blockers.push({ code: "FILM_LOCAL_MEDIA_UNAVAILABLE", message: "本地媒体校验工具尚未就绪。" }); }
     return { ready: blockers.length === 0, blockers };
+  }
+  private imageProfile(run: FilmProductionRun, configuration?: RealMediaConfiguration): void {
+    if (!(FILM_SUPPORTED_ASPECT_RATIOS as readonly string[]).includes(run.input.settings.aspectRatio))
+      fail("FILM_ASPECT_RATIO_UNSUPPORTED", "当前创作流程仅支持生成 9:16 竖屏首帧；已有成果仍可查看。");
+    // These are the existing adapter's exact immutable defaults, not a claim about the vendor's other capabilities.
+    if (configuration && (!isAutoStoryboardDashScopeImageConfiguration(configuration) || Object.keys(configuration.parameters).length !== 0))
+      fail("FILM_IMAGE_PROFILE_UNSUPPORTED", "锁定的分镜配置与已验证的 9:16 首帧不兼容，未调用生图供应商。");
   }
   private async locked(run: FilmProductionRun, kind: "image" | "tts", freeze = false, query = false): Promise<{ runtime: Runtime; selection: FrozenSelection }> {
     const config = this.deps.featureConfig ?? fail("FILM_MEDIA_CONFIG_REQUIRED", "媒体管理配置未就绪。"), feature = featureOf(kind);
@@ -107,8 +115,10 @@ export class FilmMediaProduction implements FilmMediaPort {
     return { runtime, selection };
   }
   async freeze(run: FilmProductionRun): Promise<Record<string, unknown>> {
+    this.imageProfile(run);
     const ready = await this.ready(); if (!ready.ready) fail(ready.blockers[0]!.code, ready.blockers[0]!.message);
     const image = (await this.locked(run, "image", true)).selection;
+    this.imageProfile(run, image.configuration);
     if (run.input.settings.imageProvider && ![image.configuration.providerKey, image.binding.vendor].includes(run.input.settings.imageProvider)) fail("FILM_MEDIA_SELECTION_CHANGED", "当前分镜模型与管理端启用模型不一致。");
     const tts = run.input.policy.audioPolicy === "replace-dialogue" ? (await this.locked(run, "tts", true)).selection : undefined;
     return { image, ...(tts ? { tts } : {}) };
@@ -116,6 +126,7 @@ export class FilmMediaProduction implements FilmMediaPort {
   async quote(run: FilmProductionRun, kind: "image" | "tts", metadata: Record<string, unknown>) {
     const frozen = (filmFindArtifact(run, "configuration")?.content.media as unknown as FrozenMedia | undefined)?.[kind];
     if (!frozen) fail("FILM_MEDIA_CONFIGURATION_REQUIRED", "媒体配置未锁定。");
+    if (kind === "image") this.imageProfile(run, frozen.configuration);
     const count = kind === "image" ? 1 : [...String(metadata.text ?? "")].length;
     if (!count) fail("FILM_SPEECH_EMPTY", "配音文本为空。");
     const price = units(frozen.configuration.unitPrice) * BigInt(count);
@@ -160,7 +171,10 @@ export class FilmMediaProduction implements FilmMediaPort {
     let prepared: { runtime: Runtime; selection: FrozenSelection }, adapter: MediaProviderAdapter;
     try {
       if (request.signal?.aborted) fail("FILM_CANCELED_BEFORE_SEND", "任务已停止，未发送媒体请求。");
-      prepared = await this.locked(request.run, kind); await this.toolsReady();
+      if (kind === "image") this.imageProfile(request.run);
+      prepared = await this.locked(request.run, kind);
+      if (kind === "image") this.imageProfile(request.run, prepared.selection.configuration);
+      await this.toolsReady();
       adapter = await prepared.runtime.adapterFor(prepared.selection.configuration, "submit");
       const maximum = kind === "image" ? 2000 : prepared.selection.configuration.providerKey === "dashscope-media" ? 600 : 2000;
       // Image adapters and the accepted shot schema both count UTF-16 units; TTS retains its character quota.
@@ -312,6 +326,9 @@ export class FilmMediaProduction implements FilmMediaPort {
         fail("FILM_MEDIA_RECEIPT_INVALID", "资产图片回执范围与原资产定义不一致。");
     }
     const bytes = await (this.deps.downloadOutput ?? filmDownloadOutput)(output, adapter), measured = await filmMaterialize(bytes, output.kind as "IMAGE" | "AUDIO", this.deps);
+    if (kind === "image" && metadata.shotId && !filmFrameMatchesAspectRatio(measured, request.run.input.settings.aspectRatio))
+      return { ...reject("FILM_FRAME_ASPECT_RATIO_INVALID", "实际首帧画幅与创作设置不一致，未采用该图片；请上传符合画幅的原图。"),
+        providerRequestId: request.call.providerRequestId, checkpoint };
     const checksumSha256 = filmSha256(measured.bytes), object: FilmMediaObject = { objectKey: filmObjectKey(scope(request.run), request.call.id, checksumSha256, kind === "image" ? "png" : "wav"),
       checksumSha256, byteSize: measured.bytes.byteLength, mimeType: measured.mimeType, ...(measured.width ? { width: measured.width, height: measured.height } : {}),
       ...(measured.durationMs ? { durationMs: measured.durationMs } : {}) };

@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { filmProductionStartSchema, type FilmArtifact, type FilmArtifactDraft, type FilmExecutionRequest, type FilmPackageManifest, type FilmProductionRun, type FilmScope, type FilmShot, type RealMediaConfiguration } from "@ai-drama/contracts";
+import { filmProductionStartSchema, type FilmArtifact, type FilmArtifactDraft, type FilmExecutionRequest, type FilmMediaObject, type FilmPackageManifest, type FilmProductionRun, type FilmScope, type FilmShot, type RealMediaConfiguration } from "@ai-drama/contracts";
 import { filmAdoptArtifact, filmHash, filmLockConfiguration, filmMakeArtifact, newFilmRun } from "@ai-drama/domain";
 import { InMemoryFilmProductionStore } from "@ai-drama/database";
 import { DefaultFilmProductionExecutor, FILM_DEFAULT_FRAME_REGENERATION_INSTRUCTION, filmCurrentArtifacts, filmDownloadOutput, filmObjectKey, filmReadImage, filmSha256, filmValidateVideo, filmWriteStream, ServerRealMediaRuntime, type FilmModelPort, type FilmObjectStore, type MediaGenerationRequest, type MediaProviderAdapter, type MediaProviderOutput } from "@ai-drama/providers";
@@ -66,14 +66,15 @@ async function assetsRequest(run: FilmProductionRun, executor: DefaultFilmProduc
   Object.assign(req.call, { stage: "assets", operation, kind: operation.kind, inputHash: filmHash(operation), maximumAmount: operation.maximumAmount ?? null, currency: operation.currency ?? null });
   return req;
 }
-function production(store: FilmObjectStore, providerOutput?: MediaProviderOutput) {
+function production(store: FilmObjectStore, providerOutput?: MediaProviderOutput, imageConfiguration: Partial<RealMediaConfiguration> = {}) {
   const calls: MediaGenerationRequest[] = [], authorize = vi.fn(async () => undefined), locks = new Map<string, Record<string, unknown>>(); let enabled = true;
   const cipherRuntime = new ServerRealMediaRuntime(workspaceId, { REAL_MEDIA_ENABLED: "true", REAL_MEDIA_RECEIPT_KEY: Buffer.alloc(32, 5).toString("base64") }, true);
   const config = (capability: "image.generate" | "audio.tts"): RealMediaConfiguration => ({ id: capability === "image.generate" ? "bfa0d13b-fcce-4d68-a76f-8e949adcc66e" : "d2dfe4bc-71a1-4e7b-9fb2-df213ebd1809",
     version: "fixture-v1", providerKey: "dashscope-media", capability, model: capability === "image.generate" ? "qwen-image-3.0" : "qwen3-tts-flash", region: "beijing",
     credentialRef: "env:dashscope-media", credentialVersion: "fixture-v1", priceVersion: "fixture-v1", currency: "CNY", unitPrice: "0.001", maximumOperationAmount: "10", unitType: capability === "image.generate" ? "image" : "character",
-    parameters: { voice: "Cherry" }, enabled: true, queryAllowed: true });
-  const adapter: MediaProviderAdapter = { providerKey: "dashscope-media", capabilities: () => ["image.generate", "audio.tts"],
+    parameters: capability === "image.generate" ? {} : { voice: "Cherry" }, enabled: true, queryAllowed: true,
+    ...(capability === "image.generate" ? imageConfiguration : {}) });
+  const adapter: MediaProviderAdapter = { providerKey: config("image.generate").providerKey, capabilities: () => ["image.generate", "audio.tts"],
     async submit(input) { calls.push(input); return { kind: "succeeded", providerRequestId: `fixture-${calls.length}`, outputs: [providerOutput ?? { kind: input.capability === "image.generate" ? "IMAGE" : "AUDIO", retrieval: { kind: "HANDLE", handle: "fixture" } }] }; },
     async inspect() { throw new Error("Synchronous saved receipt must be reused"); }, async resolveOutput(output) {
       if (output.retrieval.kind === "URI" && output.retrieval.uri.startsWith("data:image/png;base64,")) return { uri: output.retrieval.uri };
@@ -82,12 +83,29 @@ function production(store: FilmObjectStore, providerOutput?: MediaProviderOutput
     configurationForImageProvider: async () => config("image.generate"), configurationFor: async () => config("audio.tts"), minimaxTtsConfiguration: async () => null,
     minimaxSpeechCatalog: async () => ({ available: false, reasonCode: "SPEECH_PROVIDER_NOT_CONFIGURED", catalogVersion: "none", voices: [] }),
     speechCatalog: async () => ({ available: true, reasonCode: null, catalogVersion: "fixture-v1", voices: [{ voiceId: "Cherry" }] }), adapterFor: async () => adapter };
-  const featureConfig = { readBinding: async (feature: string) => enabled ? ({ source: "enabled", feature, vendor: "bailian", model: feature === "storyboard" ? "qwen-image-3.0" : "qwen3-tts-flash", configVersion: "fixture-v1", credentialRef: "fixture", secret: "offline-fixture-key" }) : null,
+  const featureConfig = { readBinding: async (feature: string) => enabled ? ({ source: "enabled", feature,
+    vendor: feature === "storyboard" && config("image.generate").providerKey === "openai-media" ? "openai" : "bailian",
+    model: feature === "storyboard" ? config("image.generate").model : "qwen3-tts-flash", configVersion: "fixture-v1", credentialRef: "fixture", secret: "offline-fixture-key" }) : null,
     rememberLock: async (lock: Record<string, unknown>) => { locks.set(String(lock.taskId), lock); }, credentialForTask: async (_f: string, _w: string, id: string) => { const lock = locks.get(id); return lock ? { ...lock, apiKey: "offline-fixture-key", versionId: "fixture-v1" } : null; }, recordExecution: async () => undefined };
   const p = new FilmMediaProduction({ workspaceId, objects: store, workDir, mediaWorkerRoot: resolve("../../services/media-worker/src"),
     mediaRuntime: runtime as never, runtimeFactory: () => runtime as never, featureConfig: featureConfig as never, authorizeOperation: authorize,
     downloadOutput: async output => providerOutput ? filmDownloadOutput(output, adapter) : output.kind === "IMAGE" ? image : audio });
-  return { port: p, calls, authorize, disable() { enabled = false; } };
+  return { port: p, calls, authorize, config, featureConfig, adapter, disable() { enabled = false; } };
+}
+const openAiImageProfile: Partial<RealMediaConfiguration> = { providerKey: "openai-media", model: "gpt-image-2.5-sunburst", region: "image.example.test",
+  credentialRef: "env:openai-media", currency: "USD", parameters: { baseUrl: "https://image.example.test", quality: "max", size: "1024x1536" } };
+/** Existing locked snapshots deliberately bypass new-start validation; recovery must not replace their configuration. */
+async function legacyImageConfiguration(gen: ReturnType<typeof production>, run: FilmProductionRun) {
+  const binding = (await gen.featureConfig.readBinding("storyboard"))!;
+  await gen.featureConfig.rememberLock({ workspaceId, projectId, taskId: `${run.id}:media:image`, feature: "storyboard", versionId: binding.configVersion,
+    vendor: binding.vendor, model: binding.model, credentialRef: binding.credentialRef });
+  return { image: { configuration: gen.config("image.generate"), binding: { vendor: binding.vendor, model: binding.model,
+    configVersion: binding.configVersion, credentialRef: binding.credentialRef } } };
+}
+async function imageOutput(width: number, height: number): Promise<MediaProviderOutput> {
+  const path = join(workDir, `frame-${randomUUID()}.png`);
+  await execute("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=c=blue:s=${width}x${height}`, "-frames:v", "1", "-threads", "1", "-c:v", "png", path]);
+  return { kind: "IMAGE", retrieval: { kind: "URI", uri: `data:image/png;base64,${(await readFile(path)).toString("base64")}` } };
 }
 async function scene() {
   const obj = objects(), gen = production(obj.store);
@@ -124,8 +142,8 @@ async function scene() {
   const uploads = new UploadStore(), service = new FilmMediaService({ workspaceId, core, store: uploads, objects: obj.store, workDir });
   return { run, shots, plan, pack, coreStore, core, uploads, service, obj, gen };
 }
-async function frameRegenerationScene(imagePrompt: string) {
-  const obj = objects(), gen = production(obj.store);
+async function frameRegenerationScene(imagePrompt: string, providerOutput?: MediaProviderOutput) {
+  const obj = objects(), gen = production(obj.store, providerOutput);
   const run = newFilmRun({ workspaceId, projectId, actorId: "server-owner", ownerAccountId: null,
     input: filmProductionStartSchema.parse({ idea: "Frame regeneration boundary", policy: { maximumAmount: "20", autoAccept: false } }) });
   adopt(run, { key: "configuration", kind: "configuration", content: { media: await gen.port.freeze(run) }, validation }, "synopsis");
@@ -161,6 +179,89 @@ beforeAll(async () => {
 afterAll(async () => { await rm(workDir, { recursive: true, force: true }); });
 
 describe("film media real offline pipeline", () => {
+  it("blocks the incompatible frozen OpenAI 2:3 profile in readiness and before authorizing or creating a new film run", async () => {
+    const obj = objects(), gen = production(obj.store, undefined, openAiImageProfile), store = new InMemoryFilmProductionStore();
+    const unused = vi.fn(async () => { throw new Error("No model dispatch is authorized"); }), authorizeStart = vi.fn(async () => undefined);
+    const core = new FilmProductionService({ workspaceId, store, enabled: true, authorizeStart, schedule: () => undefined,
+      executor: new DefaultFilmProductionExecutor({ ready: async () => ({ ready: true, blockers: [] }), freeze: unused, send: unused }, gen.port) });
+    await expect(gen.port.ready()).resolves.toMatchObject({ ready: false, blockers: [{ code: "FILM_IMAGE_PROFILE_UNSUPPORTED" }] });
+    await expect(core.start(projectId, { idea: "fixture", settings: { aspectRatio: "9:16" } },
+      { actorId: "creator", traceId: "fixture", idempotencyKey: randomUUID() })).rejects.toMatchObject({ code: "FILM_EXECUTOR_UNAVAILABLE" });
+    expect(store.runs.size).toBe(0); expect(authorizeStart).not.toHaveBeenCalled(); expect(unused).not.toHaveBeenCalled(); expect(gen.calls).toHaveLength(0);
+  });
+  it.each([
+    { aspectRatio: "16:9", profile: {}, code: "FILM_ASPECT_RATIO_UNSUPPORTED" },
+    { aspectRatio: "1:1", profile: {}, code: "FILM_ASPECT_RATIO_UNSUPPORTED" },
+    { aspectRatio: "9:16", profile: openAiImageProfile, code: "FILM_IMAGE_PROFILE_UNSUPPORTED" },
+    { aspectRatio: "9:16", profile: { parameters: { size: "1280*720" } }, code: "FILM_IMAGE_PROFILE_UNSUPPORTED" },
+  ])("rejects $aspectRatio / $code at freeze, quote and direct old-run dispatch without supplier or quota calls", async ({ aspectRatio, profile, code }) => {
+    const obj = objects(), gen = production(obj.store, undefined, profile), run = newFilmRun({ workspaceId, projectId, actorId: "creator", ownerAccountId: null,
+      input: filmProductionStartSchema.parse({ idea: "legacy fixture", settings: { aspectRatio } }) });
+    await expect(gen.port.freeze(run)).rejects.toMatchObject({ code });
+    adopt(run, { key: "configuration", kind: "configuration", content: { media: await legacyImageConfiguration(gen, run) }, validation }, "synopsis");
+    const source = assetDefinition(run, "reference"), before = structuredClone(run);
+    await expect(gen.port.quote(run, "image", {})).rejects.toMatchObject({ code });
+    await expect(gen.port.image(request(run, "image", "asset_image:reference", [source]),
+      { key: "asset_image:reference", assetId: "reference", prompt: "fixture" })).rejects.toMatchObject({ name: "FilmNotSentError", code });
+    expect(gen.calls).toHaveLength(0); expect(gen.authorize).not.toHaveBeenCalled(); expect(run).toEqual(before); expect(obj.values.size).toBe(0);
+  });
+  it.each([[96, 144], [160, 90], [96, 96]])("does not adopt or package a real %i x %i image returned for a 9:16 shot; the paid receipt remains recoverable", async (width, height) => {
+    const s = await frameRegenerationScene("fixture", await imageOutput(width!, height!));
+    const started = await s.service.regenerate(projectId, s.run.id, s.shot.shotId, { expectedVersion: s.run.rowVersion, kind: "image" });
+    await s.core.drive(projectId, s.run.id); await s.core.drive(projectId, s.run.id);
+    const failed = (await s.core.get(projectId, s.run.id)).run;
+    expect(failed.state).toBe("NEEDS_ATTENTION"); expect(failed.calls).toHaveLength(1);
+    expect(failed.calls[0]).toMatchObject({ state: "rejected", errorCode: "FILM_FRAME_ASPECT_RATIO_INVALID", providerRequestId: "fixture-1",
+      checkpoint: { schema: "ads.film-provider-receipt.v1", receiptObject: { mimeType: "application/octet-stream" } } });
+    expect(failed.artifacts.some(a => a.generation === started.run.generation && ["frame", "video_package"].includes(a.kind))).toBe(false);
+    await s.core.maintain(); expect(s.gen.calls).toHaveLength(1); expect(s.send).not.toHaveBeenCalled();
+  }, 30000);
+  it("queries an old incompatible OpenAI receipt after disable, rejects its actual 2:3 frame and never resubmits or changes the frozen run", async () => {
+    const output = await imageOutput(96, 144), obj = objects(), gen = production(obj.store, output, openAiImageProfile);
+    const run = newFilmRun({ workspaceId, projectId, actorId: "creator", ownerAccountId: null, input: filmProductionStartSchema.parse({ idea: "legacy OpenAI receipt" }) });
+    adopt(run, { key: "configuration", kind: "configuration", content: { media: await legacyImageConfiguration(gen, run) }, validation }, "synopsis");
+    const req = request(run, "image", "frame:legacy"); req.call.providerRequestId = "original-image-request";
+    req.call.checkpoint = { schema: "ads.film-provider-receipt.v1", kind: "image", metadata: { key: "frame:legacy", shotId: "legacy", episodeNo: 1, sceneId: "scene1" }, configuration: gen.config("image.generate") };
+    const inspect = vi.spyOn(gen.adapter, "inspect").mockResolvedValue({ state: "SUCCEEDED", outputs: [output], responseHash: "a".repeat(64), normalizedEventKey: "original-receipt", observedAt: new Date().toISOString() });
+    const before = structuredClone(run); gen.disable();
+    const pending = await gen.port.poll(req); if (pending.outcome !== "pending") throw new Error("Saved receipt expected"); req.call.checkpoint = pending.checkpoint;
+    await expect(gen.port.poll(req)).resolves.toMatchObject({ outcome: "rejected", code: "FILM_FRAME_ASPECT_RATIO_INVALID", providerRequestId: "original-image-request", checkpoint: pending.checkpoint });
+    expect(inspect).toHaveBeenCalledExactlyOnceWith("original-image-request"); expect(gen.calls).toHaveLength(0); expect(gen.authorize).not.toHaveBeenCalled();
+    expect([...obj.values.keys()].every(key => key.endsWith(".bin"))).toBe(true); expect(run).toEqual(before);
+  });
+  it("measures replacement image bytes before adoption, refuses three wrong ratios despite forged dimensions, and keeps the exact valid upload", async () => {
+    const s = await scene(), before = (await s.core.get(projectId, s.run.id)).run, append = vi.spyOn(s.core, "appendExternalArtifacts");
+    let uploaded: FilmMediaObject;
+    const service = new FilmMediaService({ workspaceId, core: s.core, store: s.uploads, objects: s.obj.store, workDir, uploadedAsset: async () => ({ ...uploaded }) });
+    for (const [width, height] of [[96, 144], [160, 90], [96, 96], [90, 160]]) {
+      const output = await imageOutput(width!, height!); if (output.retrieval.kind !== "URI") throw new Error("URI fixture expected");
+      const bytes = Buffer.from(output.retrieval.uri.split(",")[1]!, "base64"), checksumSha256 = filmSha256(bytes), assetId = randomUUID();
+      uploaded = { objectKey: `uploads/${workspaceId}/${projectId}/${assetId}/${checksumSha256}.png`, checksumSha256, byteSize: bytes.length,
+        mimeType: "image/png", width: 90, height: 160 };
+      await s.obj.store.put({ key: uploaded.objectKey, bytes, contentType: uploaded.mimeType, checksumSha256, ifNoneMatch: "*" });
+      const input = { expectedVersion: before.rowVersion, assetId };
+      if (width !== 90) {
+        await expect(service.replaceFrame(projectId, s.run.id, s.shots[0]!.shotId, input)).rejects.toMatchObject({ code: "FILM_FRAME_ASPECT_RATIO_INVALID" });
+        expect(append).not.toHaveBeenCalled(); expect((await s.core.get(projectId, s.run.id)).run).toEqual(before);
+      } else {
+        const result = await service.replaceFrame(projectId, s.run.id, s.shots[0]!.shotId, input);
+        expect(result.run.artifacts.find(a => a.current && a.key === `frame:${s.shots[0]!.shotId}`)?.content.object).toEqual(uploaded);
+        expect(s.obj.values.get(uploaded.objectKey)).toEqual(bytes); expect(append).toHaveBeenCalledTimes(1);
+      }
+    }
+    expect(s.gen.calls).toHaveLength(2);
+  }, 30000);
+  it("keeps a historical wrong-ratio frame readable but blocks editing its prompt or downloading a falsely labelled package", async () => {
+    const s = await scene(), stored = s.coreStore.runs.get(s.run.id)!, frame = stored.artifacts.find(a => a.key === "frame:s1")!;
+    Object.assign(frame.content.object as object, { width: 1024, height: 1536 });
+    const before = structuredClone(stored), prompt = stored.artifacts.find(a => a.key === "video_prompt:s1")!;
+    const view = await s.service.view(projectId, s.run.id);
+    expect(view.shots[0]).toMatchObject({ state: "stale", frame: { artifactId: frame.id }, prompt: { stale: true } });
+    await expect(s.service.editPrompt(projectId, s.run.id, "s1", { expectedVersion: stored.rowVersion, frameArtifactId: frame.id,
+      frameSha256: (frame.content.object as FilmMediaObject).checksumSha256, text: prompt.content.text })).rejects.toMatchObject({ code: "FILM_FRAME_ASPECT_RATIO_INVALID" });
+    await expect(s.service.downloadPackage(projectId, s.run.id, s.pack.id)).rejects.toMatchObject({ code: "FILM_FRAME_ASPECT_RATIO_INVALID" });
+    expect((await s.core.get(projectId, s.run.id)).run).toEqual(before); expect(s.gen.calls).toHaveLength(2);
+  });
   it.each([1900, 2000])("rerenders an accepted %i UTF-16 prompt byte-for-byte through the actual media submit and receipt layers", async (length) => {
     const original = `  ${"镜".repeat(length - 6)}🎬\n `, s = await frameRegenerationScene(original);
     expect(original.length).toBe(length);

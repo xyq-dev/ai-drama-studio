@@ -2,9 +2,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { FilmProductionRun, FilmVideoUpload } from "@ai-drama/contracts";
-import { FilmProductionClient } from "../lib/film-production-client";
+import { FilmProductionClient, rememberFilmPending } from "../lib/film-production-client";
 import { StudioClient } from "../lib/studio-client";
 import { FilmProductionWorkspace } from "./film-production-workspace";
+import { FilmProductionStartForm } from "./film-production-start";
 import { FilmShotWorkspace } from "./film-shot-workspace";
 import { FilmVideoReturns } from "./film-video-returns";
 import { FilmDelivery } from "./film-delivery";
@@ -19,7 +20,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); sessionStorage.clear(); });
 
-function fixtureClient(config: { empty?: boolean; blocked?: boolean; loseStart?: boolean; initialRun?: FilmProductionRun } = {}) {
+function fixtureClient(config: { empty?: boolean; blocked?: boolean; loseStart?: boolean; initialRun?: FilmProductionRun; startRun?: FilmProductionRun } = {}) {
   let run = config.empty ? null : config.initialRun ?? filmFixtureRun();
   let starts = 0;
   const writes: Array<{ path: string; body: Record<string, unknown>; key: string | null }> = [];
@@ -36,7 +37,7 @@ function fixtureClient(config: { empty?: boolean; blocked?: boolean; loseStart?:
     if (path.endsWith("/film-runs")) {
       starts++;
       if (config.loseStart && starts === 1) throw new TypeError("连接中断，回执未收到");
-      run = filmFixtureRun();
+      run = config.startRun ?? filmFixtureRun();
       return json({ run });
     }
     if (path.endsWith("/revisions")) {
@@ -78,6 +79,75 @@ it("recovers an uncertain start with the same body/key and retains the typed set
   expect(fixture.writes[0]?.key).toBe(fixture.writes[1]?.key);
   expect(fixture.writes[0]?.body).toEqual(fixture.writes[1]?.body);
   expect(screen.queryByRole("region", { name: "请求待核实" })).toBeNull();
+});
+
+it.each(["16:9", "1:1"] as const)("keeps an unsupported %s draft unchanged until an explicit supported selection", async ratio => {
+  const fixture = fixtureClient({ empty: true }), draft = filmFixtureRun().input;
+  draft.settings.aspectRatio = ratio;
+  const key = `ads-workbench-draft:film:start:${FILM_TEST_PROJECT}`;
+  sessionStorage.setItem(key, JSON.stringify(draft));
+  render(<FilmProductionWorkspace projectId={FILM_TEST_PROJECT} client={fixture.client} />);
+  const select = await screen.findByRole("combobox", { name: "画幅" }) as HTMLSelectElement;
+  expect(select.value).toBe(ratio);
+  expect(JSON.parse(sessionStorage.getItem(key)!).settings.aspectRatio).toBe(ratio);
+  expect(screen.getByText("当前自动制作支持 9:16 竖屏，请改选。")).toBeTruthy();
+  expect(Array.from(select.options).filter(option => !option.disabled).map(option => option.value)).toEqual(["9:16"]);
+  const start = screen.getByRole("button", { name: "开始自动制作" });
+  expect(start.hasAttribute("disabled")).toBe(true);
+  fireEvent.submit(start.closest("form")!);
+  expect(fixture.writes).toHaveLength(0);
+  fireEvent.change(select, { target: { value: "9:16" } });
+  expect(screen.queryByText("当前自动制作支持 9:16 竖屏，请改选。")).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: /我确认上述范围/ }));
+  fireEvent.click(start);
+  await waitFor(() => expect(fixture.writes).toHaveLength(1));
+  expect(fixture.writes[0]?.body.settings).toMatchObject({ aspectRatio: "9:16" });
+});
+
+it("preserves an inherited horizontal setting and blocks a new relay until the user changes it", async () => {
+  const historical = filmFixtureRun(); historical.input.settings.aspectRatio = "16:9";
+  const fixture = fixtureClient({ initialRun: historical });
+  render(<FilmProductionWorkspace projectId={FILM_TEST_PROJECT} client={fixture.client} />);
+  fireEvent.click(await screen.findByRole("button", { name: "新建接力任务" }));
+  expect((screen.getByRole("combobox", { name: "画幅" }) as HTMLSelectElement).value).toBe("16:9");
+  expect(screen.getByText("当前自动制作支持 9:16 竖屏，请改选。")).toBeTruthy();
+  expect(historical.input.settings.aspectRatio).toBe("16:9");
+  expect(screen.getByRole("button", { name: "开始自动制作" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.submit(screen.getByRole("button", { name: "开始自动制作" }).closest("form")!);
+  expect(fixture.writes).toHaveLength(0);
+});
+
+it("blocks form submission when the server removes aspect capability after consent without changing the draft", () => {
+  const draft = filmFixtureRun().input, onStart = vi.fn(async () => undefined), onChange = vi.fn();
+  const props = { value: draft, onChange, onStart, sourceRun: null, busy: false };
+  const view = render(<FilmProductionStartForm {...props} options={filmFixtureOptions()} />);
+  expect(screen.queryByText(/当前自动制作支持/)).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: /我确认上述范围/ }));
+  expect(screen.getByRole("button", { name: "开始自动制作" }).hasAttribute("disabled")).toBe(false);
+  view.rerender(<FilmProductionStartForm {...props} options={{ ...filmFixtureOptions(), supportedAspectRatios: [] }} />);
+  expect(screen.getByText("暂无可用画幅，请稍后重新读取配置。")).toBeTruthy();
+  expect((screen.getByRole("combobox", { name: "画幅" }) as HTMLSelectElement).value).toBe("9:16");
+  expect(screen.getByRole("button", { name: "开始自动制作" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.submit(screen.getByRole("button", { name: "开始自动制作" }).closest("form")!);
+  expect(onStart).not.toHaveBeenCalled(); expect(onChange).not.toHaveBeenCalled();
+  view.rerender(<FilmProductionStartForm {...props} options={null} />);
+  fireEvent.submit(screen.getByRole("button", { name: "开始自动制作" }).closest("form")!);
+  expect(onStart).not.toHaveBeenCalled(); expect(onChange).not.toHaveBeenCalled();
+});
+
+it("recovers an already-sent horizontal start with its original body and key despite narrower new-start capability", async () => {
+  const historical = filmFixtureRun(); historical.input.settings.aspectRatio = "16:9";
+  const fixture = fixtureClient({ initialRun: historical, startRun: historical });
+  const pending = fixture.client.startRequest(FILM_TEST_PROJECT, historical.input);
+  rememberFilmPending(sessionStorage, pending);
+  render(<FilmProductionWorkspace projectId={FILM_TEST_PROJECT} client={fixture.client} />);
+  await screen.findByText("上次请求的结果尚未确认");
+  fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
+  await waitFor(() => expect(fixture.writes).toHaveLength(1));
+  expect(fixture.writes[0]).toMatchObject({ body: pending.body, key: pending.key });
+  expect(fixture.writes[0]?.body.settings).toMatchObject({ aspectRatio: "16:9" });
+  await waitFor(() => expect(screen.queryByRole("region", { name: "请求待核实" })).toBeNull());
+  expect(historical.input.settings.aspectRatio).toBe("16:9");
 });
 
 it("omits an abandoned author script when switching to an idea and submitting the visible story", async () => {

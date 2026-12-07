@@ -1,0 +1,205 @@
+{
+  "kind": "real-next-chromium-with-stateful-mock-api",
+  "case": "aspect",
+  "note": "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates local playable VP8/Opus WebM and PCM WAV samples only. No real provider or production data is used. Any padded 12 MiB File checks transport integrity only, not media acceptance.",
+  "browser": "140.0.7339.186",
+  "manualVideoAdoptions": [],
+  "manualPostprocess": [],
+  "aspectSelections": [
+    {
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "originalAspect": "16:9",
+      "storedAspect": "16:9",
+      "enabled": [
+        "9:16"
+      ],
+      "blockedWrites": 0,
+      "unsupportedControls": [
+        {
+          "name": "集数",
+          "top": 744.296875,
+          "height": 44.390625
+        },
+        {
+          "name": "单集目标时长（秒）",
+          "top": 744.296875,
+          "height": 44.390625
+        },
+        {
+          "name": "画幅",
+          "top": 744.296875,
+          "height": 44
+        }
+      ],
+      "supportedControls": [
+        {
+          "name": "集数",
+          "top": 744.296875,
+          "height": 44.390625
+        },
+        {
+          "name": "单集目标时长（秒）",
+          "top": 744.296875,
+          "height": 44.390625
+        },
+        {
+          "name": "画幅",
+          "top": 744.296875,
+          "height": 44
+        }
+      ],
+      "request": {
+        "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs",
+        "input": {
+          "entry": "idea",
+          "idea": "雨夜，便利店店员收到一封写着明天日期的信。",
+          "sourceArtifacts": [],
+          "scope": {
+            "episodeNos": [],
+            "sceneIds": [],
+            "shotIds": []
+          },
+          "settings": {
+            "episodeCount": 1,
+            "episodeSeconds": 60,
+            "aspectRatio": "9:16",
+            "style": "写实电影",
+            "language": "zh-CN",
+            "maxCharacters": 8,
+            "maxScenes": 24,
+            "maxShots": 100
+          },
+          "policy": {
+            "maxCalls": 40,
+            "maxRevisionRounds": 2,
+            "autoAccept": true,
+            "includeWorldbuilding": false,
+            "autoPostprocess": true,
+            "audioPolicy": "replace-dialogue",
+            "maximumAmount": "10.00",
+            "currency": "CNY",
+            "allowUnpricedCalls": false,
+            "knowledgeEnabled": false,
+            "expertMethods": []
+          },
+          "expectedProjectVersion": 1
+        }
+      }
+    },
+    {
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "originalAspect": "1:1",
+      "storedAspect": "1:1",
+      "enabled": [
+        "9:16"
+      ],
+      "blockedWrites": 0,
+      "unsupportedControls": [
+        {
+          "name": "集数",
+          "top": 775.828125,
+          "height": 44.390625
+        },
+        {
+          "name": "单集目标时长（秒）",
+          "top": 775.828125,
+          "height": 44.390625
+        },
+        {
+          "name": "画幅",
+          "top": 862.015625,
+          "height": 44
+        }
+      ],
+      "supportedControls": [
+        {
+          "name": "集数",
+          "top": 775.828125,
+          "height": 44.390625
+        },
+        {
+          "name": "单集目标时长（秒）",
+          "top": 775.828125,
+          "height": 44.390625
+        },
+        {
+          "name": "画幅",
+          "top": 862.015625,
+          "height": 44
+        }
+      ],
+      "request": {
+        "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs",
+        "input": {
+          "entry": "idea",
+          "idea": "雨夜，便利店店员收到一封写着明天日期的信。",
+          "sourceArtifacts": [],
+          "scope": {
+            "episodeNos": [],
+            "sceneIds": [],
+            "shotIds": []
+          },
+          "settings": {
+            "episodeCount": 1,
+            "episodeSeconds": 60,
+            "aspectRatio": "9:16",
+            "style": "写实电影",
+            "language": "zh-CN",
+            "maxCharacters": 8,
+            "maxScenes": 24,
+            "maxShots": 100
+          },
+          "policy": {
+            "maxCalls": 40,
+            "maxRevisionRounds": 2,
+            "autoAccept": true,
+            "includeWorldbuilding": false,
+            "autoPostprocess": true,
+            "audioPolicy": "replace-dialogue",
+            "maximumAmount": "10.00",
+            "currency": "CNY",
+            "allowUnpricedCalls": false,
+            "knowledgeEnabled": false,
+            "expertMethods": []
+          },
+          "expectedProjectVersion": 1
+        }
+      }
+    }
+  ],
+  "screenshots": [
+    "20-settings-unsupported-1440.png",
+    "20-settings-unsupported-390.png"
+  ],
+  "calls": [
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs",
+      "idempotencyKey": "56e7d409-9a68-4988-974c-e882181aa35f",
+      "byteSize": 613
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs",
+      "idempotencyKey": "d82287a2-b7b0-4b03-819c-21c0a5a66531",
+      "byteSize": 613
+    }
+  ],
+  "errors": [],
+  "externalRequests": [],
+  "paidCalls": 0,
+  "videoGenerationCalls": 0,
+  "checks": [
+    "1440/390 unsupported historical aspect remains visible and unchanged in draft",
+    "only advertised 9:16 can be selected for a new start",
+    "unsupported submit sends no write",
+    "explicitly choosing 9:16 submits the new selected value",
+    "no document overflow and shared top navigation"
+  ]
+}

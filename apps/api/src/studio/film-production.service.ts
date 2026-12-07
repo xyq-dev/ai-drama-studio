@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
-  FILM_PRODUCTION_SCHEMA, FILM_SKILL_VERSION, FILM_STAGES, FILM_STAGE_LABELS, FILM_ENTRY_MODES, FilmNotSentError,
-  filmProductionStartSchema, filmRunActionSchema, filmReworkSchema, filmAcceptArtifactSchema, filmReviseArtifactSchema,
-  type FilmArtifactDraft, type FilmExecutionContext, type FilmExecutionRequest, type FilmExecutionResult,
+  FILM_PRODUCTION_SCHEMA, FILM_SKILL_VERSION, FILM_STAGES, FILM_STAGE_LABELS, FILM_ENTRY_MODES, FILM_SUPPORTED_ASPECT_RATIOS, FilmNotSentError,
+  filmProductionStartSchema, filmRunActionSchema, filmReworkSchema, filmAcceptArtifactSchema, filmReviseArtifactSchema, filmVideoPromptSchema,
+  type FilmArtifact, type FilmArtifactDraft, type FilmArtifactRef, type FilmExecutionContext, type FilmExecutionRequest, type FilmExecutionResult,
   type FilmProductionExecutor, type FilmProductionOptions, type FilmProductionRun, type FilmProductionStart,
 } from "@ai-drama/contracts";
 import {
   DomainError, assertFilmDependencies, filmAdoptArtifact, filmCallInputHash, filmClone, filmCompleteStage, filmCurrentArtifacts,
-  filmHash, filmInheritArtifacts, filmInputHash, filmIsPaid, filmLockConfiguration, filmMakeArtifact, filmNewCall, filmRecoverExpired, newFilmRun,
+  filmHash, filmInheritArtifacts, filmInputHash, filmIsPaid, filmLockConfiguration, filmMakeArtifact, filmNewCall, filmRecoverExpired, filmScopeWithin, newFilmRun,
 } from "@ai-drama/domain";
 import { PersistenceError, storeActorId, storeOwnerAccountFilter, type FilmProductionLimits, type FilmProductionStore, type FilmRunScope } from "@ai-drama/database";
 import type { StudioContext } from "./studio.service";
@@ -22,8 +22,62 @@ export interface FilmProductionDependencies {
 }
 const ACTIVE = new Set(["READY", "RUNNING", "POSTPROCESSING"]);
 const DERIVED_KINDS = new Set(["video_package", "external_video", "treatment_scene", "screenplay_scene", "continuity_state", "asset_definition", "acting_scene", "shot", "speech", "delivery"]);
-function isDerivedArtifact(run: FilmProductionRun, stage: FilmExecutionContext["stage"], draft: FilmArtifactDraft): boolean {
-  return !!run.rework && (stage !== run.rework.stage || DERIVED_KINDS.has(draft.kind));
+const sameRefs = (actual: readonly FilmArtifactRef[], expected: readonly FilmArtifactRef[]) => actual.length === expected.length
+  && expected.every(ref => actual.some(other => other.artifactId === ref.artifactId && other.contentHash === ref.contentHash));
+/** Only a previously accepted prompt's continuity image may change outside the explicit shot scope. */
+function continuityPromptProof(run: FilmProductionRun, operation: FilmExecutionRequest["operation"]) {
+  const change = run.rework, shotId = operation.metadata?.shotId;
+  if (change?.stage !== "cinedance" || change.targetKind === "video_prompt" || operation.kind !== "vision"
+    || typeof shotId !== "string" || operation.operationKey !== `vision:${shotId}`) return null;
+  const current = filmCurrentArtifacts(run), sources = (operation.dependencies ?? []).map(ref => {
+    const source = current.find(a => a.id === ref.artifactId);
+    return source && source.contentHash === ref.contentHash && filmHash(source.content) === ref.contentHash ? source : null;
+  });
+  if (sources.some(a => !a)) return null;
+  const creativeSources = (sources as FilmArtifact[]).filter(a => a.kind !== "configuration");
+  const prior = run.artifacts.filter(a => a.kind === "video_prompt" && a.key === `video_prompt:${shotId}`
+    && a.stage === "cinedance" && a.adoption && a.stale && !a.current).at(-1);
+  const parsed = filmVideoPromptSchema.safeParse(prior?.content);
+  if (!prior || !parsed.success || filmHash(prior.content) !== prior.contentHash || prior.dependencies.length !== 5 || creativeSources.length !== 5) return null;
+  const value = parsed.data;
+  const roles = [
+    [value.frameArtifactId, ["frame"]], [value.scriptArtifactId, ["screenplay", "screenplay_scene"]],
+    [value.planningArtifactId, ["shot_plan", "shot"]], [value.actingArtifactId, ["acting", "acting_scene"]],
+  ] as const;
+  const own = roles.map(([id, kinds]) => creativeSources.find(a => a.id === id && (kinds as readonly string[]).includes(a.kind)));
+  if (own.some(a => !a) || new Set(own.map(a => a!.id)).size !== 4) return null;
+  const frame = own[0]!, scope = frame.scope;
+  if (value.shotId !== shotId || frame.key !== `frame:${shotId}` || frame.content.shotId !== shotId
+    || scope.episodeNos.length !== 1 || scope.sceneIds.length !== 1 || scope.shotIds.length !== 1 || scope.shotIds[0] !== shotId
+    || filmHash(scope) !== filmHash(prior.scope) || filmScopeWithin(scope, change.scope)
+    || (frame.content.object as Record<string, unknown> | undefined)?.checksumSha256 !== value.frameSha256) return null;
+  const ownRefs = own.map(a => ({ artifactId: a!.id, contentHash: a!.contentHash }));
+  if (!sameRefs(prior.dependencies.filter(ref => own.some(a => a!.id === ref.artifactId)), ownRefs)) return null;
+  const oldReference = prior.dependencies.find(ref => !own.some(a => a!.id === ref.artifactId))!;
+  const oldFrame = run.artifacts.find(a => a.id === oldReference.artifactId && a.contentHash === oldReference.contentHash
+    && filmHash(a.content) === oldReference.contentHash);
+  const replacement = creativeSources.find(a => !own.some(other => other!.id === a.id));
+  if (!oldFrame || !replacement || oldFrame.kind !== "frame" || replacement.kind !== "frame" || oldFrame.current
+    || !oldFrame.adoption || replacement.key !== oldFrame.key || replacement.id === oldFrame.id || replacement.generation !== run.generation
+    || replacement.content.shotId !== oldFrame.content.shotId || replacement.content.shotId === shotId
+    || replacement.key !== `frame:${String(replacement.content.shotId)}` || replacement.scope.shotIds.length !== 1
+    || replacement.scope.shotIds[0] !== replacement.content.shotId
+    || filmHash(replacement.scope) !== filmHash(oldFrame.scope) || replacement.scope.episodeNos.length !== 1
+    || replacement.scope.episodeNos[0] !== scope.episodeNos[0] || replacement.scope.sceneIds.length !== 1
+    || replacement.scope.sceneIds[0] !== scope.sceneIds[0] || !filmScopeWithin(replacement.scope, change.scope)) return null;
+  return { prior: value, sourcePrompt: { artifactId: prior.id, contentHash: prior.contentHash }, scope,
+    dependencies: creativeSources.map(a => ({ artifactId: a.id, contentHash: a.contentHash })) };
+}
+function isDerivedArtifact(run: FilmProductionRun, stage: FilmExecutionContext["stage"], draft: FilmArtifactDraft, request: FilmExecutionRequest): boolean {
+  if (!run.rework) return false;
+  if (stage !== run.rework.stage || DERIVED_KINDS.has(draft.kind)) return true;
+  if (stage !== "cinedance" || draft.kind !== "video_prompt" || draft.source && draft.source !== "generated") return false;
+  const proof = continuityPromptProof(run, request.operation), parsed = filmVideoPromptSchema.safeParse(draft.content);
+  if (!proof || !parsed.success || draft.key !== `video_prompt:${parsed.data.shotId}` || filmHash(draft.scope) !== filmHash(proof.scope)
+    || !sameRefs(draft.dependencies ?? [], proof.dependencies)) return false;
+  const provenance = (value: Record<string, unknown>) => Object.fromEntries(Object.entries(value)
+    .filter(([key]) => !["observedImage", "continuityEvidence", "conflicts", "text"].includes(key)));
+  return filmHash(provenance(parsed.data)) === filmHash(provenance(proof.prior));
 }
 function retireCompletedRework(run: FilmProductionRun): void {
   if (run.rework && run.currentStage === null && ["WAITING_EXTERNAL_VIDEO", "PREVIEW_READY"].includes(run.state)
@@ -88,6 +142,7 @@ export class FilmProductionService {
     const enabled = this.enabled();
     return { schema: FILM_PRODUCTION_SCHEMA, enabled, storageReady, executorReady: executor.ready,
       stages: FILM_STAGES.map((key) => ({ key, label: FILM_STAGE_LABELS[key] })), entryModes: FILM_ENTRY_MODES,
+      supportedAspectRatios: FILM_SUPPORTED_ASPECT_RATIOS,
       blockers: [...(!enabled ? [{ code: "FILM_DISABLED", message: "新创作流程尚未启用。" }] : []),
         ...(!storageReady ? [{ code: "FILM_STORAGE_UNAVAILABLE", message: "创作存储尚未安装。" }] : []),
         ...(!this.deps.authorizeStart ? [{ code: "FILM_AUTHORIZATION_UNAVAILABLE", message: "创作授权检查尚未接通。" }] : []), ...executor.blockers],
@@ -110,6 +165,8 @@ export class FilmProductionService {
       if (replay.inputHash !== filmInputHash(projectId, input) && replay.inputHash !== filmInputHash(projectId, parsed.data)) fail("IDEMPOTENCY_KEY_REUSED", "请求身份已用于不同设置。");
       return { run: replay, created: false };
     }
+    if (!FILM_SUPPORTED_ASPECT_RATIOS.some(ratio => ratio === input.settings.aspectRatio))
+      fail("VALIDATION_ERROR", "当前新创作仅支持 9:16 竖屏，请调整画幅后重新开始。已有任务保留原设置。");
     if (!this.enabled()) fail("FILM_DISABLED", "新创作流程已关闭，已有成果仍可读取。");
     if (!this.deps.authorizeStart) fail("FILM_AUTHORIZATION_UNAVAILABLE", "创作授权检查尚未接通。");
     const capabilities = await this.deps.executor.ready();
@@ -233,6 +290,8 @@ export class FilmProductionService {
       } else if (synchronize && candidate.stage !== "postprocess") {
         if (r.calls.some(c => ["reserved", "submitted", "pending", "unknown"].includes(c.state))) fail("FILM_REQUEST_UNSETTLED", "请先等待或核实尚未结束的请求，再采用新的来源。");
         // A new accepted source begins a new derivation pass, not another AI rewrite of the accepted text.
+        const displaced = r.stages.find(s => s.key === r.currentStage);
+        if (displaced && displaced.key !== candidate.stage && displaced.state === "running") displaced.state = "pending";
         r.generation++; r.rework = null;
         r.currentStage = candidate.stage;
         const stage = r.stages.find(s => s.key === candidate.stage)!; stage.state = "pending"; stage.revisionRounds = 0;
@@ -368,12 +427,20 @@ export class FilmProductionService {
           request = { ...this.context(run), operation: pending.operation, call: pending };
         } else {
           const plannedGeneration = run.generation;
-          const operation = await this.deps.executor.plan(this.context(run));
+          let operation = await this.deps.executor.plan(this.context(run));
+          const continuity = stage === "cinedance" ? continuityPromptProof(run, operation) : null;
+          if (continuity) operation = { ...operation, metadata: { ...operation.metadata,
+            continuityRefresh: { originalInstruction: run.rework!.instruction, sourcePrompt: continuity.sourcePrompt } } };
           const plannedHash = filmCallInputHash(run, stage, operation);
           run = await this.deps.store.change(scope, null, (r) => {
             this.assertLease(r);
             if (!ACTIVE.has(r.state) || r.generation !== plannedGeneration || r.currentStage !== stage
               || plannedHash !== filmCallInputHash(r, stage, operation)) fail("FILM_SOURCE_CHANGED", "发送前来源发生变化，已停止该步骤。");
+            if (stage === "cinedance" && r.rework?.stage === stage && operation.kind === "vision") {
+              const frame = filmCurrentArtifacts(r).find(a => a.kind === "frame" && a.key === `frame:${String(operation.metadata?.shotId)}`);
+              if (frame && !filmScopeWithin(frame.scope, r.rework.scope) && !continuityPromptProof(r, operation))
+                fail("FILM_SCOPE_EXCEEDED", "该镜头不在本次修改范围内，也没有可核实的连续性来源变更，未发起生成。");
+            }
             if (r.calls.some((c) => c.generation === r.generation && c.operationKey === operation.operationKey && c.state === "answered" && !c.errorCode)) fail("FILM_OPERATION_REPEATED", "该步骤已经完成，不会再次发送。");
             if (operation.metadata?.action === "revise" && stage !== "postprocess") {
               const view = r.stages.find((s) => s.key === stage)!;
@@ -457,7 +524,7 @@ export class FilmProductionService {
         call.checkpoint = { ...(call.checkpoint ?? {}), _filmCompleteStage: result.completeStage };
         for (const draft of result.artifacts) {
           let artifact;
-          try { artifact = filmMakeArtifact(r, request.stage, draft, this.now(), { derived: isDerivedArtifact(r, request.stage, draft) }); }
+          try { artifact = filmMakeArtifact(r, request.stage, draft, this.now(), { derived: isDerivedArtifact(r, request.stage, draft, request) }); }
           catch (error) {
             if (live) {
               allAccepted = false; failedValidation = true; call.errorCode = safeError(error).code;
@@ -465,7 +532,7 @@ export class FilmProductionService {
             }
             // A late completion retains its supplied content and original refs but is never current.
             try { artifact = filmMakeArtifact({ ...r, rework: request.run.rework }, request.stage, draft, this.now(), {
-              historical: true, derived: isDerivedArtifact(request.run, request.stage, draft),
+              historical: true, derived: isDerivedArtifact(request.run, request.stage, draft, request),
             }); }
             catch { call.errorCode = "FILM_LATE_INVALID_RESULT"; continue; }
             artifact.stale = true;

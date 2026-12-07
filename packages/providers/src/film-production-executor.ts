@@ -8,6 +8,7 @@ import {
   type FilmProductionRun, type FilmShot, type FilmValidation,
 } from "@ai-drama/contracts";
 import { type WritingExchange, type WritingRequest } from "./text-writing";
+import { filmFrameMatchesAspectRatio } from "./film-media-io";
 import {
   FILM_STAGE_SCHEMAS, filmActingSchema, filmAssetCatalogSchema, filmCharactersSchema, filmReviewSchema,
   filmReviewSystem, filmScreenplaySchema, filmStageSystem, filmTreatmentSchema, filmVisionAnswerSchema, filmVisionSystem,
@@ -234,7 +235,12 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
         const regeneration = frameRegeneration(context, shot.shotId);
         return { ...operation(`frame:${shot.shotId}`, "image", { shotId: shot.shotId, ...(regeneration ? { regeneration } : {}) }), ...await this.media.quote(run, "image", {}) };
       }
-      for (const { shot } of shots) if (!usable(context, `video_prompt:${shot.shotId}`)) return operation(`vision:${shot.shotId}`, "vision", { shotId: shot.shotId });
+      for (const { shot } of shots) if (!usable(context, `video_prompt:${shot.shotId}`)) {
+        const frame = filmMediaObjectSchema.safeParse(filmFindArtifact(run, `frame:${shot.shotId}`)?.content.object);
+        if (!frame.success || !filmFrameMatchesAspectRatio(frame.data, run.input.settings.aspectRatio))
+          throw new FilmNotSentError("FILM_FRAME_ASPECT_RATIO_INVALID", "当前首帧画幅与创作设置不一致，请上传符合画幅的原图；未调用视觉模型。");
+        return operation(`vision:${shot.shotId}`, "vision", { shotId: shot.shotId });
+      }
       for (const sceneId of new Set(shots.map(s => s.shot.sceneId))) if (!filmFindArtifact(run, `video_package:${sceneId}`)) return operation(`package:${sceneId}`, "local", { sceneId });
       return operation("cinedance:complete", "local");
     }
@@ -542,6 +548,8 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       if (kind === "video_prompt") {
         const prompt = filmVideoPromptSchema.parse(artifact.content), frame = filmFindArtifact(context.run, `frame:${prompt.shotId}`);
         if (!frame || frame.id !== prompt.frameArtifactId || filmMediaObjectSchema.parse(frame.content.object).checksumSha256 !== prompt.frameSha256) return { status: "failed", checks: [{ code: "FRAME_CHANGED", passed: false, message: "提示词依据的图片已经改变。" }] };
+        if (prompt.aspectRatio !== context.run.input.settings.aspectRatio || !filmFrameMatchesAspectRatio(filmMediaObjectSchema.parse(frame.content.object), context.run.input.settings.aspectRatio))
+          return { status: "failed", checks: [{ code: "FILM_FRAME_ASPECT_RATIO_INVALID", passed: false, message: "分镜图或提示词画幅与创作设置不一致。" }] };
       }
       const previous = filmFindArtifact(context.run, artifact.key)
         ?? context.run.artifacts.filter(a => a.kind === kind && a.key === artifact.key).at(-1);
@@ -571,14 +579,22 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
     const previousFrame = previous && filmFindArtifact(run, `frame:${previous.shot.shotId}`);
     try {
       if (request.signal?.aborted) throw new FilmNotSentError("FILM_CANCELED_BEFORE_SEND", "任务已停止，未发送视觉请求。");
-      mediaObject = filmMediaObjectSchema.parse(frame.content.object); images.push(await this.media.readImage(run, mediaObject));
-      if (previousFrame) { images.push(await this.media.readImage(run, filmMediaObjectSchema.parse(previousFrame.content.object))); refs.push(ref(previousFrame)); }
+      mediaObject = filmMediaObjectSchema.parse(frame.content.object);
+      if (!filmFrameMatchesAspectRatio(mediaObject, run.input.settings.aspectRatio))
+        throw new FilmNotSentError("FILM_FRAME_ASPECT_RATIO_INVALID", "当前首帧画幅与创作设置不一致，未调用视觉模型。");
+      const previousObject = previousFrame ? filmMediaObjectSchema.parse(previousFrame.content.object) : null;
+      if (previousObject && !filmFrameMatchesAspectRatio(previousObject, run.input.settings.aspectRatio))
+        throw new FilmNotSentError("FILM_FRAME_ASPECT_RATIO_INVALID", "前镜连续性参考图的画幅与创作设置不一致，未调用视觉模型。");
+      images.push(await this.media.readImage(run, mediaObject));
+      if (previousObject && previousFrame) { images.push(await this.media.readImage(run, previousObject)); refs.push(ref(previousFrame)); }
     } catch (error) {
       if (error instanceof FilmNotSentError) throw error;
       throw new FilmNotSentError("FILM_IMAGE_SOURCE_UNAVAILABLE", "当前原图或连续性参考图读取校验失败，未调用视觉模型。");
     }
+    const continuityUpdateOnly = Boolean(run.rework && !filmScopeWithin({ episodeNos: [shot.episodeNo], sceneIds: [shot.sceneId], shotIds: [shot.shotId] }, run.rework.scope));
     const result = await this.models.send(request, { system: filmVisionSystem(), user: JSON.stringify({ shot, script: script.content, acting: acting.content,
-      instruction: request.instruction, scope: run.rework?.scope ?? run.input.scope,
+      instruction: continuityUpdateOnly ? null : request.instruction, scope: run.rework?.scope ?? run.input.scope,
+      ...(continuityUpdateOnly ? { continuityUpdateOnly: true, continuityConstraint: "仅更新前镜首帧的连续性提示；保留本镜已锁定的画面、剧情、表演和对白。" } : {}),
       aspectRatio: run.input.settings.aspectRatio, audioPolicy: run.input.policy.audioPolicy, firstImageRole: "current-shot-first-frame", additionalImageRole: "previous-shot-continuity" }),
       images, schemaName: "film_video_prompt", jsonSchema: z.toJSONSchema(filmVisionAnswerSchema, { target: "draft-7" }), maxOutputTokens: 6000 }, "vision");
     if (result.outcome !== "answered" || !result.content) return this.failedExchange(result);
@@ -610,6 +626,8 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       if (!frame || !promptArtifact) return rejected("FILM_PACKAGE_NOT_READY", "当前图片和提示词尚未全部就绪。");
       const prompt = filmVideoPromptSchema.parse(promptArtifact.content), frameObject = filmMediaObjectSchema.parse(frame.content.object);
       if (prompt.frameArtifactId !== frame.id || prompt.frameSha256 !== frameObject.checksumSha256 || prompt.conflicts.length) return rejected("FILM_FRAME_CHANGED", "提示词未通过当前图片的视觉检查。");
+      if (prompt.aspectRatio !== run.input.settings.aspectRatio || !filmFrameMatchesAspectRatio(frameObject, run.input.settings.aspectRatio))
+        return rejected("FILM_FRAME_ASPECT_RATIO_INVALID", "分镜图或提示词画幅与创作设置不一致，请上传符合画幅的原图后重新准备制作包。");
       for (const a of [frame, promptArtifact, plan]) refs.set(a.id, ref(a));
       for (const r of promptArtifact.dependencies) refs.set(r.artifactId, r);
       if (!unit || unit.durationMs + shot.durationMs > 30000) {

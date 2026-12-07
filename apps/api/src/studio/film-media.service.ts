@@ -11,7 +11,7 @@ import {
 import { PersistenceError, storeActorId } from "@ai-drama/database";
 import { filmHash } from "@ai-drama/domain";
 import {
-  FILM_DEFAULT_FRAME_REGENERATION_INSTRUCTION, filmAllShots, filmCurrentArtifacts, filmFindArtifact, filmMaterialize, filmObjectKey, filmReadImage, filmReadObjectFile, filmValidateVideo,
+  FILM_DEFAULT_FRAME_REGENERATION_INSTRUCTION, filmAllShots, filmCurrentArtifacts, filmFindArtifact, filmFrameMatchesAspectRatio, filmMaterialize, filmObjectKey, filmReadImage, filmReadObjectFile, filmValidateVideo,
   filmWriteStream, type FilmMediaTools, type FilmObjectStore,
 } from "@ai-drama/providers";
 import type { FilmProductionService } from "./film-production.service";
@@ -140,7 +140,8 @@ export class FilmMediaService {
         const frame = filmFindArtifact(run, `frame:${shot.shotId}`), object = objectOf(frame);
         const prompt = run.artifacts.filter(a => a.key === `video_prompt:${shot.shotId}` && a.current).at(-1);
         const parsed = filmVideoPromptSchema.safeParse(prompt?.content);
-        const stale = Boolean(prompt?.stale || !parsed.success || !frame || parsed.data.frameArtifactId !== frame.id || parsed.data.frameSha256 !== object?.checksumSha256);
+        const stale = Boolean(prompt?.stale || !parsed.success || !frame || parsed.data.frameArtifactId !== frame.id || parsed.data.frameSha256 !== object?.checksumSha256
+          || parsed.data.aspectRatio !== run.input.settings.aspectRatio || !filmFrameMatchesAspectRatio(object, run.input.settings.aspectRatio));
         const video = artifacts.find(a => a.kind === "external_video" && Array.isArray(a.content.shots)
           && a.content.shots.some((s: { shotId?: string }) => s.shotId === shot.shotId));
         const segment = (video?.content.shots as Array<{shotId: string; startMs: number; endMs: number}> | undefined)?.find(s => s.shotId === shot.shotId);
@@ -171,6 +172,8 @@ export class FilmMediaService {
     const object = objectOf(frame), value = filmVideoPromptSchema.safeParse(old?.content);
     if (!frame || !object || !value.success || frame.id !== p.data.frameArtifactId || object.checksumSha256 !== p.data.frameSha256
       || value.data.frameArtifactId !== frame.id || value.data.frameSha256 !== object.checksumSha256) fail("FILM_SOURCE_CHANGED", "分镜图版本已变化，请先更新提示词来源。");
+    if (value.data.aspectRatio !== run.input.settings.aspectRatio || !filmFrameMatchesAspectRatio(object, run.input.settings.aspectRatio))
+      fail("FILM_FRAME_ASPECT_RATIO_INVALID", "当前分镜图或提示词画幅与创作设置不一致，请先上传符合画幅的原图。");
     const content = { ...value.data, text: p.data.text };
     return { run: await this.deps.core.appendExternalArtifacts(projectId, runId, { expectedVersion: p.data.expectedVersion, expectedGeneration: run.generation,
       artifacts: [{ key: `video_prompt:${shotId}`, kind: "video_prompt", content, dependencies: old!.dependencies, scope: old!.scope,
@@ -185,6 +188,8 @@ export class FilmMediaService {
     const object = await this.deps.uploadedAsset(projectId, b.assetId);
     const read = await filmReadImage(this.deps.objects, this.scope(projectId, runId), object);
     const measured = await filmMaterialize(Buffer.from(read.base64, "base64"), "IMAGE", this.deps);
+    if (!filmFrameMatchesAspectRatio(measured, run.input.settings.aspectRatio))
+      fail("FILM_FRAME_ASPECT_RATIO_INVALID", `实际图片画幅与 ${run.input.settings.aspectRatio} 创作设置不一致，请选择符合画幅的原图。`);
     object.width = measured.width; object.height = measured.height;
     return { run: await this.deps.core.appendExternalArtifacts(projectId, runId, { expectedVersion: Number(b.expectedVersion), expectedGeneration: run.generation,
       artifacts: [{ key: `frame:${shotId}`, kind: "frame", content: { shotId, object, uploadedAssetId: b.assetId }, dependencies: [ref(found.artifact)],
@@ -326,6 +331,7 @@ export class FilmMediaService {
   }
   async downloadPackage(projectId: string, runId: string, artifactId: string) {
     const run = await this.run(projectId, runId), pack = filmCurrentArtifacts(run).find(a => a.id === artifactId), manifest = manifestOf(pack);
+    if (manifest.aspectRatio !== run.input.settings.aspectRatio) fail("FILM_FRAME_ASPECT_RATIO_INVALID", "制作包画幅与创作设置不一致，请重新准备制作包。");
     await mkdir(this.deps.workDir, { recursive: true }); const dir = await mkdtemp(join(this.deps.workDir, "film-package-"));
     const files: Array<{ name: string; path: string }> = [];
     let totalBytes = 0;
@@ -334,6 +340,8 @@ export class FilmMediaService {
         const frame = filmCurrentArtifacts(run).find(a => a.id === shot.frameArtifactId), object = objectOf(frame);
         const prompt = filmCurrentArtifacts(run).find(a => a.id === shot.promptArtifactId), p = filmVideoPromptSchema.safeParse(prompt?.content);
         if (!object || object.checksumSha256 !== shot.frameSha256 || !prompt || prompt.contentHash !== shot.promptContentHash || !p.success || p.data.frameArtifactId !== frame!.id) fail("FILM_SOURCE_CHANGED", "制作包的原图或提示词已更新，请重新准备制作包。");
+        if (p.data.aspectRatio !== manifest.aspectRatio || !filmFrameMatchesAspectRatio(object, manifest.aspectRatio))
+          fail("FILM_FRAME_ASPECT_RATIO_INVALID", "制作包原图或提示词画幅不一致，请先上传符合画幅的原图。");
         totalBytes += object.byteSize + Buffer.byteLength(p.data.text);
         if (totalBytes > 512 * 1024 * 1024) fail("FILM_PACKAGE_TOO_LARGE", "当前制作包超过 512 MiB，请分场准备制作包。");
         const imagePath = join(dir, `image-${index}`); await filmReadObjectFile(this.deps.objects, this.scope(projectId, runId), object, imagePath);

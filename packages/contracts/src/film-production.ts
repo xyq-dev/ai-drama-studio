@@ -27,6 +27,8 @@ export const filmScopeSchema = z.object({
   shotIds: z.array(z.string().min(1).max(120)).max(500).default([]),
 }).strict();
 export type FilmScope = z.infer<typeof filmScopeSchema>;
+/** New production capabilities in this release; historical settings keep their original aspect-ratio enum. */
+export const FILM_SUPPORTED_ASPECT_RATIOS = ["9:16"] as const;
 export const filmSettingsSchema = z.object({
   episodeCount: z.number().int().min(1).max(60).default(1),
   episodeSeconds: z.number().int().min(15).max(600).default(60),
@@ -126,6 +128,7 @@ export interface FilmProductionRun {
 export interface FilmProductionOptions {
   schema: typeof FILM_PRODUCTION_SCHEMA; enabled: boolean; storageReady: boolean; executorReady: boolean;
   stages: Array<{ key: FilmStage; label: string }>; entryModes: readonly FilmEntryMode[]; blockers: FilmBlocker[];
+  supportedAspectRatios: readonly FilmSettings["aspectRatio"][];
   skillVersion: string; videoGenerationEnabled: false;
 }
 export interface FilmRunResponse { run: FilmProductionRun | null }
