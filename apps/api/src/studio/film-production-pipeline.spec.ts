@@ -644,7 +644,39 @@ describe("professional film pipeline using controlled model/media ports", () => 
     expect(h.send.mock.calls.filter(([r]) => r.stage === "screenplay")).toHaveLength(screenplayCalls);
     expect(current.calls.some(c => c.errorCode === "FILM_EPISODES_INCOMPLETE")).toBe(false);
   });
-  it("does not move an interrupted stage or adopt an earlier edit while its original request remains UNKNOWN", async () => {
+  it("requeues an interrupted unadopted shot plan when an earlier screenplay is explicitly reworked", async () => {
+    const h = harness(), { run } = await h.start({ policy: { autoAccept: false, allowUnpricedCalls: true, maxCalls: 80 } }); await h.drain(run.id);
+    let current = (await h.service.get(h.projectId, run.id)).run;
+    for (let step = 0; step < 25 && current.currentStage !== "cinedance"; step++) current = await approveCurrentStage(h, current);
+    expect(current).toMatchObject({ currentStage: "cinedance", state: "NEEDS_ATTENTION" });
+    expect(current.stages.find(s => s.key === "cinedance")?.state).toBe("running");
+    const pendingPlan = current.artifacts.find(a => a.kind === "shot_plan" && !a.adoption)!, unchangedScene = filmFindArtifact(current, "screenplay_scene:scene_2")!;
+    expect(pendingPlan).toMatchObject({ current: false, stale: false, validation: { status: "passed" } });
+    const priorCall = structuredClone(current.calls.find(c => c.artifactIds.includes(pendingPlan.id))!), screenplayCalls = h.send.mock.calls.filter(([r]) => r.stage === "screenplay").length;
+    const request = { expectedVersion: current.rowVersion, stage: "screenplay", instruction: "第一场把信放入口袋，保留其他场次。", scope: { episodeNos: [1], sceneIds: ["scene_1"], shotIds: [] } };
+    await expect(h.service.rework(h.projectId, run.id, { ...request, scope: {} })).rejects.toMatchObject({ code: "FILM_SCOPE_REQUIRED" });
+    expect((await h.service.get(h.projectId, run.id)).run).toEqual(current);
+    current = (await h.service.rework(h.projectId, run.id, request)).run;
+    expect(current).toMatchObject({ currentStage: "screenplay", state: "RUNNING", rework: { scope: request.scope } });
+    expect(current.stages.find(s => s.key === "cinedance")?.state).toBe("pending");
+    expect(current.stages.find(s => s.key === "synopsis")?.state).toBe("complete");
+    expect(current.stages.find(s => s.key === "worldbuilding")?.state).toBe("skipped");
+    expect(current.calls.find(c => c.id === priorCall.id)).toEqual(priorCall);
+    expect(current.artifacts.find(a => a.id === pendingPlan.id)).toEqual(pendingPlan);
+    await h.drain(run.id); current = (await h.service.get(h.projectId, run.id)).run;
+    for (let step = 0; step < 35 && current.state !== "WAITING_EXTERNAL_VIDEO"; step++) current = await approveCurrentStage(h, current);
+    expect(current).toMatchObject({ state: "WAITING_EXTERNAL_VIDEO", currentStage: null, blockers: [] });
+    expect(current.stages.every(s => s.state === "complete" || s.state === "skipped")).toBe(true);
+    expect(filmFindArtifact(current, "screenplay_scene:scene_1")?.content.action).toContain("口袋");
+    expect(filmFindArtifact(current, "screenplay_scene:scene_2")).toEqual(unchangedScene);
+    expect(current.artifacts.find(a => a.id === pendingPlan.id)).toMatchObject({ current: false, stale: true, adoption: null });
+    expect(current.calls.find(c => c.id === priorCall.id)).toEqual(priorCall);
+    expect(filmFindArtifact(current, "shot_plan:1")!.id).not.toBe(pendingPlan.id);
+    expect(h.send.mock.calls.filter(([r]) => r.stage === "screenplay")).toHaveLength(screenplayCalls + 2);
+    expect(h.send.mock.calls.filter(([r, , kind]) => r.stage === "cinedance" && kind === "text")).toHaveLength(2);
+    expect(current.calls.some(c => c.errorCode === "FILM_EPISODES_INCOMPLETE")).toBe(false);
+  });
+  it("does not move an interrupted stage, rework or adopt an earlier edit while its original request remains UNKNOWN", async () => {
     const h = harness(), { run } = await h.start({ policy: { autoAccept: false, allowUnpricedCalls: true, maxCalls: 80 } }); await h.drain(run.id);
     let current = (await h.service.get(h.projectId, run.id)).run;
     for (let step = 0; step < 25 && current.currentStage !== "acting"; step++) current = await approveCurrentStage(h, current);
@@ -661,6 +693,9 @@ describe("professional film pipeline using controlled model/media ports", () => 
     const candidate = current.artifacts.at(-1)!;
     await expect(h.service.acceptArtifact(h.projectId, run.id, candidate.id, { expectedVersion: current.rowVersion,
       expectedCurrentArtifactId: script.id, contentHash: candidate.contentHash })).rejects.toMatchObject({ code: "FILM_REQUEST_UNSETTLED" });
+    expect((await h.service.get(h.projectId, run.id)).run).toEqual(current);
+    await expect(h.service.rework(h.projectId, run.id, { expectedVersion: current.rowVersion, stage: "screenplay", instruction: "只调整第一场。",
+      scope: { episodeNos: [1], sceneIds: ["scene_1"], shotIds: [] } })).rejects.toMatchObject({ code: "FILM_REQUEST_UNSETTLED" });
     expect((await h.service.get(h.projectId, run.id)).run).toEqual(current);
   });
   it("saves and adopts a manual screenplay edit, then synchronizes projections without paying to rewrite that adopted script", async () => {

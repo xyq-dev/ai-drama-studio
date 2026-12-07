@@ -254,6 +254,8 @@ export class FilmProductionService {
       if (r.state === "CANCELED") fail("FILM_TERMINAL", "已取消的任务不能继续改写。");
       if (r.calls.some((c) => ["reserved", "submitted", "pending", "unknown"].includes(c.state))) fail("FILM_REQUEST_UNSETTLED", "请先等待或核实尚未结束的请求。");
       if (!request.scope.episodeNos.length && !request.scope.sceneIds.length && !request.scope.shotIds.length) fail("FILM_SCOPE_REQUIRED", "请明确本次要修改的集、场或镜头。");
+      const displaced = r.stages.find(s => s.key === r.currentStage);
+      if (displaced && displaced.key !== request.stage && displaced.state === "running") displaced.state = "pending";
       r.generation++; r.rework = filmClone(request); r.currentStage = request.stage; r.state = "RUNNING"; r.blockers = [];
       r.leaseOwner = null; r.leaseUntil = null;
       const stage = r.stages.find((s) => s.key === request.stage)!; stage.state = "pending"; stage.revisionRounds = 0;
