@@ -32,15 +32,31 @@ export class StudioClient {
     private readonly prefix = "/api/v1",
   ) {}
 
-  /** options.signal (optional) cancels the request; without it the call is unchanged. */
+  /**
+   * options.signal (optional) cancels the request; without it the call is unchanged.
+   * One retry when the rewrite proxy drops the upstream socket. Next turns that reset into a non-JSON 500
+   * (`Internal Server Error`) before the API logs a request. A JSON error from the API is returned as-is.
+   * A browser fetch failure (TypeError, including a connection reset the page is meant to notice) is not retried:
+   * the workbench and beginner flow already retry those and show their own notice.
+   */
   async get<T>(path: string, options?: { signal?: AbortSignal; idempotencyKey?: string }): Promise<T> {
-    const response = await this.request(`${this.prefix}${path}`, {
+    const input = `${this.prefix}${path}`;
+    const init = (): RequestInit => ({
       method: "GET",
       cache: "no-store",
       headers: { Accept: "application/json", ...(options?.idempotencyKey && { "Idempotency-Key": options.idempotencyKey }) },
       ...(options?.signal ? { signal: options.signal } : {}),
     });
-    return parseBody<T>(response);
+    let allowRetry = true;
+    for (;;) {
+      const response = await this.request(input, init());
+      const text = await response.text();
+      if (allowRetry && isRewriteProxyFailure(response.status, text) && !options?.signal?.aborted) {
+        allowRetry = false;
+        continue;
+      }
+      return parseText<T>(response.status, response.ok, text);
+    }
   }
 
   async postJson<T>(path: string, body: unknown): Promise<T> {
@@ -151,12 +167,26 @@ function stripWorkspace(body: unknown): unknown {
   return rest;
 }
 
-async function parseBody<T>(response: Response): Promise<T> {
-  const text = await response.text();
+/** The Next rewrite proxy's answer when the upstream socket resets before a response. Not an API error document. */
+function isRewriteProxyFailure(status: number, text: string): boolean {
+  if (status < 500 || text.length === 0) return false;
+  try {
+    JSON.parse(text);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function parseText<T>(status: number, ok: boolean, text: string): T {
   const parsed: unknown = text.length === 0 ? null : JSON.parse(text);
-  if (!response.ok) {
+  if (!ok) {
     const error = parsed && typeof parsed === "object" && "error" in parsed ? (parsed as { error?: { code?: string; message?: string } }).error : undefined;
-    throw new ApiError(response.status, error?.code ?? "REQUEST_FAILED", error?.message ?? `HTTP ${response.status}`);
+    throw new ApiError(status, error?.code ?? "REQUEST_FAILED", error?.message ?? `HTTP ${status}`);
   }
   return parsed as T;
+}
+
+async function parseBody<T>(response: Response): Promise<T> {
+  return parseText<T>(response.status, response.ok, await response.text());
 }

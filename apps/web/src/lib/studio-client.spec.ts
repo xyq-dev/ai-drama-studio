@@ -63,8 +63,63 @@ describe("StudioClient", () => {
   });
 
   it("does not treat an error payload as success", async () => {
-    const client = new StudioClient(async () => new Response("{}", { status: 500 }));
+    let calls = 0;
+    const client = new StudioClient(async () => {
+      calls += 1;
+      return new Response("{}", { status: 500 });
+    });
     await expect(client.get("/projects")).rejects.toBeInstanceOf(ApiError);
+    expect(calls).toBe(1);
+  });
+
+  it("retries one GET when the rewrite proxy answers a non-JSON 500, and does not retry an API error", async () => {
+    const bodies = ["Internal Server Error", JSON.stringify({ id: "project", title: "作品" })];
+    let calls = 0;
+    const client = new StudioClient(async () => {
+      calls += 1;
+      const body = bodies.shift() ?? "";
+      return new Response(body, { status: body.startsWith("{") ? 200 : 500, headers: { "content-type": body.startsWith("{") ? "application/json" : "text/plain" } });
+    });
+    await expect(client.get<{ id: string }>("/projects/p")).resolves.toEqual({ id: "project", title: "作品" });
+    expect(calls).toBe(2);
+
+    let apiCalls = 0;
+    const api = new StudioClient(async () => {
+      apiCalls += 1;
+      return new Response(JSON.stringify({ error: { code: "INTERNAL", message: "当前失败" } }), { status: 500 });
+    });
+    await expect(api.get("/projects/p")).rejects.toMatchObject({ status: 500, code: "INTERNAL", detail: "当前失败" });
+    expect(apiCalls).toBe(1);
+  });
+
+  it("does not keep retrying a rewrite proxy failure, and does not retry an aborted GET", async () => {
+    let calls = 0;
+    const client = new StudioClient(async () => {
+      calls += 1;
+      return new Response("Internal Server Error", { status: 500 });
+    });
+    await expect(client.get("/projects/p/locations")).rejects.toThrow(SyntaxError);
+    expect(calls).toBe(2);
+
+    const controller = new AbortController();
+    controller.abort();
+    let aborted = 0;
+    const cancelled = new StudioClient(async () => {
+      aborted += 1;
+      throw Object.assign(new Error("aborted"), { name: "AbortError" });
+    });
+    await expect(cancelled.get("/projects/p", { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+    expect(aborted).toBe(1);
+  });
+
+  it("does not retry a browser connection reset, so the page can show its own retry", async () => {
+    let calls = 0;
+    const client = new StudioClient(async () => {
+      calls += 1;
+      throw new TypeError("Failed to fetch");
+    });
+    await expect(client.get("/projects/p")).rejects.toBeInstanceOf(TypeError);
+    expect(calls).toBe(1);
   });
 });
 
