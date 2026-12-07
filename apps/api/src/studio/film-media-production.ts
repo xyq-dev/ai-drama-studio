@@ -163,7 +163,12 @@ export class FilmMediaProduction implements FilmMediaPort {
       prepared = await this.locked(request.run, kind); await this.toolsReady();
       adapter = await prepared.runtime.adapterFor(prepared.selection.configuration, "submit");
       const maximum = kind === "image" ? 2000 : prepared.selection.configuration.providerKey === "dashscope-media" ? 600 : 2000;
-      if (!text.trim() || [...text].length > maximum) fail("FILM_MEDIA_INPUT_LIMIT", "当前媒体模型的单次文本长度超出限制。");
+      // Image adapters and the accepted shot schema both count UTF-16 units; TTS retains its character quota.
+      const length = kind === "image" ? text.length : [...text].length;
+      if (!text.trim() || length > maximum) fail("FILM_MEDIA_INPUT_LIMIT", kind === "image"
+        ? !text.trim() ? "图片提示词不能为空，本次未发起生成。"
+          : `图片提示词合计长度为 ${length}，上限为 ${maximum}。请缩短修改意见后重试；若原提示词和来源约束已过长，可上传替换图。本次未发起生成。`
+        : "当前媒体模型的单次文本长度超出限制。");
     } catch (error) {
       throw new FilmNotSentError(error instanceof PersistenceError ? error.code : "FILM_MEDIA_PREFLIGHT_FAILED",
         error instanceof PersistenceError ? error.message : "媒体发送前检查未通过，未调用供应商。");

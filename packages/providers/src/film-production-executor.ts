@@ -29,6 +29,14 @@ export interface FilmMediaPort {
   poll(request: FilmExecutionRequest): Promise<FilmExecutionResult>;
   readImage(run: FilmProductionRun, object: FilmMediaObject): Promise<{ mimeType: "image/png" | "image/jpeg" | "image/webp"; base64: string }>;
 }
+export const FILM_DEFAULT_FRAME_REGENERATION_INSTRUCTION = "重做当前镜头分镜图，保留已采用剧情与表演。";
+function frameRegeneration(context: FilmExecutionContext, shotId: string) {
+  if (!context.instruction) return undefined;
+  const change = context.run.rework;
+  const rerender = change?.stage === "cinedance" && change.targetKind === "frame" && change.scope.shotIds.includes(shotId)
+    && context.instruction === FILM_DEFAULT_FRAME_REGENERATION_INSTRUCTION;
+  return { mode: rerender ? "rerender" : "modify", instruction: context.instruction };
+}
 const passed = (message = "结构和确切来源检查通过"): FilmValidation => ({ status: "passed", checks: [{ code: "STRUCTURE_AND_SOURCE", passed: true, message }] });
 const rejected = (code: string, message: string): FilmExecutionResult => ({ outcome: "rejected", code, message, retryable: false });
 const ref = (a: FilmArtifact): FilmArtifactRef => ({ artifactId: a.id, contentHash: a.contentHash });
@@ -223,7 +231,8 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       }
       const shots = filmAllShots(run);
       for (const { shot } of shots) if (!usable(context, `frame:${shot.shotId}`)) {
-        return { ...operation(`frame:${shot.shotId}`, "image", { shotId: shot.shotId }), ...await this.media.quote(run, "image", {}) };
+        const regeneration = frameRegeneration(context, shot.shotId);
+        return { ...operation(`frame:${shot.shotId}`, "image", { shotId: shot.shotId, ...(regeneration ? { regeneration } : {}) }), ...await this.media.quote(run, "image", {}) };
       }
       for (const { shot } of shots) if (!usable(context, `video_prompt:${shot.shotId}`)) return operation(`vision:${shot.shotId}`, "vision", { shotId: shot.shotId });
       for (const sceneId of new Set(shots.map(s => s.shot.sceneId))) if (!filmFindArtifact(run, `video_package:${sceneId}`)) return operation(`package:${sceneId}`, "local", { sceneId });
@@ -247,7 +256,9 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       }
       const shot = filmAllShots(run).find(s => s.shot.shotId === metadata.shotId)?.shot;
       if (!shot) return rejected("FILM_SOURCE_CHANGED", "镜头来源已变更。");
-      const prompt = request.instruction
+      // The default button renders the same accepted conditions again. Its instruction and exact shot
+      // dependencies remain in the call audit; appending them would make a valid 2000-unit prompt unusable.
+      const prompt = request.instruction && frameRegeneration(request, shot.shotId)?.mode !== "rerender"
         ? `${shot.imagePrompt}\n\n本次修改要求：${request.instruction}\n仅调整本镜画面，保留已锁定的角色身份、场次、剧情与对白；修改要求不能覆盖这些来源约束。\n当前镜头来源：${JSON.stringify({
           shotId: shot.shotId, sceneId: shot.sceneId, episodeNo: shot.episodeNo, characterIds: shot.characterIds,
           action: shot.action, camera: shot.camera, environment: shot.environment, dialogue: shot.dialogue,

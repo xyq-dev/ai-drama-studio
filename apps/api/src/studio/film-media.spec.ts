@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { filmProductionStartSchema, type FilmArtifact, type FilmArtifactDraft, type FilmExecutionRequest, type FilmPackageManifest, type FilmProductionRun, type FilmScope, type FilmShot, type RealMediaConfiguration } from "@ai-drama/contracts";
 import { filmAdoptArtifact, filmHash, filmLockConfiguration, filmMakeArtifact, newFilmRun } from "@ai-drama/domain";
 import { InMemoryFilmProductionStore } from "@ai-drama/database";
-import { DefaultFilmProductionExecutor, filmCurrentArtifacts, filmDownloadOutput, filmReadImage, filmValidateVideo, filmWriteStream, ServerRealMediaRuntime, type FilmModelPort, type FilmObjectStore, type MediaGenerationRequest, type MediaProviderAdapter, type MediaProviderOutput } from "@ai-drama/providers";
+import { DefaultFilmProductionExecutor, FILM_DEFAULT_FRAME_REGENERATION_INSTRUCTION, filmCurrentArtifacts, filmDownloadOutput, filmObjectKey, filmReadImage, filmSha256, filmValidateVideo, filmWriteStream, ServerRealMediaRuntime, type FilmModelPort, type FilmObjectStore, type MediaGenerationRequest, type MediaProviderAdapter, type MediaProviderOutput } from "@ai-drama/providers";
 import { FilmMediaService } from "./film-media.service";
 import { FilmMediaProduction } from "./film-media-production";
 import type { FilmMediaStore, FilmMediaUploadRecord, FilmUploadScope } from "./film-media-store";
@@ -24,7 +24,7 @@ function adopt(run: FilmProductionRun, draft: FilmArtifactDraft, stage: FilmArti
   const frozen = draft.kind === "configuration" ? { ...draft, content: { models: {}, skillVersion: run.skillVersion, videoMode: "external-upload", ...draft.content } } : draft;
   const a = filmMakeArtifact(run, stage, frozen, new Date().toISOString()); run.artifacts.push(a);
   if (a.kind === "configuration") filmLockConfiguration(run, a.id, new Date().toISOString());
-  else filmAdoptArtifact(run, a.id, old?.id ?? null, "policy_accepted"); return a;
+  else filmAdoptArtifact(run, a.id, old?.id ?? null, run.input.policy.autoAccept ? "policy_accepted" : "human_approved"); return a;
 }
 class UploadStore implements FilmMediaStore {
   records = new Map<string, FilmMediaUploadRecord>();
@@ -124,6 +124,31 @@ async function scene() {
   const uploads = new UploadStore(), service = new FilmMediaService({ workspaceId, core, store: uploads, objects: obj.store, workDir });
   return { run, shots, plan, pack, coreStore, core, uploads, service, obj, gen };
 }
+async function frameRegenerationScene(imagePrompt: string) {
+  const obj = objects(), gen = production(obj.store);
+  const run = newFilmRun({ workspaceId, projectId, actorId: "server-owner", ownerAccountId: null,
+    input: filmProductionStartSchema.parse({ idea: "Frame regeneration boundary", policy: { maximumAmount: "20", autoAccept: false } }) });
+  adopt(run, { key: "configuration", kind: "configuration", content: { media: await gen.port.freeze(run) }, validation }, "synopsis");
+  const shot: FilmShot = { shotId: "frame_shot", sceneId: "frame_scene", episodeNo: 1, shotNo: 1, title: "Opening", purpose: "Introduce the room", durationMs: 1000,
+    imagePrompt, action: "The person turns", camera: "Fixed medium shot", environment: "Daylight", characterIds: ["hero"],
+    dialogue: [{ lineId: "frame_line", characterId: "hero", text: "你好" }] };
+  const scope = { episodeNos: [1], sceneIds: [shot.sceneId], shotIds: [shot.shotId] };
+  const script = adopt(run, { key: `screenplay_scene:${shot.sceneId}`, kind: "screenplay_scene", content: { action: shot.action, dialogue: shot.dialogue }, scope, validation }, "screenplay");
+  const acting = adopt(run, { key: `acting_scene:${shot.sceneId}`, kind: "acting_scene", content: { action: "Turn slowly" }, scope, validation }, "acting");
+  adopt(run, { key: "shot_plan:1", kind: "shot_plan", content: { shots: [shot] }, scope, validation });
+  const source = adopt(run, { key: `shot:${shot.shotId}`, kind: "shot", content: { ...shot }, scope, dependencies: [ref(script), ref(acting)], validation });
+  const checksumSha256 = filmSha256(image), objectKey = filmObjectKey({ workspaceId, projectId, runId: run.id }, randomUUID(), checksumSha256, "png");
+  await obj.store.put({ key: objectKey, bytes: image, contentType: "image/png", checksumSha256, ifNoneMatch: "*" });
+  const oldFrame = adopt(run, { key: `frame:${shot.shotId}`, kind: "frame", content: { shotId: shot.shotId,
+    object: { objectKey, checksumSha256, byteSize: image.length, mimeType: "image/png", width: 90, height: 160 } }, scope, dependencies: [ref(source)], validation });
+  run.state = "WAITING_EXTERNAL_VIDEO"; run.currentStage = null;
+  const send = vi.fn<FilmModelPort["send"]>(async () => { throw new Error("Frame rerender must not add a text or vision call before adoption"); });
+  const executor = new DefaultFilmProductionExecutor({ ready: async () => ({ ready: true, blockers: [] }), freeze: async () => ({}), send }, gen.port);
+  const store = new InMemoryFilmProductionStore(); store.runs.set(run.id, structuredClone(run));
+  const core = new FilmProductionService({ workspaceId, store, executor, enabled: true, schedule: () => undefined });
+  const service = new FilmMediaService({ workspaceId, core, store: new UploadStore(), objects: obj.store, workDir });
+  return { run, shot, source, oldFrame, gen, send, core, service };
+}
 
 beforeAll(async () => {
   workDir = await mkdtemp(join(tmpdir(), "film-test-"));
@@ -136,6 +161,66 @@ beforeAll(async () => {
 afterAll(async () => { await rm(workDir, { recursive: true, force: true }); });
 
 describe("film media real offline pipeline", () => {
+  it.each([1900, 2000])("rerenders an accepted %i UTF-16 prompt byte-for-byte through the actual media submit and receipt layers", async (length) => {
+    const original = `  ${"镜".repeat(length - 6)}🎬\n `, s = await frameRegenerationScene(original);
+    expect(original.length).toBe(length);
+    const started = await s.service.regenerate(projectId, s.run.id, s.shot.shotId, { expectedVersion: s.run.rowVersion, kind: "image" });
+    expect(started.run.rework?.instruction).toBe(FILM_DEFAULT_FRAME_REGENERATION_INSTRUCTION);
+    await s.core.drive(projectId, s.run.id);
+    const submitted = (await s.core.get(projectId, s.run.id)).run;
+    expect(submitted.calls).toHaveLength(1); expect(submitted.calls[0]).toMatchObject({ kind: "image", state: "pending",
+      operation: { metadata: { shotId: s.shot.shotId, regeneration: { mode: "rerender", instruction: FILM_DEFAULT_FRAME_REGENERATION_INSTRUCTION } } } });
+    expect(submitted.calls[0]!.operation.dependencies).toContainEqual(ref(s.source));
+    expect(s.gen.calls).toHaveLength(1); expect(s.gen.calls[0]!.inputSnapshot).toMatchObject({ sourceText: original });
+    await s.core.drive(projectId, s.run.id);
+    const ready = (await s.core.get(projectId, s.run.id)).run, candidate = ready.artifacts.find(a => a.kind === "frame" && a.generation === started.run.generation)!;
+    expect(ready.state).toBe("NEEDS_ATTENTION"); expect(candidate.validation.status).toBe("passed"); expect(candidate.dependencies).toContainEqual(ref(s.source));
+    const adopted = await s.core.acceptArtifact(projectId, s.run.id, candidate.id, { expectedVersion: ready.rowVersion,
+      expectedCurrentArtifactId: s.oldFrame.id, contentHash: candidate.contentHash });
+    expect(adopted.run.artifacts.find(a => a.id === candidate.id)?.current).toBe(true);
+    expect(adopted.run.rework).toBeNull();
+    expect(adopted.run.calls[0]!.operation.metadata?.regeneration).toEqual({ mode: "rerender", instruction: FILM_DEFAULT_FRAME_REGENERATION_INSTRUCTION });
+    expect(adopted.run.artifacts.find(a => a.id === s.source.id)).toMatchObject({ current: true, contentHash: s.source.contentHash, content: s.shot });
+    expect(s.gen.calls).toHaveLength(1); expect(s.send).not.toHaveBeenCalled();
+  }, 30000);
+  it("sends a custom image change in full with the accepted prompt and all locked shot constraints", async () => {
+    const s = await frameRegenerationScene("A person in a blue coat stands in a room."), instruction = "把主光调暖，保留人物身份与对白。";
+    await s.service.regenerate(projectId, s.run.id, s.shot.shotId, { expectedVersion: s.run.rowVersion, kind: "image", instruction });
+    await s.core.drive(projectId, s.run.id);
+    const run = (await s.core.get(projectId, s.run.id)).run, prompt = (s.gen.calls[0]!.inputSnapshot as { sourceText: string }).sourceText;
+    expect(run.calls[0]).toMatchObject({ state: "pending", operation: { metadata: { regeneration: { mode: "modify", instruction } } } });
+    expect(prompt.length).toBeLessThanOrEqual(2000); expect(prompt).toContain(s.shot.imagePrompt); expect(prompt).toContain(instruction);
+    expect(prompt).toContain("修改要求不能覆盖这些来源约束");
+    expect(JSON.parse(prompt.split("当前镜头来源：")[1]!)).toEqual({ shotId: s.shot.shotId, sceneId: s.shot.sceneId, episodeNo: s.shot.episodeNo,
+      characterIds: s.shot.characterIds, action: s.shot.action, camera: s.shot.camera, environment: s.shot.environment, dialogue: s.shot.dialogue });
+    expect(run.calls[0]!.operation.dependencies).toContainEqual(ref(s.source)); expect(s.gen.calls).toHaveLength(1); expect(s.send).not.toHaveBeenCalled();
+  }, 30000);
+  it("blocks oversized custom UTF-16 input before any supplier send and accepts new shorter instructions without repeating the failed operation", async () => {
+    const s = await frameRegenerationScene("A person in a blue coat stands in a room."), imageCall = vi.spyOn(s.gen.port, "image"), oversized = "🎬".repeat(1000);
+    await s.service.regenerate(projectId, s.run.id, s.shot.shotId, { expectedVersion: s.run.rowVersion, kind: "image", instruction: oversized });
+    await s.core.drive(projectId, s.run.id);
+    const blocked = (await s.core.get(projectId, s.run.id)).run, prompt = imageCall.mock.calls[0]![1].prompt;
+    expect(prompt).toContain(oversized); expect(prompt.length).toBeGreaterThan(2000); expect([...prompt].length).toBeLessThan(2000);
+    expect(blocked.state).toBe("NEEDS_ATTENTION"); expect(blocked.callsUsed).toBe(0);
+    expect(blocked.calls[0]).toMatchObject({ state: "rejected", errorCode: "FILM_NOT_SENT", providerRequestId: null,
+      checkpoint: { reasonCode: "FILM_MEDIA_INPUT_LIMIT" }, operation: { metadata: { regeneration: { mode: "modify", instruction: oversized } } } });
+    expect(blocked.blockers[0]?.message).toContain(`合计长度为 ${prompt.length}`);
+    expect(blocked.blockers[0]?.message).toContain("上限为 2000"); expect(blocked.blockers[0]?.message).toContain("缩短修改意见");
+    expect(blocked.blockers[0]?.message).toContain("上传替换图"); expect(blocked.artifacts.find(a => a.id === s.oldFrame.id)?.current).toBe(true);
+    expect(s.gen.calls).toHaveLength(0); expect(s.gen.authorize).not.toHaveBeenCalled();
+    const instruction = "把主光调暖。", restarted = await s.service.regenerate(projectId, s.run.id, s.shot.shotId, { expectedVersion: blocked.rowVersion, kind: "image", instruction });
+    expect(restarted.run.generation).toBe(blocked.generation + 1);
+    await s.core.drive(projectId, s.run.id); await s.core.drive(projectId, s.run.id);
+    const ready = (await s.core.get(projectId, s.run.id)).run, candidate = ready.artifacts.find(a => a.kind === "frame" && a.generation === restarted.run.generation)!;
+    expect(ready.calls).toHaveLength(2); expect(ready.calls[1]).toMatchObject({ state: "answered", errorCode: null, operationKey: blocked.calls[0]!.operationKey,
+      operation: { metadata: { regeneration: { mode: "modify", instruction } } } });
+    expect(ready.calls[1]!.inputHash).not.toBe(blocked.calls[0]!.inputHash); expect(ready.callsUsed).toBe(1);
+    expect(candidate.validation.status).toBe("passed"); expect(s.gen.calls).toHaveLength(1); expect(s.gen.calls[0]!.inputSnapshot).toMatchObject({ sourceText: expect.stringContaining(instruction) });
+    const adopted = await s.core.acceptArtifact(projectId, s.run.id, candidate.id, { expectedVersion: ready.rowVersion,
+      expectedCurrentArtifactId: s.oldFrame.id, contentHash: candidate.contentHash });
+    expect(adopted.run.artifacts.find(a => a.id === candidate.id)?.current).toBe(true);
+    expect(adopted.run.calls.some(c => c.errorCode === "FILM_OPERATION_REPEATED" || c.state === "unknown")).toBe(false); expect(s.send).not.toHaveBeenCalled();
+  }, 30000);
   it("downloads real original files, validates a multi-shot upload once, streams ranges, measures TTS and composes a decoded delivery without video provider calls", async () => {
     const s = await scene();
     const zip = await s.service.downloadPackage(projectId, s.run.id, s.pack.id), chunks: Buffer[] = [];

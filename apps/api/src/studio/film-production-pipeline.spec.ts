@@ -126,10 +126,12 @@ describe("professional film pipeline using controlled model/media ports", () => 
     saved.input.idea = hiddenIdea; saved.inputHash = filmInputHash(h.projectId, saved.input);
     await h.drain(run.id); const current = (await h.service.get(h.projectId, run.id)).run;
     expect(current.state).toBe("WAITING_EXTERNAL_VIDEO"); expect(current.blockers).toEqual([]);
-    expect(Buffer.from(current.input.authorScript!)).toEqual(Buffer.from(original)); expect(current.input.idea).toBe(hiddenIdea);
+    // Compare all bytes natively instead of deep-walking each index of these large UTF-8 buffers.
+    const originalBytes = Buffer.from(original);
+    expect(Buffer.from(current.input.authorScript!).equals(originalBytes)).toBe(true); expect(current.input.idea).toBe(hiddenIdea);
     const author = filmFindArtifact(current, "author-script")!;
     for (const artifact of current.artifacts.filter(a => ["author_script", "screenplay_candidate", "screenplay"].includes(a.kind))) {
-      expect(Buffer.from(String(artifact.content.body))).toEqual(Buffer.from(original)); expect(artifact.source).toBe("author");
+      expect(Buffer.from(String(artifact.content.body)).equals(originalBytes)).toBe(true); expect(artifact.source).toBe("author");
     }
     const requests = h.send.mock.calls.filter(c => c[2] === "text");
     expect(new Set(requests.map(c => c[0].stage))).toEqual(new Set(["synopsis", "characters", "worldbuilding", "treatment", "screenplay", "assets", "acting", "cinedance"]));

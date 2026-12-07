@@ -11,7 +11,7 @@ import {
 import { PersistenceError, storeActorId } from "@ai-drama/database";
 import { filmHash } from "@ai-drama/domain";
 import {
-  filmAllShots, filmCurrentArtifacts, filmFindArtifact, filmMaterialize, filmObjectKey, filmReadImage, filmReadObjectFile, filmValidateVideo,
+  FILM_DEFAULT_FRAME_REGENERATION_INSTRUCTION, filmAllShots, filmCurrentArtifacts, filmFindArtifact, filmMaterialize, filmObjectKey, filmReadImage, filmReadObjectFile, filmValidateVideo,
   filmWriteStream, type FilmMediaTools, type FilmObjectStore,
 } from "@ai-drama/providers";
 import type { FilmProductionService } from "./film-production.service";
@@ -163,7 +163,7 @@ export class FilmMediaService {
     if (!found) fail("NOT_FOUND", "未找到当前镜头。");
     return this.deps.core.rework(projectId, runId, { expectedVersion: body.data.expectedVersion, stage: "cinedance",
       targetKind: body.data.kind === "image" ? "frame" : "video_prompt",
-      scope: { episodeNos: [], sceneIds: [], shotIds: [shotId] }, instruction: body.data.instruction || (body.data.kind === "image" ? "重做当前镜头分镜图，保留已采用剧情与表演。" : "根据当前真实分镜图重新生成视频提示词。") });
+      scope: { episodeNos: [], sceneIds: [], shotIds: [shotId] }, instruction: body.data.instruction || (body.data.kind === "image" ? FILM_DEFAULT_FRAME_REGENERATION_INSTRUCTION : "根据当前真实分镜图重新生成视频提示词。") });
   }
   async editPrompt(projectId: string, runId: string, shotId: string, raw: unknown) {
     const p = filmPromptEditSchema.safeParse(raw); if (!p.success) fail("VALIDATION_ERROR", "提示词修改参数无效。");
