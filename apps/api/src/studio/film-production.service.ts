@@ -29,6 +29,10 @@ function retireCompletedRework(run: FilmProductionRun): void {
   if (run.rework && run.currentStage === null && ["WAITING_EXTERNAL_VIDEO", "PREVIEW_READY"].includes(run.state)
     && !run.calls.some(c => ["reserved", "submitted", "pending", "unknown"].includes(c.state))) run.rework = null;
 }
+function externalVideoReplacementLocked(run: FilmProductionRun, artifact: Pick<FilmArtifactDraft, "kind" | "key">): boolean {
+  return artifact.kind === "external_video" && (run.currentStage === "postprocess" || ["POSTPROCESSING", "PREVIEW_READY"].includes(run.state))
+    && filmCurrentArtifacts(run).some(a => a.kind === "external_video" && a.key === artifact.key);
+}
 /** Run inside the adoption transaction; incomplete candidates must not undo a valid manual adoption. */
 function advanceUploadedVideos(run: FilmProductionRun, enabled: boolean, requireComplete = false): boolean {
   const incomplete = (code: string, message: string): false => { if (requireComplete) fail(code, message); return false; };
@@ -212,6 +216,9 @@ export class FilmProductionService {
     const run = await this.deps.store.change(this.scope(projectId, runId), parsed.data.expectedVersion, (r) => {
       if (r.state === "CANCELED") fail("FILM_TERMINAL", "已取消的任务不能采用新成果。");
       const candidate = r.artifacts.find(a => a.id === artifactId), wasCurrent = candidate?.current === true;
+      if (candidate && !wasCurrent && externalVideoReplacementLocked(r, candidate)) {
+        fail("FILM_VIDEO_REPLACEMENT_LOCKED", "后期已开始或已有成片，不能直接替换当前视频。");
+      }
       const stale = filmAdoptArtifact(r, artifactId, parsed.data.expectedCurrentArtifactId, "human_approved", parsed.data.contentHash, storeActorId(), this.now());
       const synchronize = candidate && !wasCurrent && ["synopsis", "characters", "worldbuilding", "screenplay", "treatment", "acting", "shot_plan", "asset_catalog", "frame", "video_prompt"].includes(candidate.kind);
       if (candidate?.kind === "external_video" && (r.state === "WAITING_EXTERNAL_VIDEO"
@@ -244,7 +251,8 @@ export class FilmProductionService {
           && !a.stale && (a.current || (!a.adoption && a.generation === r.generation))
           && filmHash(a.dependencies) === filmHash(draft.dependencies ?? []));
         if (existing) continue;
-        let historical = !active;
+        // Late receipts remain recoverable history, but cannot invalidate video already consumed by postprocessing.
+        let historical = !active || externalVideoReplacementLocked(r, draft);
         try { assertFilmDependencies(r, draft.dependencies ?? []); } catch { historical = true; }
         if (!historical && r.input.policy.autoAccept && draft.validation.status === "passed" && ["frame", "video_prompt"].includes(draft.kind)
           && r.calls.some(c => ["reserved", "submitted", "pending", "unknown"].includes(c.state))) fail("FILM_REQUEST_UNSETTLED", "原请求尚未结束，请收取回执后再替换图片或提示词。");

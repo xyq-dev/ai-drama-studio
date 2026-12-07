@@ -6,6 +6,7 @@ import { AppModule } from "./app.module";
 import { EnvValidationError, loadApiEnv } from "./config/env";
 import { findRepoRoot, readEnvFile } from "./config/env-file";
 import { SafeExceptionFilter } from "./http/safe-exception.filter";
+import { registerApiBodyParsers } from "./http/body-parsers";
 import { setAdminResponseHeaders } from "./admin/admin-auth";
 
 async function bootstrap(): Promise<void> {
@@ -18,16 +19,7 @@ async function bootstrap(): Promise<void> {
     setAdminResponseHeaders(response);
     next();
   });
-  // JSON bodies up to 300kb (the default is 100kb); unchanged since the retired Qwen web entry.
-  // useBodyParser comes from the Express adapter; its typings need @types/express, which the API does not carry.
-  (app as unknown as { useBodyParser(type: "json" | "raw", options: { limit: string; type?: string | string[] }): void })
-    .useBodyParser("json", { limit: "300kb" });
-  // Proxied image upload PUT bodies (storyboard/source UploadSession); keep MIME-scoped so JSON routes stay intact.
-  (app as unknown as { useBodyParser(type: "json" | "raw", options: { limit: string; type?: string | string[] }): void })
-    .useBodyParser("raw", {
-      limit: "8mb",
-      type: ["image/png", "image/jpeg", "image/webp", "application/octet-stream"],
-    });
+  registerApiBodyParsers(app);
   app.setGlobalPrefix("api/v1");
   app.enableShutdownHooks();
   app.useGlobalFilters(new SafeExceptionFilter());

@@ -111,10 +111,12 @@ jobs:
         run: |
           pnpm --filter @ai-drama/api typecheck
           pnpm --filter @ai-drama/web typecheck
+      - name: Test compositor shot-count bounds
+        run: PYTHONPATH=services/media-worker/src python3 -m unittest discover -s services/media-worker/tests -p test_film_compose.py -v
       - name: Test bounded calls, real image payloads and streamed storage
         run: |
           pnpm --filter @ai-drama/providers exec vitest run src/film-production-executor.spec.ts src/film-vision-transport.spec.ts src/media-object-stream.spec.ts
-          pnpm --filter @ai-drama/api exec vitest run src/studio/film-production.service.spec.ts src/studio/film-production-pipeline.spec.ts src/studio/film-model-gateway.spec.ts src/studio/film-media.spec.ts src/studio/film-media-cleanup.spec.ts
+          pnpm --filter @ai-drama/api exec vitest run src/studio/film-production.service.spec.ts src/studio/film-production-pipeline.spec.ts src/studio/film-model-gateway.spec.ts src/studio/film-media.spec.ts src/studio/film-media-cleanup.spec.ts src/http/body-parsers.http.spec.ts
       - name: Test Web states and streaming proxy
         run: pnpm --filter @ai-drama/web exec vitest run src/components/film-production.spec.tsx src/components/film-stage-panel.spec.tsx src/components/film-video-returns.spec.tsx src/components/film-delivery.spec.tsx src/lib/film-screenplay-edit.spec.ts src/lib/film-production-client.spec.ts src/lib/film-video-upload-proxy.spec.ts
       - name: Compare real browser states at 1440, 1280 and 390 and upload 12 MiB

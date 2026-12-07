@@ -50,7 +50,8 @@ function fixtureStage(r: FilmExecutionRequest, silentOpeningPlan?: SilentOpening
   }
   return responses[r.stage];
 }
-function harness(options: { episodes?: number; readFailure?: boolean; unknownKind?: "text" | "vision" | "image"; silentOpeningPlan?: SilentOpeningPlan; swapShotDialogue?: boolean; visionEvidenceLength?: number } = {}) {
+function harness(options: { episodes?: number; readFailure?: boolean; unknownKind?: "text" | "vision" | "image"; silentOpeningPlan?: SilentOpeningPlan; swapShotDialogue?: boolean; visionEvidenceLength?: number;
+  stageResult?: (request: FilmExecutionRequest, value: unknown) => unknown } = {}) {
   const workspaceId = randomUUID(), projectId = randomUUID(), store = new InMemoryFilmProductionStore();
   const bytes = new Map<string, Buffer>();
   const send = vi.fn(async (r: FilmExecutionRequest, request: Parameters<FilmModelPort["send"]>[1], kind: "text" | "vision"): Promise<WritingExchange> => {
@@ -59,7 +60,7 @@ function harness(options: { episodes?: number; readFailure?: boolean; unknownKin
     const value = kind === "vision" ? { observedImage: "蓝外套店员位于画面中间，左侧日光", continuityEvidence: [options.visionEvidenceLength ? "证".repeat(options.visionEvidenceLength) : "外套与已采用角色记录一致"], conflicts: [], text: "以此图为首帧，店员缓缓打开手中的信，镜头保持固定，禁止改变服装和光线，后期配对白。" }
       : r.operation.metadata?.action === "review" ? { passed: true, findings: [], estimatedDurationMs: 20000 } : fixtureStage(r, options.silentOpeningPlan, options.swapShotDialogue);
     if (kind === "vision") expect(request.images?.[0]?.base64.length).toBeGreaterThan(0);
-    return { outcome: "answered", content: JSON.stringify(value), errorCode: null, providerRequestId: `fixture-${r.call.id}`, responseModel: "fixture",
+    return { outcome: "answered", content: JSON.stringify(kind === "text" && options.stageResult ? options.stageResult(r, value) : value), errorCode: null, providerRequestId: `fixture-${r.call.id}`, responseModel: "fixture",
       usage: { status: "present", inputTokens: 10, outputTokens: 10, totalTokens: 20 } };
   });
   const models: FilmModelPort = { ready: async () => ({ ready: true, blockers: [] }), freeze: async () => ({ fixture: true }), send };
@@ -92,7 +93,101 @@ function harness(options: { episodes?: number; readFailure?: boolean; unknownKin
   return { service, projectId, start, send, image, poll, executor, store, drain };
 }
 
+function scopedAssets() {
+  const base = { kind: "character", name: "林", description: "蓝外套短发", imagePrompt: "蓝外套短发参考图", characterId: "lin" };
+  return [{ ...base, assetId: "local_ref", sceneIds: ["scene_1"] }, { ...base, assetId: "outside_ref", sceneIds: ["scene_3"] },
+    { ...base, assetId: "shared_ref", sceneIds: ["scene_1", "scene_3"] }, { ...base, assetId: "global_ref", sceneIds: [] }];
+}
+type ScopedAssets = ReturnType<typeof scopedAssets>;
+function assetsFixture(change: (assets: ScopedAssets, request: FilmExecutionRequest) => void) {
+  return (r: FilmExecutionRequest, value: unknown): unknown => {
+    if (r.stage !== "assets") return value;
+    const previous = filmFindArtifact(r.run, "asset_catalog")?.content.assets as ScopedAssets | undefined;
+    const assets = previous ? structuredClone(previous) : scopedAssets(); if (r.run.rework?.stage === "assets") change(assets, r); return { assets };
+  };
+}
+
 describe("professional film pipeline using controlled model/media ports", () => {
+  it("refuses duplicate acting records that omit another locked screenplay scene before emitting any acting projection", async () => {
+    const h = harness({ stageResult: (r, value) => {
+      if (r.stage !== "acting") return value;
+      const content = structuredClone(value) as { scenes: object[] }; content.scenes[1] = structuredClone(content.scenes[0]!); return content;
+    } }), { run } = await h.start(); await h.drain(run.id);
+    const current = (await h.service.get(h.projectId, run.id)).run, candidates = current.artifacts.filter(a => a.kind === "acting");
+    expect(current.state).toBe("NEEDS_ATTENTION"); expect(candidates).toHaveLength(3);
+    expect(candidates.every(a => !a.current && a.validation.status === "failed" && a.validation.checks.some(c => c.code === "ACTING_SOURCE" && !c.passed))).toBe(true);
+    expect(current.artifacts.some(a => ["acting_scene", "shot_plan", "shot", "frame", "video_package"].includes(a.kind))).toBe(false);
+    expect(h.send.mock.calls.some(c => c[0].stage === "cinedance" || c[2] === "vision")).toBe(false);
+    expect(h.image.mock.calls.every(c => c[1].assetId && !c[1].shot)).toBe(true);
+  });
+  it.each([
+    { name: "outside change", change: (assets: ScopedAssets) => { assets[1]!.imagePrompt = "Changed outside the selected scene"; } },
+    { name: "outside deletion", change: (assets: ScopedAssets) => { assets.splice(1, 1); } },
+    { name: "outside addition", change: (assets: ScopedAssets) => { assets.push({ ...assets[1]!, assetId: "outside_new" }); } },
+    { name: "shared definition narrowed to the selected scene", change: (assets: ScopedAssets) => { assets[2]!.sceneIds = ["scene_1"]; } },
+    { name: "local definition expanded outside the selected scene", change: (assets: ScopedAssets) => { assets[0]!.sceneIds.push("scene_3"); } },
+    { name: "global definition change", change: (assets: ScopedAssets) => { assets[3]!.description = "Changed global appearance"; } },
+    { name: "shot-only asset change", change: (assets: ScopedAssets) => { assets[0]!.imagePrompt = "Cannot prove a whole asset belongs to one shot"; } },
+  ])("rejects an unauthorized asset catalog $name before changing projections or sending images", async ({ name, change }) => {
+    const h = harness({ episodes: 2, stageResult: assetsFixture(change) }), { run } = await h.start(); await h.drain(run.id);
+    const before = (await h.service.get(h.projectId, run.id)).run, original = filmFindArtifact(before, "asset_catalog")!;
+    expect(before.state).toBe("WAITING_EXTERNAL_VIDEO");
+    const images = h.image.mock.calls.length, sends = h.send.mock.calls.length;
+    const currentIds = before.artifacts.filter(a => a.current).map(a => a.id);
+    await h.service.rework(h.projectId, run.id, { expectedVersion: before.rowVersion, stage: "assets", instruction: "只修改第一场的资产，保留其余定义。",
+      scope: { episodeNos: [1], sceneIds: ["scene_1"], shotIds: name === "shot-only asset change" ? ["shot_1"] : [] } });
+    await h.drain(run.id); const after = (await h.service.get(h.projectId, run.id)).run;
+    const candidates = after.artifacts.filter(a => a.kind === "asset_catalog" && a.generation === after.generation);
+    expect(after.state).toBe("NEEDS_ATTENTION"); expect(candidates).toHaveLength(3);
+    expect(candidates.every(a => !a.current && a.validation.status === "failed" && a.validation.checks.some(c => c.code === "ASSET_LOCAL_SCOPE" && !c.passed))).toBe(true);
+    expect(after.artifacts.filter(a => a.current).map(a => a.id)).toEqual(currentIds);
+    expect(after.artifacts.some(a => a.kind === "asset_definition" && a.generation === after.generation)).toBe(false);
+    expect(h.image).toHaveBeenCalledTimes(images);
+    const attempted = h.send.mock.calls.slice(sends); expect(attempted).toHaveLength(3);
+    expect(attempted.every(c => c[0].stage === "assets" && c[2] === "text")).toBe(true);
+    expect(attempted[0]![0].operation.dependencies).toContainEqual({ artifactId: original.id, contentHash: original.contentHash });
+    expect(JSON.parse(attempted[0]![1].user).sources).toContainEqual(expect.objectContaining({ id: original.id, key: "asset_catalog", content: original.content }));
+    await expect(h.service.acceptArtifact(h.projectId, run.id, candidates[0]!.id, { expectedVersion: after.rowVersion,
+      expectedCurrentArtifactId: original.id, contentHash: candidates[0]!.contentHash })).rejects.toMatchObject({ code: "FILM_VALIDATION_REQUIRED" });
+    if (name === "outside change") {
+      const inherited = structuredClone(after); inherited.artifacts = inherited.artifacts.filter(a => a.kind !== "asset_catalog");
+      const validation = await h.executor.validateArtifact({ run: inherited, stage: "assets", artifacts: inherited.artifacts, instruction: inherited.rework!.instruction },
+        { key: "asset_catalog", kind: "asset_catalog", content: candidates[0]!.content, scope: inherited.rework!.scope });
+      expect(validation.checks.find(c => c.code === "ASSET_LOCAL_SCOPE")?.passed).toBe(false);
+    }
+  });
+  it.each(["single-scene", "all-episodes"] as const)("executes a valid %s asset rework while keeping other definitions and images unchanged", async (mode) => {
+    const h = harness({ episodes: 2, stageResult: assetsFixture((assets, request) => {
+      if (mode === "single-scene" && request.run.rework?.scope.sceneIds.includes("scene_3")) assets[1]!.imagePrompt = "Updated second episode reference";
+      else if (mode === "single-scene") { assets[0]!.imagePrompt = "Updated selected reference"; assets.push({ ...assets[0]!, assetId: "local_new" }); }
+      else assets[3]!.imagePrompt = "Updated globally authorized reference";
+    }) }), { run } = await h.start(); await h.drain(run.id);
+    const before = (await h.service.get(h.projectId, run.id)).run, original = filmFindArtifact(before, "asset_catalog")!;
+    const untouched = mode === "single-scene" ? ["outside_ref", "shared_ref", "global_ref"] : ["local_ref", "outside_ref", "shared_ref"];
+    const keys = untouched.flatMap(id => [`asset_definition:${id}`, `asset_image:${id}`]);
+    if (mode === "single-scene") keys.push(...[3, 4].flatMap(n => [`shot:shot_${n}`, `frame:shot_${n}`, `video_prompt:shot_${n}`, `video_package:scene_${n}`]));
+    const preserved = keys.map(key => filmFindArtifact(before, key)!.id), images = h.image.mock.calls.length;
+    await h.service.rework(h.projectId, run.id, { expectedVersion: before.rowVersion, stage: "assets", instruction: "仅改变已授权资产。",
+      scope: { episodeNos: mode === "single-scene" ? [1] : [1, 2], sceneIds: mode === "single-scene" ? ["scene_1"] : [], shotIds: [] } });
+    await h.drain(run.id); const after = (await h.service.get(h.projectId, run.id)).run, catalog = filmFindArtifact(after, "asset_catalog")!;
+    expect(after.state).toBe("WAITING_EXTERNAL_VIDEO"); expect(after.blockers).toEqual([]); expect(catalog.id).not.toBe(original.id);
+    expect(catalog.validation.checks.find(c => c.code === "ASSET_LOCAL_SCOPE")?.passed).toBe(true);
+    expect(catalog.dependencies.some(r => r.artifactId === original.id)).toBe(false);
+    expect(keys.map(key => filmFindArtifact(after, key)?.id)).toEqual(preserved);
+    expect(h.image.mock.calls.slice(images).map(c => c[1].assetId)).toEqual(mode === "single-scene" ? ["local_ref", "local_new"] : ["global_ref"]);
+    const changed = mode === "single-scene" ? ["local_ref", "local_new"] : ["global_ref"];
+    expect(changed.every(id => filmFindArtifact(after, `asset_definition:${id}`)?.generation === after.generation && filmFindArtifact(after, `asset_image:${id}`)?.current)).toBe(true);
+    if (mode === "single-scene") {
+      const localKeys = ["local_ref", "local_new"].flatMap(id => [`asset_definition:${id}`, `asset_image:${id}`]);
+      const localIds = localKeys.map(key => filmFindArtifact(after, key)!.id), submitted = h.image.mock.calls.length;
+      await h.service.rework(h.projectId, run.id, { expectedVersion: after.rowVersion, stage: "assets", instruction: "这次只修改第二集第三场的资产。",
+        scope: { episodeNos: [2], sceneIds: ["scene_3"], shotIds: [] } });
+      await h.drain(run.id); const next = (await h.service.get(h.projectId, run.id)).run;
+      expect(next.state).toBe("WAITING_EXTERNAL_VIDEO"); expect(filmFindArtifact(next, "asset_catalog")!.id).not.toBe(catalog.id);
+      expect(localKeys.map(key => filmFindArtifact(next, key)?.id)).toEqual(localIds);
+      expect(h.image.mock.calls.slice(submitted).map(c => c[1].assetId)).toEqual(["outside_ref"]);
+    }
+  });
   it("bounds oversized vision evidence to two revisions and preserves paid receipts without adopting a prompt or producing a package", async () => {
     const h = harness({ visionEvidenceLength: 1001 }), { run } = await h.start(); await h.drain(run.id);
     const current = (await h.service.get(h.projectId, run.id)).run, calls = current.calls.filter(c => c.kind === "vision");
@@ -153,6 +248,8 @@ describe("professional film pipeline using controlled model/media ports", () => 
     expect(current.blockers).toEqual([]); expect(current.state).toBe("WAITING_EXTERNAL_VIDEO");
     expect(filmAllShots(current)).toHaveLength(2); expect(current.artifacts.filter(a => a.kind === "screenplay_scene")).toHaveLength(2);
     expect(filmFindArtifact(current, "shot_plan:1")!.validation.checks.find(c => c.code === "SHOT_DIALOGUE_SCENE")?.passed).toBe(true);
+    expect(filmFindArtifact(current, "acting:1")!.validation.checks.find(c => c.code === "ACTING_SOURCE")?.passed).toBe(true);
+    expect(current.artifacts.filter(a => a.kind === "acting_scene" && a.current).map(a => a.content.sceneId)).toEqual(["scene_1", "scene_2"]);
     expect(h.image).toHaveBeenCalledTimes(3); expect(h.send.mock.calls.filter(c => c[2] === "vision")).toHaveLength(2);
     for (const n of [1, 2]) {
       const prompt = filmFindArtifact(current, `video_prompt:shot_${n}`)!, frame = filmFindArtifact(current, `frame:shot_${n}`)!;

@@ -181,6 +181,43 @@ describe("film media real offline pipeline", () => {
     const completed = await s.service.completeUpload(projectId, s.run.id, upload.id, "stale-complete");
     expect(completed.upload.state).toBe("STALE"); expect(completed.run.artifacts.find(a => a.id === completed.upload.videoArtifactId)?.current).toBe(false); expect(completed.run.state).toBe("WAITING_EXTERNAL_VIDEO");
   }, 30000);
+  it("keeps an adopted real delivery when a second session for the same unit completes after preview is ready", async () => {
+    const s = await scene();
+    const input = { expectedVersion: s.run.rowVersion, packageArtifactId: s.pack.id, manifestHash: s.pack.content.manifestHash,
+      unitId: "scene1_unit_1", fileName: "same-unit.mp4", byteSize: video.length, contentType: "video/mp4" };
+    const first = (await s.service.createUpload(projectId, s.run.id, input, "first-unit-session")).upload;
+    const late = (await s.service.createUpload(projectId, s.run.id, input, "late-unit-session")).upload;
+    for (const upload of [first, late]) await s.service.putUpload(projectId, s.run.id, upload.id,
+      createReadStream(join(workDir, "fixture.mp4")), { contentType: "video/mp4" });
+    const completed = await s.service.completeUpload(projectId, s.run.id, first.id, "first-complete");
+    expect(completed.run.state).toBe("POSTPROCESSING");
+    const unused = vi.fn(async () => { throw new Error("No additional writing or video generation"); });
+    const core = new FilmProductionService({ workspaceId, store: s.coreStore, enabled: true, schedule: () => undefined,
+      executor: new DefaultFilmProductionExecutor({ ready: unused, freeze: unused, send: unused }, s.gen.port) });
+    let preview = completed.run;
+    for (let attempt = 0; attempt < 8 && preview.state === "POSTPROCESSING"; attempt++) {
+      await core.drive(projectId, s.run.id); preview = (await core.get(projectId, s.run.id)).run;
+    }
+    expect(preview).toMatchObject({ state: "PREVIEW_READY", currentStage: null });
+    const delivery = preview.artifacts.find(a => a.kind === "delivery" && a.current)!;
+    expect(delivery).toBeDefined();
+    const deliveryObject = delivery.content.object as { objectKey: string };
+    const actual = join(workDir, `late-session-delivery-${s.run.id}.mp4`); await writeFile(actual, s.obj.values.get(deliveryObject.objectKey)!);
+    expect((await filmValidateVideo(actual, { workDir }, { contentType: "video/mp4", durationMs: 2000, aspectRatio: "9:16" })).decoded).toBe(true);
+    const supplierCalls = s.gen.calls.length;
+    const returned = await s.service.completeUpload(projectId, s.run.id, late.id, "late-complete");
+    expect(returned.upload.state).toBe("STALE");
+    expect(returned.run).toMatchObject({ state: "PREVIEW_READY", currentStage: null, generation: preview.generation, calls: preview.calls });
+    expect(returned.run.artifacts.find(a => a.id === delivery.id)).toEqual(delivery);
+    expect(returned.run.artifacts.find(a => a.id === completed.upload.videoArtifactId)).toEqual(preview.artifacts.find(a => a.id === completed.upload.videoArtifactId));
+    const history = returned.run.artifacts.find(a => a.id === returned.upload.videoArtifactId)!;
+    expect(history).toMatchObject({ current: false, stale: true, adoption: null });
+    await expect(core.acceptArtifact(projectId, s.run.id, history.id, { expectedVersion: returned.run.rowVersion,
+      expectedCurrentArtifactId: completed.upload.videoArtifactId, contentHash: history.contentHash })).rejects.toMatchObject({ code: "FILM_VIDEO_REPLACEMENT_LOCKED" });
+    expect((await core.get(projectId, s.run.id)).run).toEqual(returned.run);
+    await core.maintain(); expect(s.gen.calls).toHaveLength(supplierCalls); expect(unused).not.toHaveBeenCalled();
+    expect(s.gen.calls.every(call => call.capability === "image.generate" || call.capability === "audio.tts")).toBe(true);
+  }, 90000);
   it("rejects body overflow and wrong duration/aspect and prevents cross-project image reads", async () => {
     const path = join(workDir, "oversize"); await expect(filmWriteStream((async function* () { yield Buffer.alloc(12); })(), path, 10)).rejects.toThrow();
     await expect(filmValidateVideo(join(workDir, "fixture.mp4"), { workDir }, { contentType: "video/mp4", durationMs: 4000, aspectRatio: "9:16" })).rejects.toThrow("FILM_VIDEO_PROFILE_INVALID");

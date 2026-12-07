@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { filmCanonical, filmHash } from "@ai-drama/domain";
+import { filmCanonical, filmHash, filmScopeWithin } from "@ai-drama/domain";
 import {
   FILM_PACKAGE_SCHEMA, FILM_SKILL_VERSION, FilmNotSentError, filmMediaObjectSchema, filmShotPlanSchema, filmVideoPromptSchema,
   type FilmArtifact, type FilmArtifactDraft, type FilmArtifactRef, type FilmBlocker,
@@ -64,6 +64,8 @@ function numbers(context: FilmExecutionContext): number[] {
 }
 function overlaps(artifact: FilmArtifact, run: FilmProductionRun): boolean {
   const scope = run.rework?.scope;
+  // The full catalog remains project-wide even when its scope records only the previous edit.
+  if (artifact.kind === "asset_catalog") return Boolean(scope);
   return Boolean(scope && ((!scope.episodeNos.length || !artifact.scope.episodeNos.length || artifact.scope.episodeNos.some(n => scope.episodeNos.includes(n)))
     && (!scope.sceneIds.length || artifact.scope.sceneIds.some(id => scope.sceneIds.includes(id)) || ["treatment", "screenplay", "acting", "shot_plan"].includes(artifact.kind))
     && (!scope.shotIds.length || artifact.scope.shotIds.some(id => scope.shotIds.includes(id)) || artifact.kind === "shot_plan")));
@@ -142,7 +144,7 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       }
       const sources = inputsFor(context, kind, metadata);
       if (kind === "text" && run.rework?.stage === stage) {
-        const target = filmFindArtifact(run, `${stage === "cinedance" ? "shot_plan" : stage}:${String(metadata.episodeNo)}`);
+        const target = filmFindArtifact(run, stage === "assets" ? "asset_catalog" : `${stage === "cinedance" ? "shot_plan" : stage}:${String(metadata.episodeNo)}`);
         if (target && !sources.some(a => a.id === target.id)) sources.push(target);
       }
       return { operationKey: key, kind, metadata, dependencies: sources.map(ref) };
@@ -290,7 +292,7 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
     const priorScript = priorContext && run.artifacts.find(a => a.id === priorContext.artifactId && a.contentHash === priorContext.contentHash);
     if (priorScript && !contextSources.some(a => a.id === priorScript.id)) contextSources.push(priorScript);
     if (action === "revise" && candidate) { contextSources.push(candidate); const review = filmFindArtifact(run, `screenplay_review:${candidate.id}`); if (review) contextSources.push(review); }
-    const existing = episodeNo ? filmFindArtifact(run, `${stage === "cinedance" ? "shot_plan" : stage}:${episodeNo}`) : filmFindArtifact(run, stage);
+    const existing = episodeNo ? filmFindArtifact(run, `${stage === "cinedance" ? "shot_plan" : stage}:${episodeNo}`) : filmFindArtifact(run, stage === "assets" ? "asset_catalog" : stage);
     if (run.rework?.stage === stage && existing && !contextSources.some(a => a.id === existing.id)) contextSources.push(existing);
     const original = authorText(run);
     const user = JSON.stringify({ entry: run.input.entry, idea: run.input.idea, authorScript: original,
@@ -405,6 +407,28 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       const assets = filmAssetCatalogSchema.parse(content).assets, scenes = new Set(filmCurrentArtifacts(run).filter(a => a.kind === "screenplay_scene").flatMap(a => a.scope.sceneIds));
       check("ASSET_IDENTITIES", new Set(assets.map(a => a.assetId)).size === assets.length, "资产身份不能重复。");
       check("ASSET_REFERENCES", assets.every(a => (a.kind !== "character" || ids.has(a.characterId)) && a.sceneIds.every(id => scenes.has(id))), "资产只能绑定当前角色和场次。");
+      if (run.rework?.stage === "assets") {
+        const scope = run.rework.scope, previous = new Map<string, typeof assets[number]>();
+        for (const a of filmCurrentArtifacts(run).filter(a => a.kind === "asset_definition")) {
+          const value = filmAssetCatalogSchema.parse({ assets: [a.content] }).assets[0]!; previous.set(value.assetId, value);
+        }
+        const prior = filmFindArtifact(run, "asset_catalog") ?? run.artifacts.filter(a => a.kind === "asset_catalog" && a.adoption).at(-1);
+        if (prior) for (const value of filmAssetCatalogSchema.parse(prior.content).assets) previous.set(value.assetId, value);
+        const within = (value: typeof assets[number], original: boolean) => {
+          const originalDefinition = original ? run.artifacts.filter(a => a.kind === "asset_definition" && a.adoption
+            && a.content.assetId === value.assetId && filmCanonical(a.content) === filmCanonical(value)).at(-1) : undefined;
+          const applicable = originalDefinition?.scope ?? { episodeNos: [...new Set(value.sceneIds.flatMap(id => filmFindArtifact(run, `treatment_scene:${id}`)?.scope.episodeNos ?? []))], sceneIds: value.sceneIds, shotIds: [] };
+          // A definition without scene bindings is shared by every frozen episode; narrowing its new bindings does not erase its old users.
+          const covered = !applicable.episodeNos.length && !applicable.sceneIds.length && !applicable.shotIds.length ? { ...applicable, episodeNos: episodes(run) } : applicable;
+          return filmScopeWithin(covered, scope);
+        };
+        const incoming = new Map(assets.map(a => [a.assetId, a]));
+        check("ASSET_LOCAL_SCOPE", [...new Set([...previous.keys(), ...incoming.keys()])].every(id => {
+          const before = previous.get(id), after = incoming.get(id);
+          return before && after && filmCanonical(before) === filmCanonical(after)
+            || (!before || within(before, true)) && (!after || within(after, false));
+        }), "本次范围外的资产必须保持原样；新增或修改资产的原有及新适用范围都必须在授权内。");
+      }
     }
     if (kind === "screenplay_candidate" || kind === "screenplay") {
       const value = filmScreenplaySchema.parse(content), treatment = filmFindArtifact(run, `treatment:${episodeNo}`);
@@ -427,7 +451,8 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
     if (kind === "acting") {
       const value = filmActingSchema.parse(content), script = filmFindArtifact(run, `screenplay:${episodeNo}`);
       const scenes = script ? filmScreenplaySchema.parse(script.content).scenes : [];
-      check("ACTING_SOURCE", scenes.length > 0 && value.scenes.length === scenes.length && value.scenes.every(s => scenes.some(x => x.sceneId === s.sceneId)), "表演记录须完整对应本集有效剧本场次。");
+      check("ACTING_SOURCE", scenes.length > 0 && value.scenes.length === scenes.length && new Set(value.scenes.map(s => s.sceneId)).size === value.scenes.length
+        && scenes.every(s => value.scenes.some(x => x.sceneId === s.sceneId)), "表演记录须唯一且完整对应本集每个有效剧本场次。");
     }
     if (kind === "shot_plan") {
       const value = filmShotPlanSchema.parse(content), script = filmFindArtifact(run, `screenplay:${episodeNo}`);

@@ -48,7 +48,55 @@ async function pendingManualVideos(autoPostprocess = true, audioPolicy: "replace
   });
   return { ...h, uploaded, accept, candidates: uploaded.artifacts.filter(a => a.kind === "external_video"), scheduled: vi.spyOn(h.deps, "schedule") };
 }
+async function currentExternalVideo(unitIds = ["unit1"]) {
+  const h = setup(), { run } = await h.start(), scope = { workspaceId: h.workspaceId, projectId: h.projectId, runId: run.id };
+  const waiting = await h.store.change(scope, null, r => {
+    r.state = "WAITING_EXTERNAL_VIDEO"; r.currentStage = null;
+    const pack = filmMakeArtifact(r, "cinedance", { key: "video_package:scene1", kind: "video_package", content: { units: unitIds.map(unitId => ({ unitId })) }, validation: valid }, now.toISOString());
+    r.artifacts.push(pack); filmAdoptArtifact(r, pack.id, null, "policy_accepted");
+    const video = filmMakeArtifact(r, "cinedance", { key: "external_video:unit1", kind: "external_video", content: { unitId: "unit1", uploadId: "original" },
+      dependencies: [{ artifactId: pack.id, contentHash: pack.contentHash }], validation: valid }, now.toISOString());
+    r.artifacts.push(video); filmAdoptArtifact(r, video.id, null, "policy_accepted");
+  });
+  return { ...h, scope, waiting, video: waiting.artifacts.find(a => a.kind === "external_video")!, scheduled: vi.spyOn(h.deps, "schedule") };
+}
 describe("durable film orchestration", () => {
+  it.each(["POSTPROCESSING", "PREVIEW_READY", "PAUSED", "NEEDS_ATTENTION"] as const)("retains late duplicate video history and refuses manual replacement during %s postprocessing", async state => {
+    const h = await currentExternalVideo();
+    const replacement: FilmArtifactDraft = { key: h.video.key, kind: "external_video", content: { unitId: "unit1", uploadId: "pending-manual" }, dependencies: h.video.dependencies, validation: valid };
+    const before = await h.store.change(h.scope, h.waiting.rowVersion, r => {
+      r.artifacts.push(filmMakeArtifact(r, "cinedance", replacement, now.toISOString()));
+      const delivery = filmMakeArtifact(r, "postprocess", { key: "delivery:1", kind: "delivery",
+        content: { episodeNo: 1, object: { objectKey: "fixture/delivery.mp4", checksumSha256: "a".repeat(64), byteSize: 100, mimeType: "video/mp4" } },
+        dependencies: [{ artifactId: h.video.id, contentHash: h.video.contentHash }], validation: valid }, now.toISOString());
+      r.artifacts.push(delivery); filmAdoptArtifact(r, delivery.id, null, "policy_accepted");
+      r.state = state; r.currentStage = state === "PREVIEW_READY" ? null : "postprocess";
+    });
+    const manual = before.artifacts.find(a => a.content.uploadId === "pending-manual")!;
+    const late = await h.service.appendExternalArtifacts(h.projectId, before.id, { expectedVersion: before.rowVersion, expectedGeneration: before.generation,
+      artifacts: [{ ...replacement, content: { unitId: "unit1", uploadId: "late-upload" } }] });
+    expect(late.artifacts.at(-1)).toMatchObject({ current: false, stale: true, adoption: null });
+    expect(late.artifacts.slice(0, -1)).toEqual(before.artifacts);
+    expect(late).toMatchObject({ state, currentStage: before.currentStage, generation: before.generation, calls: before.calls });
+    await expect(h.service.acceptArtifact(h.projectId, before.id, manual.id, { expectedVersion: late.rowVersion,
+      expectedCurrentArtifactId: h.video.id, contentHash: manual.contentHash })).rejects.toMatchObject({ code: "FILM_VIDEO_REPLACEMENT_LOCKED" });
+    expect((await h.service.get(h.projectId, before.id)).run).toEqual(late);
+    const confirmed = (await h.service.acceptArtifact(h.projectId, before.id, h.video.id, { expectedVersion: late.rowVersion,
+      expectedCurrentArtifactId: h.video.id, contentHash: h.video.contentHash })).run;
+    expect(confirmed.artifacts.find(a => a.kind === "delivery")).toEqual(before.artifacts.find(a => a.kind === "delivery"));
+    expect(confirmed).toMatchObject({ state, currentStage: before.currentStage });
+    expect(h.executor.execute).not.toHaveBeenCalled(); expect(h.scheduled).not.toHaveBeenCalled();
+  });
+  it("registers another unit and permits an explicit replacement while paused before postprocessing", async () => {
+    const h = await currentExternalVideo(["unit1", "unit2"]);
+    const paused = (await h.service.pause(h.projectId, h.waiting.id, { expectedVersion: h.waiting.rowVersion })).run;
+    const changed = await h.service.appendExternalArtifacts(h.projectId, paused.id, { expectedVersion: paused.rowVersion, expectedGeneration: paused.generation,
+      artifacts: ["unit2", "unit1"].map(unitId => ({ key: `external_video:${unitId}`, kind: "external_video", content: { unitId, uploadId: `new-${unitId}` },
+        dependencies: h.video.dependencies, validation: valid })) });
+    expect(changed).toMatchObject({ state: "PAUSED", currentStage: null, blockers: paused.blockers });
+    expect(changed.artifacts.filter(a => a.kind === "external_video" && a.current).map(a => a.content.uploadId).sort()).toEqual(["new-unit1", "new-unit2"]);
+    expect(h.executor.execute).not.toHaveBeenCalled(); expect(h.scheduled).not.toHaveBeenCalled();
+  });
   it.each(["replace-dialogue", "preserve-original"] as const)("manually adopts and explicitly resumes %s postprocessing to preview without repeating accepted operations", async (audioPolicy) => {
     const h = await pendingManualVideos(true, audioPolicy), runId = h.uploaded.id;
     const shot: FilmShot = { shotId: "shot1", sceneId: "scene0", episodeNo: 1, shotNo: 1, title: "Opening", purpose: "Introduce the scene", durationMs: 10000,

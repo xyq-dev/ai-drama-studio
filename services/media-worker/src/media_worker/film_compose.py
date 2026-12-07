@@ -13,6 +13,8 @@ from pathlib import Path
 from media_worker.compose_cli import ComposeFailure, _die_with_parent, _directory, _file, _run_tool
 from media_worker.episode_quality import check_episode
 
+MAX_SHOTS = 500  # Same ceiling as filmSettingsSchema and filmShotPlanSchema.
+
 
 def probe(path: Path) -> dict:
     result = _run_tool(["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-show_streams", "-show_format", "-of", "json", str(path)], 30)
@@ -48,7 +50,7 @@ def render(input_dir: Path, output: Path) -> dict:
     shots = plan.get("shots")
     policy = plan.get("audioPolicy")
     ratio = plan.get("aspectRatio")
-    if policy not in ("replace-dialogue", "preserve-original") or ratio not in ("9:16", "16:9", "1:1") or not isinstance(shots, list) or not 1 <= len(shots) <= 100:
+    if policy not in ("replace-dialogue", "preserve-original") or ratio not in ("9:16", "16:9", "1:1") or not isinstance(shots, list) or not 1 <= len(shots) <= MAX_SHOTS:
         raise ComposeFailure("FILM_COMPOSE_PLAN_INVALID", False)
     width, height = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (960, 960)}[ratio]
     total_ms = 0
