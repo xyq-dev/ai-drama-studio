@@ -224,6 +224,54 @@ describe("useProjectBase ignores answers of superseded loads (final review 3)", 
   });
 });
 
+describe("useProjectBase survives one rewrite-proxy reset on the initial load (M4 revision-history)", () => {
+  it("shows the project when locations and workflow-runs are reset once, and stays failed when the reset repeats", async () => {
+    const once = new Set<string>();
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      const path = String(input).split("?")[0] ?? "";
+      if ((path.endsWith("/locations") || path.endsWith("/workflow-runs")) && !once.has(path)) {
+        once.add(path);
+        return new Response("Internal Server Error", { status: 500, headers: { "content-type": "text/plain" } });
+      }
+      if (/^\/api\/v1\/projects\/[^/]+$/.test(path)) {
+        return json({ id: path.split("/").at(-1), title: "M3 AV E2E", premise: "", version: 1, status: "ACTIVE" });
+      }
+      if (path.endsWith("/workflow-runs")) return json([]);
+      if (path.endsWith("/episodes")) return json({ items: [] });
+      return json({ items: [], nextCursor: null });
+    }));
+    const recovered = renderHook(() => useProjectBase(P1, "工作台加载失败"));
+    await settle();
+    expect(recovered.result.current.loading).toBe(false);
+    expect(recovered.result.current.error).toBeNull();
+    expect(recovered.result.current.project?.title).toBe("M3 AV E2E");
+    expect([...once].sort()).toEqual([`/api/v1/projects/${P1}/locations`, `/api/v1/projects/${P1}/workflow-runs`].sort());
+    recovered.unmount();
+
+    let locations = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      const path = String(input).split("?")[0] ?? "";
+      if (path.endsWith("/locations")) {
+        locations += 1;
+        return new Response("Internal Server Error", { status: 500 });
+      }
+      if (/^\/api\/v1\/projects\/[^/]+$/.test(path)) {
+        return json({ id: P1, title: "M3 AV E2E", premise: "", version: 1, status: "ACTIVE" });
+      }
+      if (path.endsWith("/workflow-runs")) return json([]);
+      if (path.endsWith("/episodes")) return json({ items: [] });
+      return json({ items: [], nextCursor: null });
+    }));
+    const stuck = renderHook(() => useProjectBase(P1, "工作台加载失败"));
+    await settle();
+    expect(stuck.result.current.loading).toBe(false);
+    expect(stuck.result.current.project).toBeNull();
+    expect(stuck.result.current.error).toBe("工作台加载失败");
+    expect(locations).toBe(2);
+    stuck.unmount();
+  });
+});
+
 describe("useProjectBase keeps one loading identity per project (Issue #52 item 9)", () => {
   it("does not let the superseded initial load end a same-project reload still in flight", async () => {
     let finishOld!: () => void;
