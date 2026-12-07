@@ -23,9 +23,9 @@ def probe(path: Path) -> dict:
     return json.loads(result.stdout)
 
 
-def duration(info: dict) -> float:
+def duration(info: dict, maximum_seconds: float = 600) -> float:
     value = float(info.get("format", {}).get("duration", 0))
-    if not 0 < value <= 600:
+    if not 0 < value <= maximum_seconds:
         raise ComposeFailure("FILM_MEDIA_DURATION_INVALID", False)
     return value
 
@@ -130,8 +130,11 @@ def render(input_dir: Path, output: Path) -> dict:
     else:
         joined.rename(output)
     final = probe(output)
-    actual_ms = round(duration(final) * 1000)
-    if abs(actual_ms - total_ms) > max(100, len(shots) * 40) or output.stat().st_size > 512 * 1024 * 1024:
+    timing_tolerance_ms = max(100, len(shots) * 40)
+    # AAC/container rounding can extend an exact ten-minute plan by a few milliseconds.
+    # Preserve the existing per-shot output tolerance; the planned sum remains capped at 600000 above.
+    actual_ms = round(duration(final, 600 + timing_tolerance_ms / 1000) * 1000)
+    if abs(actual_ms - total_ms) > timing_tolerance_ms or output.stat().st_size > 512 * 1024 * 1024:
         raise ComposeFailure("FILM_OUTPUT_INVALID", False)
     run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-threads", "2", "-protocol_whitelist", "file", "-i", str(output), "-map", "0:v", "-map", "0:a", "-f", "null", "-"], 300)
     sha = hashlib.sha256()

@@ -162,7 +162,8 @@ describe("bounded film-start JSON body parsing over HTTP", () => {
     expect(response.status).toBe(404);
     expect(await response.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
     expect(authorizeStart.mock.calls).toHaveLength(before + 1);
-    expect(authorizeStart).toHaveBeenLastCalledWith(PROJECT, input, expect.any(Object));
+    const activeInput = { ...input }; delete activeInput.authorScript;
+    expect(authorizeStart).toHaveBeenLastCalledWith(PROJECT, activeInput, expect.any(Object));
   });
 
   it("creates a 120000-character script through Next with the original session/CSRF headers", async () => {

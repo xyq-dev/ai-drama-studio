@@ -111,7 +111,7 @@ jobs:
         run: |
           pnpm --filter @ai-drama/api typecheck
           pnpm --filter @ai-drama/web typecheck
-      - name: Test compositor shot-count bounds
+      - name: Test compositor shot-count and duration bounds
         run: PYTHONPATH=services/media-worker/src python3 -m unittest discover -s services/media-worker/tests -p test_film_compose.py -v
       - name: Test bounded calls, real image payloads and streamed storage
         run: |

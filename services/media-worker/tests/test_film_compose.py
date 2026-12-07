@@ -10,18 +10,19 @@ from media_worker.compose_cli import ComposeFailure
 
 
 class FilmShotLimitTests(unittest.TestCase):
-    def render_count(self, count: int) -> None:
+    def render_count(self, count: int, shot_ms: int = 1000, final_padding_ms: int = 0) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "input.mp4").write_bytes(b"offline probe fixture")
-            shots = [{"shotId": f"s{i}", "videoFile": "input.mp4", "startMs": 0, "endMs": 1000, "speech": []}
+            shots = [{"shotId": f"s{i}", "videoFile": "input.mp4", "startMs": 0, "endMs": shot_ms, "speech": []}
                      for i in range(count)]
             (root / "plan.json").write_text(json.dumps({"audioPolicy": "preserve-original", "aspectRatio": "9:16", "shots": shots}), "utf-8")
             output = root / "delivery.mp4"
             commands: list[list[str]] = []
 
             def probe(path: Path) -> dict:
-                return {"format": {"duration": count if path == output else 1},
+                measured_ms = count * shot_ms + final_padding_ms if path == output else shot_ms
+                return {"format": {"duration": measured_ms / 1000},
                         "streams": [{"codec_type": "video"}, {"codec_type": "audio"}]}
 
             def run(command: list[str], timeout: int = 300) -> None:
@@ -33,7 +34,7 @@ class FilmShotLimitTests(unittest.TestCase):
                     patch.object(film_compose, "check_episode", return_value={"status": "PASS", "findings": []}):
                 result = film_compose.render(root, output)
             self.assertTrue(result["ok"])
-            self.assertEqual(result["durationMs"], count * 1000)
+            self.assertEqual(result["durationMs"], count * shot_ms + final_padding_ms)
             self.assertEqual((root / "concat.txt").read_text("utf-8").splitlines(),
                              [f"file 'render-{i:03d}.mp4'" for i in range(count)])
             # Every accepted shot reaches rendering once, followed by concat and complete decode.
@@ -47,6 +48,22 @@ class FilmShotLimitTests(unittest.TestCase):
 
     def test_contract_maximum_reaches_complete_render(self) -> None:
         self.render_count(500)
+
+    def test_exact_ten_minute_plan_reaches_complete_render(self) -> None:
+        self.render_count(10, 60_000)
+
+    def test_ten_minute_plan_preserves_existing_output_rounding_tolerance(self) -> None:
+        # Real 10 x 60s H.264/AAC concat-copy measured 600.021333s in the offline reproduction.
+        self.render_count(10, 60_000, final_padding_ms=21)
+
+    def test_container_padding_above_existing_tolerance_is_refused(self) -> None:
+        with self.assertRaises(ComposeFailure):
+            self.render_count(10, 60_000, final_padding_ms=401)
+
+    def test_eleven_minute_plan_cannot_produce_a_delivery(self) -> None:
+        with self.assertRaises(ComposeFailure) as failure:
+            self.render_count(11, 60_000)
+        self.assertEqual(failure.exception.code, "FILM_COMPOSE_DURATION_LIMIT")
 
     def reject_count(self, count: int) -> None:
         with tempfile.TemporaryDirectory() as directory:

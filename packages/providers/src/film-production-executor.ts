@@ -47,9 +47,34 @@ export function filmAllShots(run: FilmProductionRun): Array<{ shot: FilmShot; ar
   return [...shots.values()].sort((a, b) => a.shot.episodeNo - b.shot.episodeNo || a.shot.shotNo - b.shot.shotNo);
 }
 function episodes(run: FilmProductionRun): number[] { return Array.from({ length: run.input.settings.episodeCount }, (_, index) => index + 1); }
+function authorArtifact(run: FilmProductionRun): FilmArtifact | undefined {
+  if (run.input.entry === "idea") return undefined;
+  const artifact = filmFindArtifact(run, "author-script");
+  return artifact?.kind === "author_script" && typeof artifact.content.body === "string" ? artifact : undefined;
+}
 function authorText(run: FilmProductionRun): string | undefined {
-  const original = filmFindArtifact(run, "author-script")?.content.body;
-  return typeof original === "string" ? original : run.input.authorScript;
+  const original = authorArtifact(run)?.content.body;
+  return typeof original === "string" ? original : run.input.entry === "script" ? run.input.authorScript : undefined;
+}
+function textSource(artifact: FilmArtifact, options: { original?: string; authorReference?: Record<string, unknown>; inlineOriginal: boolean; structured: boolean }) {
+  const content = { ...artifact.content }; let projected = false;
+  if (typeof content.body === "string" && (content.body === options.original || options.structured && Array.isArray(content.scenes))) {
+    content.bodySource = content.body === options.original ? options.authorReference : ref(artifact);
+    delete content.body; projected = true;
+  }
+  if (options.inlineOriginal && options.original && Array.isArray(content.scenes)) {
+    const original = options.original;
+    content.scenes = content.scenes.map(item => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+      const scene = item as Record<string, unknown>, excerpt = scene.sourceExcerpt;
+      if (typeof excerpt !== "string" || !excerpt.length) return item;
+      const start = original.indexOf(excerpt); if (start < 0) return item;
+      const selected = { ...scene }; delete selected.sourceExcerpt;
+      selected.sourceExcerptReference = { source: "authorScript", startUtf16: start, endUtf16: start + excerpt.length };
+      projected = true; return selected;
+    });
+  }
+  return { id: artifact.id, key: artifact.key, contentHash: artifact.contentHash, content, ...(projected ? { contextView: "structured-scenes" } : {}) };
 }
 function numbers(context: FilmExecutionContext): number[] {
   const { run } = context, scope = run.rework?.scope ?? run.input.scope;
@@ -103,7 +128,7 @@ function inputsFor(context: FilmExecutionContext, kind: FilmOperationPlan["kind"
     const previous = filmAllShots(run).filter(s => s.shot.sceneId === shot.shot.sceneId && s.shot.shotNo < shot.shot.shotNo).at(-1);
     if (previous) add(`frame:${previous.shot.shotId}`);
   } else {
-    add("author-script");
+    if (authorArtifact(run)) add("author-script");
     if (stage !== "synopsis") add("synopsis");
     if (!["synopsis", "characters"].includes(stage)) add("characters");
     if (["treatment", "screenplay", "assets", "acting", "cinedance"].includes(stage)) add("worldbuilding");
@@ -294,13 +319,20 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
     if (action === "revise" && candidate) { contextSources.push(candidate); const review = filmFindArtifact(run, `screenplay_review:${candidate.id}`); if (review) contextSources.push(review); }
     const existing = episodeNo ? filmFindArtifact(run, `${stage === "cinedance" ? "shot_plan" : stage}:${episodeNo}`) : filmFindArtifact(run, stage === "assets" ? "asset_catalog" : stage);
     if (run.rework?.stage === stage && existing && !contextSources.some(a => a.id === existing.id)) contextSources.push(existing);
-    const original = authorText(run);
-    const user = JSON.stringify({ entry: run.input.entry, idea: run.input.idea, authorScript: original,
+    const original = authorText(run), author = authorArtifact(run);
+    const authorReference = original ? author ? { ...ref(author), field: "body" } : { inputHash: run.inputHash, field: "authorScript" } : undefined;
+    const inlineOriginal = Boolean(original && (["synopsis", "characters", "worldbuilding", "treatment"].includes(stage)
+      || stage === "screenplay" && action !== "review" && !run.rework));
+    const sources = contextSources.filter(a => a.kind !== "author_script" && a.key !== "author-script")
+      .map(a => textSource(a, { original, authorReference, inlineOriginal, structured: ["assets", "acting", "cinedance"].includes(stage) }));
+    const user = JSON.stringify({ entry: run.input.entry, idea: run.input.entry === "script" ? "" : run.input.idea, authorScript: inlineOriginal ? original : undefined,
+      ...(authorReference ? { authorSource: { ...authorReference, characterCount: original!.length, textProvided: inlineOriginal } } : {}),
       settings: run.input.settings, scope: run.rework?.scope ?? run.input.scope, episodeNo,
-      instruction: request.instruction, action, sources: contextSources.map(a => ({ id: a.id, key: a.key, contentHash: a.contentHash, content: a.content })) });
+      instruction: request.instruction, action, sources });
     if (user.length > 160000) return rejected("FILM_CONTEXT_LIMIT", "本阶段输入超出安全上下文范围，请缩小到指定集或场次。");
     const response = await this.models.send(request, { system: (action === "review" ? filmReviewSystem() : filmStageSystem(stage))
-      + (original ? "\n已有作者权威原稿：前置阶段仅提取已有事实和生产结构，不重新构思剧情，不把提取结果当作替代原文。" : ""), user,
+      + (original ? "\n已有作者权威原稿：前置阶段仅提取已有事实和生产结构，不重新构思剧情。authorScript如有则是本次唯一完整原文；authorSource、bodySource只是确切引用，不等于附带全文。sourceExcerptReference是本次authorScript的UTF-16起止范围，须取其原文。后续生产和审阅依据所附结构化场次与完整sourceExcerpt，不声称读过未附的正文。" : "")
+      + (original && stage === "screenplay" && action !== "review" && !run.rework ? "\n本次body由服务端逐字绑定作者原稿；返回body可简短标记原稿引用，不要再次复制整份原稿。重点准确拆解场次并逐字提供sourceExcerpt。" : ""), user,
       schemaName: `film_${stage}${action === "review" ? "_review" : ""}`, jsonSchema: z.toJSONSchema(schema, { target: "draft-7" }), maxOutputTokens: stage === "screenplay" ? 12000 : 8000 }, "text");
     if (response.outcome !== "answered" || !response.content) return this.failedExchange(response);
     const receipt = { ...(response.providerRequestId ? { providerRequestId: response.providerRequestId } : {}),
@@ -361,8 +393,9 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       const projectionKind = kind === "shot_plan" ? "shot" : `${kind}_scene`, key = `${projectionKind}:${shotId ?? sceneId}`;
       const value = { episodeNo, ...item }, sources: FilmArtifact[] = [];
       const add = (...keys: string[]) => { for (const name of keys) { const a = filmFindArtifact(run, name); if (a) sources.push(a); } };
-      if (kind === "treatment") add("author-script", "synopsis", "characters", "worldbuilding");
-      if (kind === "screenplay") add("author-script", "characters", "worldbuilding", `treatment_scene:${sceneId}`);
+      if (["treatment", "screenplay"].includes(kind) && authorArtifact(run)) add("author-script");
+      if (kind === "treatment") add("synopsis", "characters", "worldbuilding");
+      if (kind === "screenplay") add("characters", "worldbuilding", `treatment_scene:${sceneId}`);
       if (kind === "acting") add(`screenplay_scene:${sceneId}`);
       if (kind === "shot_plan") add(`screenplay_scene:${sceneId}`, `acting_scene:${sceneId}`);
       const old = filmFindArtifact(run, key), deps = sources.map(ref);
@@ -469,6 +502,7 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       check("SHOT_GLOBAL_IDS", value.shots.every(s => !otherIds.has(s.shotId)), "不同集的镜头ID不能重复。");
       const total = value.shots.reduce((n, s) => n + s.durationMs, 0);
       check("SHOT_TIMING", Math.abs(total - run.input.settings.episodeSeconds * 1000) <= Math.max(5000, run.input.settings.episodeSeconds * 100), "镜头总时长与目标不符。");
+      check("SHOT_DELIVERY_LIMIT", total <= 600000, "单集镜头计划累计时长不得超过600秒的后期合成上限。");
     }
     const scope = run.rework?.scope;
     if (scope && episodeNo && ["treatment", "screenplay", "screenplay_candidate", "acting", "shot_plan"].includes(kind)) {

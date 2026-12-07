@@ -80,6 +80,88 @@ it("recovers an uncertain start with the same body/key and retains the typed set
   expect(screen.queryByRole("region", { name: "请求待核实" })).toBeNull();
 });
 
+it("omits an abandoned author script when switching to an idea and submitting the visible story", async () => {
+  const fixture = fixtureClient({ empty: true });
+  render(<FilmProductionWorkspace projectId={FILM_TEST_PROJECT} client={fixture.client} />);
+  fireEvent.click(await screen.findByRole("button", { name: /已有完整剧本/ }));
+  fireEvent.change(screen.getByRole("textbox", { name: "完整作者剧本" }), { target: { value: "已经放弃的旧剧本：地下城里寻找王冠。" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /我拥有此剧本/ }));
+  fireEvent.click(screen.getByRole("button", { name: /一句话创作/ }));
+  const idea = "全新的故事：一位退休厨师在海边开了间书店。";
+  fireEvent.change(screen.getByRole("textbox", { name: "故事想法" }), { target: { value: idea } });
+  fireEvent.change(screen.getByRole("spinbutton", { name: "费用上限" }), { target: { value: "10.00" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /我确认上述范围/ }));
+  fireEvent.click(screen.getByRole("button", { name: "开始自动制作" }));
+  await waitFor(() => expect(fixture.writes).toHaveLength(1));
+  expect(fixture.writes[0]?.body).toMatchObject({ entry: "idea", idea, sourceArtifacts: [] });
+  expect(fixture.writes[0]?.body).not.toHaveProperty("authorScript");
+  expect(fixture.writes[0]?.body).not.toHaveProperty("sourceRunId");
+});
+
+it("does not resurrect an abandoned script or rights consent when returning to script mode", async () => {
+  const fixture = fixtureClient({ empty: true });
+  render(<FilmProductionWorkspace projectId={FILM_TEST_PROJECT} client={fixture.client} />);
+  fireEvent.change(await screen.findByRole("textbox", { name: "故事想法" }), { target: { value: "保留可见的故事想法" } });
+  fireEvent.change(screen.getByRole("spinbutton", { name: "费用上限" }), { target: { value: "12.00" } });
+  fireEvent.click(screen.getByRole("button", { name: /已有完整剧本/ }));
+  fireEvent.change(screen.getByRole("textbox", { name: "完整作者剧本" }), { target: { value: "待放弃的原稿" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /我拥有此剧本/ }));
+  // Clicking the already selected entry must not discard the currently visible input or its confirmation.
+  fireEvent.click(screen.getByRole("button", { name: /已有完整剧本/ }));
+  expect((screen.getByRole("textbox", { name: "完整作者剧本" }) as HTMLTextAreaElement).value).toBe("待放弃的原稿");
+  expect((screen.getByRole("checkbox", { name: /我拥有此剧本/ }) as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: /一句话创作/ }));
+  expect((screen.getByRole("textbox", { name: "故事想法" }) as HTMLTextAreaElement).value).toBe("保留可见的故事想法");
+  fireEvent.click(screen.getByRole("button", { name: /已有完整剧本/ }));
+  expect((screen.getByRole("textbox", { name: "完整作者剧本" }) as HTMLTextAreaElement).value).toBe("");
+  expect((screen.getByRole("checkbox", { name: /我拥有此剧本/ }) as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByRole("spinbutton", { name: "费用上限" }) as HTMLInputElement).value).toBe("12.00");
+  expect(screen.getByRole("button", { name: "开始自动制作" }).hasAttribute("disabled")).toBe(true);
+  const freshScript = "  重新粘贴的原稿\n场一：海边，清晨。\n";
+  fireEvent.change(screen.getByRole("textbox", { name: "完整作者剧本" }), { target: { value: freshScript } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /我拥有此剧本/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /我确认上述范围/ }));
+  fireEvent.click(screen.getByRole("button", { name: "开始自动制作" }));
+  await waitFor(() => expect(fixture.writes).toHaveLength(1));
+  expect(fixture.writes[0]?.body).toMatchObject({ entry: "script", idea: "", authorScript: freshScript });
+});
+
+it("omits inactive source fields at submit even when restoring an old mixed-mode browser draft", async () => {
+  const fixture = fixtureClient({ empty: true }), source = filmFixtureRun();
+  const idea = "恢复后当前可见的新想法";
+  sessionStorage.setItem(`ads-workbench-draft:film:start:${FILM_TEST_PROJECT}`, JSON.stringify({ ...source.input, entry: "idea", idea,
+    authorScript: "旧版本残留的隐藏原稿", sourceRunId: source.id,
+    sourceArtifacts: [{ artifactId: source.artifacts[0]!.id, contentHash: source.artifacts[0]!.contentHash }] }));
+  render(<FilmProductionWorkspace projectId={FILM_TEST_PROJECT} client={fixture.client} />);
+  expect((await screen.findByRole("textbox", { name: "故事想法" }) as HTMLTextAreaElement).value).toBe(idea);
+  // No field change sanitizes the draft before this submit; the final payload guard must handle it itself.
+  fireEvent.click(screen.getByRole("checkbox", { name: /我确认上述范围/ }));
+  fireEvent.click(screen.getByRole("button", { name: "开始自动制作" }));
+  await waitFor(() => expect(fixture.writes).toHaveLength(1));
+  expect(fixture.writes[0]?.body).toMatchObject({ entry: "idea", idea, sourceArtifacts: [] });
+  expect(fixture.writes[0]?.body).not.toHaveProperty("authorScript");
+  expect(fixture.writes[0]?.body).not.toHaveProperty("sourceRunId");
+});
+
+it.each(["continue", "rework"] as const)("preserves the visible %s objective and selected sources in the start request", async entry => {
+  const source = filmFixtureRun(), fixture = fixtureClient({ initialRun: source });
+  render(<FilmProductionWorkspace projectId={FILM_TEST_PROJECT} client={fixture.client} />);
+  fireEvent.click(await screen.findByRole("button", { name: "新建接力任务" }));
+  fireEvent.click(screen.getByRole("button", { name: entry === "continue" ? /继续已有成果/ : /局部优化/ }));
+  const instruction = "保留人物和结局，只把第一集对白改得更克制。";
+  fireEvent.change(screen.getByRole("textbox", { name: "本次目标" }), { target: { value: instruction } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /编剧 · screenplay:1/ }));
+  expect((screen.getByRole("textbox", { name: "本次目标" }) as HTMLTextAreaElement).value).toBe(instruction);
+  fireEvent.click(screen.getByRole("checkbox", { name: /我确认上述范围/ }));
+  fireEvent.click(screen.getByRole("button", { name: "开始自动制作" }));
+  await waitFor(() => expect(fixture.writes).toHaveLength(1));
+  const artifact = source.artifacts.find(item => item.kind === "screenplay")!;
+  expect(fixture.writes[0]?.body).toMatchObject({ entry, idea: instruction, sourceRunId: source.id,
+    sourceArtifacts: [{ artifactId: artifact.id, contentHash: artifact.contentHash }],
+    scope: entry === "rework" ? artifact.scope : { episodeNos: [], sceneIds: [], shotIds: [] } });
+  expect(fixture.writes[0]?.body).not.toHaveProperty("authorScript");
+});
+
 it("saves authoritative scene changes and derived prose in one candidate without implicitly adopting it", async () => {
   const fixture = fixtureClient();
   render(<FilmProductionWorkspace projectId={FILM_TEST_PROJECT} client={fixture.client} initialView="script" />);

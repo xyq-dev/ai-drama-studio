@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { FilmNotSentError, type FilmArtifact, type FilmArtifactDraft, type FilmExecutionRequest, type FilmExecutionResult, type FilmProductionExecutor, type FilmShot } from "@ai-drama/contracts";
+import { FilmNotSentError, filmProductionStartSchema, type FilmArtifact, type FilmArtifactDraft, type FilmExecutionRequest, type FilmExecutionResult, type FilmProductionExecutor, type FilmShot } from "@ai-drama/contracts";
 import { InMemoryFilmProductionStore, runWithStoreCreatorAccess } from "@ai-drama/database";
-import { filmAdoptArtifact, filmLockConfiguration, filmMakeArtifact } from "@ai-drama/domain";
+import { filmAdoptArtifact, filmLockConfiguration, filmMakeArtifact, newFilmRun } from "@ai-drama/domain";
 import { DefaultFilmProductionExecutor, type FilmMediaPort } from "@ai-drama/providers";
 import { FilmProductionService } from "./film-production.service";
 
@@ -61,6 +61,59 @@ async function currentExternalVideo(unitIds = ["unit1"]) {
   return { ...h, scope, waiting, video: waiting.artifacts.find(a => a.kind === "external_video")!, scheduled: vi.spyOn(h.deps, "schedule") };
 }
 describe("durable film orchestration", () => {
+  it("normalizes an idea's inactive original text and source references before authorization and persistence", async () => {
+    const h = setup(), source = (await h.start({ entry: "script", authorScript: "另一个故事的原稿" })).run;
+    const preserved = (await h.service.pause(h.projectId, source.id, { expectedVersion: source.rowVersion })).run;
+    const author = source.artifacts.find(a => a.kind === "author_script")!;
+    const context = { actorId: "creator", traceId: "idea-entry", idempotencyKey: randomUUID() };
+    const body = { entry: "idea", idea: "只根据这个新想法创作", authorScript: "切换入口前残留的原稿",
+      sourceRunId: source.id, sourceArtifacts: [{ artifactId: author.id, contentHash: author.contentHash }] };
+    h.deps.authorizeStart.mockClear();
+    const created = await h.service.start(h.projectId, body, context);
+    expect(created.run.input).not.toHaveProperty("authorScript"); expect(created.run.input).not.toHaveProperty("sourceRunId");
+    expect(created.run.input.sourceArtifacts).toEqual([]); expect(created.run.artifacts).toEqual([]);
+    expect(h.deps.authorizeStart).toHaveBeenCalledWith(h.projectId, created.run.input, context);
+    const replay = await h.service.start(h.projectId, { entry: "idea", idea: body.idea }, context);
+    expect(replay).toEqual({ run: created.run, created: false }); expect(h.deps.authorizeStart).toHaveBeenCalledTimes(1);
+    expect((await h.service.get(h.projectId, source.id)).run).toEqual(preserved);
+    expect(body.authorScript).toBe("切换入口前残留的原稿"); expect(h.executor.execute).not.toHaveBeenCalled();
+  });
+  it("preserves the script entry's exact bytes while ignoring inactive inherited sources", async () => {
+    const h = setup(), authorScript = "  第一场\r\n林晚：你好。\t\r\n第二场 🌧️\n  ";
+    const { run } = await h.start({ entry: "script", authorScript, idea: "切换到剧本前残留的旧想法", sourceRunId: randomUUID(),
+      sourceArtifacts: [{ artifactId: randomUUID(), contentHash: "a".repeat(64) }] });
+    expect(run.input.idea).toBe(""); expect(run.input.authorScript).toBe(authorScript);
+    expect(run.input).not.toHaveProperty("sourceRunId"); expect(run.input.sourceArtifacts).toEqual([]);
+    expect(run.artifacts).toHaveLength(1); expect(run.artifacts[0]).toMatchObject({ kind: "author_script", source: "author", current: true,
+      content: { body: authorScript }, adoption: { mode: "author-input" } });
+    expect(Buffer.from(String(run.artifacts[0]!.content.body))).toEqual(Buffer.from(authorScript)); expect(h.executor.execute).not.toHaveBeenCalled();
+  });
+  it.each(["continue", "rework"] as const)("inherits exact authorized original text for %s without promoting a residual authorScript input", async entry => {
+    const h = setup(), authorScript = "  授权原稿\r\n保持所有字符。\n";
+    const goal = entry === "rework" ? "只修改第一集的收尾节奏，保留原对白。" : "继续完成当前原稿的分镜。";
+    const source = (await h.start({ entry: "script", authorScript })).run;
+    const preserved = (await h.service.pause(h.projectId, source.id, { expectedVersion: source.rowVersion })).run;
+    const original = source.artifacts.find(a => a.kind === "author_script")!;
+    const { run } = await h.start({ entry, idea: goal, authorScript: "不应成为创作来源的残留字段", sourceRunId: source.id,
+      sourceArtifacts: [{ artifactId: original.id, contentHash: original.contentHash }], scope: { episodeNos: [1], sceneIds: [], shotIds: [] } });
+    expect(run.input.idea).toBe(goal); expect(run.input).not.toHaveProperty("authorScript"); expect(run.input.sourceRunId).toBe(source.id);
+    expect(run.artifacts.filter(a => a.kind === "author_script")).toHaveLength(1);
+    expect(run.artifacts.find(a => a.kind === "author_script")).toMatchObject({ source: "inherited", current: true,
+      content: { body: authorScript }, contentHash: original.contentHash, adoption: { mode: "inheritance" } });
+    if (entry === "rework") expect(run.rework?.instruction).toBe(goal);
+    expect((await h.service.get(h.projectId, source.id)).run).toEqual(preserved); expect(h.executor.execute).not.toHaveBeenCalled();
+  });
+  it("replays an exact old unnormalized journal without rewriting its input, state or version", async () => {
+    const h = setup(), body = { entry: "idea", idea: "旧请求的想法", authorScript: "旧快照中的非活动字段" };
+    const context = { actorId: "creator", traceId: "legacy-replay", idempotencyKey: randomUUID() };
+    const legacy = newFilmRun({ workspaceId: h.workspaceId, projectId: h.projectId, actorId: context.actorId, ownerAccountId: null,
+      input: filmProductionStartSchema.parse(body), now: now.toISOString() }); legacy.state = "PAUSED";
+    const before = (await h.store.create(legacy, context.idempotencyKey)).run; h.deps.enabled = false;
+    expect(await h.service.start(h.projectId, body, context)).toEqual({ run: before, created: false });
+    expect((await h.service.get(h.projectId, legacy.id)).run).toEqual(before);
+    await expect(h.service.start(h.projectId, { ...body, idea: "改变了真正的创作想法" }, context)).rejects.toMatchObject({ code: "IDEMPOTENCY_KEY_REUSED" });
+    expect(h.deps.authorizeStart).not.toHaveBeenCalled(); expect(h.executor.execute).not.toHaveBeenCalled();
+  });
   it.each(["POSTPROCESSING", "PREVIEW_READY", "PAUSED", "NEEDS_ATTENTION"] as const)("retains late duplicate video history and refuses manual replacement during %s postprocessing", async state => {
     const h = await currentExternalVideo();
     const replacement: FilmArtifactDraft = { key: h.video.key, kind: "external_video", content: { unitId: "unit1", uploadId: "pending-manual" }, dependencies: h.video.dependencies, validation: valid };

@@ -24,6 +24,17 @@ const MODES: Array<{ key: FilmEntryMode; title: string; description: string }> =
   { key: "rework", title: "局部优化", description: "只改指定集、场或镜头" },
 ];
 
+/** Hidden fields from another entry must never become sources for this start, including restored old drafts. */
+function activeStartInput(value: FilmProductionStart): FilmProductionStart {
+  const next = { ...value };
+  if (next.entry !== "script") delete next.authorScript;
+  if (next.entry !== "continue" && next.entry !== "rework") {
+    delete next.sourceRunId;
+    next.sourceArtifacts = [];
+  }
+  return next;
+}
+
 export function FilmProductionStartForm({ value, onChange, onStart, options, sourceRun, busy, onCancel }: {
   value: FilmProductionStart;
   onChange: (next: FilmProductionStart) => void;
@@ -41,7 +52,13 @@ export function FilmProductionStartForm({ value, onChange, onStart, options, sou
   const ready = options?.enabled && options.storageReady && options.executorReady;
   const needsSources = value.entry === "continue" || value.entry === "rework";
   const sources = sourceRun?.artifacts.filter((a) => (FILM_REUSABLE_KINDS as readonly string[]).includes(a.kind) && a.current && !a.stale && (a.acceptance === "policy_accepted" || a.acceptance === "human_approved")) ?? [];
-  const update = (part: Partial<FilmProductionStart>) => { onChange({ ...value, ...part }); setError(null); setAccepted(false); };
+  const update = (part: Partial<FilmProductionStart>) => { onChange(activeStartInput({ ...value, ...part })); setError(null); setAccepted(false); };
+  function changeEntry(entry: FilmEntryMode) {
+    if (entry === value.entry) return;
+    setRights(false);
+    update({ entry, authorScript: undefined,
+      sourceRunId: undefined, sourceArtifacts: [], scope: { episodeNos: [], sceneIds: [], shotIds: [] } });
+  }
   const setting = (part: Partial<FilmProductionStart["settings"]>) => update({ settings: { ...value.settings, ...part } });
   const policy = (part: Partial<FilmProductionStart["policy"]>) => update({ policy: { ...value.policy, ...part } });
   function selectSource(id: string, selected: boolean) {
@@ -60,7 +77,9 @@ export function FilmProductionStartForm({ value, onChange, onStart, options, sou
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (!ready || busy) return;
-    const parsed = filmProductionStartSchema.safeParse(value);
+    const input = activeStartInput(value);
+    if (input.entry === "script") input.idea = "";
+    const parsed = filmProductionStartSchema.safeParse(input);
     if (!parsed.success) { setError(parsed.error.issues[0]?.message ?? "请检查创作设置。"); return; }
     if (budgetMode === "amount" && (!value.policy.maximumAmount || !Number.isFinite(Number(value.policy.maximumAmount)) || Number(value.policy.maximumAmount) <= 0)) { setError("请填写本次自动制作的费用上限。"); return; }
     if (budgetMode === "calls" && !value.policy.allowUnpricedCalls) { setError("请明确确认按调用次数执行，费用未知且本次不设金额上限。"); return; }
@@ -73,7 +92,7 @@ export function FilmProductionStartForm({ value, onChange, onStart, options, sou
       <div className={styles.cardHeader}><div><h2 id="film-start-title">从你的故事开始</h2><p className={styles.muted}>视频在外部生成并回传，其余按本次策略自动推进。</p></div></div>
       <div className={styles.modeGrid} aria-label="创作入口">
         {MODES.map((mode) => <button key={mode.key} type="button" className={styles.mode} aria-pressed={value.entry === mode.key} disabled={busy || (!!options && !options.entryModes.includes(mode.key))}
-          onClick={() => update({ entry: mode.key, sourceRunId: undefined, sourceArtifacts: [], scope: { episodeNos: [], sceneIds: [], shotIds: [] } })}>
+          onClick={() => changeEntry(mode.key)}>
           <strong>{mode.title}</strong><span>{mode.description}</span>
         </button>)}
       </div>

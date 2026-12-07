@@ -98,10 +98,16 @@ export class FilmProductionService {
     if (!context.idempotencyKey || !/^[\x21-\x7e]{1,200}$/.test(context.idempotencyKey)) fail("VALIDATION_ERROR", "需要固定的请求身份。");
     const parsed = filmProductionStartSchema.safeParse(raw);
     if (!parsed.success) fail("VALIDATION_ERROR", parsed.error.issues[0]?.message ?? "创作设置无效。");
-    const input = parsed.data;
+    const input = { ...parsed.data };
+    if (input.entry === "script") input.idea = "";
+    if (input.entry !== "script") delete input.authorScript;
+    if (input.entry !== "continue" && input.entry !== "rework") {
+      delete input.sourceRunId; input.sourceArtifacts = [];
+    }
     const replay = await this.deps.store.byKey(this.deps.workspaceId, projectId, context.actorId, context.idempotencyKey);
     if (replay) {
-      if (replay.inputHash !== filmInputHash(projectId, input)) fail("IDEMPOTENCY_KEY_REUSED", "请求身份已用于不同设置。");
+      // Exact pre-normalization journals may replay their existing immutable run; only new runs use normalized authority.
+      if (replay.inputHash !== filmInputHash(projectId, input) && replay.inputHash !== filmInputHash(projectId, parsed.data)) fail("IDEMPOTENCY_KEY_REUSED", "请求身份已用于不同设置。");
       return { run: replay, created: false };
     }
     if (!this.enabled()) fail("FILM_DISABLED", "新创作流程已关闭，已有成果仍可读取。");
@@ -111,7 +117,7 @@ export class FilmProductionService {
     await this.deps.authorizeStart(projectId, input, context);
     const run = newFilmRun({ workspaceId: this.deps.workspaceId, projectId, actorId: context.actorId,
       ownerAccountId: storeOwnerAccountFilter(), input, now: this.now() });
-    if (input.sourceRunId) {
+    if ((input.entry === "continue" || input.entry === "rework") && input.sourceRunId) {
       const source = await this.deps.store.get(this.scope(projectId, input.sourceRunId));
       if (!source) fail("NOT_FOUND", "未找到接力来源任务。");
       filmInheritArtifacts(run, source, input.sourceArtifacts, this.now());

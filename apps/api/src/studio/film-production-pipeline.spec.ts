@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { InMemoryFilmProductionStore } from "@ai-drama/database";
+import { filmAdoptArtifact, filmInputHash, filmMakeArtifact } from "@ai-drama/domain";
 import { DefaultFilmProductionExecutor, filmAllShots, filmFindArtifact, type FilmMediaPort, type FilmModelPort, type WritingExchange } from "@ai-drama/providers";
 import { FILM_REUSABLE_KINDS, type FilmExecutionRequest, type FilmExecutionResult, type FilmMediaObject, type FilmPackageManifest } from "@ai-drama/contracts";
 import { FilmProductionService } from "./film-production.service";
@@ -108,6 +109,106 @@ function assetsFixture(change: (assets: ScopedAssets, request: FilmExecutionRequ
 }
 
 describe("professional film pipeline using controlled model/media ports", () => {
+  it("preserves a complete 120k-character Chinese author script while deduplicating all two-episode production contexts", async () => {
+    const parts = [1, 2, 3, 4].map(n => {
+      const prefix = `${n === 1 ? "\uFEFF" : ""}${scene(n).heading}\r\n${scene(n).action}\r\n林：${scriptScene(n).dialogue[0]!.text}\r\n`;
+      return `${prefix}${"原".repeat(30000 - prefix.length - 2)}\r\n`;
+    }), original = parts.join("");
+    expect(original).toHaveLength(120000);
+    const h = harness({ episodes: 2, stageResult: (r, value) => {
+      if (r.stage !== "screenplay" || r.operation.metadata?.action === "review") return value;
+      const content = structuredClone(value) as { scenes: ReturnType<typeof scriptScene>[] };
+      for (const s of content.scenes) s.sourceExcerpt = parts[Number(s.sceneId.split("_")[1]) - 1]!.slice(0, 20000);
+      return content;
+    } });
+    const { run } = await h.start({ entry: "script", authorScript: original, idea: "", policy: { includeWorldbuilding: true, allowUnpricedCalls: true, maxCalls: 80 } });
+    const hiddenIdea = "LEGACY_HIDDEN_IDEA_不属于原稿接管入口的旧想法", saved = h.store.runs.get(run.id)!;
+    saved.input.idea = hiddenIdea; saved.inputHash = filmInputHash(h.projectId, saved.input);
+    await h.drain(run.id); const current = (await h.service.get(h.projectId, run.id)).run;
+    expect(current.state).toBe("WAITING_EXTERNAL_VIDEO"); expect(current.blockers).toEqual([]);
+    expect(Buffer.from(current.input.authorScript!)).toEqual(Buffer.from(original)); expect(current.input.idea).toBe(hiddenIdea);
+    const author = filmFindArtifact(current, "author-script")!;
+    for (const artifact of current.artifacts.filter(a => ["author_script", "screenplay_candidate", "screenplay"].includes(a.kind))) {
+      expect(Buffer.from(String(artifact.content.body))).toEqual(Buffer.from(original)); expect(artifact.source).toBe("author");
+    }
+    const requests = h.send.mock.calls.filter(c => c[2] === "text");
+    expect(new Set(requests.map(c => c[0].stage))).toEqual(new Set(["synopsis", "characters", "worldbuilding", "treatment", "screenplay", "assets", "acting", "cinedance"]));
+    for (const [request, writing] of requests) {
+      expect(writing.user.length).toBeLessThanOrEqual(160000);
+      const payload = JSON.parse(writing.user);
+      expect(payload.idea).toBe(""); expect(writing.user).not.toContain(hiddenIdea);
+      expect(payload.authorSource).toMatchObject({ artifactId: author.id, contentHash: author.contentHash, characterCount: 120000 });
+      expect(payload.sources.every((s: { key: string; content: Record<string, unknown> }) => s.key !== "author-script" && s.content.body !== original)).toBe(true);
+      const inline = ["synopsis", "characters", "worldbuilding", "treatment"].includes(request.stage) || request.stage === "screenplay" && request.operation.metadata?.action !== "review";
+      expect(payload.authorSource.textProvided).toBe(inline);
+      if (inline) {
+        expect(payload.authorScript).toBe(original); expect(writing.user.split(JSON.stringify(original))).toHaveLength(2);
+      } else expect(payload).not.toHaveProperty("authorScript");
+    }
+    const secondDraft = JSON.parse(requests.find(c => c[0].stage === "screenplay" && c[0].operation.metadata?.episodeNo === 2 && c[0].operation.metadata?.action === "draft")![1].user);
+    const previous = secondDraft.sources.find((s: { key: string }) => s.key === "screenplay:1");
+    expect(previous.content.bodySource).toMatchObject({ artifactId: author.id, contentHash: author.contentHash });
+    const range = previous.content.scenes[0].sourceExcerptReference;
+    expect(range).toMatchObject({ source: "authorScript", startUtf16: 0, endUtf16: 20000 });
+    expect(original.slice(range.startUtf16, range.endUtf16)).toBe(parts[0]!.slice(0, 20000));
+    const review = JSON.parse(requests.find(c => c[0].stage === "screenplay" && c[0].operation.metadata?.episodeNo === 2 && c[0].operation.metadata?.action === "review")![1].user);
+    const candidate = review.sources.find((s: { key: string }) => s.key.startsWith("screenplay_candidate:2:"));
+    expect(candidate.content.scenes[0].sourceExcerpt).toBe(parts[2]!.slice(0, 20000));
+    expect(candidate.content).not.toHaveProperty("body");
+  }, 30000);
+  it.each([false, true])("ignores a legacy idea snapshot's hidden author field and author artifact=%s without rewriting the stored history", async (hasArtifact) => {
+    const h = harness(), { run } = await h.start(), stored = h.store.runs.get(run.id)!;
+    const hidden = "LEGACY_HIDDEN_AUTHOR_不属于想法入口的权威原稿";
+    // Reproduce already-persisted inactive fields; new service.start normalizes these away.
+    stored.input.authorScript = hidden; stored.inputHash = filmInputHash(h.projectId, stored.input);
+    let authorId: string | undefined;
+    if (hasArtifact) {
+      const artifact = filmMakeArtifact(stored, "screenplay", { key: "author-script", kind: "author_script", content: { body: hidden }, source: "author",
+        validation: { status: "passed", checks: [{ code: "LEGACY_FIXTURE", passed: true, message: "Saved legacy fixture" }] } }, new Date().toISOString());
+      stored.artifacts.push(artifact); filmAdoptArtifact(stored, artifact.id, null, "policy_accepted"); authorId = artifact.id;
+    }
+    await h.drain(run.id); const current = (await h.service.get(h.projectId, run.id)).run;
+    expect(current.state).toBe("WAITING_EXTERNAL_VIDEO"); expect(current.input.authorScript).toBe(hidden);
+    for (const [request, writing] of h.send.mock.calls.filter(c => c[2] === "text")) {
+      const payload = JSON.parse(writing.user); expect(payload).not.toHaveProperty("authorScript"); expect(payload).not.toHaveProperty("authorSource");
+      expect(writing.user).not.toContain(hidden); expect(payload.sources.some((s: { key: string }) => s.key === "author-script")).toBe(false);
+      if (authorId) expect(request.operation.dependencies?.some(r => r.artifactId === authorId)).toBe(false);
+    }
+    for (const a of current.artifacts.filter(a => ["screenplay", "screenplay_candidate"].includes(a.kind))) {
+      expect(a.source).toBe("generated"); expect(a.content.body).not.toBe(hidden);
+      expect(a.validation.checks.some(c => c.code === "AUTHOR_SOURCE")).toBe(false);
+    }
+    if (authorId) {
+      expect(current.artifacts.find(a => a.id === authorId)?.content.body).toBe(hidden);
+      expect(current.artifacts.filter(a => a.id !== authorId).some(a => a.dependencies.some(r => r.artifactId === authorId))).toBe(false);
+    }
+  });
+  it.each([600000, 660000])("checks the hard delivery limit before adopting a %sms shot plan or creating its frames", async (planDuration) => {
+    const h = harness({ stageResult: (r, value) => {
+      const content = structuredClone(value) as Record<string, unknown>;
+      if (r.stage === "treatment") for (const s of content.scenes as Array<{ durationMs: number }>) s.durationMs = 300000;
+      if (r.stage === "screenplay" && r.operation.metadata?.action === "review") content.estimatedDurationMs = 600000;
+      else if (["screenplay", "acting"].includes(r.stage)) for (const s of content.scenes as Array<{ estimatedDurationMs: number }>) s.estimatedDurationMs = 300000;
+      if (r.stage === "cinedance") content.shots = (content.shots as ReturnType<typeof shot>[]).flatMap((s, sceneIndex) =>
+        Array.from({ length: 5 }, (_, index) => ({ ...s, shotId: `${s.shotId}_part_${index + 1}`, shotNo: sceneIndex * 5 + index + 1,
+          durationMs: planDuration / 10, dialogue: index ? [] : s.dialogue })));
+      return content;
+    } }), { run } = await h.start({ settings: { episodeSeconds: 600, episodeCount: 1 } });
+    await h.drain(run.id); const current = (await h.service.get(h.projectId, run.id)).run;
+    const plans = current.artifacts.filter(a => a.kind === "shot_plan"); expect(plans.length).toBeGreaterThan(0);
+    expect(plans.every(a => a.validation.checks.find(c => c.code === "SHOT_TIMING")?.passed)).toBe(true);
+    if (planDuration === 600000) {
+      expect(current.state).toBe("WAITING_EXTERNAL_VIDEO"); expect(plans.every(a => a.validation.checks.find(c => c.code === "SHOT_DELIVERY_LIMIT")?.passed)).toBe(true);
+      expect(filmAllShots(current).reduce((total, item) => total + item.shot.durationMs, 0)).toBe(600000);
+      expect(current.artifacts.filter(a => a.kind === "frame" && a.current)).toHaveLength(10);
+      expect(current.artifacts.filter(a => a.kind === "video_package" && a.current)).toHaveLength(2);
+    } else {
+      expect(current.state).toBe("NEEDS_ATTENTION"); expect(plans).toHaveLength(3);
+      expect(plans.every(a => !a.current && a.validation.status === "failed" && a.validation.checks.find(c => c.code === "SHOT_DELIVERY_LIMIT")?.passed === false)).toBe(true);
+      expect(current.artifacts.some(a => ["shot", "frame", "video_prompt", "video_package"].includes(a.kind))).toBe(false);
+      expect(h.image.mock.calls.every(c => !c[1].shot)).toBe(true); expect(h.send.mock.calls.some(c => c[2] === "vision")).toBe(false);
+    }
+  });
   it("refuses duplicate acting records that omit another locked screenplay scene before emitting any acting projection", async () => {
     const h = harness({ stageResult: (r, value) => {
       if (r.stage !== "acting") return value;
