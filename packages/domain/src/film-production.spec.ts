@@ -41,6 +41,26 @@ describe("film production exact versions and authority", () => {
     expect(() => filmMakeArtifact(r, "screenplay", { key: "screenplay:1", kind: "screenplay", content: { body: original.trim() }, validation: passed }, now)).toThrow(/原稿/);
     expect(r.stages.find((s) => s.key === "screenplay")?.state).toBe("pending");
   });
+  it("allows an explicit revision of a generated screenplay after rework ends while protecting original and automatic paths", () => {
+    const original = "第一场\r\n  林：回来。\n\n";
+    const r = newFilmRun({ workspaceId: randomUUID(), projectId: randomUUID(), actorId: "writer", ownerAccountId: null,
+      input: filmProductionStartSchema.parse({ entry: "script", authorScript: original }), now });
+    const author = structuredClone(r.artifacts[0]!);
+    r.rework = { expectedVersion: 1, stage: "screenplay", instruction: "改写对白", scope: { episodeNos: [1], sceneIds: [], shotIds: [] } };
+    const first = filmMakeArtifact(r, "screenplay", { key: "screenplay:1", kind: "screenplay", source: "generated",
+      content: { body: "林：请回来。" }, scope: r.rework.scope, dependencies: [ref(author)], validation: passed }, now);
+    r.artifacts.push(first); filmAdoptArtifact(r, first.id, null, "policy_accepted"); r.rework = null;
+    const draft: FilmArtifactDraft = { key: first.key, kind: first.kind, source: "generated", content: { body: "林：明天回来。" },
+      scope: first.scope, dependencies: first.dependencies, validation: passed };
+    expect(() => filmMakeArtifact(r, "screenplay", draft, now)).toThrow(/原稿/);
+    const edited = filmMakeArtifact(r, "screenplay", draft, now, { manualRevisionOf: first.id });
+    r.artifacts.push(edited); filmAdoptArtifact(r, edited.id, first.id, "human_approved");
+    expect(edited.current).toBe(true); expect(r.artifacts.find(a => a.id === author.id)).toEqual(author);
+    expect(() => filmMakeArtifact(r, "screenplay", draft, now, { manualRevisionOf: author.id })).toThrow(/原稿/);
+    expect(() => filmMakeArtifact(r, "screenplay", { ...draft, source: "author" }, now, { manualRevisionOf: first.id })).toThrow(/原稿/);
+    r.rework = { expectedVersion: 1, stage: "screenplay", instruction: "明确修订", scope: { episodeNos: [], sceneIds: [], shotIds: [] } };
+    expect(() => filmMakeArtifact(r, "screenplay", { key: "author-script", kind: "author_script", content: { body: "changed" }, validation: passed }, now)).toThrow(/原稿/);
+  });
   it("protects human adoption from an unrequested automatic overwrite and records actual human review separately", () => {
     const r = run(), old = add(r, "frame:a");
     filmAdoptArtifact(r, old.id, old.id, "human_approved", old.contentHash, "actual-reviewer", now);

@@ -8,6 +8,7 @@ import { FilmProductionWorkspace } from "./film-production-workspace";
 import { FilmShotWorkspace } from "./film-shot-workspace";
 import { FilmVideoReturns } from "./film-video-returns";
 import { FilmDelivery } from "./film-delivery";
+import { readFilmScreenplay } from "../lib/film-screenplay-edit";
 import { filmFixtureArtifact, filmFixtureId, filmFixtureMedia, filmFixtureOptions, filmFixtureRun, FILM_TEST_DATE, FILM_TEST_PROJECT } from "./film-production.test-fixtures";
 
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
@@ -79,17 +80,25 @@ it("recovers an uncertain start with the same body/key and retains the typed set
   expect(screen.queryByRole("region", { name: "请求待核实" })).toBeNull();
 });
 
-it("renders editable screenplay prose and saves a candidate without implicitly adopting it", async () => {
+it("saves authoritative scene changes and derived prose in one candidate without implicitly adopting it", async () => {
   const fixture = fixtureClient();
   render(<FilmProductionWorkspace projectId={FILM_TEST_PROJECT} client={fixture.client} initialView="script" />);
   await screen.findByText(/第1集 · 雨夜来信/);
   fireEvent.click(screen.getByRole("button", { name: "编辑正文" }));
-  const editor = screen.getByRole("textbox", { name: "编辑剧本正文" });
-  fireEvent.change(editor, { target: { value: "第1集 · 雨夜来信\n林晚：我知道你会来。" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "第 1 场可拍动作" }), { target: { value: "林晚把信放入口袋，转身面对陈默。" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "第 1 场对白 1" }), { target: { value: "我知道你会来。" } });
   fireEvent.click(screen.getByRole("button", { name: "保存新候选" }));
   await waitFor(() => expect(fixture.writes).toHaveLength(1));
   await screen.findByRole("button", { name: "采用此版本" });
-  expect(fixture.writes[0]?.body).toMatchObject({ expectedVersion: 8, content: { body: "第1集 · 雨夜来信\n林晚：我知道你会来。" } });
+  const original = readFilmScreenplay(filmFixtureRun().artifacts.find(artifact => artifact.kind === "screenplay")!.content)!;
+  const saved = readFilmScreenplay(fixture.writes[0]!.body.content as Record<string, unknown>)!;
+  expect(fixture.writes[0]?.body).toMatchObject({ expectedVersion: 8 });
+  expect(saved.scenes[0]).toMatchObject({ sceneId: original.scenes[0]!.sceneId, heading: original.scenes[0]!.heading, ending: original.scenes[0]!.ending,
+    action: "林晚把信放入口袋，转身面对陈默。", dialogue: [{ lineId: "L01", characterId: "LINWAN", text: "我知道你会来。" }] });
+  expect(saved.scenes[1]).toEqual(original.scenes[1]);
+  expect(saved.body).toContain("林晚把信放入口袋，转身面对陈默。");
+  expect(saved.body).toContain("林晚：我知道你会来。");
+  expect(saved.body).not.toContain("这么晚了，会是谁？");
   expect(fixture.writes[0]?.path).toMatch(/\/revisions$/);
   expect(screen.getByRole("button", { name: "采用此版本" }).hasAttribute("disabled")).toBe(true);
 });

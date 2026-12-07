@@ -20,6 +20,7 @@ function readJournal(projectId: string, runId: string): UploadJournal | null {
   return null;
 }
 const uploadLabels = { CREATED: "等待传输", UPLOADING: "传输中", UPLOADED: "传输完成，待校验", VALIDATING: "正在校验", READY: "校验通过", STALE: "来源过期，已存历史", FAILED: "校验失败" };
+const expiredUploadNotice = "上次上传会话已过期，已结束该会话。请重新选择文件开始新上传。";
 
 export function FilmVideoReturns({ run, media, client, blocked, onRefresh, onDownload }: {
   run: FilmProductionRun; media: FilmMediaView; client: FilmProductionClient; blocked: boolean;
@@ -53,10 +54,12 @@ export function FilmVideoReturns({ run, media, client, blocked, onRefresh, onDow
   useEffect(() => {
     if (!pending?.uploadId || working) return;
     const upload = media.uploads.find((item) => item.id === pending.uploadId);
-    if (upload && ["READY", "STALE", "FAILED"].includes(upload.state)) {
+    // Only server evidence retires a session. A local clock deadline does not settle an unknown request.
+    if (upload && (["READY", "STALE", "FAILED"].includes(upload.state) || upload.error?.code === "FILM_UPLOAD_EXPIRED")) {
       try { sessionStorage.removeItem(journalKey(run.projectId, run.id)); } catch { /* server evidence is authoritative */ }
       setPending(null); setFile(null);
-      setNotice(upload.state === "READY" ? "视频已通过校验，已绑定制作包中的镜头。" : upload.error?.message ?? uploadLabels[upload.state]);
+      if (fileInput.current) fileInput.current.value = "";
+      setNotice(upload.error?.code === "FILM_UPLOAD_EXPIRED" ? expiredUploadNotice : upload.state === "READY" ? "视频已通过校验，已绑定制作包中的镜头。" : upload.error?.message ?? uploadLabels[upload.state]);
     }
   }, [media.uploads, pending, run.id, run.projectId, working]);
   function remember(value: UploadJournal) {
@@ -100,12 +103,18 @@ export function FilmVideoReturns({ run, media, client, blocked, onRefresh, onDow
       setNotice(result.state === "READY" ? "视频已通过校验，后续按本次制作策略继续。" : uploadLabels[result.state]);
       await onRefresh();
     } catch (caught) {
-      if (held && !held.uploadId && filmRequestDefinitivelyRejected(caught)) {
+      const expired = caught instanceof ApiError && caught.code === "FILM_UPLOAD_EXPIRED" && filmRequestDefinitivelyRejected(caught);
+      if (held && (expired || !held.uploadId && filmRequestDefinitivelyRejected(caught))) {
         try { sessionStorage.removeItem(journalKey(run.projectId, run.id)); } catch { /* leave recovery data if storage is blocked */ }
         setPending(null);
+        if (expired) {
+          setFile(null);
+          if (fileInput.current) fileInput.current.value = "";
+          setNotice(expiredUploadNotice);
+        }
         await onRefresh();
       }
-      setError(caught instanceof ApiError ? caught.detail : caught instanceof Error && caught.name === "AbortError" ? "已停止传输。原会话保留，可重新选择同一文件继续。" : caught instanceof Error ? caught.message : "回传没有完成，原上传会话已保留。");
+      setError(expired ? null : caught instanceof ApiError ? caught.detail : caught instanceof Error && caught.name === "AbortError" ? "已停止传输。原会话保留，可重新选择同一文件继续。" : caught instanceof Error ? caught.message : "回传没有完成，原上传会话已保留。");
     } finally { setPhase("idle"); controller.current = null; }
   }
   return <>

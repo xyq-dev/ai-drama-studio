@@ -153,9 +153,14 @@ export class FilmProductionClient {
       method: "PUT", headers: { "Content-Type": file.type, Accept: "application/json" }, body: file, signal,
     });
     if (!response.ok) {
+      let code = "FILM_UPLOAD_FAILED";
       let message = "视频传输失败，请重新选择同一文件后重试。";
-      try { const value = await response.json() as { error?: { message?: string } }; message = value.error?.message ?? message; } catch { /* keep the safe fallback */ }
-      throw new ApiError(response.status, "FILM_UPLOAD_FAILED", message);
+      try {
+        const value = await response.json() as { error?: { code?: unknown; message?: unknown } };
+        if (typeof value.error?.code === "string") code = value.error.code;
+        if (typeof value.error?.message === "string") message = value.error.message;
+      } catch { /* keep the safe fallback */ }
+      throw new ApiError(response.status, code, message);
     }
   }
   async completeVideoUpload(projectId: string, runId: string, uploadId: string, key: string): Promise<FilmVideoUpload> {

@@ -25,6 +25,10 @@ const DERIVED_KINDS = new Set(["video_package", "external_video", "treatment_sce
 function isDerivedArtifact(run: FilmProductionRun, stage: FilmExecutionContext["stage"], draft: FilmArtifactDraft): boolean {
   return !!run.rework && (stage !== run.rework.stage || DERIVED_KINDS.has(draft.kind));
 }
+function retireCompletedRework(run: FilmProductionRun): void {
+  if (run.rework && run.currentStage === null && ["WAITING_EXTERNAL_VIDEO", "PREVIEW_READY"].includes(run.state)
+    && !run.calls.some(c => ["reserved", "submitted", "pending", "unknown"].includes(c.state))) run.rework = null;
+}
 function fail(code: string, message: string): never { throw new PersistenceError(code, message); }
 function safeError(error: unknown): { code: string; message: string } {
   return error instanceof DomainError || error instanceof PersistenceError || error instanceof FilmNotSentError
@@ -142,7 +146,9 @@ export class FilmProductionService {
           const current = r.artifacts.find((a) => a.key === candidate.key && a.stage === candidate.stage && a.current);
           filmAdoptArtifact(r, id, current?.id ?? null, "policy_accepted");
         }
-        if (call.checkpoint?._filmCompleteStage === true && call.artifactIds.every((id) => r.artifacts.some((a) => a.id === id && a.current && !a.stale))) filmCompleteStage(r, call.stage);
+        if (call.checkpoint?._filmCompleteStage === true && call.artifactIds.every((id) => r.artifacts.some((a) => a.id === id && a.current && !a.stale))) {
+          filmCompleteStage(r, call.stage); retireCompletedRework(r);
+        }
       }
     });
     if (ACTIVE.has(run.state)) this.schedule(projectId, runId); return { run };
@@ -165,13 +171,14 @@ export class FilmProductionService {
     const parsed = filmReviseArtifactSchema.safeParse(raw); if (!parsed.success) fail("VALIDATION_ERROR", "候选内容无效。");
     const { run: before } = await this.get(projectId, runId);
     const old = before.artifacts.find((a) => a.id === artifactId); if (!old) fail("NOT_FOUND", "未找到该成果版本。");
+    if (old.source === "author" || old.kind === "author_script") fail("FILM_AUTHOR_SCRIPT_READ_ONLY", "作者原稿只读保留，请先按修改意见生成独立候选版本。");
     if (["configuration", "continuity_state", "asset_definition"].includes(old.kind)) fail("FILM_INTERNAL_ARTIFACT", "运行配置和生产事实由确切来源派生，不能通过通用成果编辑器改写。");
     const draft: FilmArtifactDraft = { key: old.key, kind: old.kind, content: parsed.data.content, scope: old.scope,
       dependencies: old.dependencies, source: "generated", validation: { status: "not_checked", checks: [] } };
     if (this.deps.executor.validateArtifact) draft.validation = await this.deps.executor.validateArtifact(this.context(before, old.stage), draft);
     const run = await this.deps.store.change(this.scope(projectId, runId), parsed.data.expectedVersion, (r) => {
       if (r.state === "CANCELED") fail("FILM_TERMINAL", "已取消的任务不能改写。");
-      const candidate = filmMakeArtifact(r, old.stage, draft, this.now()); r.artifacts.push(candidate);
+      const candidate = filmMakeArtifact(r, old.stage, draft, this.now(), { manualRevisionOf: old.id }); r.artifacts.push(candidate);
     }); return { run };
   }
   async acceptArtifact(projectId: string, runId: string, artifactId: string, raw: unknown) {
@@ -199,6 +206,8 @@ export class FilmProductionService {
     let continueCreative = false, newCreativeSource = false;
     const run = await this.deps.store.change(this.scope(projectId, runId), input.expectedVersion, (r, ctx) => {
       const active = ctx.projectActive && r.state !== "CANCELED" && r.generation === input.expectedGeneration;
+      // Older waiting snapshots may still carry a completed scope; only retire it after all receipts settled.
+      if (active) retireCompletedRework(r);
       for (const draft of input.artifacts) {
         const existing = r.artifacts.find((a) => a.key === draft.key && a.contentHash === filmHash(draft.content)
           && !a.stale && (a.current || (!a.adoption && a.generation === r.generation))
@@ -206,13 +215,14 @@ export class FilmProductionService {
         if (existing) continue;
         let historical = !active;
         try { assertFilmDependencies(r, draft.dependencies ?? []); } catch { historical = true; }
+        if (!historical && r.input.policy.autoAccept && draft.validation.status === "passed" && ["frame", "video_prompt"].includes(draft.kind)
+          && r.calls.some(c => ["reserved", "submitted", "pending", "unknown"].includes(c.state))) fail("FILM_REQUEST_UNSETTLED", "原请求尚未结束，请收取回执后再替换图片或提示词。");
         const candidate = filmMakeArtifact(r, "cinedance", { ...draft, source: "external" }, this.now(), {
           historical, derived: draft.kind === "external_video",
         });
         candidate.stale = historical;
         r.artifacts.push(candidate);
         if (!historical && r.input.policy.autoAccept && candidate.validation.status === "passed") {
-          if (["frame", "video_prompt"].includes(candidate.kind) && r.calls.some(c => ["reserved", "submitted", "pending", "unknown"].includes(c.state))) fail("FILM_REQUEST_UNSETTLED", "原请求尚未结束，请收取回执后再替换图片或提示词。");
           const old = r.artifacts.find((a) => a.key === candidate.key && a.stage === candidate.stage && a.current);
           filmAdoptArtifact(r, candidate.id, old?.id ?? null, "policy_accepted");
           if (["frame", "video_prompt"].includes(candidate.kind) && candidate.current) {
@@ -451,7 +461,7 @@ export class FilmProductionService {
           else if (result.completeStage) {
             try {
               if (request.stage !== "postprocess" && !filmCurrentArtifacts(r).some((a) => a.stage === request.stage)) fail("FILM_STAGE_OUTPUT_REQUIRED", "阶段尚无有效成果。");
-              filmCompleteStage(r, request.stage);
+              filmCompleteStage(r, request.stage); retireCompletedRework(r);
             } catch (error) { call.errorCode = safeError(error).code; r.state = "NEEDS_ATTENTION"; r.blockers = [{ ...safeError(error), stage: request.stage }]; }
           }
         }

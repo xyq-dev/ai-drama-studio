@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { FilmNotSentError, type FilmExecutionRequest, type FilmExecutionResult, type FilmProductionExecutor } from "@ai-drama/contracts";
+import { FilmNotSentError, type FilmArtifact, type FilmArtifactDraft, type FilmExecutionRequest, type FilmExecutionResult, type FilmProductionExecutor } from "@ai-drama/contracts";
 import { InMemoryFilmProductionStore, runWithStoreCreatorAccess } from "@ai-drama/database";
 import { filmAdoptArtifact, filmMakeArtifact } from "@ai-drama/domain";
 import { FilmProductionService } from "./film-production.service";
@@ -208,5 +208,88 @@ describe("durable film orchestration", () => {
     const late = await h.service.appendExternalArtifacts(h.projectId, run.id, { expectedVersion: canceled.rowVersion, expectedGeneration: canceled.generation,
       artifacts: [{ ...draft, content: { shotId: "shot1", fixture: "late-frame" } }] });
     expect(late.state).toBe("CANCELED"); expect(late.artifacts.at(-1)).toMatchObject({ current: false, stale: true });
+  });
+  it.each(["frame", "video_prompt"] as const)("retires a completed shot rework before a manual %s on another shot, preserving unrelated sources and stale upload fences", async (kind) => {
+    const h = setup(), { run } = await h.start(); await h.service.drive(h.projectId, run.id);
+    const scope = { workspaceId: h.workspaceId, projectId: h.projectId, runId: run.id };
+    const reference = (a: FilmArtifact) => ({ artifactId: a.id, contentHash: a.contentHash });
+    const shotA = { episodeNos: [1], sceneIds: ["scene1"], shotIds: ["shot1"] };
+    const shotB = { episodeNos: [1], sceneIds: ["scene2"], shotIds: ["shot2"] };
+    const seeded = await h.store.change(scope, null, (r) => {
+      const plan = r.artifacts.find(a => a.kind === "shot_plan" && a.current)!;
+      const add = (draft: FilmArtifactDraft) => { const artifact = filmMakeArtifact(r, "cinedance", draft, now.toISOString());
+        r.artifacts.push(artifact); filmAdoptArtifact(r, artifact.id, null, "policy_accepted"); return artifact; };
+      const frame = add({ key: "frame:shot2", kind: "frame", content: { shotId: "shot2", fixture: "original" }, scope: shotB, dependencies: [reference(plan)], validation: valid });
+      const prompt = add({ key: "video_prompt:shot2", kind: "video_prompt", content: { shotId: "shot2", text: "original" }, scope: shotB, dependencies: [reference(frame)], validation: valid });
+      const pack = add({ key: "video_package:scene2", kind: "video_package", content: { units: [{ unitId: "unit2" }] }, scope: shotB, dependencies: [reference(prompt)], validation: valid });
+      add({ key: "external_video:unit2", kind: "external_video", content: { unitId: "unit2" }, scope: shotB, dependencies: [reference(pack)], validation: valid });
+    });
+    h.executor.execute = vi.fn(async () => ({ outcome: "answered", completeStage: true, artifacts: [{ key: "frame:shot1", kind: "frame",
+      content: { shotId: "shot1", fixture: "regenerated" }, scope: shotA, validation: valid,
+      dependencies: [reference(seeded.artifacts.find(a => a.kind === "shot_plan" && a.current)!)] }] }));
+    const { run: requested } = await h.service.rework(h.projectId, run.id, { expectedVersion: seeded.rowVersion, stage: "cinedance", targetKind: "frame", instruction: "重做镜头一", scope: shotA });
+    await h.service.drive(h.projectId, run.id);
+    const completed = (await h.service.get(h.projectId, run.id)).run;
+    expect(completed).toMatchObject({ state: "WAITING_EXTERNAL_VIDEO", currentStage: null, rework: null, generation: requested.generation });
+    const untouched = completed.artifacts.find(a => a.key === "frame:shot1" && a.current)!;
+    const previous = completed.artifacts.find(a => a.key === `${kind}:shot2` && a.current)!, pack = completed.artifacts.find(a => a.kind === "video_package" && a.current)!;
+    const manual: FilmArtifactDraft = { key: previous.key, kind, content: { ...previous.content, fixture: "manual new version" }, scope: shotB, dependencies: previous.dependencies, validation: valid };
+    const changed = await h.service.appendExternalArtifacts(h.projectId, run.id, { expectedVersion: completed.rowVersion, expectedGeneration: completed.generation, artifacts: [manual] });
+    expect(changed).toMatchObject({ state: "RUNNING", currentStage: "cinedance", rework: null, generation: completed.generation + 1 });
+    expect(changed.artifacts.find(a => a.id === untouched.id)).toEqual(untouched);
+    expect(changed.artifacts.find(a => a.key === manual.key && a.current)?.content).toEqual(manual.content);
+    expect(changed.artifacts.find(a => a.id === previous.id)?.current).toBe(false);
+    expect(changed.artifacts.filter(a => a.kind === "video_package" || a.kind === "external_video").every(a => a.stale && !a.current)).toBe(true);
+    expect(changed.calls).toEqual(completed.calls); expect(h.executor.execute).toHaveBeenCalledTimes(1);
+    let latest = changed;
+    for (const generation of [completed.generation, changed.generation]) {
+      latest = await h.service.appendExternalArtifacts(h.projectId, run.id, { expectedVersion: latest.rowVersion, expectedGeneration: generation,
+        artifacts: [{ key: "external_video:unit2", kind: "external_video", content: { unitId: "unit2", fixture: `late-${generation}` },
+          scope: shotB, dependencies: [reference(pack)], validation: valid }] });
+      expect(latest.artifacts.at(-1)).toMatchObject({ current: false, stale: true }); expect(latest.state).toBe("RUNNING");
+    }
+    await expect(h.service.notifyUploads(h.projectId, run.id, { expectedVersion: latest.rowVersion, expectedGeneration: completed.generation })).rejects.toMatchObject({ code: "FILM_SOURCE_CHANGED" });
+    await expect(h.service.notifyUploads(h.projectId, run.id, { expectedVersion: latest.rowVersion, expectedGeneration: latest.generation })).rejects.toMatchObject({ code: "FILM_UPLOAD_STATE_INVALID" });
+  });
+  it("repairs an existing settled waiting snapshot without clearing its lease or bypassing version checks", async () => {
+    const h = setup(), { run } = await h.start(); await h.service.drive(h.projectId, run.id);
+    const scope = { workspaceId: h.workspaceId, projectId: h.projectId, runId: run.id };
+    const before = await h.store.change(scope, null, r => {
+      r.rework = { expectedVersion: r.rowVersion, stage: "cinedance", instruction: "已结束的镜头一重做", scope: { episodeNos: [1], sceneIds: ["scene1"], shotIds: ["shot1"] } };
+      r.leaseOwner = "finishing-worker"; r.leaseUntil = new Date(now.getTime() + 60000).toISOString();
+    });
+    const plan = before.artifacts.find(a => a.kind === "shot_plan" && a.current)!;
+    const input = { expectedVersion: before.rowVersion, expectedGeneration: before.generation, artifacts: [{ key: "frame:shot2", kind: "frame",
+      content: { shotId: "shot2" }, scope: { episodeNos: [1], sceneIds: ["scene2"], shotIds: ["shot2"] },
+      dependencies: [{ artifactId: plan.id, contentHash: plan.contentHash }], validation: valid }] };
+    await expect(h.service.appendExternalArtifacts(h.projectId, run.id, { ...input, expectedVersion: before.rowVersion - 1 })).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    expect((await h.service.get(h.projectId, run.id)).run).toEqual(before);
+    const changed = await h.service.appendExternalArtifacts(h.projectId, run.id, input);
+    expect(changed).toMatchObject({ rework: null, generation: before.generation + 1, rowVersion: before.rowVersion + 1, leaseOwner: before.leaseOwner, leaseUntil: before.leaseUntil });
+    expect(changed.input).toEqual(before.input); expect(changed.artifacts.filter(a => a.id !== changed.artifacts.at(-1)!.id)).toEqual(before.artifacts);
+  });
+  it.each(["reserved", "submitted", "pending", "unknown"] as const)("retains a waiting rework scope and lease when a %s call remains unsettled", async (state) => {
+    const h = setup(), { run } = await h.start(); await h.service.drive(h.projectId, run.id);
+    const before = await h.store.change({ workspaceId: h.workspaceId, projectId: h.projectId, runId: run.id }, null, r => {
+      r.rework = { expectedVersion: r.rowVersion, stage: "cinedance", instruction: "镜头一", scope: { episodeNos: [1], sceneIds: ["scene1"], shotIds: ["shot1"] } };
+      r.leaseOwner = "collecting-worker"; r.leaseUntil = new Date(now.getTime() + 60000).toISOString();
+      r.calls.push({ ...r.calls.at(-1)!, id: randomUUID(), operationKey: "unsettled", clientRequestKey: randomUUID(), state, artifactIds: [], finishedAt: null });
+    });
+    const plan = before.artifacts.find(a => a.kind === "shot_plan" && a.current)!;
+    await expect(h.service.appendExternalArtifacts(h.projectId, run.id, { expectedVersion: before.rowVersion, expectedGeneration: before.generation,
+      artifacts: [{ key: "frame:shot2", kind: "frame", content: { shotId: "shot2" }, scope: { episodeNos: [1], sceneIds: ["scene2"], shotIds: ["shot2"] },
+        dependencies: [{ artifactId: plan.id, contentHash: plan.contentHash }], validation: valid }] })).rejects.toMatchObject({ code: "FILM_REQUEST_UNSETTLED" });
+    expect((await h.service.get(h.projectId, run.id)).run).toEqual(before);
+  });
+  it("does not retire a running rework scope merely because no supplier call has started", async () => {
+    const h = setup(), { run } = await h.start(); await h.service.drive(h.projectId, run.id);
+    const before = (await h.service.get(h.projectId, run.id)).run;
+    const { run: active } = await h.service.rework(h.projectId, run.id, { expectedVersion: before.rowVersion, stage: "cinedance", targetKind: "frame",
+      instruction: "只改镜头一", scope: { episodeNos: [1], sceneIds: ["scene1"], shotIds: ["shot1"] } });
+    const plan = active.artifacts.find(a => a.kind === "shot_plan" && a.current)!;
+    await expect(h.service.appendExternalArtifacts(h.projectId, run.id, { expectedVersion: active.rowVersion, expectedGeneration: active.generation,
+      artifacts: [{ key: "frame:shot2", kind: "frame", content: { shotId: "shot2" }, scope: { episodeNos: [1], sceneIds: ["scene2"], shotIds: ["shot2"] },
+        dependencies: [{ artifactId: plan.id, contentHash: plan.contentHash }], validation: valid }] })).rejects.toMatchObject({ code: "FILM_SCOPE_EXCEEDED" });
+    expect((await h.service.get(h.projectId, run.id)).run).toEqual(active);
   });
 });

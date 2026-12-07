@@ -82,6 +82,16 @@ async function handle(req, res) {
     assert.equal(input.expectedVersion, run.rowVersion); run.rowVersion++; run.state = route.endsWith("/pause") ? "PAUSED" : route.endsWith("/cancel") ? "CANCELED" : "RUNNING"; syncVersion(); reply = { run };
   } else if (route.endsWith("/revisions")) {
     assert.equal(input.expectedVersion, run.rowVersion); const old = run.artifacts.find((item) => route.includes(item.id)); assert.ok(old);
+    if (old.kind === "screenplay") {
+      assert.ok(Array.isArray(input.content.scenes) && input.content.scenes.length === old.content.scenes.length, "screenplay revisions retain authoritative scenes");
+      assert.notDeepEqual(input.content.scenes, old.content.scenes, "a screenplay edit must change production facts, not just prose");
+      for (const [index, scene] of input.content.scenes.entries()) {
+        const original = old.content.scenes[index];
+        assert.equal(scene.sceneId, original.sceneId); assert.equal(scene.heading, original.heading); assert.equal(scene.ending, original.ending);
+        assert.deepEqual(scene.dialogue.map(({ lineId, characterId }) => ({ lineId, characterId })), original.dialogue.map(({ lineId, characterId }) => ({ lineId, characterId })));
+        assert.ok(input.content.body.includes(scene.action) && scene.dialogue.every(line => input.content.body.includes(line.text)), "prose must contain the same edited production content");
+      }
+    }
     run.artifacts.push({ ...old, id: filmFixtureId(nextId++), revisionNo: old.revisionNo + 1, current: false, acceptance: "generated", validation: { status: "not_checked", checks: [] }, content: input.content }); run.rowVersion++; syncVersion(); reply = { run };
   } else if (route.endsWith("/accept")) {
     assert.equal(input.expectedVersion, run.rowVersion); const candidate = run.artifacts.find((item) => route.includes(item.id)); assert.ok(candidate);
@@ -170,9 +180,15 @@ try {
   await page.getByRole("button", { name: "暂停任务", exact: true }).click(); await page.getByRole("button", { name: "继续任务", exact: true }).waitFor();
   await page.getByRole("button", { name: "继续任务", exact: true }).click(); await page.getByRole("button", { name: "暂停任务", exact: true }).waitFor();
   await nav("剧本").click(); await page.getByTestId("film-artifact-body").filter({ hasText: "雨夜来信" }).waitFor(); await shot("03-screenplay-1440");
-  await page.getByRole("button", { name: "编辑正文", exact: true }).click(); await page.getByLabel("编辑剧本正文").fill("第1集 · 雨夜来信\n林晚：我知道你会来。");
+  await page.getByRole("button", { name: "编辑正文", exact: true }).click();
+  await page.getByLabel("第 1 场可拍动作", { exact: true }).fill("林晚把信放入口袋，转身面对陈默。");
+  await page.getByLabel("第 1 场对白 1", { exact: true }).fill("我知道你会来。");
+  await page.evaluate(() => scrollTo(0, 0)); await shot("03a-screenplay-edit-1440");
   await page.getByRole("button", { name: "保存新候选", exact: true }).click(); await page.getByRole("button", { name: "采用此版本", exact: true }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "采用此版本", exact: true }).isEnabled(), false); assert.equal(lastWrite.input.content.body, "第1集 · 雨夜来信\n林晚：我知道你会来。");
+  assert.equal(await page.getByRole("button", { name: "采用此版本", exact: true }).isEnabled(), false);
+  assert.equal(lastWrite.input.content.scenes[0].action, "林晚把信放入口袋，转身面对陈默。");
+  assert.equal(lastWrite.input.content.scenes[0].dialogue[0].text, "我知道你会来。");
+  assert.ok(lastWrite.input.content.body.includes("林晚：我知道你会来。"));
   installReady(); media = f.filmFixtureMedia(run, false); await page.reload(); await nav("分镜与提示词").click(); await page.getByText("分镜图待生成").first().waitFor(); await shot("04-shots-empty-1440");
   installReady(); await page.reload(); await page.getByLabel("视频提示词正文").waitFor(); await page.locator('img[alt="镜头 1 的分镜图"]').first().evaluate((img) => img.decode()); await shot("05-shots-ready-1440");
   const downloadEvent = page.waitForEvent("download"); await page.getByRole("button", { name: "下载本场制作包", exact: true }).click(); const download = await downloadEvent; assert.equal(download.suggestedFilename(), "film-scene-fixture.zip");
@@ -220,6 +236,17 @@ try {
     await nav("视频回传").click(); await page.getByRole("button", { name: "上传视频", exact: true }).waitFor(); await shot(`14-video-return-${viewport.width}`);
     await page.getByRole("button", { name: "上传视频", exact: true }).click(); await page.getByRole("dialog", { name: "回传镜头视频" }).waitFor(); await shot(`15-upload-dialog-${viewport.width}`);
     await page.keyboard.press("Escape"); assert.equal(await page.getByRole("button", { name: "上传视频", exact: true }).evaluate((button) => button === document.activeElement), true);
+    if (viewport.width === 390) {
+      await nav("剧本").click(); await page.getByRole("button", { name: "编辑正文", exact: true }).click();
+      await page.getByLabel("编辑场次", { exact: true }).selectOption("S02");
+      await page.getByLabel("第 2 场可拍动作", { exact: true }).fill("陈默收回手，缓慢退到收银台旁。");
+      await page.getByLabel("第 2 场对白 1", { exact: true }).fill("你现在可以看了。");
+      await page.evaluate(() => scrollTo(0, 0)); await shot("03a-screenplay-edit-390");
+      await page.getByRole("button", { name: "保存新候选", exact: true }).click(); await page.getByRole("button", { name: "采用此版本", exact: true }).waitFor();
+      assert.equal(lastWrite.input.content.scenes[1].dialogue[0].text, "你现在可以看了。");
+      assert.ok(lastWrite.input.content.body.includes("陈默：你现在可以看了。"));
+      assert.equal(await page.getByRole("button", { name: "采用此版本", exact: true }).isEnabled(), false);
+    }
   }
   assert.equal(errors.length, 0, errors.join("\n")); assert.equal(externalRequests.length, 0); assert.equal(calls.some((call) => /VIDEO_GENERATE|video\.generate/.test(call.route)), false);
   const evidence = JSON.stringify({ kind: "real-next-chromium-with-stateful-mock-api", note: "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates a local playable VP8/Opus WebM sample only. The 12 MiB padded File checks transport integrity only, not media acceptance. No real provider or production data is used.", browser: browser.version(), playback, screenshots, calls, errors, externalRequests, paidCalls: 0, videoGenerationCalls: 0, uploadStreamBytes: largeReceipt.byteSize, uploadStreamSha256: largeReceipt.sha256, checks: ["four-entry setup and explicit budget", "pause/resume keep same task", "editable screenplay saves unadopted candidate", "real image bytes rendered", "image change invalidates prompt/package", "scene ZIP download", "File video upload and one-file/two-shot mapping", "12 MiB browser File through Next streaming route reaches API byte-for-byte", "candidate video metadata and advancing decoded playback", "1440/1280/390 no document overflow", "shared top navigation without creator sidebar", "upload dialog Escape returns focus"] }, null, 2);

@@ -20,6 +20,17 @@ export function filmFixtureRun(): FilmProductionRun {
   const artifacts = FILM_STAGES.map((key, index) => filmFixtureArtifact(key, index + 10, key === "screenplay"
     ? "第1集 · 雨夜来信\n\n场01 便利店 · 内景 · 夜\n\n雨水顺着玻璃滑落。林晚整理货架，看见门缝下的一封信。\n\n林晚：这么晚了，会是谁？\n\n她翻过信封。邮戳是明天。\n\n场02 收银台 · 内景 · 夜\n\n陈默伸手按住信封，目光落在门外。\n\n陈默：先别打开。\n\n林晚抬头，门外的伞下站着另一个自己。"
     : `${FILM_STAGE_LABELS[key]}成果\n雨夜，一封来自明天的信打破便利店的平静。保留角色知识边界与当前集的反转。`));
+  const script = artifacts.find(artifact => artifact.kind === "screenplay")!;
+  script.content = { ...script.content, episodeNo: 1, title: "雨夜来信", scenes: [
+    { sceneId: "S01", heading: "场01 便利店 · 内景 · 夜", action: "雨水顺着玻璃滑落。林晚整理货架，看见门缝下的一封信。", ending: "她翻过信封。邮戳是明天。",
+      dialogue: [{ lineId: "L01", characterId: "LINWAN", text: "这么晚了，会是谁？" }], sound: "雨声", sourceExcerpt: "", estimatedDurationMs: 30000 },
+    { sceneId: "S02", heading: "场02 收银台 · 内景 · 夜", action: "陈默伸手按住信封，目光落在门外。", ending: "林晚抬头，门外的伞下站着另一个自己。",
+      dialogue: [{ lineId: "L02", characterId: "CHENMO", text: "先别打开。" }], sound: "便利店门铃", sourceExcerpt: "", estimatedDurationMs: 30000 },
+  ] };
+  artifacts.find(artifact => artifact.kind === "characters")!.content = { characters: [
+    { id: "LINWAN", name: "林晚", goal: "找出信的来历", background: "便利店夜班店员", appearance: "穿深色围裙", speechStyle: "克制", knowledge: ["信封从门缝送入"] },
+    { id: "CHENMO", name: "陈默", goal: "阻止林晚打开信", background: "熟悉便利店的常客", appearance: "黑色雨衣", speechStyle: "简短", knowledge: ["信封里的秘密"] },
+  ] };
   return { schema: FILM_PRODUCTION_SCHEMA, id: FILM_TEST_RUN, workspaceId: filmFixtureId(3), projectId: FILM_TEST_PROJECT, actorId: filmFixtureId(4), ownerAccountId: filmFixtureId(4),
     input: filmProductionStartSchema.parse({ idea: "雨夜，便利店店员收到一封写着明天日期的信。", policy: { maximumAmount: "10.00", maxCalls: 40 } }), inputHash: hash(2), skillVersion: FILM_SKILL_VERSION,
     state: "WAITING_EXTERNAL_VIDEO", rowVersion: 8, generation: 1, currentStage: null, stages: FILM_STAGES.map((key) => ({ key, label: FILM_STAGE_LABELS[key], state: key === "worldbuilding" ? "skipped" : "complete", artifactIds: artifacts.filter((a) => a.stage === key).map((a) => a.id), revisionRounds: 0 })),

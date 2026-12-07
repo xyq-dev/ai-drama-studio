@@ -45,6 +45,12 @@ describe("film transport and recovery", () => {
     expect(raw.mock.calls[0]?.[1]?.body).toBe(file);
     expect(read).not.toHaveBeenCalled();
   });
+  it("preserves the server upload expiry code so the caller can retire that confirmed session", async () => {
+    const raw = vi.fn(async () => new Response(JSON.stringify({ error: { code: "FILM_UPLOAD_EXPIRED", message: "上传会话已过期。" } }), { status: 410, headers: { "content-type": "application/json" } }));
+    const client = new FilmProductionClient(new StudioClient(), raw);
+    await expect(client.putVideoObject(FILM_TEST_PROJECT, FILM_TEST_RUN, "expired", new File(["x"], "take.mp4", { type: "video/mp4" })))
+      .rejects.toMatchObject({ status: 410, code: "FILM_UPLOAD_EXPIRED", detail: "上传会话已过期。" });
+  });
   it("adopts a new candidate against the existing current pointer, including a first adoption", () => {
     const run = filmFixtureRun(), client = new FilmProductionClient();
     const original = run.artifacts.find((item) => item.stage === "screenplay")!;

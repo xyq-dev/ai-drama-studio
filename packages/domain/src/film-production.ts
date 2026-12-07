@@ -74,7 +74,7 @@ export function newFilmRun(options: {
 }
 
 export function filmMakeArtifact(run: FilmProductionRun, stage: FilmStage | "postprocess", draft: FilmArtifactDraft, now: string,
-  options: { historical?: boolean; derived?: boolean } = {}): FilmArtifact {
+  options: { historical?: boolean; derived?: boolean; manualRevisionOf?: string } = {}): FilmArtifact {
   if (!draft.key || draft.key.length > 200 || !draft.kind || draft.kind.length > 100
     || !draft.content || typeof draft.content !== "object" || Array.isArray(draft.content)
     || Buffer.byteLength(JSON.stringify(draft.content), "utf8") > FILM_MAX_ARTIFACT_BYTES) fail("FILM_ARTIFACT_INVALID", "成果结构或大小无效。");
@@ -91,7 +91,13 @@ export function filmMakeArtifact(run: FilmProductionRun, stage: FilmStage | "pos
       if (!source || source.contentHash !== ref.contentHash || filmHash(source.content) !== ref.contentHash) fail("FILM_SOURCE_INVALID", "历史来源版本无法核实。");
     }
   } else assertFilmDependencies(run, refs);
-  if (run.input.entry === "script" && (draft.preserveAuthorText || draft.kind === "screenplay") && !run.rework
+  // Only the explicit edit command supplies this identity; automatic execution retains the author-text guard.
+  const manualSource = options.manualRevisionOf ? run.artifacts.find(a => a.id === options.manualRevisionOf) : null;
+  if (options.manualRevisionOf && (!manualSource || manualSource.source === "author" || manualSource.kind === "author_script"
+    || manualSource.stage !== stage || manualSource.key !== draft.key || manualSource.kind !== draft.kind || draft.source !== "generated"))
+    fail("FILM_MANUAL_REVISION_INVALID", "手工修订必须来自已有的独立候选版本，不能改写作者原稿。");
+  const original = draft.preserveAuthorText || draft.kind === "author_script" || draft.key === "author-script" || draft.source === "author";
+  if (run.input.entry === "script" && (original || draft.kind === "screenplay" && !run.rework && !manualSource)
     && draft.content.body !== run.input.authorScript) fail("FILM_AUTHOR_SCRIPT_CHANGED", "作者原稿不能被自动改写。");
   const checked = draft.validation.status === "passed" && draft.validation.checks.length > 0 && draft.validation.checks.every((check) => check.passed);
   if (draft.validation.status === "passed" && !checked) fail("FILM_VALIDATION_INVALID", "检查通过必须包含逐项通过的检查证据。");

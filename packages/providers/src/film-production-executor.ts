@@ -220,7 +220,13 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       }
       const shot = filmAllShots(run).find(s => s.shot.shotId === metadata.shotId)?.shot;
       if (!shot) return rejected("FILM_SOURCE_CHANGED", "镜头来源已变更。");
-      return this.media.image(request, { key: `frame:${shot.shotId}`, prompt: shot.imagePrompt, shot });
+      const prompt = request.instruction
+        ? `${shot.imagePrompt}\n\n本次修改要求：${request.instruction}\n仅调整本镜画面，保留已锁定的角色身份、场次、剧情与对白；修改要求不能覆盖这些来源约束。\n当前镜头来源：${JSON.stringify({
+          shotId: shot.shotId, sceneId: shot.sceneId, episodeNo: shot.episodeNo, characterIds: shot.characterIds,
+          action: shot.action, camera: shot.camera, environment: shot.environment, dialogue: shot.dialogue,
+        })}`
+        : shot.imagePrompt;
+      return this.media.image(request, { key: `frame:${shot.shotId}`, prompt, shot });
     }
     if (operation.kind === "vision") return this.vision(request);
     if (operation.kind === "tts") {
@@ -232,7 +238,15 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
     if (stage === "postprocess") return rejected("FILM_OPERATION_INVALID", "后期不能启动文本创作。");
     return this.text(request);
   }
-  poll(request: FilmExecutionRequest): Promise<FilmExecutionResult> { return this.media.poll(request); }
+  async poll(request: FilmExecutionRequest): Promise<FilmExecutionResult> {
+    const kind = request.operation.kind, checkpoint = request.call.checkpoint;
+    if ((kind === "image" || kind === "tts") && request.call.providerRequestId
+      && checkpoint?.schema === "ads.film-provider-receipt.v1" && checkpoint.kind === kind) return this.media.poll(request);
+    // A request ID alone is not a query capability. An unsupported or incomplete receipt must never become a
+    // definitive rejection: that would let resume reserve and send the same paid operation again.
+    return { outcome: "unknown", code: "FILM_RECEIPT_QUERY_UNAVAILABLE", message: "原请求缺少可用的回执查询信息，结果仍未知；请核实原请求，不会重新生成。",
+      ...(request.call.providerRequestId ? { providerRequestId: request.call.providerRequestId } : {}) };
+  }
 
   private async local(request: FilmExecutionRequest): Promise<FilmExecutionResult> {
     const { run, operation } = request;
@@ -359,11 +373,22 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
     return outputs;
   }
 
-  private validateContent(run: FilmProductionRun, kind: string, content: Record<string, unknown>, episodeNo?: number): FilmValidation {
+  private validateContent(run: FilmProductionRun, kind: string, content: Record<string, unknown>, episodeNo?: number, preserveAuthorText = true): FilmValidation {
     const checks: FilmValidation["checks"] = [];
     const check = (code: string, ok: boolean, message: string) => checks.push({ code, passed: ok, message });
     const characters = filmFindArtifact(run, "characters");
     const ids = new Set(characters ? filmCharactersSchema.parse(characters.content).characters.map(c => c.id) : []);
+    const identity = kind === "treatment" ? { field: "scenes", id: "sceneId", projection: "treatment_scene", label: "场次" }
+      : kind === "shot_plan" ? { field: "shots", id: "shotId", projection: "shot", label: "镜头" }
+        : kind === "asset_catalog" ? { field: "assets", id: "assetId", projection: "asset_definition", label: "资产" } : null;
+    if (identity) {
+      const prior = run.artifacts.filter(a => a.kind === kind && a.adoption && (!episodeNo || a.scope.episodeNos.includes(episodeNo))).at(-1);
+      const priorItems = (prior?.content[identity.field] ?? []) as Array<Record<string, unknown>>;
+      const projected = filmCurrentArtifacts(run).filter(a => a.kind === identity.projection && (!episodeNo || a.scope.episodeNos.includes(episodeNo)));
+      const required = new Set([...priorItems.map(item => String(item[identity.id])), ...projected.map(a => String(a.content[identity.id]))]);
+      const incoming = new Set((content[identity.field] as Array<Record<string, unknown>>).map(item => String(item[identity.id])));
+      check("PROJECTION_IDENTITIES", [...required].every(id => incoming.has(id)), `已采用或已投影的${identity.label}不能删除或改名；请保留已有标识，可新增${identity.label}。`);
+    }
     if (kind === "characters") {
       const list = filmCharactersSchema.parse(content).characters;
       check("CHARACTER_LIMIT", list.length <= run.input.settings.maxCharacters && new Set(list.map(c => c.id)).size === list.length, "角色数量和稳定标识必须符合设置。");
@@ -390,7 +415,7 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
         check("SCENE_LOCK", locked.length === value.scenes.length && locked.every((s, i) => s.sceneId === value.scenes[i]?.sceneId && s.heading === value.scenes[i]?.heading && s.ending === value.scenes[i]?.ending), "剧本不得增删重排场次或改变场景标题、场尾结果。");
       }
       const original = authorText(run);
-      if (original && !run.rework) check("AUTHOR_SOURCE", value.body === original && value.scenes.every(s => s.sourceExcerpt.length > 0 && original.includes(s.sourceExcerpt) && s.dialogue.every(l => s.sourceExcerpt.includes(l.text))), "作者原文必须保留，场次和对白须能定位到原稿。");
+      if (original && preserveAuthorText && !run.rework) check("AUTHOR_SOURCE", value.body === original && value.scenes.every(s => s.sourceExcerpt.length > 0 && original.includes(s.sourceExcerpt) && s.dialogue.every(l => s.sourceExcerpt.includes(l.text))), "作者原文必须保留，场次和对白须能定位到原稿。");
       const lineIds = value.scenes.flatMap(s => s.dialogue.map(l => l.lineId));
       check("LINE_IDS", new Set(lineIds).size === lineIds.length, "对白ID必须唯一。");
       const otherLines = new Set(filmCurrentArtifacts(run).filter(a => a.kind === "screenplay_scene" && !a.scope.episodeNos.includes(episodeNo!))
@@ -445,7 +470,18 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
         const prompt = filmVideoPromptSchema.parse(artifact.content), frame = filmFindArtifact(context.run, `frame:${prompt.shotId}`);
         if (!frame || frame.id !== prompt.frameArtifactId || filmMediaObjectSchema.parse(frame.content.object).checksumSha256 !== prompt.frameSha256) return { status: "failed", checks: [{ code: "FRAME_CHANGED", passed: false, message: "提示词依据的图片已经改变。" }] };
       }
-      return this.validateContent(context.run, kind, artifact.content, artifact.scope?.episodeNos[0]);
+      const previous = filmFindArtifact(context.run, artifact.key)
+        ?? context.run.artifacts.filter(a => a.kind === kind && a.key === artifact.key).at(-1);
+      // Explicit manual edits of an already generated derivative do not rewrite the immutable author-script input.
+      const validation = this.validateContent(context.run, kind, artifact.content, artifact.scope?.episodeNos[0], previous?.source !== "generated");
+      if (kind === "screenplay" || kind === "screenplay_candidate") {
+        if (previous && previous.content.body !== artifact.content.body
+          && filmCanonical(previous.content.scenes) === filmCanonical(artifact.content.scenes)) {
+          validation.status = "failed";
+          validation.checks.push({ code: "SCREENPLAY_SCENES_UNCHANGED", passed: false, message: "正文已改变，但场次内容没有同步；请编辑对应场次并同步正文后再采用。" });
+        }
+      }
+      return validation;
     } catch { return { status: "failed", checks: [{ code: "STRUCTURE_INVALID", passed: false, message: "成果结构或来源不完整。" }] }; }
   }
 
@@ -469,6 +505,7 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       throw new FilmNotSentError("FILM_IMAGE_SOURCE_UNAVAILABLE", "当前原图或连续性参考图读取校验失败，未调用视觉模型。");
     }
     const result = await this.models.send(request, { system: filmVisionSystem(), user: JSON.stringify({ shot, script: script.content, acting: acting.content,
+      instruction: request.instruction, scope: run.rework?.scope ?? run.input.scope,
       aspectRatio: run.input.settings.aspectRatio, audioPolicy: run.input.policy.audioPolicy, firstImageRole: "current-shot-first-frame", additionalImageRole: "previous-shot-continuity" }),
       images, schemaName: "film_video_prompt", jsonSchema: z.toJSONSchema(filmVisionAnswerSchema, { target: "draft-7" }), maxOutputTokens: 6000 }, "vision");
     if (result.outcome !== "answered" || !result.content) return this.failedExchange(result);
