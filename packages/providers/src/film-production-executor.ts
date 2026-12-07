@@ -58,7 +58,7 @@ function authorText(run: FilmProductionRun): string | undefined {
 }
 function textSource(artifact: FilmArtifact, options: { original?: string; authorReference?: Record<string, unknown>; inlineOriginal: boolean; structured: boolean }) {
   const content = { ...artifact.content }; let projected = false;
-  if (typeof content.body === "string" && (content.body === options.original || options.structured && Array.isArray(content.scenes))) {
+  if (typeof content.body === "string" && (content.body === options.original || options.original && options.structured && Array.isArray(content.scenes))) {
     content.bodySource = content.body === options.original ? options.authorReference : ref(artifact);
     delete content.body; projected = true;
   }
