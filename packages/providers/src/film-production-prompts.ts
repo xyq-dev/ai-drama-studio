@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { FILM_SKILL_VERSION, filmShotPlanSchema, type FilmStage } from "@ai-drama/contracts";
+import { FILM_SKILL_VERSION, filmShotPlanSchema, filmVideoPromptSchema, type FilmStage } from "@ai-drama/contracts";
 
 // Independently implemented stage contracts. No third-party course/expert texts are bundled.
 // Semantic reference: YGtemple/ai-studio-yangzi@9b26e52f222f7034b67dc160fd2a7eddf347b2a7.
@@ -32,10 +32,7 @@ export const filmActingSchema = z.object({ scenes: z.array(z.object({
 export const filmReviewSchema = z.object({ passed: z.boolean(), findings: z.array(z.object({
   code: z.string().min(1).max(100), sceneId: z.string().max(120), evidence: short, change: short,
 }).strict()).max(50), estimatedDurationMs: z.number().int().positive().max(3600000) }).strict();
-export const filmVisionAnswerSchema = z.object({
-  observedImage: z.string().min(1).max(4000), continuityEvidence: z.array(short).min(1).max(30),
-  conflicts: z.array(short).max(30), text: z.string().min(1).max(12000),
-}).strict();
+export const filmVisionAnswerSchema = filmVideoPromptSchema.pick({ observedImage: true, continuityEvidence: true, conflicts: true, text: true });
 
 export const FILM_SKILLS = [
   { id: "ai-film-router", stage: "router", enabled: true, purpose: "按真实版本和范围选择最小缺失阶段" },

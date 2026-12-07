@@ -52,8 +52,13 @@ jobs:
           cache: pnpm
       - name: Install locked dependencies
         run: pnpm install --frozen-lockfile
-      - name: Build database and dependencies
-        run: pnpm --filter '@ai-drama/database...' build
+      - name: Build database and media dependencies
+        run: pnpm --filter '@ai-drama/database...' --filter '@ai-drama/providers...' build
+      - name: Install offline upload validation tools
+        run: |
+          sudo bash scripts/ci/apt-official-https.sh
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
       - name: Run core domain tests
         run: pnpm --filter @ai-drama/domain exec vitest run src/film-production.spec.ts
       - name: Create one empty disposable database
@@ -67,6 +72,14 @@ jobs:
           FILM_ACCEPTANCE_DATABASE_NAME="${name}" \
           FILM_ACCEPTANCE_DATABASE_URL="postgresql://postgres@127.0.0.1:5432/${name}" \
           pnpm --filter @ai-drama/database film-production:acceptance
+      - name: Test four concurrent upload publications on a separate empty database
+        run: |
+          name="ads_film_acceptance_upload_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${name}"
+          FILM_ACCEPTANCE_AUTHORIZED=true \
+          FILM_ACCEPTANCE_DATABASE_NAME="${name}" \
+          FILM_ACCEPTANCE_DATABASE_URL="postgresql://postgres@127.0.0.1:5432/${name}" \
+          pnpm --filter @ai-drama/api exec vitest run --config vitest.film-media-postgres-acceptance.config.ts
 
   pipeline:
     name: Film pipeline, media and browser
@@ -103,7 +116,7 @@ jobs:
           pnpm --filter @ai-drama/providers exec vitest run src/film-production-executor.spec.ts src/film-vision-transport.spec.ts src/media-object-stream.spec.ts
           pnpm --filter @ai-drama/api exec vitest run src/studio/film-production.service.spec.ts src/studio/film-production-pipeline.spec.ts src/studio/film-model-gateway.spec.ts src/studio/film-media.spec.ts src/studio/film-media-cleanup.spec.ts
       - name: Test Web states and streaming proxy
-        run: pnpm --filter @ai-drama/web exec vitest run src/components/film-production.spec.tsx src/components/film-stage-panel.spec.tsx src/components/film-video-returns.spec.tsx src/lib/film-screenplay-edit.spec.ts src/lib/film-production-client.spec.ts src/lib/film-video-upload-proxy.spec.ts
+        run: pnpm --filter @ai-drama/web exec vitest run src/components/film-production.spec.tsx src/components/film-stage-panel.spec.tsx src/components/film-video-returns.spec.tsx src/components/film-delivery.spec.tsx src/lib/film-screenplay-edit.spec.ts src/lib/film-production-client.spec.ts src/lib/film-video-upload-proxy.spec.ts
       - name: Compare real browser states at 1440, 1280 and 390 and upload 12 MiB
         run: node scripts/film-production-browser-check.mjs
       - uses: actions/upload-artifact@v4

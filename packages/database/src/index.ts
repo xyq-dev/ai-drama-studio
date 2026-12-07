@@ -245,3 +245,4 @@ export {
   type UsagePlanCatalogRecord,
 } from "./creator-plan-ledger-store";
 export * from "./film-production-store";
+export { withFilmTransaction } from "./film-transaction";

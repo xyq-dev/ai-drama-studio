@@ -15,7 +15,7 @@ import {
   filmWriteStream, type FilmMediaTools, type FilmObjectStore,
 } from "@ai-drama/providers";
 import type { FilmProductionService } from "./film-production.service";
-import type { FilmMediaStore, FilmMediaUploadRecord, FilmUploadScope } from "./film-media-store";
+import type { FilmMediaMutationOptions, FilmMediaStore, FilmMediaUploadRecord, FilmUploadScope } from "./film-media-store";
 
 export interface FilmMediaServiceDependencies extends FilmMediaTools {
   workspaceId: string; core: FilmProductionService; store: FilmMediaStore; objects: FilmObjectStore;
@@ -26,7 +26,7 @@ export interface FilmMediaServiceDependencies extends FilmMediaTools {
 function fail(code: string, message: string): never { throw new PersistenceError(code, message); }
 const UPLOAD_LEASE_MS = 12 * 60000;
 const activeUploadPaths = new Set<string>();
-type UploadMutation = (mutate: (upload: FilmMediaUploadRecord) => void | Promise<void>) => Promise<FilmMediaUploadRecord>;
+type UploadMutation = (mutate: (upload: FilmMediaUploadRecord) => void | Promise<void>, options?: FilmMediaMutationOptions) => Promise<FilmMediaUploadRecord>;
 const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 const ref = (a: FilmArtifact) => ({ artifactId: a.id, contentHash: a.contentHash });
 const passed = (code: string, message: string) => ({ status: "passed" as const, checks: [{ code, passed: true, message }] });
@@ -79,11 +79,15 @@ export class FilmMediaService {
   }
   private async withUploadLease<T>(scope: FilmUploadScope, claim: FilmMediaUploadRecord, work: (change: UploadMutation) => Promise<T>): Promise<T> {
     const path = claim.uploadPath!; let lease = claim.leaseUntil, sequence = Promise.resolve();
-    const change: UploadMutation = mutate => {
-      const result = sequence.then(() => this.deps.store.change(scope, claim.id, async current => {
-        if (current.uploadPath !== path || current.state !== claim.state || current.leaseUntil !== lease) fail("FILM_UPLOAD_BUSY", "原上传尝试已结束或被接替。");
-        await mutate(current); lease = current.leaseUntil;
-      }));
+    const change: UploadMutation = (mutate, options) => {
+      const result = sequence.then(async () => {
+        const updated = await this.deps.store.change(scope, claim.id, async current => {
+          if (current.uploadPath !== path || current.state !== claim.state || current.leaseUntil !== lease) fail("FILM_UPLOAD_BUSY", "原上传尝试已结束或被接替。");
+          await mutate(current);
+        }, options);
+        // A rolled-back or uncertain commit must not replace this attempt's last acknowledged lease token.
+        lease = updated.leaseUntil; return updated;
+      });
       sequence = result.then(() => undefined, () => undefined); return result;
     };
     activeUploadPaths.add(path);
@@ -274,13 +278,18 @@ export class FilmMediaService {
           validation: passed("DECODE_HASH_PROFILE_AND_SOURCE", "文件完整解码、大小、SHA-256、画幅、时长、镜头区间与确切制作包均已核对。") };
         u = await change(async value => {
           // Fence after object I/O and hold this upload row through publication; a replaced attempt must never publish again.
-          // Core operations do not acquire upload rows. Object transfer and postprocess notification stay outside this lock.
+          // The publication transaction shares one connection with core and takes workspace before upload/project/run locks.
           value.leaseUntil = new Date(Date.parse(this.now()) + UPLOAD_LEASE_MS).toISOString();
           run = await this.run(projectId, runId);
           run = await this.deps.core.appendExternalArtifacts(projectId, runId, { expectedVersion: run.rowVersion, expectedGeneration: value.generation, artifacts: [artifact] });
           const saved = run.artifacts.find(a => a.content.uploadId === id)!;
-          await this.discardStaged(path); value.videoArtifactId = saved.id; value.state = saved.stale ? "STALE" : "READY"; value.leaseUntil = null; value.uploadPath = null;
-        });
+          value.videoArtifactId = saved.id; value.state = saved.stale ? "STALE" : "READY"; value.leaseUntil = null;
+        }, { publishRun: true });
+        // Keep the journal path until the joint commit is acknowledged; rollback or unknown COMMIT retains recoverable bytes.
+        u = await this.deps.store.change(s, id, async value => {
+          if (value.uploadPath !== path || !["READY", "STALE"].includes(value.state) || value.videoArtifactId !== u.videoArtifactId) return;
+          await this.discardStaged(path); value.uploadPath = null;
+        }).catch(() => u);
         run = await this.notifyReady(projectId, run, u);
         return { upload: publicUpload(u), run };
       } catch (error) {

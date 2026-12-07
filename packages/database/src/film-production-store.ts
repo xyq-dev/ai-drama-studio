@@ -3,6 +3,7 @@ import type { FilmProductionRun } from "@ai-drama/contracts";
 import { assertFilmDependencies, assertFilmSnapshotSize, filmClone, filmIsPaid } from "@ai-drama/domain";
 import { PersistenceError, type DatabasePool } from "./job-service";
 import { projectOwnerColumnReady, storeOwnerAccountFilter } from "./creator-access-context";
+import { withFilmTransaction } from "./film-transaction";
 
 export const FILM_PRODUCTION_STORAGE_VERSION = "ads.film-production.v1";
 export interface FilmProductionLimits { maxActiveRuns?: number; maxCallsPerDay?: number }
@@ -24,10 +25,7 @@ export interface FilmProductionStore {
 export class PostgresFilmProductionStore implements FilmProductionStore {
   constructor(private readonly pool: DatabasePool, private readonly now = () => new Date().toISOString()) {}
   private async transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
-    try { await client.query("BEGIN"); const result = await work(client); await client.query("COMMIT"); return result; }
-    catch (error) { await client.query("ROLLBACK").catch(() => undefined); throw error; }
-    finally { client.release(); }
+    return withFilmTransaction(this.pool, work);
   }
   async storageReady(): Promise<boolean> {
     return this.transaction(async (client) => {

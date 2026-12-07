@@ -512,17 +512,22 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       aspectRatio: run.input.settings.aspectRatio, audioPolicy: run.input.policy.audioPolicy, firstImageRole: "current-shot-first-frame", additionalImageRole: "previous-shot-continuity" }),
       images, schemaName: "film_video_prompt", jsonSchema: z.toJSONSchema(filmVisionAnswerSchema, { target: "draft-7" }), maxOutputTokens: 6000 }, "vision");
     if (result.outcome !== "answered" || !result.content) return this.failedExchange(result);
-    let value: z.infer<typeof filmVisionAnswerSchema>;
-    try { value = filmVisionAnswerSchema.parse(JSON.parse(result.content)); }
-    catch { return rejected("FILM_VISUAL_OUTPUT_INVALID", "看图结果不完整，请检查原任务。"); }
-    const payload = { ...value, shotId: shot.shotId, frameArtifactId: frame.id, frameSha256: mediaObject.checksumSha256,
-      scriptArtifactId: script.id, planningArtifactId: planning.id, actingArtifactId: acting.id,
-      templateVersion: "generic.image-to-video.v1" as const, referenceRole: "first-frame" as const,
-      aspectRatio: run.input.settings.aspectRatio, durationMs: shot.durationMs, audioPolicy: run.input.policy.audioPolicy, inputMode: "verified-image-bytes" as const };
+    const receipt = { ...(result.providerRequestId ? { providerRequestId: result.providerRequestId } : {}),
+      checkpoint: { usage: result.usage, responseModel: result.responseModel, costStatus: "unknown" } };
+    let payload: z.infer<typeof filmVideoPromptSchema>;
+    try {
+      const value = filmVisionAnswerSchema.parse(JSON.parse(result.content));
+      payload = filmVideoPromptSchema.parse({ ...value, shotId: shot.shotId, frameArtifactId: frame.id, frameSha256: mediaObject.checksumSha256,
+        scriptArtifactId: script.id, planningArtifactId: planning.id, actingArtifactId: acting.id,
+        templateVersion: "generic.image-to-video.v1", referenceRole: "first-frame",
+        aspectRatio: run.input.settings.aspectRatio, durationMs: shot.durationMs, audioPolicy: run.input.policy.audioPolicy, inputMode: "verified-image-bytes" });
+    } catch {
+      return { outcome: "rejected", code: "FILM_VISUAL_OUTPUT_INVALID", message: "看图结果不符合视频提示词结构或长度限制，未采用该结果。", retryable: true, ...receipt };
+    }
     const artifact = draft(`video_prompt:${shot.shotId}`, "video_prompt", payload, refs, shot.episodeNo);
     artifact.scope = { episodeNos: [shot.episodeNo], sceneIds: [shot.sceneId], shotIds: [shot.shotId] };
-    artifact.validation = { status: value.conflicts.length ? "failed" : "passed", checks: [{ code: "ACTUAL_IMAGE_AUDIT", passed: !value.conflicts.length, message: value.conflicts.join("；") || value.continuityEvidence.join("；") }] };
-    return answer([artifact], false, { ...(result.providerRequestId ? { providerRequestId: result.providerRequestId } : {}), checkpoint: { usage: result.usage, costStatus: "unknown" } });
+    artifact.validation = { status: payload.conflicts.length ? "failed" : "passed", checks: [{ code: "ACTUAL_IMAGE_AUDIT", passed: !payload.conflicts.length, message: payload.conflicts.join("；") || payload.continuityEvidence.join("；") }] };
+    return answer([artifact], false, receipt);
   }
 
   private package(request: FilmExecutionRequest, sceneId: string): FilmExecutionResult {

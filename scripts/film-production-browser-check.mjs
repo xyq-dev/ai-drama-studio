@@ -19,13 +19,14 @@ const f = loadTs(resolve(web, "src/components/film-production.test-fixtures.ts")
 const { FILM_TEST_PROJECT: projectId, FILM_TEST_RUN: runId, filmFixtureId } = f;
 const path = `/projects/${projectId}/film-runs`;
 const runPath = `${path}/${runId}`;
+const onlyPostprocess = process.env.FILM_BROWSER_CASE === "postprocess";
 const output = resolve(root, process.env.FILM_BROWSER_EVIDENCE ?? "test-results/film-production-browser");
 const screenshotOutput = resolve(root, process.env.FILM_BROWSER_SCREENSHOTS ?? "docs/design/screenshots/yangzi-studio-v1");
 await mkdir(output, { recursive: true });
 await mkdir(screenshotOutput, { recursive: true });
 const csrf = "f".repeat(43);
-let run = null, media = null, options = f.filmFixtureOptions(), lastWrite = null;
-const calls = [], errors = [], externalRequests = [], screenshots = [], manualVideoAdoptions = [];
+let run = null, media = null, options = f.filmFixtureOptions(), lastWrite = null, postprocessScenario = null;
+const calls = [], errors = [], externalRequests = [], screenshots = [], manualVideoAdoptions = [], manualPostprocess = [];
 const receipts = new Map();
 const uploadSessions = new Map();
 const imageSessions = new Map();
@@ -39,12 +40,15 @@ const png = await sharp(svg).png().toBuffer();
 const videoFile = resolve(output, "synthetic-video.webm");
 execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x263745:s=270x480:r=24", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000", "-t", "12", "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "200k", "-pix_fmt", "yuv420p", "-c:a", "libopus", videoFile]);
 const video = await readFile(videoFile);
+const audioFile = resolve(output, "synthetic-speech.wav");
+execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "2", "-c:a", "pcm_s16le", audioFile]);
+const speechAudio = await readFile(audioFile);
 const pngHash = createHash("sha256").update(png).digest("hex");
 const zip = execFileSync(process.env.CODEX_PRIMARY_RUNTIME_PYTHON ?? "python", ["-c", "import io,zipfile,sys; b=io.BytesIO(); z=zipfile.ZipFile(b,'w'); z.writestr('manifest.json','{\"fixture\":true}'); z.writestr('shot-01.txt','Isolated acceptance prompt'); z.close(); sys.stdout.buffer.write(b.getvalue())"]);
 function send(res, body, status = 200, headers = {}) { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers }); res.end(JSON.stringify(body)); }
 async function body(req) { const chunks = []; for await (const chunk of req) chunks.push(chunk); return Buffer.concat(chunks); }
 function syncVersion() { if (media && run) { media.runVersion = run.rowVersion; media.runState = run.state; } }
-function installReady() { run = f.filmFixtureRun(); media = f.filmFixtureMedia(run); syncVersion(); }
+function installReady() { run = f.filmFixtureRun(); media = f.filmFixtureMedia(run); postprocessScenario = null; syncVersion(); }
 function installManualVideoCandidate() {
   installReady(); run.input.policy.autoAccept = false; run.input.policy.autoPostprocess = false;
   const pack = media.packages[0], unit = pack.manifest.units[0];
@@ -63,6 +67,23 @@ function installManualVideoCandidate() {
     receivedBytes: video.length, contentType: "video/webm", state: "READY", error: null, probe, videoArtifactId: candidate.id, createdAt: f.FILM_TEST_DATE, expiresAt: "2027-01-01T00:00:00.000Z" }];
   syncVersion(); return candidate;
 }
+function installManualPostprocess() {
+  const source = installManualVideoCandidate(); source.current = true; source.acceptance = "human_approved";
+  const unit = media.packages[0].manifest.units[0];
+  for (const ref of unit.shots) media.shots.find(item => item.shot.shotId === ref.shotId).video = { artifactId: source.id, contentUrl: `/api/v1${runPath}/media/${source.id}/content`, startMs: ref.startMs, endMs: ref.endMs };
+  const object = { objectKey: "fixture/speech.wav", checksumSha256: createHash("sha256").update(speechAudio).digest("hex"), byteSize: speechAudio.length, mimeType: "audio/wav", durationMs: 2000 };
+  const script = run.artifacts.find(artifact => artifact.kind === "screenplay");
+  const speech = { ...f.filmFixtureArtifact("postprocess", nextId++, ""), key: "speech:L01", kind: "speech", current: false, acceptance: "validated",
+    content: { lineId: "L01", shotId: "S01-SH02", characterId: "LINWAN", text: "这么晚了，会是谁？", object }, dependencies: [{ artifactId: script.id, contentHash: script.contentHash }] };
+  speech.contentHash = filmHash(speech.content);
+  const delivery = { ...f.filmFixtureArtifact("postprocess", nextId++, ""), key: "delivery:1", kind: "delivery", current: false, acceptance: "validated",
+    content: { episodeNo: 1, object: { ...source.content.object, objectKey: "fixture/delivery.webm" }, quality: { status: "PASS", decoded: true, hasAudio: true, findings: [] }, subtitlePolicy: "measured-speech" },
+    dependencies: [{ artifactId: source.id, contentHash: source.contentHash }, { artifactId: speech.id, contentHash: speech.contentHash }] };
+  delivery.contentHash = filmHash(delivery.content);
+  run.artifacts.push(speech); run.state = "NEEDS_ATTENTION"; run.currentStage = "postprocess";
+  run.blockers = [{ code: "FILM_ACCEPTANCE_REQUIRED", message: "候选已保存，需要检查或确认采用。", stage: "postprocess" }];
+  postprocessScenario = { speech, delivery }; syncVersion(); return postprocessScenario;
+}
 async function handle(req, res) {
   const url = new URL(req.url, "http://127.0.0.1"), route = url.pathname.replace(/^\/api\/v1/, ""), method = req.method;
   if (method === "GET") {
@@ -72,8 +93,11 @@ async function handle(req, res) {
     if (route === `${path}/latest` || route === runPath) return send(res, { run });
     if (route === `${runPath}/media`) { syncVersion(); return send(res, media); }
     if (/\/media\/[^/]+\/content$/.test(route)) {
-      const isVideo = media?.deliveries.some((item) => route.includes(item.artifactId)) || media?.uploads.some((item) => item.videoArtifactId && route.includes(item.videoArtifactId));
-      res.writeHead(200, { "Content-Type": isVideo ? "video/webm" : "image/png", "Content-Length": isVideo ? video.length : png.length, "Cache-Control": "no-store" }); return res.end(isVideo ? video : png);
+      const artifact = run?.artifacts.find(item => route.endsWith(`/media/${item.id}/content`));
+      const isAudio = artifact?.kind === "speech";
+      const isVideo = artifact?.kind === "delivery" || media?.deliveries.some((item) => route.includes(item.artifactId)) || media?.uploads.some((item) => item.videoArtifactId && route.includes(item.videoArtifactId));
+      const bytes = isAudio ? speechAudio : isVideo ? video : png;
+      res.writeHead(200, { "Content-Type": isAudio ? "audio/wav" : isVideo ? "video/webm" : "image/png", "Content-Length": bytes.length, "Cache-Control": "no-store" }); return res.end(bytes);
     }
     if (/\/packages\/[^/]+\/download$/.test(route)) { res.writeHead(200, { "Content-Type": "application/zip", "Content-Disposition": 'attachment; filename="film-scene-fixture.zip"' }); return res.end(zip); }
     return send(res, { error: { code: "FIXTURE_ROUTE_NOT_FOUND", message: route } }, 404);
@@ -98,7 +122,14 @@ async function handle(req, res) {
   if (route === path) {
     installReady(); run.input = input; run.state = "RUNNING"; run.currentStage = "screenplay"; run.stages = run.stages.map((stage) => ({ ...stage, state: stage.key === "screenplay" ? "running" : stage.state })); syncVersion(); reply = { run };
   } else if (/\/(pause|resume|cancel)$/.test(route)) {
-    assert.equal(input.expectedVersion, run.rowVersion); run.rowVersion++; run.state = route.endsWith("/pause") ? "PAUSED" : route.endsWith("/cancel") ? "CANCELED" : "RUNNING"; syncVersion(); reply = { run };
+    assert.equal(input.expectedVersion, run.rowVersion); run.rowVersion++;
+    if (postprocessScenario && route.endsWith("/resume")) {
+      assert.equal(run.currentStage, "postprocess");
+      assert.equal(run.artifacts.some(artifact => artifact.stage === "postprocess" && !artifact.current && !artifact.adoption && !artifact.stale), false, "manual postprocess cannot continue past an unadopted result");
+      if (postprocessScenario.delivery.current) { run.state = "PREVIEW_READY"; run.currentStage = null; run.blockers = []; }
+      else { assert.equal(postprocessScenario.speech.current, true); run.artifacts.push(postprocessScenario.delivery); run.state = "NEEDS_ATTENTION"; }
+    } else run.state = route.endsWith("/pause") ? "PAUSED" : route.endsWith("/cancel") ? "CANCELED" : "RUNNING";
+    syncVersion(); reply = { run };
   } else if (route.endsWith("/revisions")) {
     assert.equal(input.expectedVersion, run.rowVersion); const old = run.artifacts.find((item) => route.includes(item.id)); assert.ok(old);
     if (old.kind === "screenplay") {
@@ -129,6 +160,13 @@ async function handle(req, res) {
         shot.video = { artifactId: candidate.id, contentUrl: `/api/v1${runPath}/media/${candidate.id}/content`, startMs: ref.startMs, endMs: ref.endMs };
       }
       if (media.shots.every(shot => shot.video)) { run.currentStage = "postprocess"; run.state = run.input.policy.autoPostprocess ? "POSTPROCESSING" : "PAUSED"; }
+    }
+    if (["speech", "delivery"].includes(candidate.kind)) {
+      assert.ok(postprocessScenario); assert.equal(run.input.policy.autoAccept, false); assert.equal(run.input.policy.autoPostprocess, false);
+      assert.ok(candidate.dependencies.every(ref => run.artifacts.some(source => source.id === ref.artifactId && source.contentHash === ref.contentHash && source.current && !source.stale)));
+      if (candidate.kind === "delivery") media.deliveries.push({ artifactId: candidate.id, episodeNo: 1, contentUrl: `/api/v1${runPath}/media/${candidate.id}/content`, object: candidate.content.object, quality: candidate.content.quality });
+      // Adoption deliberately leaves NEEDS_ATTENTION unchanged. Only the explicit resume route advances the fixture.
+      assert.equal(run.state, "NEEDS_ATTENTION");
     }
     run.rowVersion++; syncVersion(); reply = { run };
   } else if (route.endsWith("/prompt")) {
@@ -169,7 +207,7 @@ const generatedAgentFiles = await Promise.all(["AGENTS.md", "CLAUDE.md"].map(asy
   catch (error) { if (error.code === "ENOENT") return { path, original: null }; throw error; }
 }));
 const next = spawn(process.execPath, [webRequire.resolve("next/dist/bin/next"), "dev", "--webpack", "--hostname", "127.0.0.1", "--port", String(port)], { cwd: web, env: { ...process.env, NEXT_PUBLIC_API_BASE_URL: `http://127.0.0.1:${api.address().port}`, NEXT_TELEMETRY_DISABLED: "1" }, stdio: ["ignore", "pipe", "pipe"] });
-let log = "", browser, page;
+let log = "", browser, page, playback = null, largeReceipt = null;
 next.stdout.on("data", (chunk) => { log += chunk; if (process.env.DEBUG_UI) process.stderr.write(chunk); });
 next.stderr.on("data", (chunk) => { log += chunk; if (process.env.DEBUG_UI) process.stderr.write(chunk); });
 async function openPage(width, height, view = "flow") {
@@ -198,6 +236,7 @@ const nav = (label) => page.getByRole("navigation", { name: "制作导航" }).ge
 try {
   for (let i = 0; i < 60; i++) { if (next.exitCode !== null) throw new Error(`Next exited: ${log.slice(-2000)}`); try { const response = await fetch(`${origin}/projects/${projectId}/film`); if (response.ok) break; } catch {} await delay(500); }
   browser = await chromium.launch({ ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}), args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+  if (!onlyPostprocess) {
   page = await openPage(1440, 1000);
   await page.getByLabel("故事想法").waitFor();
   const startButton = await page.getByRole("button", { name: "开始自动制作", exact: true }).boundingBox();
@@ -244,7 +283,7 @@ try {
   await page.getByLabel("选择回传视频").setInputFiles({ name: "transport-only-12mib.webm", mimeType: "video/webm", buffer: largeVideo });
   await page.getByRole("button", { name: "开始上传", exact: true }).click();
   await page.getByRole("dialog", { name: "回传镜头视频" }).waitFor({ state: "hidden" });
-  const largeReceipt = calls.find((call) => call.route.endsWith("/object") && call.byteSize === largeVideo.length);
+  largeReceipt = calls.find((call) => call.route.endsWith("/object") && call.byteSize === largeVideo.length);
   assert.ok(largeReceipt, "Next must forward all 12 MiB, above its general rewrite buffer threshold");
   assert.equal(largeReceipt.sha256, createHash("sha256").update(largeVideo).digest("hex"), "streamed bytes must arrive unchanged");
   await nav("成片预览").click(); await page.getByRole("heading", { name: "等待成片", exact: true }).waitFor(); await shot("09-delivery-waiting-1440");
@@ -256,7 +295,7 @@ try {
   assert.ok(metadata.codecSupport && Math.abs(metadata.duration - 12) < 0.1 && metadata.width === 270 && metadata.height === 480, `candidate metadata must match actual fixture: ${JSON.stringify(metadata)}`);
   await page.locator("video").evaluate(async (video) => { video.muted = true; await video.play(); });
   await page.waitForFunction(() => { const video = document.querySelector("video"); return video?.error || (video && video.currentTime >= 0.25 && video.getVideoPlaybackQuality().totalVideoFrames > 0); });
-  const playback = await page.locator("video").evaluate((video) => { video.pause(); return { error: video.error && { code: video.error.code, message: video.error.message }, currentTime: video.currentTime, decodedFrames: video.getVideoPlaybackQuality().totalVideoFrames, duration: video.duration, width: video.videoWidth, height: video.videoHeight }; });
+  playback = await page.locator("video").evaluate((video) => { video.pause(); return { error: video.error && { code: video.error.code, message: video.error.message }, currentTime: video.currentTime, decodedFrames: video.getVideoPlaybackQuality().totalVideoFrames, duration: video.duration, width: video.videoWidth, height: video.videoHeight }; });
   assert.equal(playback.error, null, `candidate playback failed: ${JSON.stringify(playback)}`);
   assert.ok(playback.currentTime >= 0.25 && playback.decodedFrames > 0, `candidate must actually play decoded frames: ${JSON.stringify(playback)}`);
   await shot("10-delivery-preview-1440");
@@ -310,10 +349,67 @@ try {
     assert.equal(await page.getByRole("button", { name: "继续任务", exact: true }).isEnabled(), true);
     manualVideoAdoptions.push({ viewport, artifactId: candidate.id, request: structuredClone(lastWrite), preview: previewMetadata, result: { state: run.state, currentStage: run.currentStage, readyShots: media.shots.filter(shot => shot.video).length } });
   }
+  }
+  for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+    if (page) await page.context().close();
+    const { speech, delivery } = installManualPostprocess(), steps = [];
+    page = await openPage(viewport.width, viewport.height, "delivery");
+    await page.getByRole("button", { name: "采用配音", exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "继续后期制作", exact: true }).isEnabled(), false);
+    assert.equal(await page.locator("audio").getAttribute("src"), `/api/v1${runPath}/media/${speech.id}/content`);
+    await page.waitForFunction(() => { const audio = document.querySelector("audio"); return audio?.error || audio?.readyState >= 1; });
+    await page.locator("audio").evaluate(async audio => { audio.muted = true; await audio.play(); });
+    await page.waitForFunction(() => { const audio = document.querySelector("audio"); return audio?.error || audio?.currentTime >= 0.15; });
+    const audioPlayback = await page.locator("audio").evaluate(audio => { audio.pause(); return { duration: audio.duration, currentTime: audio.currentTime, error: audio.error?.message ?? null }; });
+    assert.equal(audioPlayback.error, null); assert.ok(Math.abs(audioPlayback.duration - 2) < 0.1 && audioPlayback.currentTime >= 0.15);
+    await shot(`17-postprocess-speech-${viewport.width}`);
+    let expectedVersion = run.rowVersion, writeCount = calls.length;
+    await page.getByRole("button", { name: "采用配音", exact: true }).click();
+    await page.getByRole("button", { name: "采用配音", exact: true }).waitFor({ state: "hidden" });
+    assert.equal(calls.length, writeCount + 1); assert.equal(lastWrite.route, `${runPath}/artifacts/${speech.id}/accept`);
+    assert.deepEqual(lastWrite.input, { expectedVersion, expectedCurrentArtifactId: null, contentHash: speech.contentHash });
+    assert.equal(run.state, "NEEDS_ATTENTION"); assert.equal(run.input.policy.autoPostprocess, false);
+    steps.push({ action: "adopt-speech", request: structuredClone(lastWrite), state: run.state });
+    expectedVersion = run.rowVersion;
+    await page.getByRole("button", { name: "继续后期制作", exact: true }).click();
+    await page.getByRole("button", { name: "采用成片", exact: true }).waitFor();
+    assert.equal(lastWrite.route, `${runPath}/resume`); assert.deepEqual(lastWrite.input, { expectedVersion });
+    steps.push({ action: "explicit-resume", request: structuredClone(lastWrite), state: run.state });
+    assert.equal(await page.getByText("候选成片未采用", { exact: true }).count(), 1);
+    assert.equal(await page.getByRole("button", { name: "继续后期制作", exact: true }).isEnabled(), false);
+    assert.equal(await page.locator("video").getAttribute("src"), `/api/v1${runPath}/media/${delivery.id}/content`);
+    await page.waitForFunction(() => { const video = document.querySelector("video"); return video?.error || video?.readyState >= 1; });
+    const candidateMetadata = await page.locator("video").evaluate(video => ({ duration: video.duration, width: video.videoWidth, height: video.videoHeight, error: video.error?.message ?? null }));
+    assert.equal(candidateMetadata.error, null); assert.ok(candidateMetadata.width === 270 && candidateMetadata.height === 480 && Math.abs(candidateMetadata.duration - 12) < 0.1);
+    await page.getByRole("button", { name: "采用成片", exact: true }).scrollIntoViewIfNeeded();
+    await shot(`18-postprocess-delivery-candidate-${viewport.width}`);
+    expectedVersion = run.rowVersion; writeCount = calls.length;
+    await page.getByRole("button", { name: "采用成片", exact: true }).click();
+    await page.getByRole("button", { name: "采用成片", exact: true }).waitFor({ state: "hidden" });
+    assert.equal(calls.length, writeCount + 1); assert.equal(lastWrite.route, `${runPath}/artifacts/${delivery.id}/accept`);
+    assert.deepEqual(lastWrite.input, { expectedVersion, expectedCurrentArtifactId: null, contentHash: delivery.contentHash });
+    assert.equal(run.state, "NEEDS_ATTENTION"); assert.equal(delivery.current, true);
+    steps.push({ action: "adopt-delivery", request: structuredClone(lastWrite), state: run.state });
+    await page.locator("video").evaluate(async video => { video.muted = true; await video.play(); });
+    await page.waitForFunction(() => { const video = document.querySelector("video"); return video?.error || (video && video.currentTime >= 0.25 && video.getVideoPlaybackQuality().totalVideoFrames > 0); });
+    const deliveryPlayback = await page.locator("video").evaluate(video => { video.pause(); return { currentTime: video.currentTime, decodedFrames: video.getVideoPlaybackQuality().totalVideoFrames, error: video.error?.message ?? null }; });
+    assert.equal(deliveryPlayback.error, null); assert.ok(deliveryPlayback.currentTime >= 0.25 && deliveryPlayback.decodedFrames > 0);
+    expectedVersion = run.rowVersion;
+    await page.getByRole("button", { name: "继续后期制作", exact: true }).click();
+    await page.getByRole("button", { name: "继续后期制作", exact: true }).waitFor({ state: "hidden" });
+    assert.equal(lastWrite.route, `${runPath}/resume`); assert.deepEqual(lastWrite.input, { expectedVersion });
+    assert.equal(run.state, "PREVIEW_READY"); assert.equal(run.currentStage, null); assert.equal(run.generation, 1);
+    assert.deepEqual({ autoAccept: run.input.policy.autoAccept, autoPostprocess: run.input.policy.autoPostprocess, audioPolicy: run.input.policy.audioPolicy }, { autoAccept: false, autoPostprocess: false, audioPolicy: "replace-dialogue" });
+    steps.push({ action: "explicit-finalize", request: structuredClone(lastWrite), state: run.state });
+    await page.evaluate(() => scrollTo(0, 0)); await shot(`19-postprocess-delivery-adopted-${viewport.width}`);
+    manualPostprocess.push({ viewport, speechArtifactId: speech.id, deliveryArtifactId: delivery.id, audioPlayback, candidateMetadata, deliveryPlayback, steps, result: { state: run.state, currentStage: run.currentStage, generation: run.generation } });
+  }
   assert.equal(errors.length, 0, errors.join("\n")); assert.equal(externalRequests.length, 0); assert.equal(calls.some((call) => /VIDEO_GENERATE|video\.generate/.test(call.route)), false);
-  const evidence = JSON.stringify({ kind: "real-next-chromium-with-stateful-mock-api", note: "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates a local playable VP8/Opus WebM sample only. The 12 MiB padded File checks transport integrity only, not media acceptance. No real provider or production data is used.", browser: browser.version(), playback, manualVideoAdoptions, screenshots, calls, errors, externalRequests, paidCalls: 0, videoGenerationCalls: 0, uploadStreamBytes: largeReceipt.byteSize, uploadStreamSha256: largeReceipt.sha256, checks: ["four-entry setup and explicit budget", "pause/resume keep same task", "editable screenplay saves unadopted candidate", "real image bytes rendered", "image change invalidates prompt/package", "scene ZIP download", "File video upload and one-file/two-shot mapping", "12 MiB browser File through Next streaming route reaches API byte-for-byte", "candidate video metadata and advancing decoded playback", "1440/390 manual video preview, exact adoption CAS, and postprocess pause", "1440/1280/390 no document overflow", "shared top navigation without creator sidebar", "upload dialog Escape returns focus"] }, null, 2);
-  await writeFile(resolve(output, "evidence.json"), evidence);
-  await writeFile(resolve(screenshotOutput, "evidence.json"), evidence);
+  const postprocessChecks = ["1440/390 manual speech preview and exact adoption CAS", "adoption preserves policy and does not implicitly resume", "explicit resume exposes the next delivery candidate", "manual delivery preview/adoption and decoded playback", "explicit final resume reaches PREVIEW_READY without changing generation", "no document overflow and shared top navigation"];
+  const evidence = JSON.stringify({ kind: "real-next-chromium-with-stateful-mock-api", case: onlyPostprocess ? "postprocess" : "all", note: "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates local playable VP8/Opus WebM and PCM WAV samples only. No real provider or production data is used. Any padded 12 MiB File checks transport integrity only, not media acceptance.", browser: browser.version(), ...(playback ? { playback } : {}), manualVideoAdoptions, manualPostprocess, screenshots, calls, errors, externalRequests, paidCalls: 0, videoGenerationCalls: 0, ...(largeReceipt ? { uploadStreamBytes: largeReceipt.byteSize, uploadStreamSha256: largeReceipt.sha256 } : {}), checks: onlyPostprocess ? postprocessChecks : ["four-entry setup and explicit budget", "pause/resume keep same task", "editable screenplay saves unadopted candidate", "real image bytes rendered", "image change invalidates prompt/package", "scene ZIP download", "File video upload and one-file/two-shot mapping", "12 MiB browser File through Next streaming route reaches API byte-for-byte", "candidate video metadata and advancing decoded playback", "1440/390 manual video preview, exact adoption CAS, and postprocess pause", "1440/1280/390 no document overflow", "shared top navigation without creator sidebar", "upload dialog Escape returns focus", ...postprocessChecks] }, null, 2);
+  const evidenceName = onlyPostprocess ? "postprocess-evidence.json" : "evidence.json";
+  await writeFile(resolve(output, evidenceName), evidence);
+  await writeFile(resolve(screenshotOutput, evidenceName), evidence);
   console.log(JSON.stringify({ passed: true, screenshots: screenshots.length, writes: calls.length, paidCalls: 0, videoGenerationCalls: 0, output, screenshotOutput }));
 } catch (error) {
   if (page) await page.screenshot({ path: resolve(output, "failure.png"), fullPage: true }).catch(() => {});

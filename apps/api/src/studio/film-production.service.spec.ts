@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { FilmNotSentError, type FilmArtifact, type FilmArtifactDraft, type FilmExecutionRequest, type FilmExecutionResult, type FilmProductionExecutor } from "@ai-drama/contracts";
+import { FilmNotSentError, type FilmArtifact, type FilmArtifactDraft, type FilmExecutionRequest, type FilmExecutionResult, type FilmProductionExecutor, type FilmShot } from "@ai-drama/contracts";
 import { InMemoryFilmProductionStore, runWithStoreCreatorAccess } from "@ai-drama/database";
-import { filmAdoptArtifact, filmMakeArtifact } from "@ai-drama/domain";
+import { filmAdoptArtifact, filmLockConfiguration, filmMakeArtifact } from "@ai-drama/domain";
+import { DefaultFilmProductionExecutor, type FilmMediaPort } from "@ai-drama/providers";
 import { FilmProductionService } from "./film-production.service";
 
 const now = new Date("2026-12-07T00:00:00.000Z");
@@ -23,8 +24,8 @@ function setup(execute: (r: FilmExecutionRequest) => Promise<FilmExecutionResult
   const start = (extra: Record<string, unknown> = {}, target = projectId) => service.start(target, { idea: "雨夜便利店", policy: { allowUnpricedCalls: true }, ...extra }, { actorId: "creator", traceId: "test", idempotencyKey: randomUUID() });
   return { workspaceId, projectId, store, executor, service, deps, start };
 }
-async function pendingManualVideos(autoPostprocess = true) {
-  const h = setup(), { run } = await h.start({ policy: { allowUnpricedCalls: true, autoAccept: false, autoPostprocess } });
+async function pendingManualVideos(autoPostprocess = true, audioPolicy: "replace-dialogue" | "preserve-original" = "replace-dialogue") {
+  const h = setup(), { run } = await h.start({ policy: { allowUnpricedCalls: true, autoAccept: false, autoPostprocess, audioPolicy } });
   // Earlier creative stages were manually approved; exercise the actual upload/adoption paths from this waiting snapshot.
   const waiting = await h.store.change({ workspaceId: h.workspaceId, projectId: h.projectId, runId: run.id }, null, r => {
     r.state = "WAITING_EXTERNAL_VIDEO"; r.currentStage = null;
@@ -48,6 +49,62 @@ async function pendingManualVideos(autoPostprocess = true) {
   return { ...h, uploaded, accept, candidates: uploaded.artifacts.filter(a => a.kind === "external_video"), scheduled: vi.spyOn(h.deps, "schedule") };
 }
 describe("durable film orchestration", () => {
+  it.each(["replace-dialogue", "preserve-original"] as const)("manually adopts and explicitly resumes %s postprocessing to preview without repeating accepted operations", async (audioPolicy) => {
+    const h = await pendingManualVideos(true, audioPolicy), runId = h.uploaded.id;
+    const shot: FilmShot = { shotId: "shot1", sceneId: "scene0", episodeNo: 1, shotNo: 1, title: "Opening", purpose: "Introduce the scene", durationMs: 10000,
+      imagePrompt: "A person in a room", action: "Turn slowly", camera: "Fixed", environment: "Daylight", characterIds: ["hero"],
+      dialogue: [{ lineId: "line1", characterId: "hero", text: "你好" }] };
+    // Earlier creative stages and uploads are fixtures; plan/execute/adopt/resume below use the actual executor and service.
+    let current = await h.store.change({ workspaceId: h.workspaceId, projectId: h.projectId, runId }, null, r => {
+      const configuration = filmMakeArtifact(r, "synopsis", { key: "configuration", kind: "configuration", content: {
+        models: { fixture: true }, media: { fixture: true }, skillVersion: r.skillVersion, videoMode: "external-upload",
+      }, validation: valid }, now.toISOString());
+      r.artifacts.push(configuration); filmLockConfiguration(r, configuration.id, now.toISOString());
+      const planning = filmMakeArtifact(r, "cinedance", { key: "shot:shot1", kind: "shot", content: shot,
+        scope: { episodeNos: [1], sceneIds: [shot.sceneId], shotIds: [shot.shotId] }, validation: valid }, now.toISOString());
+      r.artifacts.push(planning); filmAdoptArtifact(r, planning.id, null, "human_approved");
+    });
+    const unused = vi.fn(async () => { throw new Error("No creative generation is allowed during postprocessing"); });
+    const speech = vi.fn<FilmMediaPort["speech"]>(async (r, s, line) => ({ outcome: "answered", completeStage: false, providerRequestId: `speech-${r.call.id}`,
+      artifacts: [{ key: `speech:${line.lineId}`, kind: "speech", scope: { episodeNos: [s.episodeNo], sceneIds: [s.sceneId], shotIds: [s.shotId] },
+        content: { lineId: line.lineId, shotId: s.shotId, text: line.text, durationMs: 300, object: { objectKey: "fixture/speech.wav", checksumSha256: "1".repeat(64), byteSize: 100, mimeType: "audio/wav" } },
+        dependencies: r.operation.dependencies, validation: valid }] }));
+    const compose = vi.fn<FilmMediaPort["compose"]>(async (r, episodeNo) => ({ outcome: "answered", completeStage: false,
+      artifacts: [{ key: `delivery:${episodeNo}`, kind: "delivery", scope: { episodeNos: [episodeNo], sceneIds: [], shotIds: [] },
+        content: { episodeNo, audioPolicy, object: { objectKey: "fixture/delivery.mp4", checksumSha256: "2".repeat(64), byteSize: 1000, mimeType: "video/mp4", durationMs: 10000 } },
+        dependencies: r.operation.dependencies, validation: valid }] }));
+    const executor = new DefaultFilmProductionExecutor({ ready: unused, freeze: unused, send: unused }, { ready: unused, freeze: unused,
+      quote: async () => ({ maximumAmount: "0.001", currency: "CNY" }), image: unused, readImage: unused, poll: unused, speech, compose });
+    h.executor.plan = executor.plan.bind(executor); h.executor.execute = vi.fn(executor.execute.bind(executor));
+    for (const candidate of h.candidates) current = (await h.accept(current, candidate)).run;
+    expect(current.state).toBe("POSTPROCESSING"); expect(current.currentStage).toBe("postprocess");
+    const generation = current.generation;
+
+    for (const expectedKind of audioPolicy === "replace-dialogue" ? ["speech", "delivery"] : ["delivery"]) {
+      await h.service.drive(h.projectId, runId); current = (await h.service.get(h.projectId, runId)).run;
+      expect(current).toMatchObject({ state: "NEEDS_ATTENTION", currentStage: "postprocess", generation });
+      expect(current.blockers[0]?.code).toBe("FILM_ACCEPTANCE_REQUIRED");
+      const candidate = current.artifacts.find(a => a.kind === expectedKind && !a.adoption && !a.current)!;
+      expect(candidate).toBeDefined(); expect(candidate.validation.status).toBe("passed");
+      const answered = current.calls.at(-1)!; expect(answered).toMatchObject({ state: "answered", artifactIds: [candidate.id], errorCode: null });
+      const operationKey = answered.operationKey, callsBeforeAcceptance = current.calls.length;
+      current = (await h.accept(current, candidate)).run;
+      expect(current.artifacts.find(a => a.id === candidate.id)).toMatchObject({ current: true, acceptance: "human_approved", adoption: { mode: "human" } });
+      expect(current.state).toBe("NEEDS_ATTENTION"); expect(current.calls).toHaveLength(callsBeforeAcceptance);
+      // Adoption does not send another request; only this explicit resume starts the next missing operation.
+      current = (await h.service.resume(h.projectId, runId, { expectedVersion: current.rowVersion })).run;
+      expect(current.state).toBe("POSTPROCESSING"); expect(current.generation).toBe(generation);
+      expect(current.calls.filter(c => c.operationKey === operationKey)).toHaveLength(1);
+      expect(current.calls.find(c => c.id === answered.id)?.artifactIds).toEqual([candidate.id]);
+    }
+    await h.service.drive(h.projectId, runId); current = (await h.service.get(h.projectId, runId)).run;
+    expect(current).toMatchObject({ state: "PREVIEW_READY", currentStage: null, generation });
+    expect(current.artifacts.find(a => a.kind === "delivery")).toMatchObject({ current: true, acceptance: "human_approved" });
+    expect(current.calls.map(c => c.operationKey)).toEqual(audioPolicy === "replace-dialogue" ? ["speech:line1", "compose:1", "delivery-complete"] : ["compose:1", "delivery-complete"]);
+    expect(current.calls.every(c => c.state === "answered" && c.errorCode === null)).toBe(true);
+    expect(speech).toHaveBeenCalledTimes(audioPolicy === "replace-dialogue" ? 1 : 0); expect(compose).toHaveBeenCalledTimes(1);
+    expect(current.callsUsed).toBe(audioPolicy === "replace-dialogue" ? 1 : 0); expect(unused).not.toHaveBeenCalled();
+  });
   it("runs all eight stages, skips optional worldbuilding and stops at external video without claiming human approval", async () => {
     const h = setup(), { run } = await h.start(); await h.service.drive(h.projectId, run.id);
     const final = (await h.service.get(h.projectId, run.id)).run;

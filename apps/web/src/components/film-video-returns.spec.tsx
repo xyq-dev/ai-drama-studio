@@ -69,15 +69,19 @@ it("retires a restored journal from a server expiry error even if its old state 
   expect(f.create).not.toHaveBeenCalled(); expect(f.complete).not.toHaveBeenCalled();
 });
 
-it("offers preview and explicit adoption of a validated video tied to the exact current package", async () => {
+it.each(["FAILED", "READY"] as const)("offers the newest validated video after an older %s upload, with exact-package preview and adoption", async (oldState) => {
   const f = fixture(), onAccept = vi.fn(async () => true);
   f.run.input.policy.autoAccept = false;
   const pack = { ...filmFixtureArtifact("cinedance", 200, "package"), kind: "video_package", key: "video_package:S01", content: { ...f.media.packages[0]!.manifest } };
   const candidate = { ...filmFixtureArtifact("cinedance", 701, "video"), kind: "external_video", key: `external_video:${f.upload.unitId}`,
     current: false, acceptance: "validated" as const, source: "external" as const, dependencies: [{ artifactId: pack.id, contentHash: pack.contentHash }],
     content: { unitId: f.upload.unitId, object: { objectKey: "fixture/video.mp4", mimeType: "video/mp4", byteSize: 32, checksumSha256: "a".repeat(64) } } };
-  f.run.artifacts.push(pack, candidate);
-  f.media.uploads = [{ ...f.upload, state: "READY", videoArtifactId: candidate.id }];
+  const older = { ...candidate, id: filmFixtureId(702) };
+  f.run.artifacts.push(pack, older, candidate);
+  // Production SQL returns newest first; an earlier failed session or unadopted replacement must not hide this candidate.
+  f.media.uploads = [{ ...f.upload, id: filmFixtureId(703), state: "READY", videoArtifactId: candidate.id },
+    { ...f.upload, state: oldState, videoArtifactId: oldState === "READY" ? older.id : null,
+      createdAt: new Date(Date.parse(f.upload.createdAt) - 1000).toISOString(), error: oldState === "FAILED" ? { code: "FILM_VIDEO_VALIDATION_FAILED", message: "旧文件校验失败。" } : null }];
   const props = { run: f.run, media: f.media, client: f.client, blocked: false, onRefresh: f.refresh, onDownload: async () => {}, onAccept };
   const view = render(<FilmVideoReturns {...props} />);
   expect(screen.getByText("新视频待采用")).toBeTruthy();

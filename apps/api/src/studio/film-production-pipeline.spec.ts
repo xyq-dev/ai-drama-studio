@@ -50,13 +50,13 @@ function fixtureStage(r: FilmExecutionRequest, silentOpeningPlan?: SilentOpening
   }
   return responses[r.stage];
 }
-function harness(options: { episodes?: number; readFailure?: boolean; unknownKind?: "text" | "vision" | "image"; silentOpeningPlan?: SilentOpeningPlan; swapShotDialogue?: boolean } = {}) {
+function harness(options: { episodes?: number; readFailure?: boolean; unknownKind?: "text" | "vision" | "image"; silentOpeningPlan?: SilentOpeningPlan; swapShotDialogue?: boolean; visionEvidenceLength?: number } = {}) {
   const workspaceId = randomUUID(), projectId = randomUUID(), store = new InMemoryFilmProductionStore();
   const bytes = new Map<string, Buffer>();
   const send = vi.fn(async (r: FilmExecutionRequest, request: Parameters<FilmModelPort["send"]>[1], kind: "text" | "vision"): Promise<WritingExchange> => {
     if (options.unknownKind === kind) return { outcome: "unknown", content: null, errorCode: "disconnected", providerRequestId: `fixture-${r.call.id}`, responseModel: null,
       usage: { status: "unknown", inputTokens: null, outputTokens: null, totalTokens: null } };
-    const value = kind === "vision" ? { observedImage: "蓝外套店员位于画面中间，左侧日光", continuityEvidence: ["外套与已采用角色记录一致"], conflicts: [], text: "以此图为首帧，店员缓缓打开手中的信，镜头保持固定，禁止改变服装和光线，后期配对白。" }
+    const value = kind === "vision" ? { observedImage: "蓝外套店员位于画面中间，左侧日光", continuityEvidence: [options.visionEvidenceLength ? "证".repeat(options.visionEvidenceLength) : "外套与已采用角色记录一致"], conflicts: [], text: "以此图为首帧，店员缓缓打开手中的信，镜头保持固定，禁止改变服装和光线，后期配对白。" }
       : r.operation.metadata?.action === "review" ? { passed: true, findings: [], estimatedDurationMs: 20000 } : fixtureStage(r, options.silentOpeningPlan, options.swapShotDialogue);
     if (kind === "vision") expect(request.images?.[0]?.base64.length).toBeGreaterThan(0);
     return { outcome: "answered", content: JSON.stringify(value), errorCode: null, providerRequestId: `fixture-${r.call.id}`, responseModel: "fixture",
@@ -93,6 +93,18 @@ function harness(options: { episodes?: number; readFailure?: boolean; unknownKin
 }
 
 describe("professional film pipeline using controlled model/media ports", () => {
+  it("bounds oversized vision evidence to two revisions and preserves paid receipts without adopting a prompt or producing a package", async () => {
+    const h = harness({ visionEvidenceLength: 1001 }), { run } = await h.start(); await h.drain(run.id);
+    const current = (await h.service.get(h.projectId, run.id)).run, calls = current.calls.filter(c => c.kind === "vision");
+    expect(current.state).toBe("NEEDS_ATTENTION"); expect(current.blockers[0]?.code).toBe("FILM_VISUAL_OUTPUT_INVALID");
+    expect(current.stages.find(s => s.key === "cinedance")?.revisionRounds).toBe(2);
+    expect(calls).toHaveLength(3); expect(h.send.mock.calls.filter(c => c[2] === "vision")).toHaveLength(3);
+    for (const call of calls) expect(call).toMatchObject({ state: "rejected", errorCode: "FILM_VISUAL_OUTPUT_INVALID", providerRequestId: `fixture-${call.id}`,
+      checkpoint: { responseModel: "fixture", costStatus: "unknown", usage: { status: "present", totalTokens: 20 } } });
+    expect(current.artifacts.some(a => a.kind === "frame" && a.current)).toBe(true);
+    expect(current.artifacts.some(a => ["video_prompt", "video_package"].includes(a.kind))).toBe(false);
+    await h.service.drive(h.projectId, run.id); expect(h.send.mock.calls.filter(c => c[2] === "vision")).toHaveLength(3);
+  });
   it("refuses exchanging two scenes' dialogue even though episode-wide dialogue, scene coverage and timing still match", async () => {
     const h = harness({ swapShotDialogue: true }), { run } = await h.start(); await h.drain(run.id);
     const current = (await h.service.get(h.projectId, run.id)).run;

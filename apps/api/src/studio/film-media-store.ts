@@ -1,4 +1,4 @@
-import { PersistenceError, type DatabasePool } from "@ai-drama/database";
+import { PersistenceError, withFilmTransaction, type DatabasePool } from "@ai-drama/database";
 import type { FilmVideoUpload } from "@ai-drama/contracts";
 
 export interface FilmMediaUploadRecord extends FilmVideoUpload {
@@ -7,6 +7,7 @@ export interface FilmMediaUploadRecord extends FilmVideoUpload {
   leaseUntil: string | null; rowVersion: number;
 }
 export interface FilmUploadScope { workspaceId: string; projectId: string; runId: string }
+export interface FilmMediaMutationOptions { publishRun?: boolean }
 export interface FilmMediaStore {
   ready(): Promise<boolean>;
   byKey(scope: FilmUploadScope, actorId: string, key: string): Promise<FilmMediaUploadRecord | null>;
@@ -14,7 +15,7 @@ export interface FilmMediaStore {
   get(scope: FilmUploadScope, id: string): Promise<FilmMediaUploadRecord | null>;
   list(scope: FilmUploadScope): Promise<FilmMediaUploadRecord[]>;
   cleanupCandidates(workspaceId: string, now: string, limit: number): Promise<FilmMediaUploadRecord[]>;
-  change(scope: FilmUploadScope, id: string, mutate: (upload: FilmMediaUploadRecord) => void | Promise<void>): Promise<FilmMediaUploadRecord>;
+  change(scope: FilmUploadScope, id: string, mutate: (upload: FilmMediaUploadRecord) => void | Promise<void>, options?: FilmMediaMutationOptions): Promise<FilmMediaUploadRecord>;
 }
 /** API first obtains the owning run through FilmProductionService; SQL additionally binds every operation to all three scope IDs. */
 export class PostgresFilmMediaStore implements FilmMediaStore {
@@ -53,16 +54,14 @@ export class PostgresFilmMediaStore implements FilmMediaStore {
       AND COALESCE(snapshot->>'leaseUntil','')<=$2 ORDER BY created_at,id LIMIT $3`,
     [workspaceId, now, Math.min(20, Math.max(1, Math.trunc(limit) || 1))]);
   }
-  async change(s: FilmUploadScope, id: string, mutate: (upload: FilmMediaUploadRecord) => void | Promise<void>): Promise<FilmMediaUploadRecord> {
-    const c = await this.pool.connect();
-    try {
-      await c.query("BEGIN");
+  async change(s: FilmUploadScope, id: string, mutate: (upload: FilmMediaUploadRecord) => void | Promise<void>, options: FilmMediaMutationOptions = {}): Promise<FilmMediaUploadRecord> {
+    return withFilmTransaction(this.pool, async c => {
       const r = await c.query("SELECT snapshot FROM film_media_upload WHERE workspace_id=$1 AND project_id=$2 AND run_id=$3 AND id=$4 FOR UPDATE", [s.workspaceId, s.projectId, s.runId, id]);
       const u = r.rows[0]?.snapshot as FilmMediaUploadRecord | undefined;
       if (!u) throw new PersistenceError("NOT_FOUND", "未找到上传会话。");
       await mutate(u); u.rowVersion++;
       await c.query("UPDATE film_media_upload SET row_version=$2,snapshot=$3::jsonb,updated_at=clock_timestamp() WHERE id=$1", [id, u.rowVersion, JSON.stringify(u)]);
-      await c.query("COMMIT"); return u;
-    } catch (error) { await c.query("ROLLBACK"); throw error; } finally { c.release(); }
+      return u;
+    }, options.publishRun ? { publicationWorkspaceId: s.workspaceId } : {});
   }
 }

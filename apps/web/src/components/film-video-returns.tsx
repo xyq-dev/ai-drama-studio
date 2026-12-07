@@ -41,6 +41,7 @@ export function FilmVideoReturns({ run, media, client, blocked, onRefresh, onDow
   const controller = useRef<AbortController | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const activePackages = media.packages.filter((pack) => !pack.stale);
+  const newestUploads = [...media.uploads].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const selectedPackage = (pending ? media.packages : activePackages).find((pack) => pack.artifactId === (pending?.body.packageArtifactId ?? packageId)) ?? (pending ? undefined : activePackages[0]);
   const selectedUnit = selectedPackage?.manifest.units.find((unit) => unit.unitId === (pending?.body.unitId ?? unitId)) ?? selectedPackage?.manifest.units[0];
   const readyShots = media.shots.filter((shot) => !!shot.video).length;
@@ -128,7 +129,7 @@ export function FilmVideoReturns({ run, media, client, blocked, onRefresh, onDow
           {pending && !working ? <p className={styles.notice}>上次回传尚未确认，请继续原上传会话。已传输的文件不会按每个镜头重复存储。</p> : null}
           <div className={styles.videoRows}>{activePackages.flatMap((pack) => pack.manifest.units.map((unit, index) => {
             const shots = unit.shots.map((ref) => media.shots.find((item) => item.shot.shotId === ref.shotId)).filter((item) => !!item);
-            const upload = [...media.uploads].reverse().find((item) => item.packageArtifactId === pack.artifactId && item.unitId === unit.unitId);
+            const upload = newestUploads.find((item) => item.packageArtifactId === pack.artifactId && item.unitId === unit.unitId);
             const ready = shots.length === unit.shots.length && shots.every((item) => !!item.video);
             const packArtifact = run.artifacts.find(artifact => artifact.id === pack.artifactId);
             const candidate = upload?.state === "READY" && packArtifact ? run.artifacts.find(artifact => artifact.id === upload.videoArtifactId
@@ -141,7 +142,7 @@ export function FilmVideoReturns({ run, media, client, blocked, onRefresh, onDow
         </> : <div className={styles.empty}><h3>等待可用制作包</h3><p>分镜图与视频提示词就绪后，可下载制作包，在外部生成视频，再回到这里上传。</p></div>}
         {!modalOpen && error ? <p className={styles.error} role="alert" style={{ marginTop: 16 }}>{error}</p> : null}
         {!modalOpen && notice ? <p className={styles.notice} role="status" style={{ marginTop: 16 }}>{notice}</p> : null}
-        {media.uploads.length ? <details style={{ marginTop: 24 }}><summary>回传记录（{media.uploads.length}）</summary><div className={styles.videoRows} style={{ marginTop: 12 }}>{[...media.uploads].reverse().map((upload) => {
+        {media.uploads.length ? <details style={{ marginTop: 24 }}><summary>回传记录（{media.uploads.length}）</summary><div className={styles.videoRows} style={{ marginTop: 12 }}>{newestUploads.map((upload) => {
           const shot = media.shots.find((item) => item.video?.artifactId === upload.videoArtifactId);
           return <article key={upload.id} className={styles.videoRow}><div className={styles.videoThumb}>{filmContentUrl(shot?.frame?.contentUrl) ? <img src={filmContentUrl(shot?.frame?.contentUrl)} alt="对应分镜图" /> : <span aria-hidden="true">▷</span>}</div><div><h3>{upload.fileName}</h3><p>{(upload.byteSize / 1024 / 1024).toFixed(1)} MiB</p><span className={`${styles.badge} ${upload.state === "READY" ? styles.success : upload.state === "FAILED" || upload.state === "STALE" ? styles.warning : ""}`}>{uploadLabels[upload.state]}</span>{upload.error ? <p style={{ color: "var(--studio-error)" }}>{upload.error.message}</p> : null}</div>
             <div className={styles.actions}>{filmContentUrl(shot?.video?.contentUrl) ? <a className={styles.secondary} href={filmContentUrl(shot?.video?.contentUrl)} target="_blank" rel="noreferrer">查看视频</a> : null}</div></article>;
