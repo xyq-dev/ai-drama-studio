@@ -145,8 +145,12 @@ export class StudioRuntime implements OnModuleDestroy {
       ? setInterval(() => { void vimaxPlanning.maintain().catch(() => undefined); }, TITLE_WRITING_MAINTENANCE_MS)
       : null;
     this.planningMaintenance?.unref();
-    this.filmMaintenance = filmProduction
-      ? setInterval(() => { void filmProduction.maintain().catch(() => undefined); }, TITLE_WRITING_MAINTENANCE_MS)
+    // Reclaim abandoned staging files even while new production runs are disabled.
+    this.filmMaintenance = filmProduction || filmMedia
+      ? setInterval(() => {
+        if (filmProduction) void filmProduction.maintain().catch(() => undefined);
+        if (filmMedia) void filmMedia.maintain().catch(() => undefined);
+      }, TITLE_WRITING_MAINTENANCE_MS)
       : null;
     this.filmMaintenance?.unref();
   }

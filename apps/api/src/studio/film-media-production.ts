@@ -2,10 +2,10 @@ import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import type { FilmArtifact, FilmArtifactDraft, FilmExecutionRequest, FilmExecutionResult, FilmMediaObject, FilmProductionRun, FilmShot, RealMediaConfiguration } from "@ai-drama/contracts";
-import { FilmNotSentError, filmMediaObjectSchema } from "@ai-drama/contracts";
+import type { FilmArtifact, FilmArtifactDraft, FilmExecutionRequest, FilmExecutionResult, FilmMediaObject, FilmProductionRun, FilmScope, FilmShot, RealMediaConfiguration } from "@ai-drama/contracts";
+import { FilmNotSentError, filmMediaObjectSchema, filmScopeSchema } from "@ai-drama/contracts";
 import { PersistenceError } from "@ai-drama/database";
-import { filmHash } from "@ai-drama/domain";
+import { filmHash, filmScopeWithin } from "@ai-drama/domain";
 import {
   MediaSubmissionUnknownError, ServerRealMediaRuntime, filmAllShots, filmCurrentArtifacts, filmDownloadOutput, filmFindArtifact,
   filmHashFile, filmMaterialize, filmObjectKey, filmReadImage, filmReadObjectFile, filmSha256, filmWriteStream,
@@ -123,8 +123,33 @@ export class FilmMediaProduction implements FilmMediaPort {
     return { maximumAmount: amount(price), currency: frozen.configuration.currency };
   }
   readImage(run: FilmProductionRun, object: FilmMediaObject) { return filmReadImage(this.deps.objects, scope(run), object); }
+  private assetImageScope(request: FilmExecutionRequest, assetId: string, historical = false): FilmScope {
+    const source = request.run.artifacts.find(a => a.kind === "asset_definition" && a.key === `asset_definition:${assetId}` && a.content.assetId === assetId
+      && request.operation.dependencies?.some(ref => ref.artifactId === a.id && ref.contentHash === a.contentHash));
+    if (!source || filmHash(source.content) !== source.contentHash || (!historical && !filmCurrentArtifacts(request.run).some(a => a.id === source.id)))
+      fail("FILM_ASSET_SOURCE_INVALID", "资产图片必须绑定确切且有效的资产定义版本。");
+    const applicable = filmScopeSchema.parse(source.scope);
+    // An unscoped definition is shared by the frozen work; it is never relabeled as just the selected episode.
+    if (!applicable.episodeNos.length && !applicable.sceneIds.length && !applicable.shotIds.length)
+      applicable.episodeNos = Array.from({ length: request.run.input.settings.episodeCount }, (_, index) => index + 1);
+    return applicable;
+  }
   async image(request: FilmExecutionRequest, input: { key: string; prompt: string; shot?: FilmShot; assetId?: string }): Promise<FilmExecutionResult> {
-    return this.submit(request, "image", input.prompt, { key: input.key, shotId: input.shot?.shotId, assetId: input.assetId, episodeNo: input.shot?.episodeNo, sceneId: input.shot?.sceneId });
+    let artifactScope: FilmScope | undefined;
+    if (!input.shot) {
+      try {
+        if (!input.assetId || input.key !== `asset_image:${input.assetId}`) fail("FILM_ASSET_SOURCE_INVALID", "资产图片缺少匹配的资产身份。");
+        artifactScope = this.assetImageScope(request, input.assetId);
+        if ((!request.run.rework || request.stage === request.run.rework.stage)
+          && !filmScopeWithin(artifactScope, request.run.rework?.scope ?? request.run.input.scope))
+          fail("FILM_SCOPE_EXCEEDED", "该资产还被修改范围外的集或场次使用；请授权完整适用范围后重做，未调用生图供应商。");
+      } catch (error) {
+        throw new FilmNotSentError(error instanceof PersistenceError ? error.code : "FILM_ASSET_SOURCE_INVALID",
+          error instanceof PersistenceError ? error.message : "资产定义范围无法核实，未调用生图供应商。");
+      }
+    }
+    return this.submit(request, "image", input.prompt, { key: input.key, shotId: input.shot?.shotId, assetId: input.assetId,
+      episodeNo: input.shot?.episodeNo, sceneId: input.shot?.sceneId, ...(artifactScope ? { artifactScope } : {}) });
   }
   async speech(request: FilmExecutionRequest, shot: FilmShot, line: FilmShot["dialogue"][number]): Promise<FilmExecutionResult> {
     if (request.run.input.policy.audioPolicy !== "replace-dialogue") return reject("FILM_DOUBLE_DIALOGUE_REFUSED", "保留原声模式不生成配音。");
@@ -273,16 +298,23 @@ export class FilmMediaProduction implements FilmMediaPort {
     }
     const output = outputs[0];
     if (outputs.length !== 1 || !output || output.kind !== (kind === "image" ? "IMAGE" : "AUDIO")) return reject("FILM_MEDIA_OUTPUT_INVALID", "媒体结果格式不符合当前步骤。");
+    const metadata = checkpoint.metadata as Record<string, unknown>;
+    let artifactScope: FilmScope = { episodeNos: metadata.episodeNo ? [Number(metadata.episodeNo)] : [], sceneIds: metadata.sceneId ? [String(metadata.sceneId)] : [], shotIds: metadata.shotId ? [String(metadata.shotId)] : [] };
+    if (kind === "image" && !metadata.shotId) {
+      if (typeof metadata.assetId !== "string") fail("FILM_MEDIA_RECEIPT_INVALID", "资产图片回执缺少原资产身份。");
+      artifactScope = this.assetImageScope(request, metadata.assetId, true);
+      if (metadata.artifactScope && filmHash(filmScopeSchema.parse(metadata.artifactScope)) !== filmHash(artifactScope))
+        fail("FILM_MEDIA_RECEIPT_INVALID", "资产图片回执范围与原资产定义不一致。");
+    }
     const bytes = await (this.deps.downloadOutput ?? filmDownloadOutput)(output, adapter), measured = await filmMaterialize(bytes, output.kind as "IMAGE" | "AUDIO", this.deps);
     const checksumSha256 = filmSha256(measured.bytes), object: FilmMediaObject = { objectKey: filmObjectKey(scope(request.run), request.call.id, checksumSha256, kind === "image" ? "png" : "wav"),
       checksumSha256, byteSize: measured.bytes.byteLength, mimeType: measured.mimeType, ...(measured.width ? { width: measured.width, height: measured.height } : {}),
       ...(measured.durationMs ? { durationMs: measured.durationMs } : {}) };
     await this.deps.objects.put({ key: object.objectKey, bytes: measured.bytes, contentType: object.mimeType, checksumSha256, ifNoneMatch: "*" });
-    const metadata = checkpoint.metadata as Record<string, unknown>;
     const content = kind === "image" ? { ...(metadata.shotId ? { shotId: metadata.shotId } : { assetId: metadata.assetId }), object }
       : { lineId: metadata.lineId, shotId: metadata.shotId, characterId: metadata.characterId, text: metadata.text, object, durationMs: measured.durationMs };
     const artifact: FilmArtifactDraft = { key: String(metadata.key), kind: kind === "tts" ? "speech" : metadata.shotId ? "frame" : "asset_image", content,
-      dependencies: request.operation.dependencies ?? [], scope: { episodeNos: metadata.episodeNo ? [Number(metadata.episodeNo)] : [], sceneIds: metadata.sceneId ? [String(metadata.sceneId)] : [], shotIds: metadata.shotId ? [String(metadata.shotId)] : [] },
+      dependencies: request.operation.dependencies ?? [], scope: artifactScope,
       validation: { status: "passed", checks: [{ code: "REAL_BYTES_DECODE_HASH_STORAGE", passed: true, message: "已实际解码媒体、测量并按 SHA-256 保存原调用结果。" }] } };
     return { outcome: "answered", artifacts: [artifact], completeStage: false, providerRequestId: request.call.providerRequestId,
       checkpoint: { schema: "ads.film-provider-receipt.v1", kind, object, providerRequestId: request.call.providerRequestId } };

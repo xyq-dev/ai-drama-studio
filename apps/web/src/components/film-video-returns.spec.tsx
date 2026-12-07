@@ -5,7 +5,7 @@ import type { FilmVideoUpload } from "@ai-drama/contracts";
 import { ApiError } from "../lib/studio-client";
 import { FilmProductionClient } from "../lib/film-production-client";
 import { FilmVideoReturns } from "./film-video-returns";
-import { filmFixtureId, filmFixtureMedia, filmFixtureRun, FILM_TEST_DATE } from "./film-production.test-fixtures";
+import { filmFixtureArtifact, filmFixtureId, filmFixtureMedia, filmFixtureRun, FILM_TEST_DATE } from "./film-production.test-fixtures";
 
 afterEach(() => { cleanup(); sessionStorage.clear(); vi.restoreAllMocks(); });
 function fixture() {
@@ -67,4 +67,31 @@ it("retires a restored journal from a server expiry error even if its old state 
   expect(sessionStorage.getItem(f.key)).toBeNull();
   expect(screen.getByRole("button", { name: "上传视频" }).hasAttribute("disabled")).toBe(false);
   expect(f.create).not.toHaveBeenCalled(); expect(f.complete).not.toHaveBeenCalled();
+});
+
+it("offers preview and explicit adoption of a validated video tied to the exact current package", async () => {
+  const f = fixture(), onAccept = vi.fn(async () => true);
+  f.run.input.policy.autoAccept = false;
+  const pack = { ...filmFixtureArtifact("cinedance", 200, "package"), kind: "video_package", key: "video_package:S01", content: { ...f.media.packages[0]!.manifest } };
+  const candidate = { ...filmFixtureArtifact("cinedance", 701, "video"), kind: "external_video", key: `external_video:${f.upload.unitId}`,
+    current: false, acceptance: "validated" as const, source: "external" as const, dependencies: [{ artifactId: pack.id, contentHash: pack.contentHash }],
+    content: { unitId: f.upload.unitId, object: { objectKey: "fixture/video.mp4", mimeType: "video/mp4", byteSize: 32, checksumSha256: "a".repeat(64) } } };
+  f.run.artifacts.push(pack, candidate);
+  f.media.uploads = [{ ...f.upload, state: "READY", videoArtifactId: candidate.id }];
+  const props = { run: f.run, media: f.media, client: f.client, blocked: false, onRefresh: f.refresh, onDownload: async () => {}, onAccept };
+  const view = render(<FilmVideoReturns {...props} />);
+  expect(screen.getByText("新视频待采用")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "预览待采用视频" }).getAttribute("href")).toBe(`/api/v1/projects/${f.run.projectId}/film-runs/${f.run.id}/media/${candidate.id}/content`);
+  expect(onAccept).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "采用视频" }));
+  expect(onAccept).toHaveBeenCalledExactlyOnceWith(candidate);
+  expect(screen.getByText("0 / 3 镜已就绪")).toBeTruthy();
+  view.rerender(<FilmVideoReturns {...props} blocked />);
+  expect(screen.getByRole("button", { name: "采用视频" }).hasAttribute("disabled")).toBe(true);
+  candidate.dependencies[0]!.contentHash = "b".repeat(64);
+  view.rerender(<FilmVideoReturns {...props} />);
+  expect(screen.queryByRole("button", { name: "采用视频" })).toBeNull();
+  candidate.dependencies[0]!.contentHash = pack.contentHash; candidate.stale = true;
+  view.rerender(<FilmVideoReturns {...props} />);
+  expect(screen.queryByRole("link", { name: "预览待采用视频" })).toBeNull();
 });

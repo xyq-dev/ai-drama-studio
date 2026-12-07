@@ -21,35 +21,43 @@ const responses: Record<string, unknown> = {
   acting: { scenes: [1, 2].map(n => ({ sceneId: `scene_${n}`, objectives: "辨认真相", beats: ["看信", "反应"], subtext: "感到惊讶", visibleBehavior: "停顿后抬眼", timingBasis: "对白加反应", estimatedDurationMs: 10000 })) },
   cinedance: { shots: [shot(1), shot(2)] },
 };
-function fixtureStage(r: FilmExecutionRequest): unknown {
+type SilentOpeningPlan = "covered" | "omitted" | "invalid-scene";
+function fixtureStage(r: FilmExecutionRequest, silentOpeningPlan?: SilentOpeningPlan, swapShotDialogue = false): unknown {
   const episodeNo = Number(r.operation.metadata?.episodeNo) || 1;
   const numbers = [episodeNo * 2 - 1, episodeNo * 2], original = r.run.input.authorScript;
   const scripted = numbers.map(n => {
     const value = scriptScene(n), scope = r.run.rework?.scope;
     if (original) value.sourceExcerpt = `林：${value.dialogue[0]!.text}`;
+    if (silentOpeningPlan && n === numbers[0]) value.dialogue = [];
     if (r.run.rework?.stage === "screenplay" && r.run.generation > 1
       && (!scope?.sceneIds.length || scope.sceneIds.includes(value.sceneId))
       && (!scope?.episodeNos.length || scope.episodeNos.includes(episodeNo))) value.action += "林把信放入口袋。";
     return value;
   });
   if (r.stage === "treatment") return { episodeNo, scenes: numbers.map(scene) };
-  if (r.stage === "screenplay") return { episodeNo, title: `信${episodeNo}`, body: scripted.map(s => `${s.heading}\n${s.action}\n林：${s.dialogue[0]!.text}`).join("\n\n"), scenes: scripted };
+  if (r.stage === "screenplay") return { episodeNo, title: `信${episodeNo}`, body: scripted.map(s => [s.heading, s.action, ...s.dialogue.map(line => `林：${line.text}`)].join("\n")).join("\n\n"), scenes: scripted };
   if (r.stage === "assets") return { assets: [{ ...(responses.assets as { assets: object[] }).assets[0], sceneIds: Array.from({ length: r.run.input.settings.episodeCount * 2 }, (_, i) => `scene_${i + 1}`) }] };
   if (r.stage === "acting") return { scenes: numbers.map(n => ({ sceneId: `scene_${n}`, objectives: "辨认真相", beats: ["看信", "反应"], subtext: "感到惊讶",
     visibleBehavior: String(filmFindArtifact(r.run, `screenplay_scene:scene_${n}`)?.content.action).includes("口袋") ? "将信放入口袋后抬眼" : "停顿后抬眼",
     timingBasis: "对白加反应", estimatedDurationMs: 10000 })) };
-  if (r.stage === "cinedance") return { shots: numbers.map((n, i) => ({ ...shot(n), episodeNo, shotNo: i + 1,
-    action: String(filmFindArtifact(r.run, `screenplay_scene:scene_${n}`)?.content.action ?? scene(n).action) })) };
+  if (r.stage === "cinedance") {
+    const shots = numbers.map((n, i) => ({ ...shot(n), episodeNo, shotNo: i + 1, dialogue: scripted[i]!.dialogue,
+      action: String(filmFindArtifact(r.run, `screenplay_scene:scene_${n}`)?.content.action ?? scene(n).action) }));
+    if (silentOpeningPlan === "omitted") { shots.shift(); shots[0]!.durationMs = 20000; }
+    if (silentOpeningPlan === "invalid-scene") shots[0]!.sceneId = "unlocked_scene";
+    if (swapShotDialogue) [shots[0]!.dialogue, shots[1]!.dialogue] = [shots[1]!.dialogue, shots[0]!.dialogue];
+    return { shots };
+  }
   return responses[r.stage];
 }
-function harness(options: { episodes?: number; readFailure?: boolean; unknownKind?: "text" | "vision" | "image" } = {}) {
+function harness(options: { episodes?: number; readFailure?: boolean; unknownKind?: "text" | "vision" | "image"; silentOpeningPlan?: SilentOpeningPlan; swapShotDialogue?: boolean } = {}) {
   const workspaceId = randomUUID(), projectId = randomUUID(), store = new InMemoryFilmProductionStore();
   const bytes = new Map<string, Buffer>();
   const send = vi.fn(async (r: FilmExecutionRequest, request: Parameters<FilmModelPort["send"]>[1], kind: "text" | "vision"): Promise<WritingExchange> => {
     if (options.unknownKind === kind) return { outcome: "unknown", content: null, errorCode: "disconnected", providerRequestId: `fixture-${r.call.id}`, responseModel: null,
       usage: { status: "unknown", inputTokens: null, outputTokens: null, totalTokens: null } };
     const value = kind === "vision" ? { observedImage: "蓝外套店员位于画面中间，左侧日光", continuityEvidence: ["外套与已采用角色记录一致"], conflicts: [], text: "以此图为首帧，店员缓缓打开手中的信，镜头保持固定，禁止改变服装和光线，后期配对白。" }
-      : r.operation.metadata?.action === "review" ? { passed: true, findings: [], estimatedDurationMs: 20000 } : fixtureStage(r);
+      : r.operation.metadata?.action === "review" ? { passed: true, findings: [], estimatedDurationMs: 20000 } : fixtureStage(r, options.silentOpeningPlan, options.swapShotDialogue);
     if (kind === "vision") expect(request.images?.[0]?.base64.length).toBeGreaterThan(0);
     return { outcome: "answered", content: JSON.stringify(value), errorCode: null, providerRequestId: `fixture-${r.call.id}`, responseModel: "fixture",
       usage: { status: "present", inputTokens: 10, outputTokens: 10, totalTokens: 20 } };
@@ -85,11 +93,54 @@ function harness(options: { episodes?: number; readFailure?: boolean; unknownKin
 }
 
 describe("professional film pipeline using controlled model/media ports", () => {
+  it("refuses exchanging two scenes' dialogue even though episode-wide dialogue, scene coverage and timing still match", async () => {
+    const h = harness({ swapShotDialogue: true }), { run } = await h.start(); await h.drain(run.id);
+    const current = (await h.service.get(h.projectId, run.id)).run;
+    expect(current.state).toBe("NEEDS_ATTENTION");
+    const plans = current.artifacts.filter(a => a.kind === "shot_plan"); expect(plans.length).toBeGreaterThan(0);
+    for (const plan of plans) {
+      expect(plan.current).toBe(false); expect(plan.validation.status).toBe("failed");
+      expect(plan.validation.checks.find(c => c.code === "SHOT_DIALOGUE_SCENE")?.passed).toBe(false);
+      for (const code of ["SHOT_SCOPE", "SHOT_SCENE_COVERAGE", "SHOT_DIALOGUE", "SHOT_TIMING"])
+        expect(plan.validation.checks.find(c => c.code === code)?.passed).toBe(true);
+    }
+    expect(current.artifacts.some(a => ["shot", "frame", "video_package"].includes(a.kind))).toBe(false);
+    expect(h.send.mock.calls.some(c => c[2] === "vision")).toBe(false);
+  });
+  it.each(["omitted", "invalid-scene"] as const)("refuses a %s silent opening even when all dialogue and the total shot duration are preserved", async (silentOpeningPlan) => {
+    const h = harness({ silentOpeningPlan }), { run } = await h.start(); await h.drain(run.id);
+    const current = (await h.service.get(h.projectId, run.id)).run;
+    expect(current.state).toBe("NEEDS_ATTENTION");
+    const plans = current.artifacts.filter(a => a.kind === "shot_plan"); expect(plans.length).toBeGreaterThan(0);
+    for (const plan of plans) {
+      expect(plan.current).toBe(false); expect(plan.validation.status).toBe("failed");
+      expect(plan.validation.checks.find(c => c.code === "SHOT_SCENE_COVERAGE")?.passed).toBe(false);
+      expect(plan.validation.checks.find(c => c.code === "SHOT_SCOPE")?.passed).toBe(silentOpeningPlan === "omitted");
+      expect(plan.validation.checks.find(c => c.code === "SHOT_DIALOGUE")?.passed).toBe(true);
+      expect(plan.validation.checks.find(c => c.code === "SHOT_TIMING")?.passed).toBe(true);
+    }
+    expect(filmFindArtifact(current, "screenplay_scene:scene_1")?.content.dialogue).toEqual([]);
+    expect(current.artifacts.some(a => ["shot", "frame", "video_package"].includes(a.kind))).toBe(false);
+    expect(h.send.mock.calls.some(c => c[2] === "vision")).toBe(false);
+  });
+  it("includes a silent opening in the adopted shot plan and its completed scene package", async () => {
+    const h = harness({ silentOpeningPlan: "covered" }), { run } = await h.start(); await h.drain(run.id);
+    const current = (await h.service.get(h.projectId, run.id)).run;
+    expect(current.blockers).toEqual([]); expect(current.state).toBe("WAITING_EXTERNAL_VIDEO");
+    const plan = filmFindArtifact(current, "shot_plan:1")!;
+    expect(plan.validation.checks.find(c => c.code === "SHOT_SCENE_COVERAGE")?.passed).toBe(true);
+    expect(filmAllShots(current).map(s => s.shot.sceneId)).toEqual(["scene_1", "scene_2"]);
+    expect(filmAllShots(current)[0]!.shot.dialogue).toEqual([]);
+    const opening = filmFindArtifact(current, "video_package:scene_1")!.content as unknown as FilmPackageManifest;
+    expect(opening.shots.map(s => s.shot.shotId)).toEqual(["shot_1"]); expect(opening.shots[0]!.shot.dialogue).toEqual([]);
+    expect(filmFindArtifact(current, "video_package:scene_2")).toBeDefined();
+  });
   it("creates real stage payloads, exact per-shot sources, image inputs and separate scene packages", async () => {
     const h = harness(), { run } = await h.start(); await h.drain(run.id);
     const current = (await h.service.get(h.projectId, run.id)).run;
     expect(current.blockers).toEqual([]); expect(current.state).toBe("WAITING_EXTERNAL_VIDEO");
     expect(filmAllShots(current)).toHaveLength(2); expect(current.artifacts.filter(a => a.kind === "screenplay_scene")).toHaveLength(2);
+    expect(filmFindArtifact(current, "shot_plan:1")!.validation.checks.find(c => c.code === "SHOT_DIALOGUE_SCENE")?.passed).toBe(true);
     expect(h.image).toHaveBeenCalledTimes(3); expect(h.send.mock.calls.filter(c => c[2] === "vision")).toHaveLength(2);
     for (const n of [1, 2]) {
       const prompt = filmFindArtifact(current, `video_prompt:shot_${n}`)!, frame = filmFindArtifact(current, `frame:shot_${n}`)!;
@@ -319,7 +370,9 @@ describe("professional film pipeline using controlled model/media ports", () => 
     const revision = (await h.service.reviseArtifact(h.projectId, run.id, original.id, { expectedVersion: before.rowVersion, content })).run;
     const candidate = revision.artifacts.at(-1)!;
     expect(candidate.validation.status).toBe("failed"); expect(candidate.validation.checks.find(c => c.code === "PROJECTION_IDENTITIES")?.passed).toBe(false);
-    expect(candidate.validation.checks.filter(c => c.code !== "PROJECTION_IDENTITIES").every(c => c.passed)).toBe(true);
+    expect(candidate.validation.checks.find(c => c.code === "SHOT_SCENE_COVERAGE")?.passed).toBe(false);
+    expect(candidate.validation.checks.find(c => c.code === "SHOT_DIALOGUE_SCENE")?.passed).toBe(false);
+    expect(candidate.validation.checks.filter(c => !["PROJECTION_IDENTITIES", "SHOT_SCENE_COVERAGE", "SHOT_DIALOGUE_SCENE"].includes(c.code)).every(c => c.passed)).toBe(true);
     await expect(h.service.acceptArtifact(h.projectId, run.id, candidate.id, { expectedVersion: revision.rowVersion,
       expectedCurrentArtifactId: original.id, contentHash: candidate.contentHash })).rejects.toMatchObject({ code: "FILM_VALIDATION_REQUIRED" });
     expect(filmAllShots((await h.service.get(h.projectId, run.id)).run).map(s => s.shot.shotId)).toEqual(["shot_1", "shot_2"]);

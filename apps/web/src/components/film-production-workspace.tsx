@@ -8,6 +8,7 @@ import {
   FilmProductionClient, clearFilmPending, filmRequestDefinitivelyRejected, readFilmPending, rememberFilmPending, type FilmPendingRequest,
 } from "../lib/film-production-client";
 import { ApiError } from "../lib/studio-client";
+import { filmReworkTarget } from "../lib/film-rework-scope";
 import { WORKBENCH_DRAFTS_CLEARED_EVENT } from "../lib/script-workbench-drafts";
 import { CreatorShell } from "./creator-shell";
 import { FilmProductionStartForm, emptyFilmStart } from "./film-production-start";
@@ -172,7 +173,12 @@ export function FilmProductionWorkspace({ projectId, selectedRunId, initialView 
   const chooseStage = (key: FilmStage) => { setStage(key); stageChosen.current = true; };
   const editArtifact = (artifact: FilmArtifact, content: Record<string, unknown>) => run ? submit(client.editRequest(run, artifact, content)) : Promise.resolve(false);
   const acceptArtifact = (artifact: FilmArtifact) => run ? submit(client.acceptRequest(run, artifact)) : Promise.resolve(false);
-  const rework = (key: FilmStage, instruction: string, artifact: FilmArtifact | null) => run ? submit(client.reworkRequest(run, { stage: key, instruction, scope: artifact?.scope ?? { episodeNos: [], sceneIds: [], shotIds: [] } })) : Promise.resolve(false);
+  const rework = (key: FilmStage, instruction: string, artifact: FilmArtifact | null) => {
+    if (!run) return Promise.resolve(false);
+    const target = filmReworkTarget(run, key, artifact);
+    if (!target) { setActionError("此成果缺少可定位的修改范围，暂不能重做。"); return Promise.resolve(false); }
+    return submit(client.reworkRequest(run, { stage: key, instruction, scope: target.scope }));
+  };
   const regenerate = (shot: FilmMediaShotView, kind: "image" | "prompt") => run ? submit(client.regenerateRequest(run, shot.shot.shotId, kind)) : Promise.resolve(false);
   const savePrompt = (shot: FilmMediaShotView, text: string, expectedVersion: number) => run && shot.frame
     ? submit(client.promptRequest({ ...run, rowVersion: expectedVersion }, shot.shot.shotId, shot.frame.artifactId, shot.frame.object.checksumSha256, text)) : Promise.resolve(false);
@@ -209,7 +215,7 @@ export function FilmProductionWorkspace({ projectId, selectedRunId, initialView 
         : run && (view === "flow" || view === "script") ? <FilmStagePanel run={run} selected={view === "script" ? "screenplay" : stage} onSelect={(key) => { chooseStage(key); setView("flow"); }} busy={disabled} onAccept={acceptArtifact} onEdit={editArtifact} onRework={rework} />
         : run && media ? <>{mediaError || mediaPending ? <p className={styles.notice} role="status">{mediaError ? `媒体状态暂时无法刷新，以下为上次读取结果。${mediaError}` : "正在读取与当前任务一致的媒体版本。"}<button type="button" className={styles.textButton} onClick={() => { void refresh(); }}>刷新素材状态</button></p> : null}
           {view === "shots" ? <FilmShotWorkspace run={run} media={media} busy={disabled || mediaPending} onSave={savePrompt} onRegenerate={regenerate} onDownload={download} onUploadFrame={uploadFrame} onAccept={acceptArtifact} />
-            : view === "videos" ? <FilmVideoReturns run={run} media={media} client={client} blocked={disabled || mediaPending} onRefresh={() => refresh(true)} onDownload={download} />
+            : view === "videos" ? <FilmVideoReturns run={run} media={media} client={client} blocked={disabled || mediaPending} onRefresh={() => refresh(true)} onDownload={download} onAccept={acceptArtifact} />
             : <FilmDelivery run={run} media={media} />}</>
         : <section className={styles.card}><div className={styles.empty}><p>{mediaError ?? "正在读取分镜和制作素材…"}</p><button type="button" className={styles.secondary} onClick={() => { void refresh(); }}>刷新素材状态</button></div></section>}
       <footer className={styles.actions} style={{ marginTop: 24 }}><a className={styles.textButton} href={`/projects/${projectId}/auto`}>查看旧版自动任务</a><a className={styles.textButton} href={`/projects/${projectId}/script`}>打开剧本工作台</a><a className={styles.textButton} href={`/projects/${projectId}`}>手动工作台</a>

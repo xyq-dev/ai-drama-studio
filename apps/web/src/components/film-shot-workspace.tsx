@@ -32,6 +32,7 @@ function PromptEditor({ run, shot, busy, onSave, onRegenerate, onBack, onAccept 
   const [text, setText] = useState(shot.prompt?.value.text ?? "");
   const [baseline, setBaseline] = useState<PromptBaseline>(() => baselineOf(run, shot));
   const [dirty, setDirty] = useState(false);
+  const [draftLoaded, setDraftLoaded] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const changed = baseline.frameId !== (shot.frame?.artifactId ?? null) || baseline.frameHash !== (shot.frame?.object.checksumSha256 ?? null) || baseline.promptId !== (shot.prompt?.artifactId ?? null);
   const promptReady = promptMatchesFrame(shot);
@@ -48,11 +49,17 @@ function PromptEditor({ run, shot, busy, onSave, onRegenerate, onBack, onAccept 
         }
       }
     } catch { /* Invalid recovery data never grants source eligibility. */ }
+    setDraftLoaded(true);
   }, [run.id, shot.shot.shotId]);
   useEffect(() => {
-    if (dirty) return;
+    if (!draftLoaded) return;
+    if (dirty) {
+      // Another shot may advance the run while this draft's exact sources stay unchanged.
+      if (!changed && run.rowVersion > baseline.version) setBaseline(current => ({ ...current, version: run.rowVersion }));
+      return;
+    }
     setText(shot.prompt?.value.text ?? ""); setBaseline(baselineOf(run, shot));
-  }, [dirty, shot.prompt?.artifactId, shot.frame?.artifactId, shot.frame?.object.checksumSha256, run.rowVersion]);
+  }, [draftLoaded, dirty, changed, baseline.version, shot.prompt?.artifactId, shot.frame?.artifactId, shot.frame?.object.checksumSha256, run.rowVersion]);
   function change(value: string) {
     setText(value); setDirty(true);
     try { window.sessionStorage.setItem(promptDraftKey(run.id, shot.shot.shotId), JSON.stringify({ text: value, baseline })); }

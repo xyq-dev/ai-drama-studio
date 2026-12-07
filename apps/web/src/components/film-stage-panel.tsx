@@ -6,6 +6,7 @@ import {
   type FilmArtifact, type FilmProductionRun, type FilmStage,
 } from "@ai-drama/contracts";
 import { buildFilmScreenplayRevision, filmCharacterNames, filmScreenplayEditError, isFilmScreenplay, readFilmScreenplay, restoreFilmScreenplayDraft, type FilmScreenplayContent } from "../lib/film-screenplay-edit";
+import { filmReworkTarget } from "../lib/film-rework-scope";
 import { FilmScreenplayEditor } from "./film-screenplay-editor";
 import styles from "./film-production.module.css";
 
@@ -55,6 +56,7 @@ export function FilmStagePanel({ run, selected, onSelect, busy, onAccept, onEdit
   const [notice, setNotice] = useState<string | null>(null);
   const artifacts = run.artifacts.filter((a) => a.stage === selected && a.kind !== "configuration").sort((a, b) => b.revisionNo - a.revisionNo || b.createdAt.localeCompare(a.createdAt));
   const artifact = artifacts.find((a) => a.id === chosen) ?? artifacts[0] ?? null;
+  const reworkTarget = filmReworkTarget(run, selected, artifact);
   const original = artifact ? filmArtifactText(artifact) : "";
   const screenplayKind = !!artifact && isFilmScreenplay(artifact);
   const screenplay = screenplayKind ? readFilmScreenplay(artifact!.content) : null;
@@ -114,7 +116,7 @@ export function FilmStagePanel({ run, selected, onSelect, busy, onAccept, onEdit
           </div>
           {artifacts.length > 1 ? <label className={styles.field} style={{ marginBottom: 16 }}>查看版本<select value={artifact?.id ?? ""} onChange={(event) => setChosen(event.target.value)}>{artifacts.map((a) => <option key={a.id} value={a.id}>{a.key} · v{a.revisionNo} · {a.stale ? "已失效" : ACCEPTANCE[a.acceptance]}{a.current ? " · 当前采用" : ""}</option>)}</select></label> : null}
           {artifact ? <>
-            {authorOriginal ? <p className={styles.notice}>作者原稿已完整保留。修改将通过下方意见生成独立候选版本。</p> : null}
+            {authorOriginal ? <p className={styles.notice}>{reworkTarget ? "作者原稿已完整保留。修改将通过下方意见生成独立候选版本。" : "作者原稿已完整保留，仅供查阅。请在有明确集、场范围的编剧成果中生成独立候选版本。"}</p> : null}
             {screenplayKind && !screenplay && !authorOriginal ? <p className={styles.notice}>此版本缺少可编辑的完整场次结构，暂不能直接修改正文。</p> : null}
             {editing && screenplayDraft ? <FilmScreenplayEditor key={artifact.id} value={screenplayDraft} names={names} busy={busy} onChange={changeScreenplay} />
               : editing && !screenplayKind ? <label className={styles.field}>编辑正文<textarea className={styles.editor} aria-label="编辑剧本正文" value={text} maxLength={120000} onChange={(event) => changeText(event.target.value)} disabled={busy} /></label>
@@ -129,9 +131,12 @@ export function FilmStagePanel({ run, selected, onSelect, busy, onAccept, onEdit
             </div>
           </> : <div className={styles.empty}><span className={styles.emptyIcon} aria-hidden="true">✦</span><h3>{run.stages.find((s) => s.key === selected)?.state === "skipped" ? "本次不需要独立世界观" : "等待这一阶段的成果"}</h3><p>流程推进后，版本化正文与检查结果会显示在这里。</p></div>}
         </section>
-        <section className={styles.card} aria-labelledby="film-rework-title"><h2 id="film-rework-title">按意见重做</h2><p className={`${styles.muted} ${styles.small}`}>仅处理当前成果绑定的范围，生成新候选并保留历史版本。调用计入本次预算。</p>
+        <section className={styles.card} aria-labelledby="film-rework-title"><h2 id="film-rework-title">按意见重做</h2><p className={`${styles.muted} ${styles.small}`}>{reworkTarget?.projectWide
+          ? `此成果由本任务全部 ${reworkTarget.scope.episodeNos.length} 集共用，将生成新候选并保留历史版本。调用计入本次预算。`
+          : artifact && !reworkTarget ? "此成果缺少可定位的集、场或镜头范围，暂不能重做。"
+            : "仅处理当前成果绑定的范围，生成新候选并保留历史版本。调用计入本次预算。"}</p>
           <label className={styles.field}>修改意见<textarea rows={3} maxLength={12000} value={instruction} onChange={(event) => setInstruction(event.target.value)} disabled={busy} placeholder="例如：保留剧情和结局，让这一场的对白更克制。" /></label>
-          <div className={styles.actions} style={{ marginTop: 16 }}><button type="button" className={styles.secondary} disabled={busy || !instruction.trim() || !artifact} onClick={() => { void onRework(selected, instruction.trim(), artifact).then((ok) => { if (ok) setInstruction(""); }); }}>按意见重做本阶段</button></div>
+          <div className={styles.actions} style={{ marginTop: 16 }}><button type="button" className={styles.secondary} disabled={busy || !instruction.trim() || !reworkTarget} onClick={() => { void onRework(selected, instruction.trim(), artifact).then((ok) => { if (ok) setInstruction(""); }); }}>{reworkTarget?.projectWide ? `重做全部 ${reworkTarget.scope.episodeNos.length} 集的${FILM_STAGE_LABELS[selected]}` : "按意见重做本阶段"}</button></div>
         </section>
       </div>
       <aside>

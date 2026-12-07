@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { FILM_VIDEO_MAX_BYTES, type FilmMediaView, type FilmProductionRun, type FilmVideoUploadStart } from "@ai-drama/contracts";
+import { FILM_VIDEO_MAX_BYTES, type FilmArtifact, type FilmMediaView, type FilmProductionRun, type FilmVideoUploadStart } from "@ai-drama/contracts";
 import { ApiError } from "../lib/studio-client";
 import { FilmProductionClient, filmRequestDefinitivelyRejected } from "../lib/film-production-client";
 import { useModalKeyboard } from "../lib/modal-keyboard";
@@ -22,9 +22,10 @@ function readJournal(projectId: string, runId: string): UploadJournal | null {
 const uploadLabels = { CREATED: "等待传输", UPLOADING: "传输中", UPLOADED: "传输完成，待校验", VALIDATING: "正在校验", READY: "校验通过", STALE: "来源过期，已存历史", FAILED: "校验失败" };
 const expiredUploadNotice = "上次上传会话已过期，已结束该会话。请重新选择文件开始新上传。";
 
-export function FilmVideoReturns({ run, media, client, blocked, onRefresh, onDownload }: {
+export function FilmVideoReturns({ run, media, client, blocked, onRefresh, onDownload, onAccept }: {
   run: FilmProductionRun; media: FilmMediaView; client: FilmProductionClient; blocked: boolean;
   onRefresh: () => Promise<void>; onDownload: (artifactId: string) => Promise<void>;
+  onAccept?: (artifact: FilmArtifact) => Promise<boolean>;
 }) {
   const [packageId, setPackageId] = useState<string | null>(null);
   const [unitId, setUnitId] = useState<string | null>(null);
@@ -129,7 +130,13 @@ export function FilmVideoReturns({ run, media, client, blocked, onRefresh, onDow
             const shots = unit.shots.map((ref) => media.shots.find((item) => item.shot.shotId === ref.shotId)).filter((item) => !!item);
             const upload = [...media.uploads].reverse().find((item) => item.packageArtifactId === pack.artifactId && item.unitId === unit.unitId);
             const ready = shots.length === unit.shots.length && shots.every((item) => !!item.video);
-            return <article className={styles.uploadUnit} key={`${pack.artifactId}:${unit.unitId}`}><h3>镜头 {shots.map((item) => String(item.shot.shotNo).padStart(2, "0")).join("、")} · {unit.shots.length > 1 ? "连续生成单元" : "单镜头"}</h3><p>{shots[0]?.shot.title ?? `视频段 ${index + 1}`} · {(unit.durationMs / 1000).toFixed(1)} 秒</p><span className={`${styles.badge} ${ready ? styles.success : styles.warning}`}>{ready ? "视频已就绪" : upload ? uploadLabels[upload.state] : "等待上传"}</span>{upload?.error ? <p className={styles.error} style={{ marginTop: 12, marginBottom: 0 }}>{upload.error.message}</p> : null}</article>;
+            const packArtifact = run.artifacts.find(artifact => artifact.id === pack.artifactId);
+            const candidate = upload?.state === "READY" && packArtifact ? run.artifacts.find(artifact => artifact.id === upload.videoArtifactId
+              && artifact.kind === "external_video" && !artifact.current && !artifact.stale && !artifact.adoption
+              && artifact.generation === run.generation && artifact.validation.status === "passed"
+              && artifact.dependencies.some(source => source.artifactId === packArtifact.id && source.contentHash === packArtifact.contentHash)) : undefined;
+            return <article className={styles.uploadUnit} key={`${pack.artifactId}:${unit.unitId}`}><h3>镜头 {shots.map((item) => String(item.shot.shotNo).padStart(2, "0")).join("、")} · {unit.shots.length > 1 ? "连续生成单元" : "单镜头"}</h3><p>{shots[0]?.shot.title ?? `视频段 ${index + 1}`} · {(unit.durationMs / 1000).toFixed(1)} 秒</p><span className={`${styles.badge} ${ready && !candidate ? styles.success : styles.warning}`}>{candidate ? "新视频待采用" : ready ? "视频已就绪" : upload ? uploadLabels[upload.state] : "等待上传"}</span>{upload?.error ? <p className={styles.error} style={{ marginTop: 12, marginBottom: 0 }}>{upload.error.message}</p> : null}
+              {candidate ? <div className={styles.actions} style={{ marginTop: 12 }}><a className={styles.secondary} href={`/api/v1/projects/${run.projectId}/film-runs/${run.id}/media/${candidate.id}/content`} target="_blank" rel="noreferrer">预览待采用视频</a><button type="button" className={styles.primary} disabled={blocked || working || !onAccept} onClick={() => { if (onAccept) void onAccept(candidate); }}>采用视频</button></div> : null}</article>;
           }))}</div>
         </> : <div className={styles.empty}><h3>等待可用制作包</h3><p>分镜图与视频提示词就绪后，可下载制作包，在外部生成视频，再回到这里上传。</p></div>}
         {!modalOpen && error ? <p className={styles.error} role="alert" style={{ marginTop: 16 }}>{error}</p> : null}

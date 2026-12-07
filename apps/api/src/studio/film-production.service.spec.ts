@@ -23,6 +23,30 @@ function setup(execute: (r: FilmExecutionRequest) => Promise<FilmExecutionResult
   const start = (extra: Record<string, unknown> = {}, target = projectId) => service.start(target, { idea: "雨夜便利店", policy: { allowUnpricedCalls: true }, ...extra }, { actorId: "creator", traceId: "test", idempotencyKey: randomUUID() });
   return { workspaceId, projectId, store, executor, service, deps, start };
 }
+async function pendingManualVideos(autoPostprocess = true) {
+  const h = setup(), { run } = await h.start({ policy: { allowUnpricedCalls: true, autoAccept: false, autoPostprocess } });
+  // Earlier creative stages were manually approved; exercise the actual upload/adoption paths from this waiting snapshot.
+  const waiting = await h.store.change({ workspaceId: h.workspaceId, projectId: h.projectId, runId: run.id }, null, r => {
+    r.state = "WAITING_EXTERNAL_VIDEO"; r.currentStage = null;
+    for (const stage of r.stages) if (stage.state !== "skipped") stage.state = "complete";
+    for (const [index, unitIds] of [["unit1", "unit2"], ["unit3"]].entries()) {
+      const pack = filmMakeArtifact(r, "cinedance", { key: `video_package:scene${index}`, kind: "video_package",
+        content: { units: unitIds.map(unitId => ({ unitId })) }, validation: valid }, now.toISOString());
+      r.artifacts.push(pack); filmAdoptArtifact(r, pack.id, null, "human_approved");
+    }
+  });
+  const uploaded = await h.service.appendExternalArtifacts(h.projectId, run.id, {
+    expectedVersion: waiting.rowVersion, expectedGeneration: waiting.generation,
+    artifacts: waiting.artifacts.filter(a => a.kind === "video_package").flatMap(pack =>
+      (pack.content.units as { unitId: string }[]).map(({ unitId }) => ({ key: `external_video:${unitId}`, kind: "external_video",
+        content: { unitId }, validation: valid, dependencies: [{ artifactId: pack.id, contentHash: pack.contentHash }] }))),
+  });
+  const accept = (current: typeof uploaded, candidate: FilmArtifact) => h.service.acceptArtifact(h.projectId, run.id, candidate.id, {
+    expectedVersion: current.rowVersion, expectedCurrentArtifactId: current.artifacts.find(a => a.key === candidate.key && a.current)?.id ?? null,
+    contentHash: candidate.contentHash,
+  });
+  return { ...h, uploaded, accept, candidates: uploaded.artifacts.filter(a => a.kind === "external_video"), scheduled: vi.spyOn(h.deps, "schedule") };
+}
 describe("durable film orchestration", () => {
   it("runs all eight stages, skips optional worldbuilding and stops at external video without claiming human approval", async () => {
     const h = setup(), { run } = await h.start(); await h.service.drive(h.projectId, run.id);
@@ -208,6 +232,65 @@ describe("durable film orchestration", () => {
     const late = await h.service.appendExternalArtifacts(h.projectId, run.id, { expectedVersion: canceled.rowVersion, expectedGeneration: canceled.generation,
       artifacts: [{ ...draft, content: { shotId: "shot1", fixture: "late-frame" } }] });
     expect(late.state).toBe("CANCELED"); expect(late.artifacts.at(-1)).toMatchObject({ current: false, stale: true });
+  });
+  it.each([true, false])("advances the last manually accepted video atomically across every package unit with autoPostprocess=%s", async (autoPostprocess) => {
+    const h = await pendingManualVideos(autoPostprocess); let current = h.uploaded;
+    expect(h.candidates.every(a => !a.current && !a.adoption)).toBe(true);
+    await expect(h.service.notifyUploads(h.projectId, current.id, { expectedVersion: current.rowVersion, expectedGeneration: current.generation }))
+      .rejects.toMatchObject({ code: "FILM_VIDEOS_INCOMPLETE" });
+    expect((await h.service.get(h.projectId, current.id)).run).toEqual(current);
+    for (const candidate of h.candidates.slice(0, -1)) {
+      current = (await h.accept(current, candidate)).run;
+      expect(current).toMatchObject({ state: "WAITING_EXTERNAL_VIDEO", currentStage: null });
+      expect(h.scheduled).not.toHaveBeenCalled();
+    }
+    const before = current;
+    current = (await h.accept(current, h.candidates.at(-1)!)).run;
+    expect(current).toMatchObject({ state: autoPostprocess ? "POSTPROCESSING" : "PAUSED", currentStage: "postprocess",
+      rowVersion: before.rowVersion + 1, generation: before.generation, calls: before.calls, leaseOwner: before.leaseOwner, leaseUntil: before.leaseUntil });
+    expect(current.artifacts.filter(a => a.kind === "external_video").every(a => a.current && a.acceptance === "human_approved")).toBe(true);
+    expect(current.blockers).toEqual(autoPostprocess ? [] : [{ code: "FILM_POSTPROCESS_PAUSED", message: "视频已齐，点击继续开始后期。" }]);
+    expect(h.scheduled).toHaveBeenCalledTimes(autoPostprocess ? 1 : 0); expect(h.executor.execute).not.toHaveBeenCalled();
+    if (!autoPostprocess) {
+      const resumed = (await h.service.resume(h.projectId, current.id, { expectedVersion: current.rowVersion })).run;
+      expect(resumed.state).toBe("POSTPROCESSING"); expect(h.scheduled).toHaveBeenCalledTimes(1);
+    }
+  });
+  it.each(["paused", "disabled"] as const)("accepts complete videos without automatically running a %s production", async (mode) => {
+    const h = await pendingManualVideos(); let current = h.uploaded;
+    if (mode === "paused") current = (await h.service.pause(h.projectId, current.id, { expectedVersion: current.rowVersion })).run;
+    else h.deps.enabled = false;
+    const blockers = current.blockers;
+    for (const candidate of h.candidates) current = (await h.accept(current, candidate)).run;
+    expect(current).toMatchObject({ state: "PAUSED", currentStage: "postprocess", generation: h.uploaded.generation });
+    if (mode === "paused") expect(current.blockers).toEqual(blockers);
+    else expect(current.blockers[0]?.code).toBe("FILM_DISABLED");
+    expect(h.scheduled).not.toHaveBeenCalled(); expect(h.executor.execute).not.toHaveBeenCalled();
+    if (mode === "disabled") {
+      await expect(h.service.resume(h.projectId, current.id, { expectedVersion: current.rowVersion })).rejects.toMatchObject({ code: "FILM_DISABLED" });
+      h.deps.enabled = true;
+    }
+    expect((await h.service.resume(h.projectId, current.id, { expectedVersion: current.rowVersion })).run.state).toBe("POSTPROCESSING");
+    expect(h.scheduled).toHaveBeenCalledTimes(1);
+  });
+  it("rolls back the last adoption together with advancement when another active run occupies capacity", async () => {
+    const h = await pendingManualVideos(); let current = h.uploaded;
+    for (const candidate of h.candidates.slice(0, -1)) current = (await h.accept(current, candidate)).run;
+    const otherProject = randomUUID(), other = (await h.start({}, otherProject)).run; h.scheduled.mockClear();
+    await expect(h.accept(current, h.candidates.at(-1)!)).rejects.toMatchObject({ code: "FILM_RUN_ACTIVE" });
+    expect((await h.service.get(h.projectId, current.id)).run).toEqual(current); expect(h.scheduled).not.toHaveBeenCalled();
+    await h.service.pause(otherProject, other.id, { expectedVersion: other.rowVersion });
+    const accepted = (await h.accept(current, h.candidates.at(-1)!)).run;
+    expect(accepted).toMatchObject({ state: "POSTPROCESSING", rowVersion: current.rowVersion + 1 });
+    expect(h.scheduled).toHaveBeenCalledTimes(1);
+  });
+  it.each(["version", "inactive"] as const)("preserves the %s guard before committing a last-video adoption", async (guard) => {
+    const h = await pendingManualVideos(); let current = h.uploaded;
+    for (const candidate of h.candidates.slice(0, -1)) current = (await h.accept(current, candidate)).run;
+    if (guard === "inactive") h.store.inactiveProjects.add(h.projectId);
+    const input = guard === "version" ? { ...current, rowVersion: current.rowVersion - 1 } : current;
+    await expect(h.accept(input, h.candidates.at(-1)!)).rejects.toMatchObject({ code: guard === "version" ? "VERSION_CONFLICT" : "FILM_PROJECT_INACTIVE" });
+    expect(h.store.runs.get(current.id)).toEqual(current); expect(h.scheduled).not.toHaveBeenCalled();
   });
   it.each(["frame", "video_prompt"] as const)("retires a completed shot rework before a manual %s on another shot, preserving unrelated sources and stale upload fences", async (kind) => {
     const h = setup(), { run } = await h.start(); await h.service.drive(h.projectId, run.id);

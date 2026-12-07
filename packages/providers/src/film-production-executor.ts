@@ -433,9 +433,12 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       const value = filmShotPlanSchema.parse(content), script = filmFindArtifact(run, `screenplay:${episodeNo}`);
       const scenes = script ? filmScreenplaySchema.parse(script.content).scenes : [];
       check("SHOT_SCOPE", value.shots.length <= run.input.settings.maxShots && value.shots.every(s => s.episodeNo === episodeNo && scenes.some(scene => scene.sceneId === s.sceneId)), "镜头必须属于本集有效场次且数量不得超限。");
+      check("SHOT_SCENE_COVERAGE", scenes.length > 0 && scenes.every(scene => value.shots.some(shot => shot.sceneId === scene.sceneId)), "本集每个已锁定剧本场次都必须至少有一个镜头，包括无对白场次。");
       check("SHOT_IDS", new Set(value.shots.map(s => s.shotId)).size === value.shots.length, "镜头ID必须唯一。");
       const expected = scenes.flatMap(s => s.dialogue), actual = value.shots.flatMap(s => s.dialogue);
       check("SHOT_DIALOGUE", expected.length === actual.length && expected.every(l => actual.filter(a => a.lineId === l.lineId && a.characterId === l.characterId && a.text === l.text).length === 1), "镜头对白必须一对一保留剧本对白，不得遗漏、重复或改写。");
+      check("SHOT_DIALOGUE_SCENE", value.shots.every(shot => shot.dialogue.every(line => scenes.some(scene => scene.sceneId === shot.sceneId
+        && scene.dialogue.some(source => source.lineId === line.lineId && source.characterId === line.characterId && source.text === line.text)))), "每条镜头对白必须来自本镜所属的剧本场次，不能跨场次调换。");
       check("SHOT_CHARACTERS", value.shots.every(s => s.characterIds.every(id => ids.has(id))), "镜头只能引用当前角色。");
       const otherIds = new Set(filmAllShots(run).filter(s => s.shot.episodeNo !== episodeNo).map(s => s.shot.shotId));
       check("SHOT_GLOBAL_IDS", value.shots.every(s => !otherIds.has(s.shotId)), "不同集的镜头ID不能重复。");

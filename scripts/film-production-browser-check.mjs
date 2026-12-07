@@ -14,6 +14,7 @@ const web = resolve(root, "apps/web");
 const webRequire = createRequire(resolve(web, "package.json"));
 const apiRequire = createRequire(resolve(root, "apps/api/package.json"));
 const loadTs = apiRequire("tsx/cjs/api").require;
+const { filmHash } = apiRequire("@ai-drama/domain");
 const f = loadTs(resolve(web, "src/components/film-production.test-fixtures.ts"), import.meta.url);
 const { FILM_TEST_PROJECT: projectId, FILM_TEST_RUN: runId, filmFixtureId } = f;
 const path = `/projects/${projectId}/film-runs`;
@@ -24,7 +25,7 @@ await mkdir(output, { recursive: true });
 await mkdir(screenshotOutput, { recursive: true });
 const csrf = "f".repeat(43);
 let run = null, media = null, options = f.filmFixtureOptions(), lastWrite = null;
-const calls = [], errors = [], externalRequests = [], screenshots = [];
+const calls = [], errors = [], externalRequests = [], screenshots = [], manualVideoAdoptions = [];
 const receipts = new Map();
 const uploadSessions = new Map();
 const imageSessions = new Map();
@@ -44,6 +45,24 @@ function send(res, body, status = 200, headers = {}) { res.writeHead(status, { "
 async function body(req) { const chunks = []; for await (const chunk of req) chunks.push(chunk); return Buffer.concat(chunks); }
 function syncVersion() { if (media && run) { media.runVersion = run.rowVersion; media.runState = run.state; } }
 function installReady() { run = f.filmFixtureRun(); media = f.filmFixtureMedia(run); syncVersion(); }
+function installManualVideoCandidate() {
+  installReady(); run.input.policy.autoAccept = false; run.input.policy.autoPostprocess = false;
+  const pack = media.packages[0], unit = pack.manifest.units[0];
+  media.packages = [pack]; media.shots = media.shots.filter(item => unit.shots.some(ref => ref.shotId === item.shot.shotId));
+  const packArtifact = { ...f.filmFixtureArtifact("cinedance", 200, ""), id: pack.artifactId, key: "video_package:S01", kind: "video_package",
+    content: pack.manifest, contentHash: filmHash(pack.manifest), acceptance: "human_approved" };
+  const uploadId = filmFixtureId(nextId++);
+  const object = { objectKey: `fixture/${uploadId}.webm`, checksumSha256: createHash("sha256").update(video).digest("hex"), byteSize: video.length, mimeType: "video/webm", durationMs: 12000, width: 270, height: 480 };
+  const probe = { width: 270, height: 480, durationMs: 12000, frameRate: 24, videoCodec: "vp8", audioCodec: "opus", hasAudio: true, decoded: true, checksumSha256: object.checksumSha256, byteSize: video.length };
+  const content = { unitId: unit.unitId, uploadId, object, probe, shots: unit.shots };
+  const candidate = { ...f.filmFixtureArtifact("cinedance", nextId++, ""), key: `external_video:${unit.unitId}`, kind: "external_video", content, contentHash: filmHash(content),
+    current: false, acceptance: "validated", source: "external", dependencies: [{ artifactId: packArtifact.id, contentHash: packArtifact.contentHash }],
+    scope: { episodeNos: [1], sceneIds: ["S01"], shotIds: unit.shots.map(ref => ref.shotId) } };
+  run.artifacts.push(packArtifact, candidate);
+  media.uploads = [{ id: uploadId, runId: run.id, packageArtifactId: packArtifact.id, unitId: unit.unitId, fileName: "manual-scene-1.webm", byteSize: video.length,
+    receivedBytes: video.length, contentType: "video/webm", state: "READY", error: null, probe, videoArtifactId: candidate.id, createdAt: f.FILM_TEST_DATE, expiresAt: "2027-01-01T00:00:00.000Z" }];
+  syncVersion(); return candidate;
+}
 async function handle(req, res) {
   const url = new URL(req.url, "http://127.0.0.1"), route = url.pathname.replace(/^\/api\/v1/, ""), method = req.method;
   if (method === "GET") {
@@ -99,6 +118,18 @@ async function handle(req, res) {
     assert.equal(input.expectedCurrentArtifactId, current?.id ?? null); assert.equal(input.contentHash, candidate.contentHash);
     if (current) current.current = false; candidate.current = true; candidate.acceptance = "human_approved";
     if (candidate.kind === "frame") { const shot = media.shots.find((item) => candidate.key === `frame:${item.shot.shotId}`); assert.ok(shot); shot.frame = { artifactId: candidate.id, object: candidate.content.object, contentUrl: `/api/v1${runPath}/media/${candidate.id}/content`, acceptance: candidate.acceptance }; shot.prompt.stale = true; shot.state = "stale"; media.packages.forEach((pack) => { if (pack.manifest.shots.some((item) => item.shot.shotId === shot.shot.shotId)) pack.stale = true; }); }
+    if (candidate.kind === "external_video") {
+      assert.equal(run.input.policy.autoAccept, false); assert.equal(candidate.validation.status, "passed");
+      const pack = media.packages.find(pack => !pack.stale && candidate.dependencies.some(ref => ref.artifactId === pack.artifactId));
+      const packArtifact = run.artifacts.find(item => item.id === pack?.artifactId);
+      assert.ok(packArtifact?.current && candidate.dependencies.some(ref => ref.artifactId === packArtifact.id && ref.contentHash === packArtifact.contentHash));
+      const unit = pack.manifest.units.find(unit => unit.unitId === candidate.content.unitId); assert.ok(unit);
+      for (const ref of unit.shots) {
+        const shot = media.shots.find(item => item.shot.shotId === ref.shotId); assert.ok(shot);
+        shot.video = { artifactId: candidate.id, contentUrl: `/api/v1${runPath}/media/${candidate.id}/content`, startMs: ref.startMs, endMs: ref.endMs };
+      }
+      if (media.shots.every(shot => shot.video)) { run.currentStage = "postprocess"; run.state = run.input.policy.autoPostprocess ? "POSTPROCESSING" : "PAUSED"; }
+    }
     run.rowVersion++; syncVersion(); reply = { run };
   } else if (route.endsWith("/prompt")) {
     assert.equal(input.expectedVersion, run.rowVersion); const shot = media.shots.find((item) => route.includes(item.shot.shotId)); assert.ok(shot);
@@ -248,8 +279,39 @@ try {
       assert.equal(await page.getByRole("button", { name: "采用此版本", exact: true }).isEnabled(), false);
     }
   }
+  for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+    await page.context().close();
+    const candidate = installManualVideoCandidate(), expectedVersion = run.rowVersion;
+    page = await openPage(viewport.width, viewport.height, "videos");
+    await page.getByText("新视频待采用", { exact: true }).waitFor();
+    assert.equal(await page.getByText("0 / 2 镜已就绪", { exact: true }).count(), 1);
+    const acceptButton = page.getByRole("button", { name: "采用视频", exact: true });
+    assert.equal(await acceptButton.isEnabled(), true); await acceptButton.scrollIntoViewIfNeeded();
+    await shot(`16-video-manual-adoption-${viewport.width}`);
+    const previewLink = page.getByRole("link", { name: "预览待采用视频", exact: true }), contentUrl = `/api/v1${runPath}/media/${candidate.id}/content`;
+    assert.equal(await previewLink.getAttribute("href"), contentUrl);
+    const opened = page.waitForEvent("popup"); await previewLink.click(); const preview = await opened;
+    preview.on("pageerror", error => errors.push(error.message));
+    await preview.waitForLoadState("domcontentloaded");
+    await preview.waitForFunction(() => { const video = document.querySelector("video"); return video?.error || video?.readyState >= 1; });
+    const previewMetadata = await preview.locator("video").evaluate(video => ({ error: video.error?.message ?? null, width: video.videoWidth, height: video.videoHeight, duration: video.duration }));
+    assert.equal(new URL(preview.url()).pathname, contentUrl); assert.equal(previewMetadata.error, null);
+    assert.ok(previewMetadata.width === 270 && previewMetadata.height === 480 && Math.abs(previewMetadata.duration - 12) < 0.1);
+    await preview.close(); await page.bringToFront();
+    await acceptButton.click();
+    await page.getByText("2 / 2 镜已就绪", { exact: true }).waitFor();
+    assert.equal(lastWrite.route, `${runPath}/artifacts/${candidate.id}/accept`);
+    assert.deepEqual(lastWrite.input, { expectedVersion, expectedCurrentArtifactId: null, contentHash: candidate.contentHash });
+    assert.equal(candidate.current, true); assert.equal(run.state, "PAUSED"); assert.equal(run.currentStage, "postprocess");
+    assert.equal(await page.getByRole("button", { name: "采用视频", exact: true }).count(), 0);
+    await nav("创作流程").click();
+    await page.getByRole("definition").filter({ hasText: /^已暂停$/ }).waitFor();
+    await page.getByRole("button", { name: "继续任务", exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "继续任务", exact: true }).isEnabled(), true);
+    manualVideoAdoptions.push({ viewport, artifactId: candidate.id, request: structuredClone(lastWrite), preview: previewMetadata, result: { state: run.state, currentStage: run.currentStage, readyShots: media.shots.filter(shot => shot.video).length } });
+  }
   assert.equal(errors.length, 0, errors.join("\n")); assert.equal(externalRequests.length, 0); assert.equal(calls.some((call) => /VIDEO_GENERATE|video\.generate/.test(call.route)), false);
-  const evidence = JSON.stringify({ kind: "real-next-chromium-with-stateful-mock-api", note: "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates a local playable VP8/Opus WebM sample only. The 12 MiB padded File checks transport integrity only, not media acceptance. No real provider or production data is used.", browser: browser.version(), playback, screenshots, calls, errors, externalRequests, paidCalls: 0, videoGenerationCalls: 0, uploadStreamBytes: largeReceipt.byteSize, uploadStreamSha256: largeReceipt.sha256, checks: ["four-entry setup and explicit budget", "pause/resume keep same task", "editable screenplay saves unadopted candidate", "real image bytes rendered", "image change invalidates prompt/package", "scene ZIP download", "File video upload and one-file/two-shot mapping", "12 MiB browser File through Next streaming route reaches API byte-for-byte", "candidate video metadata and advancing decoded playback", "1440/1280/390 no document overflow", "shared top navigation without creator sidebar", "upload dialog Escape returns focus"] }, null, 2);
+  const evidence = JSON.stringify({ kind: "real-next-chromium-with-stateful-mock-api", note: "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates a local playable VP8/Opus WebM sample only. The 12 MiB padded File checks transport integrity only, not media acceptance. No real provider or production data is used.", browser: browser.version(), playback, manualVideoAdoptions, screenshots, calls, errors, externalRequests, paidCalls: 0, videoGenerationCalls: 0, uploadStreamBytes: largeReceipt.byteSize, uploadStreamSha256: largeReceipt.sha256, checks: ["four-entry setup and explicit budget", "pause/resume keep same task", "editable screenplay saves unadopted candidate", "real image bytes rendered", "image change invalidates prompt/package", "scene ZIP download", "File video upload and one-file/two-shot mapping", "12 MiB browser File through Next streaming route reaches API byte-for-byte", "candidate video metadata and advancing decoded playback", "1440/390 manual video preview, exact adoption CAS, and postprocess pause", "1440/1280/390 no document overflow", "shared top navigation without creator sidebar", "upload dialog Escape returns focus"] }, null, 2);
   await writeFile(resolve(output, "evidence.json"), evidence);
   await writeFile(resolve(screenshotOutput, "evidence.json"), evidence);
   console.log(JSON.stringify({ passed: true, screenshots: screenshots.length, writes: calls.length, paidCalls: 0, videoGenerationCalls: 0, output, screenshotOutput }));

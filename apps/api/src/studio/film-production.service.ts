@@ -29,6 +29,31 @@ function retireCompletedRework(run: FilmProductionRun): void {
   if (run.rework && run.currentStage === null && ["WAITING_EXTERNAL_VIDEO", "PREVIEW_READY"].includes(run.state)
     && !run.calls.some(c => ["reserved", "submitted", "pending", "unknown"].includes(c.state))) run.rework = null;
 }
+/** Run inside the adoption transaction; incomplete candidates must not undo a valid manual adoption. */
+function advanceUploadedVideos(run: FilmProductionRun, enabled: boolean, requireComplete = false): boolean {
+  const incomplete = (code: string, message: string): false => { if (requireComplete) fail(code, message); return false; };
+  const artifacts = filmCurrentArtifacts(run), packages = artifacts.filter(a => a.kind === "video_package");
+  if (!packages.length) return incomplete("FILM_PACKAGE_REQUIRED", "尚未生成当前制作包。");
+  for (const pack of packages) {
+    const units = pack.content.units;
+    if (!Array.isArray(units) || !units.length) return incomplete("FILM_PACKAGE_INVALID", "制作包没有有效生成单元。");
+    for (const unit of units) {
+      const unitId = unit && typeof unit === "object" ? (unit as Record<string, unknown>).unitId : null;
+      if (typeof unitId !== "string" || !artifacts.some(a => a.kind === "external_video" && a.content.unitId === unitId
+        && a.dependencies.some(ref => ref.artifactId === pack.id && ref.contentHash === pack.contentHash))) {
+        return incomplete("FILM_VIDEOS_INCOMPLETE", "尚有镜头视频未就绪。");
+      }
+    }
+  }
+  run.currentStage = "postprocess";
+  if (run.state === "PAUSED") return false;
+  const automatic = enabled && run.input.policy.autoPostprocess;
+  run.state = automatic ? "POSTPROCESSING" : "PAUSED";
+  run.blockers = automatic ? [] : [enabled
+    ? { code: "FILM_POSTPROCESS_PAUSED", message: "视频已齐，点击继续开始后期。" }
+    : { code: "FILM_DISABLED", message: "视频已齐；创作能力恢复后点击继续开始后期。" }];
+  return automatic;
+}
 function fail(code: string, message: string): never { throw new PersistenceError(code, message); }
 function safeError(error: unknown): { code: string; message: string } {
   return error instanceof DomainError || error instanceof PersistenceError || error instanceof FilmNotSentError
@@ -183,12 +208,16 @@ export class FilmProductionService {
   }
   async acceptArtifact(projectId: string, runId: string, artifactId: string, raw: unknown) {
     const parsed = filmAcceptArtifactSchema.safeParse(raw); if (!parsed.success) fail("VALIDATION_ERROR", "采用请求无效。");
+    let continuePostprocess = false;
     const run = await this.deps.store.change(this.scope(projectId, runId), parsed.data.expectedVersion, (r) => {
       if (r.state === "CANCELED") fail("FILM_TERMINAL", "已取消的任务不能采用新成果。");
       const candidate = r.artifacts.find(a => a.id === artifactId), wasCurrent = candidate?.current === true;
       const stale = filmAdoptArtifact(r, artifactId, parsed.data.expectedCurrentArtifactId, "human_approved", parsed.data.contentHash, storeActorId(), this.now());
       const synchronize = candidate && !wasCurrent && ["synopsis", "characters", "worldbuilding", "screenplay", "treatment", "acting", "shot_plan", "asset_catalog", "frame", "video_prompt"].includes(candidate.kind);
-      if (synchronize && candidate.stage !== "postprocess") {
+      if (candidate?.kind === "external_video" && (r.state === "WAITING_EXTERNAL_VIDEO"
+        || (r.state === "PAUSED" && (r.currentStage === null || r.currentStage === "postprocess")))) {
+        continuePostprocess = advanceUploadedVideos(r, this.enabled());
+      } else if (synchronize && candidate.stage !== "postprocess") {
         if (r.calls.some(c => ["reserved", "submitted", "pending", "unknown"].includes(c.state))) fail("FILM_REQUEST_UNSETTLED", "请先等待或核实尚未结束的请求，再采用新的来源。");
         // A new accepted source begins a new derivation pass, not another AI rewrite of the accepted text.
         r.generation++; r.rework = null;
@@ -196,7 +225,9 @@ export class FilmProductionService {
         const stage = r.stages.find(s => s.key === candidate.stage)!; stage.state = "pending"; stage.revisionRounds = 0;
         r.state = "NEEDS_ATTENTION"; r.blockers = [{ code: "FILM_SOURCE_CHANGED", message: "新版本已采用，点击继续同步受影响的生产成果。", stage: candidate.stage }];
       } else if (stale.length) { r.state = "NEEDS_ATTENTION"; r.blockers = [{ code: "FILM_SOURCE_CHANGED", message: "新版本已采用，受影响的后续成果需要重新准备。" }]; }
-    }); return { run };
+    });
+    if (continuePostprocess && run.state === "POSTPROCESSING") this.schedule(projectId, runId);
+    return { run };
   }
 
   /** Trusted media service only. Upload candidates use the same adoption CAS and dependency checks. */
@@ -246,21 +277,7 @@ export class FilmProductionService {
       if (r.generation !== input.expectedGeneration || r.state === "CANCELED") fail("FILM_SOURCE_CHANGED", "回传来源版本已更新。");
       if (r.state === "POSTPROCESSING" || r.state === "PREVIEW_READY") return;
       if (r.state !== "WAITING_EXTERNAL_VIDEO") fail("FILM_UPLOAD_STATE_INVALID", "任务当前不处于等待视频阶段。");
-      const artifacts = filmCurrentArtifacts(r);
-      const packages = artifacts.filter((a) => a.kind === "video_package");
-      if (!packages.length) fail("FILM_PACKAGE_REQUIRED", "尚未生成当前制作包。");
-      for (const pack of packages) {
-        const units = pack.content.units;
-        if (!Array.isArray(units) || !units.length) fail("FILM_PACKAGE_INVALID", "制作包没有有效生成单元。");
-        for (const unit of units) {
-          const unitId = unit && typeof unit === "object" ? (unit as Record<string, unknown>).unitId : null;
-          if (typeof unitId !== "string" || !artifacts.some((a) => a.kind === "external_video" && a.content.unitId === unitId
-            && a.dependencies.some((ref) => ref.artifactId === pack.id && ref.contentHash === pack.contentHash))) fail("FILM_VIDEOS_INCOMPLETE", "尚有镜头视频未就绪。");
-        }
-      }
-      r.currentStage = "postprocess";
-      r.state = r.input.policy.autoPostprocess ? "POSTPROCESSING" : "PAUSED";
-      r.blockers = r.input.policy.autoPostprocess ? [] : [{ code: "FILM_POSTPROCESS_PAUSED", message: "视频已齐，点击继续开始后期。" }];
+      advanceUploadedVideos(r, this.enabled(), true);
     }); if (run.state === "POSTPROCESSING") this.schedule(projectId, runId); return run;
   }
 

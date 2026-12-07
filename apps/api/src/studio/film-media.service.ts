@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { lstat, mkdir, mkdtemp, realpath, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import {
   FILM_MEDIA_SCHEMA, filmMediaObjectSchema, filmPromptEditSchema, filmShotRegenerateSchema, filmVideoPromptSchema,
@@ -24,6 +24,10 @@ export interface FilmMediaServiceDependencies extends FilmMediaTools {
   clock?: () => Date;
 }
 function fail(code: string, message: string): never { throw new PersistenceError(code, message); }
+const UPLOAD_LEASE_MS = 12 * 60000;
+const activeUploadPaths = new Set<string>();
+type UploadMutation = (mutate: (upload: FilmMediaUploadRecord) => void | Promise<void>) => Promise<FilmMediaUploadRecord>;
+const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 const ref = (a: FilmArtifact) => ({ artifactId: a.id, contentHash: a.contentHash });
 const passed = (code: string, message: string) => ({ status: "passed" as const, checks: [{ code, passed: true, message }] });
 function publicUpload(u: FilmMediaUploadRecord): FilmVideoUpload {
@@ -43,6 +47,7 @@ function manifestOf(artifact: FilmArtifact | undefined): FilmPackageManifest {
   return value;
 }
 export class FilmMediaService {
+  private maintaining = false;
   constructor(private readonly deps: FilmMediaServiceDependencies) {}
   private now(): string { return (this.deps.clock?.() ?? new Date()).toISOString(); }
   private scope(projectId: string, runId: string): FilmUploadScope { return { workspaceId: this.deps.workspaceId, projectId, runId }; }
@@ -54,7 +59,66 @@ export class FilmMediaService {
   }
   private assertPath(path: string): void {
     const root = resolve(this.deps.workDir), file = resolve(path);
-    if (!file.startsWith(root + sep) || !/^film-upload-[A-Za-z0-9]+$/.test(dirname(file).split(sep).at(-1) ?? "") || file.split(sep).at(-1) !== "source") fail("FILM_UPLOAD_FILE_INVALID", "上传暂存文件无效。");
+    if (file !== path || dirname(dirname(file)) !== root || !/^film-upload-[A-Za-z0-9]+$/.test(basename(dirname(file)))
+      || basename(file) !== "source") fail("FILM_UPLOAD_FILE_INVALID", "上传暂存文件无效。");
+  }
+  private async stagedFile(path: string): Promise<boolean> {
+    this.assertPath(path);
+    const directory = await lstat(dirname(path)).catch(error => { if (missing(error)) return null; throw error; });
+    if (!directory) return false;
+    if (!directory.isDirectory() || directory.isSymbolicLink()
+      || await realpath(dirname(path)) !== join(await realpath(this.deps.workDir), basename(dirname(path)))) fail("FILM_UPLOAD_FILE_INVALID", "上传暂存目录无效。");
+    const file = await lstat(path).catch(error => { if (missing(error)) return null; throw error; });
+    if (file && (!file.isFile() || file.isSymbolicLink())) fail("FILM_UPLOAD_FILE_INVALID", "上传暂存文件无效。");
+    return file !== null;
+  }
+  /** Only the exact regular source file is removed; unrelated directory contents are never traversed. */
+  private async discardStaged(path: string): Promise<void> {
+    if (await this.stagedFile(path)) await unlink(path).catch(error => { if (!missing(error)) throw error; });
+    await rmdir(dirname(path)).catch(error => { if (!missing(error) && (error as NodeJS.ErrnoException).code !== "ENOTEMPTY") throw error; });
+  }
+  private async withUploadLease<T>(scope: FilmUploadScope, claim: FilmMediaUploadRecord, work: (change: UploadMutation) => Promise<T>): Promise<T> {
+    const path = claim.uploadPath!; let lease = claim.leaseUntil, sequence = Promise.resolve();
+    const change: UploadMutation = mutate => {
+      const result = sequence.then(() => this.deps.store.change(scope, claim.id, async current => {
+        if (current.uploadPath !== path || current.state !== claim.state || current.leaseUntil !== lease) fail("FILM_UPLOAD_BUSY", "原上传尝试已结束或被接替。");
+        await mutate(current); lease = current.leaseUntil;
+      }));
+      sequence = result.then(() => undefined, () => undefined); return result;
+    };
+    activeUploadPaths.add(path);
+    const heartbeat = setInterval(() => {
+      void change(current => { current.leaseUntil = new Date(Date.parse(this.now()) + UPLOAD_LEASE_MS).toISOString(); }).catch(() => undefined);
+    }, 60000);
+    heartbeat.unref();
+    try { return await work(change); }
+    finally { clearInterval(heartbeat); await sequence; activeUploadPaths.delete(path); }
+  }
+  /** Runtime maintenance calls this even with generation disabled; no owner-visible data or immutable object is deleted. */
+  async maintain(): Promise<void> {
+    if (this.maintaining) return;
+    this.maintaining = true;
+    try {
+      if (!await this.deps.store.ready()) return;
+      const now = this.now(), candidates = await this.deps.store.cleanupCandidates(this.deps.workspaceId, now, 20);
+      for (const candidate of candidates.slice(0, 20)) {
+        if (candidate.workspaceId !== this.deps.workspaceId) continue;
+        await this.deps.store.change(candidate, candidate.id, async current => {
+          const path = current.uploadPath, terminal = ["READY", "STALE"].includes(current.state);
+          if (!path || path !== candidate.uploadPath || activeUploadPaths.has(path) || current.leaseUntil && current.leaseUntil > this.now()
+            || !terminal && current.expiresAt > this.now()) return;
+          let invalidPath = false;
+          try { await this.discardStaged(path); }
+          catch (error) { if (!(error instanceof PersistenceError) || error.code !== "FILM_UPLOAD_FILE_INVALID") throw error; invalidPath = true; }
+          current.uploadPath = null; current.leaseUntil = null;
+          if (!terminal) {
+            current.state = "FAILED"; current.receivedBytes = 0;
+            current.error = invalidPath ? { code: "FILM_UPLOAD_FILE_INVALID", message: "上传暂存路径无效，已解除引用；请重新选择文件。" }
+              : { code: "FILM_UPLOAD_EXPIRED", message: "上传会话已过期，暂存文件已回收，请重新选择文件。" };
+          }
+        }).catch(() => undefined);
+      }
+    } finally { this.maintaining = false; }
   }
   private async notifyReady(projectId: string, run: FilmProductionRun, upload: FilmMediaUploadRecord): Promise<FilmProductionRun> {
     if (upload.state !== "READY" || run.generation !== upload.generation || run.state !== "WAITING_EXTERNAL_VIDEO") return run;
@@ -143,21 +207,33 @@ export class FilmMediaService {
     if (headers.contentType !== before.contentType || headers.contentLength && Number(headers.contentLength) !== before.byteSize) fail("FILM_UPLOAD_HEADERS_INVALID", "上传格式或大小与会话不一致。");
     if (["UPLOADED", "VALIDATING", "READY", "STALE"].includes(before.state)) return { upload: publicUpload(before) };
     const now = this.now();
-    await this.deps.store.change(s, id, u => {
-      if (u.expiresAt <= now) fail("FILM_UPLOAD_EXPIRED", "上传会话已过期，请重新选择文件。");
-      if (!["CREATED", "FAILED", "UPLOADING"].includes(u.state) || u.state === "UPLOADING" && u.leaseUntil && u.leaseUntil > now) fail("FILM_UPLOAD_BUSY", "文件正在上传，请等待原请求。");
-      u.state = "UPLOADING"; u.error = null; u.leaseUntil = new Date(Date.parse(now) + 12 * 60000).toISOString();
-    });
-    await mkdir(this.deps.workDir, { recursive: true }); const dir = await mkdtemp(join(this.deps.workDir, "film-upload-")), path = join(dir, "source");
+    await mkdir(this.deps.workDir, { recursive: true, mode: 0o700 });
+    const dir = await mkdtemp(join(resolve(this.deps.workDir), "film-upload-")), path = join(dir, "source");
+    let claim: FilmMediaUploadRecord;
     try {
-      const hash = await filmWriteStream(stream, path, before.byteSize, before.checksumSha256 ?? undefined);
-      const updated = await this.deps.store.change(s, id, u => { u.uploadPath = path; u.receivedBytes = hash.byteSize; u.checksumSha256 = hash.checksumSha256; u.state = "UPLOADED"; u.leaseUntil = null; });
+      claim = await this.deps.store.change(s, id, async u => {
+        if (u.expiresAt <= now) fail("FILM_UPLOAD_EXPIRED", "上传会话已过期，请重新选择文件。");
+        if (!["CREATED", "FAILED", "UPLOADING"].includes(u.state) || u.leaseUntil && u.leaseUntil > now
+          || u.uploadPath && activeUploadPaths.has(u.uploadPath)) fail("FILM_UPLOAD_BUSY", "文件正在上传，请等待原请求。");
+        if (u.uploadPath) await this.discardStaged(u.uploadPath);
+        u.uploadPath = path; u.receivedBytes = 0; u.probe = null; u.state = "UPLOADING"; u.error = null;
+        u.leaseUntil = new Date(Date.parse(now) + UPLOAD_LEASE_MS).toISOString();
+      });
+    } catch (error) { await this.discardStaged(path); throw error; }
+    return this.withUploadLease(s, claim, async change => {
+      let hash: { byteSize: number; checksumSha256: string };
+      try { hash = await filmWriteStream(stream, path, claim.byteSize, claim.checksumSha256 ?? undefined); }
+      catch {
+        await change(async u => {
+          await this.discardStaged(path); u.uploadPath = null; u.receivedBytes = 0; u.state = "FAILED"; u.leaseUntil = null;
+          u.error = { code: "FILM_UPLOAD_TRANSFER_FAILED", message: "文件未完整送达或校验值不一致，可重试同一会话。" };
+        }).catch(() => undefined);
+        fail("FILM_UPLOAD_TRANSFER_FAILED", "文件上传失败，请重试同一会话。");
+      }
+      // An uncertain database acknowledgement must retain the complete bytes for the original session's recovery.
+      const updated = await change(u => { u.receivedBytes = hash.byteSize; u.checksumSha256 = hash.checksumSha256; u.state = "UPLOADED"; u.leaseUntil = null; });
       return { upload: publicUpload(updated) };
-    } catch {
-      await rm(dir, { recursive: true, force: true });
-      await this.deps.store.change(s, id, u => { u.state = "FAILED"; u.leaseUntil = null; u.error = { code: "FILM_UPLOAD_TRANSFER_FAILED", message: "文件未完整送达或校验值不一致，可重试同一会话。" }; });
-      fail("FILM_UPLOAD_TRANSFER_FAILED", "文件上传失败，请重试同一会话。");
-    }
+    });
   }
   async completeUpload(projectId: string, runId: string, id: string, key: string | undefined) {
     this.key(key); let run = await this.run(projectId, runId); const s = this.scope(projectId, runId), now = this.now();
@@ -165,44 +241,62 @@ export class FilmMediaService {
     if (u.state === "READY" || u.state === "STALE") return { upload: publicUpload(u), run: await this.notifyReady(projectId, run, u) };
     const replay = run.artifacts.find(a => a.kind === "external_video" && a.content.uploadId === id);
     if (replay) {
-      const oldPath = u.uploadPath;
-      u = await this.deps.store.change(s, id, value => { value.state = replay.stale ? "STALE" : "READY"; value.videoArtifactId = replay.id; value.leaseUntil = null; value.uploadPath = null; });
-      if (oldPath) { this.assertPath(oldPath); await rm(dirname(oldPath), { recursive: true, force: true }); }
+      u = await this.deps.store.change(s, id, async value => {
+        if (value.leaseUntil && value.leaseUntil > now || value.uploadPath && activeUploadPaths.has(value.uploadPath)) fail("FILM_UPLOAD_BUSY", "原视频校验仍在进行，请稍后刷新。");
+        if (value.uploadPath) await this.discardStaged(value.uploadPath);
+        value.state = replay.stale ? "STALE" : "READY"; value.videoArtifactId = replay.id; value.leaseUntil = null; value.uploadPath = null;
+      });
       return { upload: publicUpload(u), run: await this.notifyReady(projectId, run, u) };
     }
     u = await this.deps.store.change(s, id, value => {
+      if (value.leaseUntil && value.leaseUntil > now || value.uploadPath && activeUploadPaths.has(value.uploadPath)) fail("FILM_UPLOAD_BUSY", "原视频校验仍在进行，请稍后刷新。");
       if (value.expiresAt <= now || !value.uploadPath) fail("FILM_UPLOAD_EXPIRED", "上传文件已过期或尚未完整送达。");
-      if (value.state === "VALIDATING" && value.leaseUntil && value.leaseUntil > now) fail("FILM_UPLOAD_BUSY", "原视频校验仍在进行，请稍后刷新。");
-      if (!["UPLOADED", "VALIDATING", "FAILED"].includes(value.state)) fail("FILM_UPLOAD_INCOMPLETE", "请先上传完整视频。");
-      value.state = "VALIDATING"; value.error = null; value.leaseUntil = new Date(Date.parse(now) + 12 * 60000).toISOString();
+      if (!["UPLOADED", "VALIDATING", "FAILED", "UPLOADING"].includes(value.state)) fail("FILM_UPLOAD_INCOMPLETE", "请先上传完整视频。");
+      value.state = "VALIDATING"; value.error = null; value.leaseUntil = new Date(Date.parse(now) + UPLOAD_LEASE_MS).toISOString();
     });
-    const path = u.uploadPath!; this.assertPath(path);
-    try {
-      const pack = run.artifacts.find(a => a.id === u.packageArtifactId), manifest = manifestOf(pack), unit = manifest.units.find(x => x.unitId === u.unitId);
-      if (!unit || manifest.manifestHash !== u.manifestHash) fail("FILM_SOURCE_CHANGED", "上传绑定的制作包不匹配。");
-      const probe = await filmValidateVideo(path, this.deps, { contentType: u.contentType, durationMs: unit.durationMs, aspectRatio: manifest.aspectRatio });
-      if (probe.byteSize !== u.byteSize || probe.checksumSha256 !== u.checksumSha256 || unit.shots.some(x => x.endMs > probe.durationMs + 50)) fail("FILM_VIDEO_DURATION_INVALID", "视频没有覆盖完整镜头区间。");
-      const object: FilmMediaObject = { objectKey: filmObjectKey(s, u.id, probe.checksumSha256, u.contentType === "video/mp4" ? "mp4" : "webm"),
-        checksumSha256: probe.checksumSha256, byteSize: probe.byteSize, mimeType: u.contentType, width: probe.width, height: probe.height, durationMs: probe.durationMs };
-      await this.deps.objects.putFile({ key: object.objectKey, path, byteSize: object.byteSize, checksumSha256: object.checksumSha256, contentType: object.mimeType, ifNoneMatch: "*" });
-      await this.deps.store.change(s, id, value => { value.probe = probe; });
-      // Re-read after decoding: concurrent source changes become historical candidates in the core CAS.
-      run = await this.run(projectId, runId);
-      const artifact = { key: `external_video:${unit.unitId}`, kind: "external_video", content: { unitId: unit.unitId, uploadId: id, object, probe, shots: unit.shots },
-        dependencies: [ref(pack!)], scope: { episodeNos: [...new Set(manifest.shots.filter(x => unit.shots.some(y => y.shotId === x.shot.shotId)).map(x => x.shot.episodeNo))], sceneIds: [], shotIds: unit.shots.map(x => x.shotId) },
-        validation: passed("DECODE_HASH_PROFILE_AND_SOURCE", "文件完整解码、大小、SHA-256、画幅、时长、镜头区间与确切制作包均已核对。") };
-      run = await this.deps.core.appendExternalArtifacts(projectId, runId, { expectedVersion: run.rowVersion, expectedGeneration: u.generation, artifacts: [artifact] });
-      const saved = run.artifacts.find(a => a.content.uploadId === id)!;
-      u = await this.deps.store.change(s, id, value => { value.videoArtifactId = saved.id; value.state = saved.stale ? "STALE" : "READY"; value.leaseUntil = null; value.uploadPath = null; });
-      await rm(dirname(path), { recursive: true, force: true });
-      run = await this.notifyReady(projectId, run, u);
-      return { upload: publicUpload(u), run };
-    } catch (error) {
-      const code = error instanceof PersistenceError ? error.code : error instanceof Error && /^FILM_[A-Z_]+$/.test(error.message) ? error.message : "FILM_VIDEO_VALIDATION_FAILED";
-      await this.deps.store.change(s, id, value => { if (value.state === "READY" || value.state === "STALE") return; value.state = "FAILED"; value.leaseUntil = null;
-        value.error = { code, message: "视频校验或保存未完成，请检查格式、画幅、时长及来源版本后重试。" }; });
-      throw new PersistenceError(code, "视频未通过完整校验或保存，请查看回传状态。");
-    }
+    const path = u.uploadPath!;
+    return this.withUploadLease(s, u, async change => {
+      let verified = false;
+      try {
+        if (!await this.stagedFile(path)) fail("FILM_UPLOAD_EXPIRED", "上传暂存文件已不存在，请重新上传。");
+        const pack = run.artifacts.find(a => a.id === u.packageArtifactId), manifest = manifestOf(pack), unit = manifest.units.find(x => x.unitId === u.unitId);
+        if (!unit || manifest.manifestHash !== u.manifestHash) fail("FILM_SOURCE_CHANGED", "上传绑定的制作包不匹配。");
+        const probe = await filmValidateVideo(path, this.deps, { contentType: u.contentType, durationMs: unit.durationMs, aspectRatio: manifest.aspectRatio });
+        if (probe.byteSize !== u.byteSize || u.checksumSha256 && probe.checksumSha256 !== u.checksumSha256
+          || unit.shots.some(x => x.endMs > probe.durationMs + 50)) fail("FILM_VIDEO_DURATION_INVALID", "视频没有覆盖完整镜头区间。");
+        verified = true;
+        await change(value => { value.probe = probe; value.checksumSha256 = probe.checksumSha256; value.receivedBytes = probe.byteSize; });
+        const object: FilmMediaObject = { objectKey: filmObjectKey(s, u.id, probe.checksumSha256, u.contentType === "video/mp4" ? "mp4" : "webm"),
+          checksumSha256: probe.checksumSha256, byteSize: probe.byteSize, mimeType: u.contentType, width: probe.width, height: probe.height, durationMs: probe.durationMs };
+        await this.deps.objects.putFile({ key: object.objectKey, path, byteSize: object.byteSize, checksumSha256: object.checksumSha256, contentType: object.mimeType, ifNoneMatch: "*" });
+        const artifact = { key: `external_video:${unit.unitId}`, kind: "external_video", content: { unitId: unit.unitId, uploadId: id, object, probe, shots: unit.shots },
+          dependencies: [ref(pack!)], scope: { episodeNos: [...new Set(manifest.shots.filter(x => unit.shots.some(y => y.shotId === x.shot.shotId)).map(x => x.shot.episodeNo))], sceneIds: [], shotIds: unit.shots.map(x => x.shotId) },
+          validation: passed("DECODE_HASH_PROFILE_AND_SOURCE", "文件完整解码、大小、SHA-256、画幅、时长、镜头区间与确切制作包均已核对。") };
+        u = await change(async value => {
+          // Fence after object I/O and hold this upload row through publication; a replaced attempt must never publish again.
+          // Core operations do not acquire upload rows. Object transfer and postprocess notification stay outside this lock.
+          value.leaseUntil = new Date(Date.parse(this.now()) + UPLOAD_LEASE_MS).toISOString();
+          run = await this.run(projectId, runId);
+          run = await this.deps.core.appendExternalArtifacts(projectId, runId, { expectedVersion: run.rowVersion, expectedGeneration: value.generation, artifacts: [artifact] });
+          const saved = run.artifacts.find(a => a.content.uploadId === id)!;
+          await this.discardStaged(path); value.videoArtifactId = saved.id; value.state = saved.stale ? "STALE" : "READY"; value.leaseUntil = null; value.uploadPath = null;
+        });
+        run = await this.notifyReady(projectId, run, u);
+        return { upload: publicUpload(u), run };
+      } catch (error) {
+        const code = error instanceof PersistenceError ? error.code : error instanceof Error && /^FILM_[A-Z_]+$/.test(error.message) ? error.message : "FILM_VIDEO_VALIDATION_FAILED";
+        await change(async value => {
+          // Storage/core acknowledgement failures keep validated bytes; only definite validation failures discard them.
+          if (!verified) {
+            if (code !== "FILM_UPLOAD_FILE_INVALID") await this.discardStaged(path);
+            value.uploadPath = null; value.receivedBytes = 0; value.probe = null;
+          }
+          value.state = "FAILED"; value.leaseUntil = null;
+          value.error = { code, message: "视频校验或保存未完成，请检查格式、画幅、时长及来源版本后重试。" };
+        }).catch(() => undefined);
+        throw new PersistenceError(code, "视频未通过完整校验或保存，请查看回传状态。");
+      }
+    });
   }
   async content(projectId: string, runId: string, artifactId: string, range?: string) {
     const run = await this.run(projectId, runId), artifact = run.artifacts.find(a => a.id === artifactId), object = objectOf(artifact);

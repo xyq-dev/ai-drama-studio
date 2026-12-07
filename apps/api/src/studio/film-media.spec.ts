@@ -6,10 +6,10 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { filmProductionStartSchema, type FilmArtifact, type FilmArtifactDraft, type FilmExecutionRequest, type FilmPackageManifest, type FilmProductionRun, type FilmShot, type RealMediaConfiguration } from "@ai-drama/contracts";
+import { filmProductionStartSchema, type FilmArtifact, type FilmArtifactDraft, type FilmExecutionRequest, type FilmPackageManifest, type FilmProductionRun, type FilmScope, type FilmShot, type RealMediaConfiguration } from "@ai-drama/contracts";
 import { filmAdoptArtifact, filmHash, filmLockConfiguration, filmMakeArtifact, newFilmRun } from "@ai-drama/domain";
 import { InMemoryFilmProductionStore } from "@ai-drama/database";
-import { filmDownloadOutput, filmReadImage, filmValidateVideo, filmWriteStream, ServerRealMediaRuntime, type FilmObjectStore, type MediaGenerationRequest, type MediaProviderAdapter, type MediaProviderOutput } from "@ai-drama/providers";
+import { DefaultFilmProductionExecutor, filmCurrentArtifacts, filmDownloadOutput, filmReadImage, filmValidateVideo, filmWriteStream, ServerRealMediaRuntime, type FilmModelPort, type FilmObjectStore, type MediaGenerationRequest, type MediaProviderAdapter, type MediaProviderOutput } from "@ai-drama/providers";
 import { FilmMediaService } from "./film-media.service";
 import { FilmMediaProduction } from "./film-media-production";
 import type { FilmMediaStore, FilmMediaUploadRecord, FilmUploadScope } from "./film-media-store";
@@ -33,8 +33,12 @@ class UploadStore implements FilmMediaStore {
   async create(u: FilmMediaUploadRecord) { this.records.set(u.id, structuredClone(u)); return structuredClone(u); }
   async get(s: FilmUploadScope, id: string) { const u = this.records.get(id); return u?.runId === s.runId && u.projectId === s.projectId ? structuredClone(u) : null; }
   async list(s: FilmUploadScope) { return structuredClone([...this.records.values()].filter(u => u.runId === s.runId)); }
-  async change(s: FilmUploadScope, id: string, f: (u: FilmMediaUploadRecord) => void) {
-    const u = await this.get(s, id); if (!u) throw new Error("missing"); f(u); u.rowVersion++; this.records.set(id, structuredClone(u)); return u;
+  async cleanupCandidates(workspace: string, now: string, limit: number) {
+    return structuredClone([...this.records.values()].filter(u => u.workspaceId === workspace && u.uploadPath
+      && (u.expiresAt <= now || ["READY", "STALE"].includes(u.state)) && (!u.leaseUntil || u.leaseUntil <= now)).slice(0, Math.min(limit, 20)));
+  }
+  async change(s: FilmUploadScope, id: string, f: (u: FilmMediaUploadRecord) => void | Promise<void>) {
+    const u = await this.get(s, id); if (!u) throw new Error("missing"); await f(u); u.rowVersion++; this.records.set(id, structuredClone(u)); return u;
   }
 }
 function objects() {
@@ -50,6 +54,17 @@ function request(run: FilmProductionRun, kind: "image" | "tts" | "compose", key:
     call: { id: randomUUID(), runId: run.id, generation: run.generation, stage: kind === "image" ? "cinedance" : "postprocess", operationKey: key, kind,
       state: "submitted", clientRequestKey: randomUUID(), providerRequestId: null, inputHash: filmHash(operation), maximumAmount: "1", currency: "CNY", operation,
       artifactIds: [], checkpoint: null, errorCode: null, createdAt: new Date().toISOString(), finishedAt: null } };
+}
+function assetDefinition(run: FilmProductionRun, assetId: string, applicable: FilmScope = { episodeNos: [], sceneIds: [], shotIds: [] }, dependencies: FilmArtifact[] = []) {
+  return adopt(run, { key: `asset_definition:${assetId}`, kind: "asset_definition", content: { assetId, kind: "character", name: assetId,
+    description: "fixture reference", imagePrompt: "fixture", characterId: "hero", sceneIds: applicable.sceneIds }, scope: applicable, dependencies: dependencies.map(ref), validation }, "assets");
+}
+async function assetsRequest(run: FilmProductionRun, executor: DefaultFilmProductionExecutor): Promise<FilmExecutionRequest> {
+  const operation = await executor.plan({ run, stage: "assets", artifacts: filmCurrentArtifacts(run), instruction: run.rework?.instruction ?? null });
+  const req = request(run, "image", operation.operationKey);
+  req.stage = "assets"; req.operation = operation; req.instruction = run.rework?.instruction ?? null;
+  Object.assign(req.call, { stage: "assets", operation, kind: operation.kind, inputHash: filmHash(operation), maximumAmount: operation.maximumAmount ?? null, currency: operation.currency ?? null });
+  return req;
 }
 function production(store: FilmObjectStore, providerOutput?: MediaProviderOutput) {
   const calls: MediaGenerationRequest[] = [], authorize = vi.fn(async () => undefined), locks = new Map<string, Record<string, unknown>>(); let enabled = true;
@@ -176,10 +191,11 @@ describe("film media real offline pipeline", () => {
   it("replays a saved paid receipt after admin disable without resubmitting", async () => {
     const obj = objects(), gen = production(obj.store), run = newFilmRun({ workspaceId, projectId, actorId: "server-owner", ownerAccountId: null, input: filmProductionStartSchema.parse({ idea: "fixture" }) });
     adopt(run, { key: "configuration", kind: "configuration", content: { media: await gen.port.freeze(run) }, validation }, "synopsis");
-    const req = request(run, "image", "asset_image:reference"), result = await gen.port.image(req, { key: "asset_image:reference", prompt: "fixture", assetId: "reference" });
+    const definition = assetDefinition(run, "reference"), another = assetDefinition(run, "another");
+    const req = request(run, "image", "asset_image:reference", [definition]), result = await gen.port.image(req, { key: "asset_image:reference", prompt: "fixture", assetId: "reference" });
     if (result.outcome !== "pending") throw new Error("pending expected"); req.call.checkpoint = result.checkpoint; req.call.providerRequestId = result.providerRequestId; gen.disable();
     expect((await gen.port.poll(req)).outcome).toBe("answered"); expect(gen.calls).toHaveLength(1);
-    await expect(gen.port.image(request(run, "image", "asset_image:another"), { key: "asset_image:another", prompt: "fixture", assetId: "another" })).rejects.toThrow(); expect(gen.calls).toHaveLength(1);
+    await expect(gen.port.image(request(run, "image", "asset_image:another", [another]), { key: "asset_image:another", prompt: "fixture", assetId: "another" })).rejects.toThrow(); expect(gen.calls).toHaveLength(1);
   }, 30000);
   it("keeps multiple real images above 16 MiB out of the aggregate and verifies the saved encrypted receipt before a no-resubmit recovery", async () => {
     const rawPath = join(workDir, "large-source.rgb"), imagePath = join(workDir, "large-source.png");
@@ -193,7 +209,8 @@ describe("film media real offline pipeline", () => {
     adopt(run, { key: "configuration", kind: "configuration", content: { media: await gen.port.freeze(run) }, validation }, "synopsis");
     const requests: FilmExecutionRequest[] = [];
     for (const assetId of ["reference-a", "reference-b"]) {
-      const req = request(run, "image", `asset_image:${assetId}`), result = await gen.port.image(req, { key: `asset_image:${assetId}`, prompt: "fixture", assetId });
+      const definition = assetDefinition(run, assetId);
+      const req = request(run, "image", `asset_image:${assetId}`, [definition]), result = await gen.port.image(req, { key: `asset_image:${assetId}`, prompt: "fixture", assetId });
       expect(result.outcome).toBe("pending"); if (result.outcome !== "pending") throw new Error("pending expected");
       req.call.checkpoint = result.checkpoint; req.call.providerRequestId = result.providerRequestId; requests.push(req);
       expect(result.checkpoint).not.toHaveProperty("receipt"); expect(Buffer.byteLength(JSON.stringify(result.checkpoint))).toBeLessThan(4096);
@@ -224,4 +241,93 @@ describe("film media real offline pipeline", () => {
     const result = await execute("python3", ["-m", "media_worker.film_compose", "--input-dir", dir, "--output", join(dir, "out.mp4")], { env: { ...process.env, PYTHONPATH: resolve("../../services/media-worker/src") } });
     const measured = JSON.parse(result.stdout); expect(measured.subtitles).toEqual([]); expect(measured.decoded).toBe(true); expect(measured.quality.findings.some((f: { code: string }) => f.code === "SILENCE")).toBe(false);
   }, 60000);
+  it.each([
+    { name: "local scene", definitionScope: { episodeNos: [1], sceneIds: ["scene1"], shotIds: [] }, authorizedScope: { episodeNos: [1], sceneIds: ["scene1"], shotIds: [] } },
+    { name: "global asset with all frozen episodes authorized", definitionScope: { episodeNos: [], sceneIds: [], shotIds: [] }, authorizedScope: { episodeNos: [1, 2], sceneIds: [], shotIds: [] } },
+  ])("builds and adopts an actual replacement image within its exact definition scope: $name", async ({ definitionScope, authorizedScope }) => {
+    const obj = objects(), gen = production(obj.store);
+    const run = newFilmRun({ workspaceId, projectId, actorId: "server-owner", ownerAccountId: null,
+      input: filmProductionStartSchema.parse({ idea: "scoped asset replacement", settings: { episodeCount: 2 }, policy: { maximumAmount: "20" } }) });
+    adopt(run, { key: "configuration", kind: "configuration", content: { media: await gen.port.freeze(run) }, validation }, "synopsis");
+    const characters = adopt(run, { key: "characters", kind: "characters", content: { characters: [{ id: "hero", name: "Hero", goal: "discover", background: "clerk",
+      appearance: "blue coat", speechStyle: "brief", knowledge: [] }] }, validation }, "characters");
+    if (definitionScope.sceneIds.length) adopt(run, { key: "treatment_scene:scene1", kind: "treatment_scene", content: { sceneId: "scene1" }, scope: definitionScope, validation }, "treatment");
+    const source = assetDefinition(run, "hero_reference", definitionScope, [characters]);
+    adopt(run, { key: "asset_catalog", kind: "asset_catalog", content: { assets: [source.content] }, validation }, "assets");
+    const send = vi.fn<FilmModelPort["send"]>(async () => { throw new Error("Asset scope recovery must not send a text model request"); });
+    const executor = new DefaultFilmProductionExecutor({ ready: async () => ({ ready: true, blockers: [] }), freeze: async () => ({}), send }, gen.port);
+    const initial = await assetsRequest(run, executor), submitted = await executor.execute(initial);
+    expect(initial.operation.kind).toBe("image"); if (submitted.outcome !== "pending") throw new Error("pending expected");
+    initial.call.checkpoint = submitted.checkpoint; initial.call.providerRequestId = submitted.providerRequestId;
+    const first = await executor.poll(initial); if (first.outcome !== "answered") throw new Error("answered expected");
+    const oldImage = adopt(run, first.artifacts[0]!, "assets");
+
+    run.generation++; run.currentStage = "assets";
+    run.rework = { expectedVersion: run.rowVersion, stage: "assets", instruction: "Adjust the reference within the authorized scope", scope: authorizedScope };
+    adopt(run, { key: "asset_catalog", kind: "asset_catalog", content: { assets: [{ ...source.content, description: "updated reference", imagePrompt: "updated fixture" }] }, validation }, "assets");
+    const projectionRequest = await assetsRequest(run, executor), projectionResult = await executor.execute(projectionRequest);
+    expect(projectionRequest.operation.kind).toBe("local"); if (projectionResult.outcome !== "answered") throw new Error("projection expected");
+    expect(projectionResult.artifacts).toHaveLength(1);
+    const definition = filmMakeArtifact(run, "assets", projectionResult.artifacts[0]!, new Date().toISOString(), { derived: true });
+    run.artifacts.push(definition); filmAdoptArtifact(run, definition.id, source.id, "policy_accepted");
+    expect(definition.kind).toBe("asset_definition"); expect(definition.scope).toEqual(definitionScope);
+    expect(oldImage.stale).toBe(true); expect(oldImage.current).toBe(false);
+
+    const replacement = await assetsRequest(run, executor), pending = await executor.execute(replacement);
+    expect(replacement.operation.kind).toBe("image"); expect(replacement.operation.dependencies).toContainEqual(ref(definition));
+    if (pending.outcome !== "pending") throw new Error("pending expected");
+    replacement.call.checkpoint = pending.checkpoint; replacement.call.providerRequestId = pending.providerRequestId;
+    const result = await executor.poll(replacement); if (result.outcome !== "answered") throw new Error("answered expected");
+    const imageDraft = result.artifacts[0]!;
+    expect(imageDraft.kind).toBe("asset_image"); expect(imageDraft.scope).toEqual(authorizedScope); expect(imageDraft.dependencies).toContainEqual(ref(definition));
+    // Image adoption intentionally uses the ordinary strict scope path, never the derived-projection exemption.
+    const imageArtifact = adopt(run, imageDraft, "assets");
+    expect(imageArtifact.current).toBe(true); expect(run.rework.scope).toEqual(authorizedScope);
+    const saved = imageArtifact.content.object as { objectKey: string; byteSize: number; width: number; height: number };
+    expect(obj.values.get(saved.objectKey)?.byteLength).toBe(saved.byteSize); expect(saved).toMatchObject({ width: 90, height: 160 });
+    expect(gen.calls).toHaveLength(2); expect(send).not.toHaveBeenCalled();
+  }, 30000);
+  it.each([
+    { name: "shared episodes and scenes", definitionScope: { episodeNos: [1, 2], sceneIds: ["scene1", "scene2"], shotIds: [] } },
+    { name: "global asset", definitionScope: { episodeNos: [], sceneIds: [], shotIds: [] } },
+    { name: "scene with unresolved episode", definitionScope: { episodeNos: [], sceneIds: ["scene1"], shotIds: [] } },
+  ])("rejects a partially authorized asset before any supplier send: $name", async ({ definitionScope }) => {
+    const obj = objects(), gen = production(obj.store);
+    const run = newFilmRun({ workspaceId, projectId, actorId: "server-owner", ownerAccountId: null,
+      input: filmProductionStartSchema.parse({ idea: "scope preflight", settings: { episodeCount: 2 } }) });
+    adopt(run, { key: "configuration", kind: "configuration", content: { media: await gen.port.freeze(run) }, validation }, "synopsis");
+    const definition = assetDefinition(run, "shared", definitionScope);
+    const authorizedScope = { episodeNos: [1], sceneIds: ["scene1"], shotIds: [] };
+    run.rework = { expectedVersion: run.rowVersion, stage: "assets", instruction: "Change only scene1", scope: authorizedScope };
+    const req = request(run, "image", "asset_image:shared", [definition]); req.stage = "assets"; req.call.stage = "assets";
+    await expect(gen.port.image(req, { key: "asset_image:shared", prompt: "fixture", assetId: "shared" })).rejects.toMatchObject({ name: "FilmNotSentError", code: "FILM_SCOPE_EXCEEDED" });
+    expect(gen.calls).toHaveLength(0); expect(gen.authorize).not.toHaveBeenCalled(); expect(run.rework.scope).toEqual(authorizedScope); expect(definition.scope).toEqual(definitionScope);
+  });
+  it("requires the exact dependency hash before submitting an asset image", async () => {
+    const obj = objects(), gen = production(obj.store);
+    const run = newFilmRun({ workspaceId, projectId, actorId: "server-owner", ownerAccountId: null, input: filmProductionStartSchema.parse({ idea: "exact scope source" }) });
+    adopt(run, { key: "configuration", kind: "configuration", content: { media: await gen.port.freeze(run) }, validation }, "synopsis");
+    const definition = assetDefinition(run, "reference"), req = request(run, "image", "asset_image:reference", [definition]);
+    req.operation.dependencies![0]!.contentHash = "0".repeat(64);
+    await expect(gen.port.image(req, { key: "asset_image:reference", prompt: "fixture", assetId: "reference" })).rejects.toMatchObject({ name: "FilmNotSentError", code: "FILM_ASSET_SOURCE_INVALID" });
+    expect(gen.calls).toHaveLength(0); expect(gen.authorize).not.toHaveBeenCalled();
+  });
+  it("recovers the original asset definition scope from a paid receipt after its current definition changes", async () => {
+    const obj = objects(), gen = production(obj.store);
+    const run = newFilmRun({ workspaceId, projectId, actorId: "server-owner", ownerAccountId: null,
+      input: filmProductionStartSchema.parse({ idea: "historical scope receipt", settings: { episodeCount: 2 } }) });
+    adopt(run, { key: "configuration", kind: "configuration", content: { media: await gen.port.freeze(run) }, validation }, "synopsis");
+    const originalScope = { episodeNos: [1], sceneIds: ["scene1"], shotIds: [] }, source = assetDefinition(run, "reference", originalScope);
+    const req = request(run, "image", "asset_image:reference", [source]); req.stage = "assets"; req.call.stage = "assets";
+    const pending = await gen.port.image(req, { key: "asset_image:reference", prompt: "fixture", assetId: "reference" });
+    if (pending.outcome !== "pending") throw new Error("pending expected"); req.call.checkpoint = pending.checkpoint; req.call.providerRequestId = pending.providerRequestId;
+    const replacement = assetDefinition(run, "reference", { episodeNos: [2], sceneIds: ["scene2"], shotIds: [] });
+    expect(replacement.current).toBe(true); expect(source.current).toBe(false);
+    const result = await gen.port.poll(req); if (result.outcome !== "answered") throw new Error("answered expected");
+    const draft = result.artifacts[0]!;
+    expect(draft.scope).toEqual(originalScope); expect(draft.dependencies).toEqual([ref(source)]); expect(gen.calls).toHaveLength(1);
+    expect(() => filmMakeArtifact(run, "assets", draft, new Date().toISOString())).toThrow(expect.objectContaining({ code: "FILM_SOURCE_CHANGED" }));
+    const historical = filmMakeArtifact(run, "assets", draft, new Date().toISOString(), { historical: true });
+    expect(historical.current).toBe(false); expect(historical.scope).toEqual(originalScope);
+  }, 30000);
 });

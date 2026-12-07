@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { FilmVideoUpload } from "@ai-drama/contracts";
+import type { FilmProductionRun, FilmVideoUpload } from "@ai-drama/contracts";
 import { FilmProductionClient } from "../lib/film-production-client";
 import { StudioClient } from "../lib/studio-client";
 import { FilmProductionWorkspace } from "./film-production-workspace";
@@ -19,8 +19,8 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); sessionStorage.clear(); });
 
-function fixtureClient(config: { empty?: boolean; blocked?: boolean; loseStart?: boolean } = {}) {
-  let run = config.empty ? null : filmFixtureRun();
+function fixtureClient(config: { empty?: boolean; blocked?: boolean; loseStart?: boolean; initialRun?: FilmProductionRun } = {}) {
+  let run = config.empty ? null : config.initialRun ?? filmFixtureRun();
   let starts = 0;
   const writes: Array<{ path: string; body: Record<string, unknown>; key: string | null }> = [];
   const fetcher = vi.fn(async (path: string, init?: RequestInit) => {
@@ -103,6 +103,75 @@ it("saves authoritative scene changes and derived prose in one candidate without
   expect(screen.getByRole("button", { name: "采用此版本" }).hasAttribute("disabled")).toBe(true);
 });
 
+it.each([
+  { stage: "synopsis", kind: "synopsis", label: "概念" },
+  { stage: "characters", kind: "characters", label: "角色" },
+  { stage: "worldbuilding", kind: "worldbuilding", label: "世界观" },
+  { stage: "assets", kind: "asset_catalog", label: "资产" },
+] as const)("explicitly reworks all configured episodes for a shared $kind through its labeled button", async ({ stage, kind, label }) => {
+  const run = filmFixtureRun(); run.input.settings.episodeCount = 3; run.currentStage = stage; run.state = "PAUSED";
+  const artifact = run.artifacts.find(item => item.stage === stage)!;
+  artifact.kind = kind; artifact.key = kind; artifact.scope = { episodeNos: [], sceneIds: [], shotIds: [] };
+  const fixture = fixtureClient({ initialRun: run });
+  render(<FilmProductionWorkspace projectId={FILM_TEST_PROJECT} client={fixture.client} />);
+  const button = await screen.findByRole("button", { name: `重做全部 3 集的${label}` });
+  expect(screen.getByText("此成果由本任务全部 3 集共用，将生成新候选并保留历史版本。调用计入本次预算。")).toBeTruthy();
+  fireEvent.change(screen.getByRole("textbox", { name: "修改意见" }), { target: { value: "统一强化三集的悬念。" } });
+  expect(button.hasAttribute("disabled")).toBe(false);
+  fireEvent.click(button);
+  await waitFor(() => expect(fixture.writes).toHaveLength(1));
+  expect(fixture.writes[0]).toMatchObject({ path: `/api/v1/projects/${run.projectId}/film-runs/${run.id}/rework`, body: {
+    expectedVersion: run.rowVersion, stage, instruction: "统一强化三集的悬念。", scope: { episodeNos: [1, 2, 3], sceneIds: [], shotIds: [] },
+  } });
+  expect(artifact.scope).toEqual({ episodeNos: [], sceneIds: [], shotIds: [] });
+});
+
+it("preserves an explicit artifact scope instead of expanding a shared kind to all episodes", async () => {
+  const run = filmFixtureRun(); run.input.settings.episodeCount = 3; run.currentStage = "characters"; run.state = "PAUSED";
+  const artifact = run.artifacts.find(item => item.stage === "characters")!;
+  const scope = { episodeNos: [2], sceneIds: ["S02"], shotIds: ["S02-SH01"] };
+  artifact.scope = scope;
+  const fixture = fixtureClient({ initialRun: run });
+  render(<FilmProductionWorkspace projectId={FILM_TEST_PROJECT} client={fixture.client} />);
+  const button = await screen.findByRole("button", { name: "按意见重做本阶段" });
+  fireEvent.change(screen.getByRole("textbox", { name: "修改意见" }), { target: { value: "只调整这段的角色动机。" } });
+  fireEvent.click(button);
+  await waitFor(() => expect(fixture.writes).toHaveLength(1));
+  expect(fixture.writes[0]?.body).toEqual({ expectedVersion: run.rowVersion, stage: "characters", instruction: "只调整这段的角色动机。", scope });
+  expect(screen.queryByRole("button", { name: /^重做全部/ })).toBeNull();
+});
+
+it("does not invent a range for an unscoped artifact outside the shared-stage allowlist", async () => {
+  const run = filmFixtureRun(); run.currentStage = "assets"; run.state = "PAUSED";
+  const artifact = run.artifacts.find(item => item.stage === "assets")!;
+  artifact.kind = "asset_image"; artifact.scope = { episodeNos: [], sceneIds: [], shotIds: [] };
+  const fixture = fixtureClient({ initialRun: run });
+  render(<FilmProductionWorkspace projectId={FILM_TEST_PROJECT} client={fixture.client} />);
+  await screen.findByText("此成果缺少可定位的集、场或镜头范围，暂不能重做。");
+  fireEvent.change(screen.getByRole("textbox", { name: "修改意见" }), { target: { value: "重做这张图。" } });
+  const button = screen.getByRole("button", { name: "按意见重做本阶段" });
+  expect(button.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(button);
+  expect(fixture.writes).toHaveLength(0);
+});
+
+it("keeps the unscoped author original read-only without exposing all-episode rework", async () => {
+  const run = filmFixtureRun(); run.currentStage = "screenplay"; run.state = "PAUSED";
+  const author = run.artifacts.find(item => item.stage === "screenplay")!;
+  author.kind = "author_script"; author.key = "author-script"; author.source = "author";
+  author.scope = { episodeNos: [], sceneIds: [], shotIds: [] };
+  const fixture = fixtureClient({ initialRun: run });
+  render(<FilmProductionWorkspace projectId={FILM_TEST_PROJECT} client={fixture.client} />);
+  await screen.findByText("作者原稿已完整保留，仅供查阅。请在有明确集、场范围的编剧成果中生成独立候选版本。");
+  expect(screen.queryByRole("button", { name: "编辑正文" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^重做全部/ })).toBeNull();
+  fireEvent.change(screen.getByRole("textbox", { name: "修改意见" }), { target: { value: "不能把原稿推定为全项目范围。" } });
+  const button = screen.getByRole("button", { name: "按意见重做本阶段" });
+  expect(button.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(button);
+  expect(fixture.writes).toHaveLength(0);
+});
+
 it("retains a prompt draft after its image changes and blocks copying/saving stale text", async () => {
   const run = filmFixtureRun(), media = filmFixtureMedia(run), save = vi.fn(async () => true), regenerate = vi.fn(async () => true), download = vi.fn(async () => {});
   const view = render(<FilmShotWorkspace run={run} media={media} busy={false} onSave={save} onRegenerate={regenerate} onDownload={download} />);
@@ -116,6 +185,62 @@ it("retains a prompt draft after its image changes and blocks copying/saving sta
   expect((screen.getByRole("textbox", { name: "视频提示词正文" }) as HTMLTextAreaElement).value).toBe("手动编辑，保持人物背影。");
   expect(screen.getByRole("button", { name: "保存提示词版本" }).hasAttribute("disabled")).toBe(true);
   expect(screen.getAllByRole("button", { name: "下载本场制作包" }).every((button) => button.hasAttribute("disabled"))).toBe(true);
+  expect(save).not.toHaveBeenCalled();
+});
+
+it("saves the same dirty prompt against a worker's newer run version when its exact sources are unchanged", async () => {
+  const run = filmFixtureRun(), media = filmFixtureMedia(run);
+  let serverVersion = run.rowVersion;
+  const save = vi.fn(async (_shot: unknown, _text: string, expectedVersion: number) => expectedVersion === serverVersion);
+  const props = { busy: false, onSave: save, onRegenerate: async () => true, onDownload: async () => {} };
+  const view = render(<FilmShotWorkspace run={run} media={media} {...props} />);
+  const draft = "保留我的动作描述，镜头缓慢推近。";
+  fireEvent.change(screen.getByRole("textbox", { name: "视频提示词正文" }), { target: { value: draft } });
+  const updated = structuredClone(media); serverVersion++;
+  updated.runVersion = serverVersion;
+  updated.shots[1]!.prompt!.artifactId = filmFixtureId(610);
+  updated.shots[1]!.prompt!.value.text = "worker 完成另一镜的提示词";
+  view.rerender(<FilmShotWorkspace run={{ ...run, rowVersion: serverVersion }} media={updated} {...props} />);
+  expect((screen.getByRole("textbox", { name: "视频提示词正文" }) as HTMLTextAreaElement).value).toBe(draft);
+  fireEvent.click(screen.getByRole("button", { name: "保存提示词版本" }));
+  await screen.findByText("已保存提示词版本，采用状态以当前服务器记录为准。");
+  expect(save).toHaveBeenCalledOnce();
+  expect(save).toHaveBeenCalledWith(updated.shots[0], draft, serverVersion);
+});
+
+it("keeps a dirty draft on its old source when a new ready prompt arrives until explicit reload", async () => {
+  const run = filmFixtureRun(), media = filmFixtureMedia(run), save = vi.fn(async () => true);
+  const props = { busy: false, onSave: save, onRegenerate: async () => true, onDownload: async () => {} };
+  const view = render(<FilmShotWorkspace run={run} media={media} {...props} />);
+  const draft = "仍需保留的人工编辑";
+  fireEvent.change(screen.getByRole("textbox", { name: "视频提示词正文" }), { target: { value: draft } });
+  const newer = structuredClone(media); newer.runVersion = run.rowVersion + 1;
+  newer.shots[0]!.prompt!.artifactId = filmFixtureId(611);
+  newer.shots[0]!.prompt!.value.text = "服务器新采用的提示词";
+  view.rerender(<FilmShotWorkspace run={{ ...run, rowVersion: newer.runVersion }} media={newer} {...props} />);
+  expect((screen.getByRole("textbox", { name: "视频提示词正文" }) as HTMLTextAreaElement).value).toBe(draft);
+  expect(screen.getByRole("button", { name: "保存提示词版本" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "保存提示词版本" }));
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "放弃旧编辑，读取新版本" }));
+  expect((screen.getByRole("textbox", { name: "视频提示词正文" }) as HTMLTextAreaElement).value).toBe("服务器新采用的提示词");
+  fireEvent.change(screen.getByRole("textbox", { name: "视频提示词正文" }), { target: { value: "基于新版本继续修改" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存提示词版本" }));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(save).toHaveBeenCalledWith(newer.shots[0], "基于新版本继续修改", newer.runVersion);
+});
+
+it("does not overwrite a recovered dirty draft's source before detecting a newer prompt", () => {
+  const run = filmFixtureRun(), media = filmFixtureMedia(run), shot = media.shots[0]!, save = vi.fn(async () => true);
+  sessionStorage.setItem(`ads-workbench-draft:film:prompt:${run.id}:${shot.shot.shotId}`, JSON.stringify({ text: "恢复后仍要保留的旧稿", baseline: {
+    frameId: shot.frame!.artifactId, frameHash: shot.frame!.object.checksumSha256, promptId: shot.prompt!.artifactId, version: run.rowVersion,
+  } }));
+  shot.prompt!.artifactId = filmFixtureId(612); shot.prompt!.value.text = "服务器已更新";
+  media.runVersion = run.rowVersion + 1;
+  render(<FilmShotWorkspace run={{ ...run, rowVersion: media.runVersion }} media={media} busy={false} onSave={save} onRegenerate={async () => true} onDownload={async () => {}} />);
+  expect((screen.getByRole("textbox", { name: "视频提示词正文" }) as HTMLTextAreaElement).value).toBe("恢复后仍要保留的旧稿");
+  expect(screen.getByRole("button", { name: "保存提示词版本" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "放弃旧编辑，读取新版本" })).toBeTruthy();
   expect(save).not.toHaveBeenCalled();
 });
 
