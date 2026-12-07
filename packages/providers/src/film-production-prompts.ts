@@ -71,6 +71,7 @@ const instructions: Record<FilmStage, string> = {
   acting: "film-acting：按有效剧本的每一场分别记录人物目标、表演节拍、潜台词、可见行为以及对白/动作/反应的时长依据。不要改台词或剧情，不用情绪形容词替代具体行为。",
   cinedance: `film-cinedance：仅规划本次指定集/场镜头。每镜独立shotId/shotNo，包含目的、时长、画面、动作、摄影机和环境连续性。只引用已有场次和角色ID，准确保留对白lineId/文本，不增加剧情。
 shots按已锁定剧本的场次顺序排列，同场镜头连续排列；shotNo从1起在整集内递增，不能每场重新编号，也不能把各场镜头交错编排。沿用既有镜头时保留其合法递增编号和稳定shotId。
+所有镜头的dialogue按镜头顺序展平后，lineId顺序必须与锁定剧本逐场对白完全一致，同一镜内及跨镜头均不得颠倒。
 景别、构图、运镜应有叙事理由；同场人物站位、视线、轴线、服装、道具和主光方向应连续。每镜时长可容纳真实对白和动作。所有镜头总时长贴近该集时长预算。imagePrompt是静态首帧描述，不是视频提示词；视频提示词只能后续看过实际图片后生成。`,
 };
 export function filmStageSystem(stage: FilmStage): string { return `${common}\n${instructions[stage]}`; }

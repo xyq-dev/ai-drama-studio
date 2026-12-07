@@ -139,7 +139,7 @@ describe("film shot ordering follows the locked screenplay", () => {
     title: "Silent action", purpose: "Preserve the scene sequence", durationMs: 5000, imagePrompt: "A still room",
     action: "A person turns", camera: "Fixed", environment: "Daylight", characterIds: [], dialogue: [],
   }));
-  async function produce(shots: FilmShot[]) {
+  async function produce(shots: FilmShot[], dialogueByScene: Record<string, FilmShot["dialogue"]> = {}) {
     const run = newFilmRun({ workspaceId: randomUUID(), projectId: randomUUID(), actorId: "creator", ownerAccountId: null,
       input: filmProductionStartSchema.parse({ idea: "Ordered scenes", settings: { episodeSeconds: 20 }, policy: { allowUnpricedCalls: true } }) });
     const validation = { status: "passed" as const, checks: [{ code: "FIXTURE", passed: true, message: "Controlled locked screenplay" }] };
@@ -149,8 +149,11 @@ describe("film shot ordering follows the locked screenplay", () => {
       else filmAdoptArtifact(run, artifact.id, null, "policy_accepted"); return artifact;
     };
     adopt({ key: "configuration", kind: "configuration", content: { models: {}, media: {}, skillVersion: run.skillVersion, videoMode: "external-upload" }, validation }, "synopsis");
+    const speakerIds = [...new Set(Object.values(dialogueByScene).flat().map(line => line.characterId))];
+    if (speakerIds.length) adopt({ key: "characters", kind: "characters", content: { characters: speakerIds.map(id => ({ id, name: id,
+      goal: "Complete the conversation", background: "Room occupant", appearance: "Plain coat", speechStyle: "Direct", knowledge: [] })) }, validation }, "characters");
     const screenplay = filmScreenplaySchema.parse({ episodeNo: 1, title: "Z before A", body: "Scene Z, then scene A.", scenes: sceneIds.map(sceneId => ({
-      sceneId, heading: sceneId, action: "Turn", ending: "Leave", dialogue: [], sound: "", sourceExcerpt: "", estimatedDurationMs: 10000,
+      sceneId, heading: sceneId, action: "Turn", ending: "Leave", dialogue: dialogueByScene[sceneId] ?? [], sound: "", sourceExcerpt: "", estimatedDurationMs: 10000,
     })) });
     adopt({ key: "screenplay:1", kind: "screenplay", scope: { episodeNos: [1], sceneIds: [], shotIds: [] }, content: screenplay, validation }, "screenplay");
     const unused = vi.fn(async () => { throw new Error("No media calls are needed to validate shot order"); });
@@ -190,6 +193,38 @@ describe("film shot ordering follows the locked screenplay", () => {
     for (const draft of h.result.artifacts) h.adopt(draft);
     expect(filmAllShots(h.run).map(value => ({ shotId: value.shot.shotId, sceneId: value.shot.sceneId, shotNo: value.shot.shotNo })))
       .toEqual(shots.map(({ shotId, sceneId, shotNo }) => ({ shotId, sceneId, shotNo })));
+    expect(h.unused).not.toHaveBeenCalled(); expect(h.send).toHaveBeenCalledTimes(1);
+  });
+
+  const question = { lineId: "question", characterId: "asker", text: "你看见那封信了吗？" };
+  const answer = { lineId: "answer", characterId: "respondent", text: "看见了，就在桌上。" };
+  it.each(["within one shot", "across shots in one scene"] as const)("rejects reversed dialogue %s in generated and manually validated plans before media work", async placement => {
+    const shots = orderedShots();
+    if (placement === "within one shot") shots[0]!.dialogue = [answer, question];
+    else { shots[0]!.dialogue = [answer]; shots[1]!.dialogue = [question]; }
+    for (const shot of shots) shot.characterIds = [...new Set(shot.dialogue.map(line => line.characterId))];
+    const h = await produce(shots, { scene_z: [question, answer] }), candidate = h.result.artifacts[0]!;
+    expect(h.result.artifacts).toHaveLength(1); expect(candidate.kind).toBe("shot_plan");
+    expect(candidate.validation.status).toBe("failed");
+    expect(candidate.validation.checks.filter(check => !check.passed).map(check => check.code)).toEqual(["SHOT_DIALOGUE_ORDER"]);
+    const manual = await h.executor.validateArtifact(h.context, candidate);
+    expect(manual.status).toBe("failed"); expect(manual.checks.filter(check => !check.passed).map(check => check.code)).toEqual(["SHOT_DIALOGUE_ORDER"]);
+    expect(() => h.adopt(candidate)).toThrow(expect.objectContaining({ code: "FILM_VALIDATION_REQUIRED" }));
+    expect(filmAllShots(h.run)).toEqual([]);
+    expect(await h.executor.plan(h.context)).toMatchObject({ kind: "text", operationKey: "shot_plan:1" });
+    expect(h.unused).not.toHaveBeenCalled(); expect(h.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves a question followed by its answer when the same scene splits them across shots", async () => {
+    const shots = orderedShots(); shots[0]!.dialogue = [question]; shots[1]!.dialogue = [answer];
+    for (const shot of shots) shot.characterIds = [...new Set(shot.dialogue.map(line => line.characterId))];
+    const h = await produce(shots, { scene_z: [question, answer] }), candidate = h.result.artifacts[0]!;
+    expect(candidate.validation.status).toBe("passed");
+    expect(candidate.validation.checks).toContainEqual({ code: "SHOT_DIALOGUE_ORDER", passed: true, message: expect.any(String) });
+    expect((await h.executor.validateArtifact(h.context, candidate)).status).toBe("passed");
+    expect(h.result.artifacts).toHaveLength(5); for (const draft of h.result.artifacts) h.adopt(draft);
+    expect(filmAllShots(h.run).flatMap(value => value.shot.dialogue)).toEqual([question, answer]);
+    expect(filmAllShots(h.run).map(value => value.shot.shotId)).toEqual(shots.map(shot => shot.shotId));
     expect(h.unused).not.toHaveBeenCalled(); expect(h.send).toHaveBeenCalledTimes(1);
   });
 });

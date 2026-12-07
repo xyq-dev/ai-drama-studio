@@ -518,6 +518,8 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
         "镜头须按已锁定的剧本场次顺序排列，同一场的镜头不能与其他场交错。");
       const expected = scenes.flatMap(s => s.dialogue), actual = value.shots.flatMap(s => s.dialogue);
       check("SHOT_DIALOGUE", expected.length === actual.length && expected.every(l => actual.filter(a => a.lineId === l.lineId && a.characterId === l.characterId && a.text === l.text).length === 1), "镜头对白必须一对一保留剧本对白，不得遗漏、重复或改写。");
+      check("SHOT_DIALOGUE_ORDER", expected.length === actual.length && expected.every((line, index) => line.lineId === actual[index]?.lineId),
+        "镜头对白须按已锁定剧本的先后顺序排列，同一镜内及跨镜头均不能调换。");
       check("SHOT_DIALOGUE_SCENE", value.shots.every(shot => shot.dialogue.every(line => scenes.some(scene => scene.sceneId === shot.sceneId
         && scene.dialogue.some(source => source.lineId === line.lineId && source.characterId === line.characterId && source.text === line.text)))), "每条镜头对白必须来自本镜所属的剧本场次，不能跨场次调换。");
       check("SHOT_CHARACTERS", value.shots.every(s => s.characterIds.every(id => ids.has(id))), "镜头只能引用当前角色。");
