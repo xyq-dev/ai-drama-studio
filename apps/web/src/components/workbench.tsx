@@ -344,6 +344,7 @@ export function Workbench({ projectId }: { projectId: string }) {
     <main className="creator-workbench min-h-screen bg-neutral-100 text-neutral-900">
       <header className={`creator-workbench-header flex flex-wrap items-center gap-3 border-b border-neutral-200 bg-white px-4 py-3${storyboardFocused ? " storyboard-page-header" : ""}`}>
         <a className="text-sm underline" href="/studio">我的作品</a>
+        <a className="text-sm underline" href={`/projects/${projectId}/film`}>自动制作</a>
         <a className="text-sm underline" href={`/projects/${projectId}/script`}>剧本工作台</a>
         <a className="text-sm underline" href={`/projects/${projectId}/create`}>新手模式</a>
         <div className="min-w-0">

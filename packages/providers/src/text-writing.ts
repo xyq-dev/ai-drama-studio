@@ -113,6 +113,8 @@ export interface WritingRequest {
   schemaName: string;
   jsonSchema: Record<string, unknown>;
   maxOutputTokens: number;
+  /** Verified server-owned images; actual bytes are sent as image content, never a URL in prose. */
+  images?: Array<{ mimeType: "image/png" | "image/jpeg" | "image/webp"; base64: string }>;
 }
 
 interface ParsedAnswer {
@@ -218,7 +220,10 @@ export const openAiWritingAdapter: WritingAdapter = {
     return JSON.stringify({
       model: request.model,
       instructions: request.system,
-      input: request.user,
+      input: request.images?.length ? [{ role: "user", content: [
+        { type: "input_text", text: request.user },
+        ...request.images.map(image => ({ type: "input_image", image_url: `data:${image.mimeType};base64,${image.base64}`, detail: "high" })),
+      ] }] : request.user,
       store: false,
       max_output_tokens: request.maxOutputTokens,
       text: { format: { type: "json_schema", name: request.schemaName, schema: request.jsonSchema, strict: true } },
@@ -437,7 +442,10 @@ function chatBody(request: WritingRequest, disableThinking: boolean): string {
     model: request.model,
     messages: [
       { role: "system", content: deepseekSystemMessage(request.system, request.schemaName, request.jsonSchema) },
-      { role: "user", content: request.user },
+      { role: "user", content: request.images?.length ? [
+        { type: "text", text: request.user },
+        ...request.images.map(image => ({ type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.base64}`, detail: "high" } })),
+      ] : request.user },
     ],
     ...(disableThinking ? { thinking: { type: "disabled" } } : {}),
     response_format: { type: "json_object" },
@@ -544,6 +552,17 @@ export async function sendWriting(options: {
   });
   // A configuration that names another endpoint is refused before anything leaves the process.
   if (options.url !== adapter.url) return failed("provider_error", "rejected");
+  if (options.request.images?.length) {
+    if (!["openai", "ff-api"].includes(adapter.providerKey) || options.request.images.length > 4)
+      return failed("bad_request", "rejected");
+    for (const image of options.request.images) {
+      if (!["image/png", "image/jpeg", "image/webp"].includes(image.mimeType)
+        || image.base64.length === 0 || image.base64.length > 28_000_000
+        || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.base64)
+        || Buffer.from(image.base64, "base64").toString("base64") !== image.base64)
+        return failed("bad_request", "rejected");
+    }
+  }
   if (adapter.providerKey === "ff-api") {
     if (!ffApiKeySchema.safeParse(apiKey).success) return failed("auth", "rejected");
     const model = options.request.model;

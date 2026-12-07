@@ -1,0 +1,229 @@
+{
+  "kind": "real-next-chromium-with-stateful-mock-api",
+  "case": "postprocess",
+  "note": "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates local playable VP8/Opus WebM and PCM WAV samples only. No real provider or production data is used. Any padded 12 MiB File checks transport integrity only, not media acceptance.",
+  "browser": "140.0.7339.186",
+  "manualVideoAdoptions": [],
+  "manualPostprocess": [
+    {
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "speechArtifactId": "00000000-0000-4000-8000-000000000902",
+      "deliveryArtifactId": "00000000-0000-4000-8000-000000000903",
+      "audioPlayback": {
+        "duration": 2,
+        "currentTime": 0.169257,
+        "error": null
+      },
+      "candidateMetadata": {
+        "duration": 12.008,
+        "width": 270,
+        "height": 480,
+        "error": null
+      },
+      "deliveryPlayback": {
+        "currentTime": 0.278422,
+        "decodedFrames": 11,
+        "error": null
+      },
+      "steps": [
+        {
+          "action": "adopt-speech",
+          "request": {
+            "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/artifacts/00000000-0000-4000-8000-000000000902/accept",
+            "input": {
+              "expectedVersion": 8,
+              "expectedCurrentArtifactId": null,
+              "contentHash": "2865b7d757ffcc10332bcfa27f1b435418e928679449b83474526bd47885dea3"
+            }
+          },
+          "state": "NEEDS_ATTENTION"
+        },
+        {
+          "action": "explicit-resume",
+          "request": {
+            "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/resume",
+            "input": {
+              "expectedVersion": 9
+            }
+          },
+          "state": "NEEDS_ATTENTION"
+        },
+        {
+          "action": "adopt-delivery",
+          "request": {
+            "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/artifacts/00000000-0000-4000-8000-000000000903/accept",
+            "input": {
+              "expectedVersion": 10,
+              "expectedCurrentArtifactId": null,
+              "contentHash": "def42586ae49876eb70348074d1eeb6652d1c5d3a0a314d5bca721b8afd95eb5"
+            }
+          },
+          "state": "NEEDS_ATTENTION"
+        },
+        {
+          "action": "explicit-finalize",
+          "request": {
+            "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/resume",
+            "input": {
+              "expectedVersion": 11
+            }
+          },
+          "state": "PREVIEW_READY"
+        }
+      ],
+      "result": {
+        "state": "PREVIEW_READY",
+        "currentStage": null,
+        "generation": 1
+      }
+    },
+    {
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "speechArtifactId": "00000000-0000-4000-8000-000000000906",
+      "deliveryArtifactId": "00000000-0000-4000-8000-000000000907",
+      "audioPlayback": {
+        "duration": 2,
+        "currentTime": 0.16445,
+        "error": null
+      },
+      "candidateMetadata": {
+        "duration": 12.008,
+        "width": 270,
+        "height": 480,
+        "error": null
+      },
+      "deliveryPlayback": {
+        "currentTime": 0.282905,
+        "decodedFrames": 11,
+        "error": null
+      },
+      "steps": [
+        {
+          "action": "adopt-speech",
+          "request": {
+            "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/artifacts/00000000-0000-4000-8000-000000000906/accept",
+            "input": {
+              "expectedVersion": 8,
+              "expectedCurrentArtifactId": null,
+              "contentHash": "2865b7d757ffcc10332bcfa27f1b435418e928679449b83474526bd47885dea3"
+            }
+          },
+          "state": "NEEDS_ATTENTION"
+        },
+        {
+          "action": "explicit-resume",
+          "request": {
+            "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/resume",
+            "input": {
+              "expectedVersion": 9
+            }
+          },
+          "state": "NEEDS_ATTENTION"
+        },
+        {
+          "action": "adopt-delivery",
+          "request": {
+            "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/artifacts/00000000-0000-4000-8000-000000000907/accept",
+            "input": {
+              "expectedVersion": 10,
+              "expectedCurrentArtifactId": null,
+              "contentHash": "def42586ae49876eb70348074d1eeb6652d1c5d3a0a314d5bca721b8afd95eb5"
+            }
+          },
+          "state": "NEEDS_ATTENTION"
+        },
+        {
+          "action": "explicit-finalize",
+          "request": {
+            "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/resume",
+            "input": {
+              "expectedVersion": 11
+            }
+          },
+          "state": "PREVIEW_READY"
+        }
+      ],
+      "result": {
+        "state": "PREVIEW_READY",
+        "currentStage": null,
+        "generation": 1
+      }
+    }
+  ],
+  "screenshots": [
+    "17-postprocess-speech-1440.png",
+    "18-postprocess-delivery-candidate-1440.png",
+    "19-postprocess-delivery-adopted-1440.png",
+    "17-postprocess-speech-390.png",
+    "18-postprocess-delivery-candidate-390.png",
+    "19-postprocess-delivery-adopted-390.png"
+  ],
+  "calls": [
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/artifacts/00000000-0000-4000-8000-000000000902/accept",
+      "idempotencyKey": "819315d7-cf3a-485d-a400-3bacfc6eb7ec",
+      "byteSize": 135
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/resume",
+      "idempotencyKey": "f282ee56-2fdd-4dce-ba32-fb210e93fab4",
+      "byteSize": 21
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/artifacts/00000000-0000-4000-8000-000000000903/accept",
+      "idempotencyKey": "04c874f5-3fa9-4683-b269-51783d9379b7",
+      "byteSize": 136
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/resume",
+      "idempotencyKey": "8f263c35-69a7-46fe-be5a-f940ca37103d",
+      "byteSize": 22
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/artifacts/00000000-0000-4000-8000-000000000906/accept",
+      "idempotencyKey": "c988b8ff-c7e2-4792-8627-003daf5f1c6f",
+      "byteSize": 135
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/resume",
+      "idempotencyKey": "483f2c34-9281-4be3-9cff-80d447277f80",
+      "byteSize": 21
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/artifacts/00000000-0000-4000-8000-000000000907/accept",
+      "idempotencyKey": "d8e227d3-c9aa-4b46-8d77-40bdba3b0f77",
+      "byteSize": 136
+    },
+    {
+      "method": "POST",
+      "route": "/projects/00000000-0000-4000-8000-000000000001/film-runs/00000000-0000-4000-8000-000000000002/resume",
+      "idempotencyKey": "1306d663-1645-4058-93bf-1362bd0246df",
+      "byteSize": 22
+    }
+  ],
+  "errors": [],
+  "externalRequests": [],
+  "paidCalls": 0,
+  "videoGenerationCalls": 0,
+  "checks": [
+    "1440/390 manual speech preview and exact adoption CAS",
+    "adoption preserves policy and does not implicitly resume",
+    "explicit resume exposes the next delivery candidate",
+    "manual delivery preview/adoption and decoded playback",
+    "explicit final resume reaches PREVIEW_READY without changing generation",
+    "no document overflow and shared top navigation"
+  ]
+}

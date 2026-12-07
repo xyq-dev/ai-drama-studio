@@ -122,3 +122,26 @@ it("hands focus and inert ownership from the drawer to a category dialog", () =>
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(opener.closest("[inert]")).toBeNull();
 });
+
+
+it("gives production workspaces a full-width top navigation without exposing removed destinations", () => {
+  render(<CreatorShell navigationMode="top" headerContent={<span>雨夜便利店</span>}
+    topNavigation={<nav aria-label="制作导航"><a href="?view=flow" aria-current="page">创作流程</a><a href="?view=videos">视频回传</a></nav>}>
+    <main>制作工作区</main>
+  </CreatorShell>);
+  expect(screen.queryByRole("complementary")).toBeNull();
+  expect(screen.queryByRole("button", { name: "收起侧栏" })).toBeNull();
+  expect(screen.getByRole("link", { name: "返回作品" }).getAttribute("href")).toBe("/studio");
+  expect(screen.getByRole("navigation", { name: "制作导航" })).toBeTruthy();
+  expect(screen.getByText("雨夜便利店")).toBeTruthy();
+  expect(document.querySelector('[data-navigation="top"]')).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "界面示例" })).toBeNull();
+});
+
+it("keeps the production navigation available on narrow screens without a sidebar drawer", () => {
+  viewport(false);
+  render(<CreatorShell navigationMode="top" topNavigation={<nav aria-label="制作导航"><a href="?view=script">剧本</a></nav>}><main>正文</main></CreatorShell>);
+  expect(screen.getByRole("navigation", { name: "制作导航" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "打开导航" })).toBeNull();
+  expect(screen.getByRole("link", { name: "跳到正文" }).getAttribute("href")).toBe("#main");
+});

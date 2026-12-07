@@ -37,6 +37,8 @@ import { AdminDirectoryService } from "../admin/admin-directory.service";
 import { CREATOR_ACCOUNT_STORE, AUTH_WORKSPACE_ID } from "../auth/auth.tokens";
 import { SITE_AUTH, type SiteAuthState } from "../auth/site-auth";
 import { operationJournal } from "../admin/operation-log-store";
+import { FILM_PRODUCTION_SERVICE, FilmProductionController } from "./film-production.controller";
+import { FILM_MEDIA_SERVICE, FilmMediaController } from "./film-media.controller";
 
 @Module({})
 export class StudioModule {
@@ -50,8 +52,11 @@ export class StudioModule {
         VimaxPlanningController, RealMediaController, SpeechController, VoiceComposeController,
         ProjectLibraryController, StorageSettingsController, ScriptWorkbenchController, ProductionStateReadonlyController,
         ShortSequelController, ShortSequelAiController, AssetUploadController, AdminDirectoryController,
+        FilmProductionController, FilmMediaController,
       ],
       providers: [
+        { provide: FILM_PRODUCTION_SERVICE, inject: [STUDIO_RUNTIME], useFactory: (runtime: StudioRuntime) => runtime.filmProduction },
+        { provide: FILM_MEDIA_SERVICE, inject: [STUDIO_RUNTIME], useFactory: (runtime: StudioRuntime) => runtime.filmMedia },
         { provide: PRODUCTION_STATE_READONLY_SERVICE, useFactory: () => new ProductionStateReadonlyService(env.PRODUCTION_STATE_ROOT) },
         { provide: SHORT_SEQUEL_STORE, inject: [STUDIO_RUNTIME], useFactory: (runtime: StudioRuntime) => new ShortSequelStore(runtime.pool) },
         { provide: SHORT_SEQUEL_WORKSPACE, useValue: env.APP_WORKSPACE_ID },

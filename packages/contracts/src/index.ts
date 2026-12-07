@@ -6,6 +6,7 @@ export * from "./feature-config";
 export * from "./ff-api";
 export * from "./auto-creation";
 export * from "./series-writing";
+export * from "./film-production";
 
 export const SERVICE_NAME = {
   api: "api",
@@ -402,3 +403,4 @@ export * from "./short-sequel-ai";
 export type { ProjectLibraryScript } from "./project-library";
 
 export * from "./skill-admin";
+export * from "./film-media";

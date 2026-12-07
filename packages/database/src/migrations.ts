@@ -125,12 +125,16 @@ export const STAFF_MEMBERSHIP_MIGRATION = "20261123000100_staff_membership";
 export const FF_API_WRITING_MIGRATION = "20261205000100_writing_provider_ff_api";
 
 export const ADMIN_WORK_ACTIONS_MIGRATION = "20261123000200_admin_work_actions";
+export const FILM_PRODUCTION_MIGRATION = "20261207000100_film_production";
+export const FILM_MEDIA_UPLOAD_MIGRATION = "20261207000200_film_media_upload";
 
 /**
  * The only migrations a guarded single run may apply, each with the migrations it requires. Each is applied by its own
  * command; none of them takes the script breakdown (or anything else pending) along.
  */
 export const GUARDED_SINGLE_MIGRATIONS: Readonly<Record<string, readonly string[]>> = {
+  [FILM_PRODUCTION_MIGRATION]: BASE_MIGRATIONS,
+  [FILM_MEDIA_UPLOAD_MIGRATION]: [...BASE_MIGRATIONS, FILM_PRODUCTION_MIGRATION],
   [WRITING_PROVIDER_MIGRATION]: BASE_MIGRATIONS,
   [FF_API_WRITING_MIGRATION]: [...BASE_MIGRATIONS, WRITING_PROVIDER_MIGRATION],
   [WRITING_CANDIDATE_MIGRATION]: BASE_MIGRATIONS,

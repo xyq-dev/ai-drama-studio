@@ -794,3 +794,49 @@ model AdminWorkAction {
   @@unique([workspaceId, projectId, projectVersion])
   @@map("admin_work_action")
 }
+
+/// Independent immutable workflow aggregate (20261207000100_film_production). JSON shape CHECKs,
+/// project scope FK, history trigger and all approval/source semantics are enforced by SQL and the store.
+model FilmProductionRun {
+  id              String    @id @db.Uuid
+  workspaceId     String    @map("workspace_id") @db.Uuid
+  projectId       String    @map("project_id") @db.Uuid
+  actorId         String    @map("actor_id")
+  ownerAccountId  String?   @map("owner_account_id") @db.Uuid
+  idempotencyKey  String    @map("idempotency_key")
+  inputHash       String    @map("input_hash")
+  state           String
+  rowVersion      Int       @default(1) @map("row_version")
+  generation      Int       @default(1)
+  snapshot        Json      @db.JsonB
+  leaseOwner      String?   @map("lease_owner")
+  leaseUntil      DateTime? @map("lease_until") @db.Timestamptz(6)
+  createdAt       DateTime  @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([workspaceId, actorId, idempotencyKey])
+  @@unique([id, projectId, workspaceId])
+  @@index([workspaceId, projectId, createdAt(sort: Desc)], map: "film_production_project_idx")
+  @@index([state, leaseUntil, updatedAt], map: "film_production_resume_idx")
+  @@map("film_production_run")
+}
+
+/// External-video upload journal (20261207000200_film_media_upload). Composite FK, state/size CHECKs
+/// and the immutable source trigger stay in the additive SQL migration, with no legacy provider receipt changes.
+model FilmMediaUpload {
+  id              String   @id @db.Uuid
+  workspaceId     String   @map("workspace_id") @db.Uuid
+  projectId       String   @map("project_id") @db.Uuid
+  runId           String   @map("run_id") @db.Uuid
+  actorId         String   @map("actor_id")
+  idempotencyKey  String   @map("idempotency_key")
+  inputHash       String   @map("input_hash")
+  rowVersion      Int      @map("row_version")
+  snapshot        Json     @db.JsonB
+  createdAt       DateTime @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(dbgenerated("clock_timestamp()")) @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([workspaceId, runId, actorId, idempotencyKey])
+  @@index([workspaceId, projectId, runId, createdAt(sort: Desc)], map: "film_media_upload_run_idx")
+  @@map("film_media_upload")
+}

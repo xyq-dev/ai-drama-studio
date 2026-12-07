@@ -288,3 +288,4 @@ export * from "./voice-compose";
 
 export * from "./production-state";
 export * from "./short-sequel-plan";
+export * from "./film-production";

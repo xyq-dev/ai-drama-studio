@@ -26,6 +26,8 @@ const UUID = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
 const REAL_MEDIA_KEY = new RegExp(`^real-media/(${UUID})/(${UUID})/(${UUID})/(${UUID})/[a-f0-9]{64}\\.(png|mp4|wav|vtt)$`);
 /** UploadSession objects: uploads/{workspace}/{project}/{session}/{sha}.{ext} */
 const UPLOAD_KEY = new RegExp(`^uploads/(${UUID})/(${UUID})/(${UUID})/[a-f0-9]{64}\\.(png|jpeg|webp)$`);
+/** Independent film-run objects keep the same immutable storage authority and workspace isolation. */
+const FILM_MEDIA_KEY = new RegExp(`^film-media/(${UUID})/(${UUID})/(${UUID})/(${UUID})/[a-f0-9]{64}\\.(png|jpeg|webp|mp4|webm|wav|vtt|bin)$`);
 interface StateRow {
   revision: string | number; legacy_id: string; active_id: string; draft_id: string | null;
   tested_id: string | null; test_status: "not_tested" | "passed" | "failed"; tested_at: Date | null;
@@ -196,6 +198,8 @@ export class StorageSettingsStore {
     if (real && real[1] === this.workspaceId) return;
     const upload = UPLOAD_KEY.exec(key);
     if (upload && upload[1] === this.workspaceId) return;
+    const film = FILM_MEDIA_KEY.exec(key);
+    if (film && film[1] === this.workspaceId) return;
     throw new StorageSettingsError(400, "STORAGE_OBJECT_KEY_INVALID");
   }
   /** Reserve before PUT, under the same lock as activation; a failed PUT retries on its original immutable target. */

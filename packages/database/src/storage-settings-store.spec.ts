@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { StorageSettingsCipher, storageConfigurationView, storageSettingsOptions, type StorageServerConfiguration } from "./storage-settings-store";
+import { describe, expect, it, vi } from "vitest";
+import { StorageSettingsCipher, StorageSettingsStore, storageConfigurationView, storageSettingsOptions, type StorageServerConfiguration } from "./storage-settings-store";
 import { storageDraftUpdateSchema, storageSettingsViewSchema } from "@ai-drama/contracts";
 const config: StorageServerConfiguration = { provider: "oss", endpoint: "https://oss-cn-hangzhou.aliyuncs.com", region: "cn-hangzhou", bucket: "synthetic-bucket", prefix: "drama", forcePathStyle: false, accessKeyId: "synthetic-access-id", secretAccessKey: "synthetic-secret-never-public" };
 describe("storage settings credential boundary", () => {
@@ -37,5 +37,17 @@ describe("storage settings credential boundary", () => {
     for (const endpoint of ["http://127.0.0.1", "https://user:secret@host", "https://host/path", "https://host?query"]) expect(() => storageSettingsOptions({ STORAGE_SETTINGS_ALLOWED_ENDPOINTS: endpoint })).toThrow();
     const parsed = storageSettingsOptions({ STORAGE_SETTINGS_ENABLED: "true", STORAGE_SETTINGS_KEY: Buffer.alloc(32).toString("base64"), STORAGE_SETTINGS_ALLOWED_ENDPOINTS: "https://objects.internal:9000" });
     expect(parsed.key?.length).toBe(32); expect(parsed.allowedEndpoints).toEqual(["https://objects.internal:9000"]);
+  });
+  it("routes a film object only inside its existing workspace and rejects malformed namespace before database access", async () => {
+    const workspace = "11111111-1111-4111-8111-111111111111", project = "22222222-2222-4222-8222-222222222222";
+    const key = `film-media/${workspace}/${project}/${project}/${project}/${"a".repeat(64)}.webm`;
+    const query = vi.fn(async () => ({ rows: [] }));
+    const store = new StorageSettingsStore({ query } as never, workspace, Buffer.alloc(32, 7), config);
+    expect((await store.resolve(key)).configuration).toEqual(config); expect(query).toHaveBeenCalledTimes(2);
+    expect((await store.resolve(key.replace(".webm", ".bin"))).configuration).toEqual(config); expect(query).toHaveBeenCalledTimes(4);
+    for (const invalid of [key.replace(workspace, project), key.replace("film-media/", "other/"), key.replace(`/${project}/`, "/../"), key.replace(".webm", ".html"), key + "/extra"]) {
+      await expect(store.resolve(invalid)).rejects.toThrow("STORAGE_OBJECT_KEY_INVALID");
+    }
+    expect(query).toHaveBeenCalledTimes(4);
   });
 });

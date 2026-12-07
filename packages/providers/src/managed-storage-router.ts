@@ -1,4 +1,5 @@
 import { MediaS3Client } from "./media-object-client";
+import { withMediaStreamFile, type MediaFilePut, type MediaStreamPut } from "./media-object-stream";
 import { createManagedStorageClient, type ManagedStorageConfiguration, type ManagedStorageClientOptions, type ManagedStoragePut } from "./managed-storage-client";
 
 export interface StorageRoutingRevision { source: "environment" | "managed"; configuration: ManagedStorageConfiguration }
@@ -8,6 +9,7 @@ export interface StorageRoutingAuthority {
 }
 interface ObjectClient {
   put(input: ManagedStoragePut): Promise<"created" | "exists">;
+  putFile?(input: MediaFilePut): Promise<"created" | "exists">;
   get(key: string): Promise<AsyncIterable<Uint8Array>>;
   destroy(): void;
 }
@@ -37,5 +39,14 @@ export class ManagedStorageRouter implements ObjectClient {
       return (async function* () { try { yield* stream; } finally { close(); } })();
     } catch (error) { this.close(client); throw error; }
   }
+  async putFile(input: MediaFilePut): Promise<"created" | "exists"> {
+    if (this.closed) throw new Error("MANAGED_STORAGE_UNAVAILABLE");
+    const client = this.client(await this.authority.reserve(input.key));
+    try {
+      if (!client.putFile) throw new Error("MANAGED_STORAGE_STREAMING_UNAVAILABLE");
+      return await client.putFile(input);
+    } finally { this.close(client); }
+  }
+  async putStream(input: MediaStreamPut): Promise<"created" | "exists"> { return withMediaStreamFile(input, file => this.putFile(file)); }
   destroy(): void { this.closed = true; for (const client of this.clients) client.destroy(); this.clients.clear(); }
 }
