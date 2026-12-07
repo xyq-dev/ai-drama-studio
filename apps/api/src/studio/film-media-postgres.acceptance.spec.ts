@@ -47,13 +47,13 @@ async function q<T = Record<string, unknown>>(sql: string, values: unknown[] = [
 function gate() { let release!: () => void; const promise = new Promise<void>(resolve => { release = resolve; }); return { promise, release }; }
 const validation = { status: "passed" as const, checks: [{ code: "FIXTURE", passed: true, message: "verified offline source" }] };
 
-async function fixture(unitCount: number) {
+async function fixture(unitCount: number, autoPostprocess = false) {
   let time = Date.parse("2026-12-07T00:00:00.000Z");
   const workDir = await mkdtemp(join(root, "work-"));
   const workspaceId = (await q<{ id: string }>("INSERT INTO workspace(name) VALUES($1) RETURNING id", [randomUUID()])).rows[0]!.id;
   const project = (await q<{ id: string; owner_account_id: string }>("INSERT INTO project(workspace_id,title) VALUES($1,'upload concurrency fixture') RETURNING id,owner_account_id", [workspaceId])).rows[0]!;
   const run = newFilmRun({ workspaceId, projectId: project.id, ownerAccountId: project.owner_account_id, actorId: "offline-owner", now: new Date(time).toISOString(),
-    input: filmProductionStartSchema.parse({ idea: "真实数据库上传回归", policy: { autoPostprocess: false } }) });
+    input: filmProductionStartSchema.parse({ idea: "真实数据库上传回归", policy: { autoPostprocess } }) });
   const shots: FilmShot[] = Array.from({ length: unitCount }, (_, i) => ({ shotId: `shot${i + 1}`, sceneId: "scene1", episodeNo: 1, shotNo: i + 1,
     title: "离线镜头", purpose: "fixture", durationMs: 1000, imagePrompt: "fixture", action: "静止", camera: "固定", environment: "室内", characterIds: [], dialogue: [] }));
   const entries = shots.map(shot => ({ shot, shotRevisionId: randomUUID(), frameArtifactId: randomUUID(), frameSha256: "a".repeat(64),
@@ -65,7 +65,8 @@ async function fixture(unitCount: number) {
   const pack = filmMakeArtifact(run, "cinedance", { key: "video_package:scene1", kind: "video_package", content: { ...body, manifestHash: filmHash(body) }, validation }, new Date(time).toISOString());
   run.artifacts.push(pack); filmAdoptArtifact(run, pack.id, null, "policy_accepted"); run.state = "WAITING_EXTERNAL_VIDEO"; run.currentStage = null;
   const runStore = new PostgresFilmProductionStore(database, () => new Date(time).toISOString()); await runStore.create(run, randomUUID());
-  const core = new FilmProductionService({ workspaceId, store: runStore, enabled: true, schedule: () => undefined, clock: () => new Date(time),
+  const scheduled = vi.fn((_work: () => Promise<void>) => undefined);
+  const core = new FilmProductionService({ workspaceId, store: runStore, enabled: true, schedule: scheduled, clock: () => new Date(time),
     executor: { ready: async () => ({ ready: true, blockers: [] }), plan: async () => null, execute: async () => { throw new Error("No provider calls"); } } });
   const uploads = new PostgresFilmMediaStore(database), values = new Map<string, Buffer>();
   const objects: FilmObjectStore = {
@@ -79,7 +80,7 @@ async function fixture(unitCount: number) {
     manifestHash: pack.content.manifestHash, unitId: `unit${unitNo}`, fileName: "fixture.mp4", contentType: "video/mp4", byteSize: video.length }, randomUUID())).upload;
   const put = (id: string) => media.putUpload(project.id, run.id, id, Readable.from([video]), { contentType: "video/mp4" });
   const complete = (id: string) => media.completeUpload(project.id, run.id, id, "same-completion-key");
-  return { scope, run, pack, body, uploads, core, media, objects, values, create, put, complete,
+  return { scope, run, pack, body, uploads, core, media, objects, values, create, put, complete, scheduled,
     advance(ms: number) { time += ms; }, record: (id: string) => uploads.get(scope, id) };
 }
 
@@ -95,6 +96,32 @@ afterEach(() => { fault = null; vi.restoreAllMocks(); });
 afterAll(async () => { await pool.end(); if (root) await rm(root, { recursive: true, force: true }); });
 
 describe("film upload publication with the real four-connection pool", () => {
+  it.each([true, false])("atomically rechecks readiness after another tab saves a candidate between publication and notification, autoPostprocess=%s", async autoPostprocess => {
+    const h = await fixture(1, autoPostprocess), upload = await h.create(), change = h.uploads.change.bind(h.uploads);
+    let savedVersion = 0;
+    vi.spyOn(h.uploads, "change").mockImplementation(async (scope, id, mutate, options) => {
+      const result = await change(scope, id, mutate, options);
+      if (result.state === "READY" && result.uploadPath === null && !savedVersion) {
+        const published = (await h.core.get(h.scope.projectId, h.run.id)).run;
+        expect(published.state).toBe("WAITING_EXTERNAL_VIDEO");
+        const saved = (await h.core.reviseArtifact(h.scope.projectId, h.run.id, h.pack.id, { expectedVersion: published.rowVersion,
+          content: { ...h.pack.content, fixtureDraft: "saved in another tab" } })).run;
+        savedVersion = saved.rowVersion;
+      }
+      return result;
+    });
+    await h.put(upload.id); const completed = await h.complete(upload.id);
+    expect(savedVersion).toBeGreaterThan(0); expect(completed.run.rowVersion).toBeGreaterThan(savedVersion);
+    expect(completed.run).toMatchObject({ currentStage: "postprocess", state: autoPostprocess ? "POSTPROCESSING" : "PAUSED" });
+    expect(completed.run.artifacts.find(a => a.content.fixtureDraft === "saved in another tab")).toMatchObject({ current: false, adoption: null });
+    expect(completed.run.artifacts.filter(a => a.kind === "external_video" && a.current)).toHaveLength(1);
+    const replay = await h.complete(upload.id);
+    expect(replay.run.state).toBe(completed.run.state); expect(replay.run.calls).toEqual([]); expect(replay.run.callsUsed).toBe(0);
+    expect(h.scheduled).toHaveBeenCalledTimes(autoPostprocess ? 1 : 0); expect(h.objects.putFile).toHaveBeenCalledTimes(1);
+    expect(await h.record(upload.id)).toMatchObject({ state: "READY", uploadPath: null, videoArtifactId: completed.upload.videoArtifactId });
+    await expect(h.core.notifyUploads(h.scope.projectId, h.run.id, { expectedVersion: savedVersion, expectedGeneration: h.run.generation }))
+      .rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+  });
   it("completes four simultaneous uploads without nested acquisitions or starving an unrelated query", async () => {
     const h = await fixture(4), uploads = await Promise.all([1, 2, 3, 4].map(h.create)); await Promise.all(uploads.map(u => h.put(u.id)));
     const allStored = gate(), release = gate(); let count = 0;

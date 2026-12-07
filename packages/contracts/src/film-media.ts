@@ -5,7 +5,8 @@ export const FILM_MEDIA_SCHEMA = "ads.film-media.v1" as const;
 export const FILM_PACKAGE_SCHEMA = "ads.external-video-package.v1" as const;
 export const FILM_VIDEO_MAX_BYTES = 512 * 1024 * 1024;
 export const FILM_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
-const id = z.string().min(1).max(120).regex(/^[A-Za-z0-9_-]+$/);
+export const FILM_MEDIA_ID_MAX_LENGTH = 120;
+const id = z.string().min(1).max(FILM_MEDIA_ID_MAX_LENGTH).regex(/^[A-Za-z0-9_-]+$/);
 const uuid = z.string().uuid();
 const sha = z.string().regex(/^[a-f0-9]{64}$/);
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from fractions import Fraction
 from pathlib import Path
 
 from media_worker.compose_cli import ComposeFailure, _die_with_parent, _directory, _file, _run_tool
@@ -23,9 +24,13 @@ def probe(path: Path) -> dict:
     return json.loads(result.stdout)
 
 
-def duration(info: dict, maximum_seconds: float = 600) -> float:
-    value = float(info.get("format", {}).get("duration", 0))
-    if not 0 < value <= maximum_seconds:
+def duration(info: dict, maximum_seconds: float = 600) -> Fraction:
+    # ffprobe reports decimal seconds. Keep that precision until the final timestamp is emitted.
+    try:
+        value = Fraction(str(info.get("format", {}).get("duration", 0)))
+    except (ValueError, ZeroDivisionError) as error:
+        raise ComposeFailure("FILM_MEDIA_DURATION_INVALID", False) from error
+    if not 0 < value <= Fraction(str(maximum_seconds)):
         raise ComposeFailure("FILM_MEDIA_DURATION_INVALID", False)
     return value
 
@@ -44,6 +49,47 @@ def ass_time(ms: int) -> str:
     return f"{ms // 3600000}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d}.{ms % 1000 // 10:02d}"
 
 
+def concat_video_offsets_ms(root: Path, joined: Path, count: int) -> list[Fraction]:
+    # Inspect the same concat demuxer as the copy step. File duration alone may include audio padding;
+    # the first presented video packet of each identified segment is the authoritative boundary.
+    result = _run_tool(["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "concat", "-safe", "1",
+                        "-segment_time_metadata", "1", "-i", str(root / "concat.txt"), "-select_streams", "v:0",
+                        "-show_packets", "-show_streams", "-show_entries",
+                        "stream=time_base:packet=pts:packet_tags=lavf.concatdec.start_time,lavf.concat.start_time", "-of", "json"], 30)
+    if result.returncode or len(result.stdout) > 8 * 1024 * 1024:
+        raise ComposeFailure("FILM_COMPOSE_TIMELINE_INVALID", False)
+    try:
+        data = json.loads(result.stdout)
+        time_base = Fraction(data["streams"][0]["time_base"])
+        packets = data["packets"]
+        # 600 planned seconds + the existing per-shot 80ms allowance, at the fixed render rate of 25fps.
+        if time_base <= 0 or not isinstance(packets, list) or len(packets) > (600000 + MAX_SHOTS * 80) // 40 + MAX_SHOTS:
+            raise ValueError("invalid video packet bounds")
+        starts: dict[int, Fraction] = {}
+        for packet in packets:
+            tags = packet["tags"]
+            segment = int(tags.get("lavf.concatdec.start_time", tags.get("lavf.concat.start_time")))
+            if not isinstance(packet["pts"], int) or segment < 0:
+                raise ValueError("invalid segment timestamp")
+            presented = packet["pts"] * time_base
+            starts[segment] = min(starts.get(segment, presented), presented)
+        origins = [starts[key] for key in sorted(starts)]
+        if len(origins) != count or any(right <= left for left, right in zip(origins, origins[1:])):
+            raise ValueError("missing or reordered segment")
+        videos = [stream for stream in probe(joined)["streams"] if stream["codec_type"] == "video"]
+        if len(videos) != 1 or not isinstance(videos[0]["start_pts"], int):
+            raise ValueError("invalid joined video origin")
+        # MP4 muxing can shift the complete video once to accommodate AAC priming. Do not add that
+        # shift once per shot; preserve the actual joined timeline used by the subtitle burn-in.
+        joined_start = videos[0]["start_pts"] * Fraction(videos[0]["time_base"])
+        offsets = [(origin - origins[0] + joined_start) * 1000 for origin in origins]
+        if any(offset < 0 for offset in offsets):
+            raise ValueError("negative joined timestamp")
+        return offsets
+    except (ValueError, KeyError, TypeError, IndexError, ZeroDivisionError) as error:
+        raise ComposeFailure("FILM_COMPOSE_TIMELINE_INVALID", False) from error
+
+
 def render(input_dir: Path, output: Path) -> dict:
     root = _directory(input_dir)
     plan = json.loads(_file(root, "plan.json").read_text("utf-8"))
@@ -55,6 +101,7 @@ def render(input_dir: Path, output: Path) -> dict:
     width, height = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (960, 960)}[ratio]
     total_ms = 0
     cues: list[dict] = []
+    shot_cues: list[list[dict]] = []
     segments: list[Path] = []
     for index, shot in enumerate(shots):
         video = _file(root, shot["videoFile"])
@@ -76,7 +123,8 @@ def render(input_dir: Path, output: Path) -> dict:
             raise ComposeFailure("FILM_SPEECH_PLAN_INVALID", False)
         inputs = ["-threads", "2", "-i", str(video)]
         filters = [f"[0:v]trim=start={start_ms / 1000:.6f}:end={end_ms / 1000:.6f},setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=25[v]"]
-        spoken_ms = 0
+        spoken_ms = Fraction(0)
+        local_cues: list[dict] = []
         if policy == "replace-dialogue" and speech:
             parts = []
             for number, line in enumerate(speech):
@@ -84,15 +132,16 @@ def render(input_dir: Path, output: Path) -> dict:
                 measured = probe(wav)
                 if len(measured["streams"]) != 1 or measured["streams"][0]["codec_type"] != "audio" or measured["streams"][0]["codec_name"] != "pcm_s16le":
                     raise ComposeFailure("FILM_SPEECH_PROFILE_INVALID", False)
-                line_ms = round(duration(measured) * 1000)
+                line_ms = duration(measured) * 1000
                 if abs(line_ms - line["durationMs"]) > 20 or spoken_ms + line_ms > clip_ms:
                     raise ComposeFailure("FILM_DIALOGUE_TOO_LONG", False, "actual speech exceeds shot duration; no truncation performed")
                 text = line["text"]
                 if not isinstance(text, str) or not text.strip() or len(text) > 2000 or "\x00" in text:
                     raise ComposeFailure("FILM_SUBTITLE_INVALID", False)
-                cues.append({"startMs": total_ms + spoken_ms, "endMs": total_ms + spoken_ms + line_ms, "text": text, "lineId": line["lineId"]})
+                local_cues.append({"startMs": spoken_ms, "endMs": spoken_ms + line_ms, "text": text, "lineId": line["lineId"]})
                 inputs.extend(["-threads", "2", "-i", str(wav)])
-                filters.append(f"[{number + 1}:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay={spoken_ms}|{spoken_ms}[speech{number}]")
+                delay_samples = round(spoken_ms * 48)
+                filters.append(f"[{number + 1}:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay={delay_samples}S|{delay_samples}S[speech{number}]")
                 parts.append(f"[speech{number}]")
                 spoken_ms += line_ms
             filters.append(f"{''.join(parts)}amix=inputs={len(parts)}:normalize=0:dropout_transition=0,apad=whole_dur={clip_ms / 1000:.6f},atrim=0:{clip_ms / 1000:.6f}[a]")
@@ -103,14 +152,21 @@ def render(input_dir: Path, output: Path) -> dict:
         segment = root / f"render-{index:03d}.mp4"
         run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-n", "-protocol_whitelist", "file", "-filter_complex_threads", "2", *inputs,
              "-filter_complex", ";".join(filters), "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(segment)])
-        actual = round(duration(probe(segment)) * 1000)
+        actual = duration(probe(segment)) * 1000
         if abs(actual - clip_ms) > 80:
             raise ComposeFailure("FILM_COMPOSE_TIMING_INVALID", False)
         segments.append(segment)
+        shot_cues.append(local_cues)
         total_ms += clip_ms
     (root / "concat.txt").write_text("\n".join(f"file '{p.name}'" for p in segments), "utf-8")
     joined = root / "joined.mp4"
     run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-n", "-protocol_whitelist", "file", "-f", "concat", "-safe", "1", "-i", str(root / "concat.txt"), "-c", "copy", str(joined)])
+    if any(shot_cues):
+        offsets = concat_video_offsets_ms(root, joined, len(shots))
+        for offset, local_cues in zip(offsets, shot_cues):
+            for cue in local_cues:
+                # Only the public millisecond timestamps are rounded; no per-shot rounding is accumulated.
+                cues.append({**cue, "startMs": round(offset + cue["startMs"]), "endMs": round(offset + cue["endMs"])})
     vtt = "WEBVTT\n\n" + "\n\n".join(f"{vtt_time(c['startMs'])} --> {vtt_time(c['endMs'])}\n{c['text'].replace('-->', '→')}" for c in cues) + "\n"
     subtitle_path = root / "subtitles.vtt"
     subtitle_path.write_text(vtt, "utf-8")
@@ -134,7 +190,7 @@ def render(input_dir: Path, output: Path) -> dict:
     # AAC/container rounding can extend an exact ten-minute plan by a few milliseconds.
     # Preserve the existing per-shot output tolerance; the planned sum remains capped at 600000 above.
     actual_ms = round(duration(final, 600 + timing_tolerance_ms / 1000) * 1000)
-    if abs(actual_ms - total_ms) > timing_tolerance_ms or output.stat().st_size > 512 * 1024 * 1024:
+    if abs(actual_ms - total_ms) > timing_tolerance_ms or output.stat().st_size > 512 * 1024 * 1024 or any(cue["endMs"] > actual_ms for cue in cues):
         raise ComposeFailure("FILM_OUTPUT_INVALID", False)
     run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-threads", "2", "-protocol_whitelist", "file", "-i", str(output), "-map", "0:v", "-map", "0:a", "-f", "null", "-"], 300)
     sha = hashlib.sha256()

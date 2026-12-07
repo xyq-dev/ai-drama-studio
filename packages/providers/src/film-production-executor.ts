@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { filmCanonical, filmHash, filmScopeWithin } from "@ai-drama/domain";
 import {
-  FILM_PACKAGE_SCHEMA, FILM_SKILL_VERSION, FilmNotSentError, filmMediaObjectSchema, filmShotPlanSchema, filmVideoPromptSchema,
+  FILM_MEDIA_ID_MAX_LENGTH, FILM_PACKAGE_SCHEMA, FILM_SKILL_VERSION, FilmNotSentError, filmMediaObjectSchema, filmShotPlanSchema, filmVideoPromptSchema,
   type FilmArtifact, type FilmArtifactDraft, type FilmArtifactRef, type FilmBlocker,
   type FilmExecutionContext, type FilmExecutionRequest, type FilmExecutionResult, type FilmGenerationUnit,
   type FilmMediaObject, type FilmOperationPlan, type FilmPackageManifest, type FilmProductionExecutor,
@@ -631,7 +631,11 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       for (const a of [frame, promptArtifact, plan]) refs.set(a.id, ref(a));
       for (const r of promptArtifact.dependencies) refs.set(r.artifactId, r);
       if (!unit || unit.durationMs + shot.durationMs > 30000) {
-        unit = { unitId: `${sceneId}_unit_${units.length + 1}`, durationMs: 0, shots: [] }; units.push(unit);
+        const unitNo = units.length + 1, descriptiveId = `${sceneId}_unit_${unitNo}`;
+        // Keep existing IDs when valid. The hash fallback has no "_unit_" marker,
+        // so it cannot collide with a descriptive ID or truncate a scene identity.
+        const unitId = descriptiveId.length <= FILM_MEDIA_ID_MAX_LENGTH ? descriptiveId : `u_${unitNo}_${filmHash(sceneId)}`;
+        unit = { unitId, durationMs: 0, shots: [] }; units.push(unit);
       }
       unit.shots.push({ shotId: shot.shotId, shotRevisionId: plan.id, startMs: unit.durationMs, endMs: unit.durationMs + shot.durationMs }); unit.durationMs += shot.durationMs;
       shots.push({ shot, shotRevisionId: plan.id, frameArtifactId: frame.id, frameSha256: frameObject.checksumSha256,

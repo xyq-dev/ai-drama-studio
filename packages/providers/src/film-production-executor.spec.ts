@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { filmAdoptArtifact, filmLockConfiguration, filmMakeArtifact, filmNewCall, newFilmRun } from "@ai-drama/domain";
-import { filmProductionStartSchema, filmVideoPromptSchema, type FilmArtifactDraft, type FilmExecutionRequest, type FilmExecutionResult, type FilmOperationPlan, type FilmShot } from "@ai-drama/contracts";
+import { filmGenerationUnitSchema, filmProductionStartSchema, filmShotPlanSchema, filmVideoPromptSchema, filmVideoUploadStartSchema, type FilmArtifactDraft, type FilmExecutionRequest, type FilmExecutionResult, type FilmOperationPlan, type FilmPackageManifest, type FilmShot } from "@ai-drama/contracts";
 import { DefaultFilmProductionExecutor, type FilmMediaPort, type FilmModelPort } from "./film-production-executor";
 import { filmVisionAnswerSchema } from "./film-production-prompts";
 import { filmFrameMatchesAspectRatio } from "./film-media-io";
@@ -51,7 +51,7 @@ const visionLimits = [
   { field: "conflicts", maximum: 1000, array: true },
   { field: "text", maximum: 12000, array: false },
 ] as const;
-function visionHarness(response: Record<string, unknown>) {
+function visionHarness(response: Record<string, unknown>, { sceneId = "scene1", shotCount = 1, durationMs = 10000 } = {}) {
   const run = newFilmRun({ workspaceId: randomUUID(), projectId: randomUUID(), actorId: "creator", ownerAccountId: null,
     input: filmProductionStartSchema.parse({ idea: "Vision contract", policy: { allowUnpricedCalls: true } }) });
   const validation = { status: "passed" as const, checks: [{ code: "FIXTURE", passed: true, message: "Controlled source fixture" }] };
@@ -61,15 +61,17 @@ function visionHarness(response: Record<string, unknown>) {
     else filmAdoptArtifact(run, artifact.id, null, "policy_accepted"); return artifact;
   };
   adopt({ key: "configuration", kind: "configuration", content: { models: {}, media: {}, skillVersion: run.skillVersion, videoMode: "external-upload" }, validation }, "synopsis");
-  const shot: FilmShot = { shotId: "shot1", sceneId: "scene1", episodeNo: 1, shotNo: 1, title: "Opening", purpose: "Establish the room", durationMs: 10000,
+  const shot: FilmShot = { shotId: "shot1", sceneId, episodeNo: 1, shotNo: 1, title: "Opening", purpose: "Establish the room", durationMs,
     imagePrompt: "A person in a blue coat stands in a room", action: "The person turns", camera: "Static medium shot", environment: "Daylight", characterIds: [], dialogue: [] };
-  const plan = adopt({ key: "shot_plan:1", kind: "shot_plan", content: { shots: [shot] }, validation });
-  adopt({ key: "shot:shot1", kind: "shot", content: { ...shot }, validation });
+  const shots = Array.from({ length: shotCount }, (_, i) => ({ ...shot, shotId: `shot${i + 1}`, shotNo: i + 1 }));
+  const plan = adopt({ key: "shot_plan:1", kind: "shot_plan", content: filmShotPlanSchema.parse({ shots }), validation });
+  for (const value of shots) adopt({ key: `shot:${value.shotId}`, kind: "shot", content: { ...value }, validation });
   const script = adopt({ key: "screenplay:1", kind: "screenplay", content: { body: "A person turns in a room." }, validation }, "screenplay");
   const acting = adopt({ key: "acting:1", kind: "acting", content: { body: "Turn slowly." }, validation }, "acting");
   const base64 = "iVBORw0KGgoAAAANSUhEUgAAABIAAAAgCAIAAACQHr+mAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAHUlEQVR4nGNgYPhHFhrVNqptVNuotlFto9oGsTYAxlY7nxcyWtQAAAAASUVORK5CYII=", image = Buffer.from(base64, "base64");
-  const frame = adopt({ key: "frame:shot1", kind: "frame", content: { shotId: shot.shotId, object: { objectKey: "fixture/first-frame.png", mimeType: "image/png",
-    checksumSha256: createHash("sha256").update(image).digest("hex"), byteSize: image.length, width: 18, height: 32 } }, validation });
+  const frames = shots.map(value => adopt({ key: `frame:${value.shotId}`, kind: "frame", content: { shotId: value.shotId, object: { objectKey: "fixture/first-frame.png", mimeType: "image/png",
+    checksumSha256: createHash("sha256").update(image).digest("hex"), byteSize: image.length, width: 18, height: 32 } }, validation }));
+  const frame = frames[0]!;
   const send = vi.fn<FilmModelPort["send"]>(async (_context, request, kind) => {
     expect(kind).toBe("vision"); expect(request.images?.[0]?.base64).toBe(base64);
     return { outcome: "answered", content: JSON.stringify(response), providerRequestId: "vision-receipt", responseModel: "vision-fixture", errorCode: null,
@@ -81,10 +83,54 @@ function visionHarness(response: Record<string, unknown>) {
     { ready: unused, freeze: unused, quote: unused, image: unused, speech: unused, compose: unused, poll: unused, readImage });
   const request = (operation: FilmOperationPlan): FilmExecutionRequest => ({ run, stage: "cinedance", artifacts: run.artifacts.filter(a => a.current), instruction: null,
     operation, call: filmNewCall(run, "cinedance", operation, new Date().toISOString()) });
-  const vision = request({ kind: "vision", operationKey: "vision:shot1", metadata: { shotId: "shot1" },
-    dependencies: [frame, script, plan, acting].map(a => ({ artifactId: a.id, contentHash: a.contentHash })) });
-  return { run, executor, vision, send, readImage, frame, adopt, package: () => executor.execute(request({ kind: "local", operationKey: "package:scene1", metadata: { sceneId: "scene1" } })) };
+  const visions = shots.map((value, i) => request({ kind: "vision", operationKey: `vision:${value.shotId}`, metadata: { shotId: value.shotId },
+    dependencies: [frames[i]!, script, plan, acting].map(a => ({ artifactId: a.id, contentHash: a.contentHash })) }));
+  return { run, executor, vision: visions[0]!, visions, send, readImage, unused, frame, adopt,
+    package: () => executor.execute(request({ kind: "local", operationKey: `package:${sceneId}`, metadata: { sceneId } })) };
 }
+
+describe("film package unit identities remain uploadable", () => {
+  async function packageScene(sceneId: string, shotCount = 1) {
+    const h = visionHarness(visionAnswer, { sceneId, shotCount, durationMs: 30000 });
+    for (const request of h.visions) {
+      const result = await h.executor.execute(request);
+      if (result.outcome !== "answered") throw new Error("Answered prompt expected");
+      h.adopt(result.artifacts[0]!);
+    }
+    const first = await h.package(), second = await h.package();
+    if (first.outcome !== "answered" || second.outcome !== "answered") throw new Error("Package expected");
+    const manifest = first.artifacts[0]!.content as unknown as FilmPackageManifest;
+    expect((second.artifacts[0]!.content as unknown as FilmPackageManifest).units).toEqual(manifest.units);
+    for (const unit of manifest.units) {
+      expect(filmGenerationUnitSchema.safeParse(unit).success).toBe(true);
+      expect(filmVideoUploadStartSchema.safeParse({ expectedVersion: 1, packageArtifactId: randomUUID(), manifestHash: manifest.manifestHash,
+        unitId: unit.unitId, fileName: "external.mp4", byteSize: 1000, contentType: "video/mp4" }).success).toBe(true);
+    }
+    expect(manifest.shots.every(item => item.shot.sceneId === sceneId)).toBe(true);
+    expect(h.send).toHaveBeenCalledTimes(shotCount); expect(h.unused).not.toHaveBeenCalled();
+    return manifest;
+  }
+
+  it.each(["scene1", "a".repeat(113), "a".repeat(114), "a".repeat(120), "Scene_9-".repeat(15)])("packages accepted scene %s without changing its identity or exceeding the upload ID bound", async (sceneId) => {
+    const manifest = await packageScene(sceneId), unit = manifest.units[0]!;
+    if (sceneId.length <= 113) expect(unit.unitId).toBe(`${sceneId}_unit_1`);
+    expect(manifest.shots[0]!.shot.sceneId).toBe(sceneId);
+  });
+
+  it("keeps different long scenes distinct even when their first 119 characters match", async () => {
+    const prefix = "s".repeat(119), first = await packageScene(`${prefix}a`), second = await packageScene(`${prefix}b`);
+    expect(first.units[0]!.unitId).not.toBe(second.units[0]!.unitId);
+  });
+
+  it("preserves valid legacy IDs and stays distinct when a two-digit unit number crosses the bound", async () => {
+    const sceneId = "s".repeat(113), manifest = await packageScene(sceneId, 11);
+    expect(manifest.units).toHaveLength(11);
+    expect(new Set(manifest.units.map(unit => unit.unitId)).size).toBe(11);
+    expect(manifest.units[0]!.unitId).toBe(`${sceneId}_unit_1`);
+    expect(manifest.units[8]!.unitId).toBe(`${sceneId}_unit_9`);
+    expect(manifest.units[9]!.shots[0]!.shotId).toBe("shot10");
+  });
+});
 
 describe("film vision response and stored prompt share one contract", () => {
   it.each([{ width: 1024, height: 1536 }, { width: 1280, height: 720 }, { width: 960, height: 960 }, {}])("blocks a stored $width x $height frame before planning or sending vision", async (dimensions) => {

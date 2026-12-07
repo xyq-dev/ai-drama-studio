@@ -319,15 +319,18 @@ export class FilmProductionService {
         // Late receipts remain recoverable history, but cannot invalidate video already consumed by postprocessing.
         let historical = !active || externalVideoReplacementLocked(r, draft);
         try { assertFilmDependencies(r, draft.dependencies ?? []); } catch { historical = true; }
-        if (!historical && r.input.policy.autoAccept && draft.validation.status === "passed" && ["frame", "video_prompt"].includes(draft.kind)
+        const old = r.artifacts.find(a => a.key === draft.key && a.stage === "cinedance" && a.current);
+        const protectedCreativeSource = ["frame", "video_prompt"].includes(draft.kind) && old?.acceptance === "human_approved" && !r.rework;
+        const autoAdopt = !historical && r.input.policy.autoAccept && draft.validation.status === "passed" && !protectedCreativeSource;
+        if (autoAdopt && ["frame", "video_prompt"].includes(draft.kind)
           && r.calls.some(c => ["reserved", "submitted", "pending", "unknown"].includes(c.state))) fail("FILM_REQUEST_UNSETTLED", "原请求尚未结束，请收取回执后再替换图片或提示词。");
         const candidate = filmMakeArtifact(r, "cinedance", { ...draft, source: "external" }, this.now(), {
           historical, derived: draft.kind === "external_video",
         });
         candidate.stale = historical;
         r.artifacts.push(candidate);
-        if (!historical && r.input.policy.autoAccept && candidate.validation.status === "passed") {
-          const old = r.artifacts.find((a) => a.key === candidate.key && a.stage === candidate.stage && a.current);
+        // A manual upload/edit remains a reviewable candidate when the current source has human protection.
+        if (autoAdopt) {
           filmAdoptArtifact(r, candidate.id, old?.id ?? null, "policy_accepted");
           if (["frame", "video_prompt"].includes(candidate.kind) && candidate.current) {
             newCreativeSource = true;
@@ -352,6 +355,18 @@ export class FilmProductionService {
       if (r.state !== "WAITING_EXTERNAL_VIDEO") fail("FILM_UPLOAD_STATE_INVALID", "任务当前不处于等待视频阶段。");
       advanceUploadedVideos(r, this.enabled(), true);
     }); if (run.state === "POSTPROCESSING") this.schedule(projectId, runId); return run;
+  }
+  /** Trusted publication callback. Read current readiness under the run lock; browser commands retain their own CAS. */
+  async reconcilePublishedVideo(projectId: string, runId: string, input: { expectedGeneration: number; videoArtifactId: string }): Promise<FilmProductionRun> {
+    let advanced = false;
+    const run = await this.deps.store.change(this.scope(projectId, runId), null, r => {
+      if (r.generation !== input.expectedGeneration || r.state === "CANCELED") return;
+      const published = filmCurrentArtifacts(r).find(a => a.id === input.videoArtifactId && a.kind === "external_video");
+      if (!published || !(r.state === "WAITING_EXTERNAL_VIDEO" || r.state === "PAUSED" && (r.currentStage === null || r.currentStage === "postprocess"))) return;
+      advanced = advanceUploadedVideos(r, this.enabled());
+    });
+    if (advanced) this.schedule(projectId, runId);
+    return run;
   }
 
   private context(run: FilmProductionRun, stage = run.currentStage): FilmExecutionContext {

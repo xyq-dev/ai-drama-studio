@@ -125,12 +125,8 @@ export class FilmMediaService {
     } finally { this.maintaining = false; }
   }
   private async notifyReady(projectId: string, run: FilmProductionRun, upload: FilmMediaUploadRecord): Promise<FilmProductionRun> {
-    if (upload.state !== "READY" || run.generation !== upload.generation || run.state !== "WAITING_EXTERNAL_VIDEO") return run;
-    try { return await this.deps.core.notifyUploads(projectId, run.id, { expectedVersion: run.rowVersion, expectedGeneration: upload.generation }); }
-    catch (error) {
-      if (error instanceof PersistenceError && ["FILM_VIDEOS_INCOMPLETE", "FILM_UPLOAD_STATE_INVALID", "FILM_SOURCE_CHANGED", "VERSION_CONFLICT"].includes(error.code)) return this.run(projectId, run.id);
-      throw error;
-    }
+    if (upload.state !== "READY" || !upload.videoArtifactId) return run;
+    return this.deps.core.reconcilePublishedVideo(projectId, run.id, { expectedGeneration: upload.generation, videoArtifactId: upload.videoArtifactId });
   }
   async view(projectId: string, runId: string): Promise<FilmMediaView> {
     const run = await this.run(projectId, runId), artifacts = filmCurrentArtifacts(run), all = filmAllShots(run);

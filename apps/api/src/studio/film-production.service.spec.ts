@@ -60,7 +60,79 @@ async function currentExternalVideo(unitIds = ["unit1"]) {
   });
   return { ...h, scope, waiting, video: waiting.artifacts.find(a => a.kind === "external_video")!, scheduled: vi.spyOn(h.deps, "schedule") };
 }
+async function protectedCreativeSource(kind: "frame" | "video_prompt") {
+  const h = setup(), { run } = await h.start(); await h.service.drive(h.projectId, run.id);
+  const scope = { workspaceId: h.workspaceId, projectId: h.projectId, runId: run.id };
+  const current = await h.store.change(scope, null, r => {
+    const plan = r.artifacts.find(a => a.kind === "shot_plan" && a.current)!;
+    const add = (key: string, artifactKind: string, dependencies: FilmArtifact[]) => {
+      const artifact = filmMakeArtifact(r, "cinedance", { key, kind: artifactKind, content: { shotId: "shot1", fixture: "original" },
+        scope: { episodeNos: [1], sceneIds: ["scene1"], shotIds: ["shot1"] },
+        dependencies: dependencies.map(a => ({ artifactId: a.id, contentHash: a.contentHash })), validation: valid }, now.toISOString());
+      r.artifacts.push(artifact); filmAdoptArtifact(r, artifact.id, null, "human_approved"); return artifact;
+    };
+    const frame = add("frame:shot1", "frame", [plan]), prompt = add("video_prompt:shot1", "video_prompt", [frame]);
+    add("video_package:scene1", "video_package", [prompt]);
+  });
+  const old = current.artifacts.find(a => a.key === `${kind}:shot1` && a.current)!;
+  const draft: FilmArtifactDraft = { key: old.key, kind, content: { ...old.content, fixture: "manual replacement" }, scope: old.scope, dependencies: old.dependencies, validation: valid };
+  return { ...h, scope, current, old, draft, scheduled: vi.spyOn(h.deps, "schedule") };
+}
 describe("durable film orchestration", () => {
+  it.each(["frame", "video_prompt"] as const)("saves and deduplicates a replacement %s candidate without weakening human approval or adoption CAS", async kind => {
+    const h = await protectedCreativeSource(kind), calls = vi.mocked(h.executor.execute).mock.calls.length;
+    const saved = await h.service.appendExternalArtifacts(h.projectId, h.current.id, { expectedVersion: h.current.rowVersion,
+      expectedGeneration: h.current.generation, artifacts: [h.draft] });
+    const candidate = saved.artifacts.at(-1)!;
+    expect(saved).toMatchObject({ state: h.current.state, currentStage: h.current.currentStage, blockers: h.current.blockers, generation: h.current.generation });
+    expect(saved.artifacts.slice(0, -1)).toEqual(h.current.artifacts);
+    expect(candidate).toMatchObject({ current: false, stale: false, adoption: null, acceptance: "validated", source: "external", validation: { status: "passed" } });
+    const repeated = await h.service.appendExternalArtifacts(h.projectId, saved.id, { expectedVersion: saved.rowVersion, expectedGeneration: saved.generation, artifacts: [h.draft] });
+    expect(repeated.artifacts).toEqual(saved.artifacts); expect(h.scheduled).not.toHaveBeenCalled();
+    await expect(h.service.acceptArtifact(h.projectId, saved.id, candidate.id, { expectedVersion: saved.rowVersion,
+      expectedCurrentArtifactId: h.old.id, contentHash: candidate.contentHash })).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    expect((await h.service.get(h.projectId, saved.id)).run).toEqual(repeated);
+    const adopted = (await h.service.acceptArtifact(h.projectId, saved.id, candidate.id, { expectedVersion: repeated.rowVersion,
+      expectedCurrentArtifactId: h.old.id, contentHash: candidate.contentHash })).run;
+    expect(adopted).toMatchObject({ state: "NEEDS_ATTENTION", currentStage: "cinedance", generation: saved.generation + 1 });
+    expect(adopted.artifacts.find(a => a.id === candidate.id)).toMatchObject({ current: true, acceptance: "human_approved", adoption: { mode: "human" } });
+    expect(adopted.artifacts.find(a => a.id === h.old.id)?.current).toBe(false);
+    expect(adopted.artifacts.find(a => a.kind === "video_package")).toMatchObject({ current: false, stale: true });
+    expect(h.scheduled).not.toHaveBeenCalled(); expect(h.executor.execute).toHaveBeenCalledTimes(calls);
+  });
+  it.each(["frame", "video_prompt"] as const)("keeps an unadopted protected %s edit during an unsettled call but still refuses adoption", async kind => {
+    const h = await protectedCreativeSource(kind);
+    const before = await h.store.change(h.scope, h.current.rowVersion, r => {
+      r.calls.push({ ...r.calls.at(-1)!, id: randomUUID(), clientRequestKey: randomUUID(), state: "unknown", artifactIds: [], finishedAt: null });
+      r.state = "NEEDS_ATTENTION"; r.blockers = [{ code: "FILM_REQUEST_UNKNOWN", message: "Await original receipt" }];
+    });
+    const saved = await h.service.appendExternalArtifacts(h.projectId, before.id, { expectedVersion: before.rowVersion, expectedGeneration: before.generation, artifacts: [h.draft] });
+    expect(saved.artifacts.slice(0, -1)).toEqual(before.artifacts); expect(saved.calls).toEqual(before.calls); expect(saved.blockers).toEqual(before.blockers);
+    const candidate = saved.artifacts.at(-1)!; expect(candidate).toMatchObject({ current: false, stale: false, adoption: null });
+    await expect(h.service.acceptArtifact(h.projectId, before.id, candidate.id, { expectedVersion: saved.rowVersion,
+      expectedCurrentArtifactId: h.old.id, contentHash: candidate.contentHash })).rejects.toMatchObject({ code: "FILM_REQUEST_UNSETTLED" });
+    expect((await h.service.get(h.projectId, before.id)).run).toEqual(saved); expect(h.scheduled).not.toHaveBeenCalled();
+  });
+  it.each(["old-generation", "wrong-artifact", "not-current", "incomplete", "disabled", "canceled"] as const)("does not schedule a publication callback with %s identity or readiness conditions", async mode => {
+    const h = await currentExternalVideo(mode === "incomplete" ? ["unit1", "unit2"] : ["unit1"]);
+    let before = mode === "canceled" ? (await h.service.cancel(h.projectId, h.waiting.id, { expectedVersion: h.waiting.rowVersion })).run : h.waiting;
+    let videoArtifactId = mode === "wrong-artifact" ? before.artifacts.find(a => a.kind === "video_package")!.id : h.video.id;
+    if (mode === "not-current") {
+      before = await h.store.change(h.scope, before.rowVersion, r => {
+        const candidate = filmMakeArtifact(r, "cinedance", { key: h.video.key, kind: "external_video", content: { ...h.video.content, uploadId: "candidate" },
+          dependencies: h.video.dependencies, validation: valid }, now.toISOString());
+        r.artifacts.push(candidate); videoArtifactId = candidate.id;
+      });
+    }
+    if (mode === "disabled") h.deps.enabled = false;
+    const after = await h.service.reconcilePublishedVideo(h.projectId, before.id, { expectedGeneration: mode === "old-generation" ? before.generation - 1 : before.generation,
+      videoArtifactId });
+    expect(after).toMatchObject({ state: mode === "disabled" ? "PAUSED" : before.state, currentStage: mode === "disabled" ? "postprocess" : before.currentStage,
+      generation: before.generation, calls: before.calls, artifacts: before.artifacts });
+    if (mode === "disabled") expect(after.blockers[0]?.code).toBe("FILM_DISABLED");
+    expect(h.scheduled).not.toHaveBeenCalled(); expect(h.executor.execute).not.toHaveBeenCalled();
+    await expect(h.service.notifyUploads(h.projectId, after.id, { expectedVersion: before.rowVersion, expectedGeneration: before.generation })).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+  });
   it("advertises the current new-production aspect ratios without narrowing historical settings", async () => {
     const h = setup();
     expect((await h.service.options()).supportedAspectRatios).toEqual(FILM_SUPPORTED_ASPECT_RATIOS);

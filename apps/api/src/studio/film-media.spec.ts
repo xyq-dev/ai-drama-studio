@@ -107,9 +107,9 @@ async function imageOutput(width: number, height: number): Promise<MediaProvider
   await execute("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=c=blue:s=${width}x${height}`, "-frames:v", "1", "-threads", "1", "-c:v", "png", path]);
   return { kind: "IMAGE", retrieval: { kind: "URI", uri: `data:image/png;base64,${(await readFile(path)).toString("base64")}` } };
 }
-async function scene() {
+async function scene(autoPostprocess = true) {
   const obj = objects(), gen = production(obj.store);
-  const run = newFilmRun({ workspaceId, projectId, actorId: "server-owner", ownerAccountId: null, input: filmProductionStartSchema.parse({ idea: "离线夹具", policy: { maximumAmount: "20" } }) });
+  const run = newFilmRun({ workspaceId, projectId, actorId: "server-owner", ownerAccountId: null, input: filmProductionStartSchema.parse({ idea: "离线夹具", policy: { maximumAmount: "20", autoPostprocess } }) });
   adopt(run, { key: "configuration", kind: "configuration", content: { media: await gen.port.freeze(run) }, validation }, "synopsis");
   const shots: FilmShot[] = [1, 2].map(n => ({ shotId: `s${n}`, sceneId: "scene1", episodeNo: 1, shotNo: n, title: `镜头 ${n}`, purpose: "fixture", durationMs: 1000,
     imagePrompt: "fixture", action: "move", camera: "static", environment: "room", characterIds: ["hero"], dialogue: [{ lineId: `line${n}`, characterId: "hero", text: "你好" }] }));
@@ -138,9 +138,10 @@ async function scene() {
   const pack = adopt(run, { key: "video_package:scene1", kind: "video_package", content: { ...body, manifestHash: filmHash(body) }, dependencies, validation });
   run.state = "WAITING_EXTERNAL_VIDEO"; run.currentStage = null;
   const coreStore = new InMemoryFilmProductionStore(); coreStore.runs.set(run.id, structuredClone(run));
-  const core = new FilmProductionService({ workspaceId, store: coreStore, executor: { ready: async () => ({ ready: true, blockers: [] }), plan: async () => { throw new Error("not used"); }, execute: async () => { throw new Error("not used"); } }, enabled: true, schedule: () => undefined });
+  const scheduled = vi.fn((_work: () => Promise<void>) => undefined);
+  const core = new FilmProductionService({ workspaceId, store: coreStore, executor: { ready: async () => ({ ready: true, blockers: [] }), plan: async () => { throw new Error("not used"); }, execute: async () => { throw new Error("not used"); } }, enabled: true, schedule: scheduled });
   const uploads = new UploadStore(), service = new FilmMediaService({ workspaceId, core, store: uploads, objects: obj.store, workDir });
-  return { run, shots, plan, pack, coreStore, core, uploads, service, obj, gen };
+  return { run, shots, plan, pack, coreStore, core, uploads, service, obj, gen, scheduled };
 }
 async function frameRegenerationScene(imagePrompt: string, providerOutput?: MediaProviderOutput) {
   const obj = objects(), gen = production(obj.store, providerOutput);
@@ -179,6 +180,70 @@ beforeAll(async () => {
 afterAll(async () => { await rm(workDir, { recursive: true, force: true }); });
 
 describe("film media real offline pipeline", () => {
+  it.each(["automatic", "manual-policy", "user-paused"] as const)("reconciles the final published upload against a concurrent candidate save with %s postprocessing", async mode => {
+    const s = await scene(mode !== "manual-policy"), change = s.uploads.change.bind(s.uploads);
+    let interleaved: FilmProductionRun | null = null;
+    vi.spyOn(s.uploads, "change").mockImplementation(async (scope, id, mutate) => {
+      const result = await change(scope, id, mutate);
+      if (result.state === "READY" && result.uploadPath === null && !interleaved) {
+        const published = (await s.core.get(projectId, s.run.id)).run;
+        expect(published.state).toBe("WAITING_EXTERNAL_VIDEO");
+        const script = published.artifacts.find(a => a.kind === "screenplay" && a.current)!;
+        interleaved = (await s.core.reviseArtifact(projectId, s.run.id, script.id,
+          { expectedVersion: published.rowVersion, content: { ...script.content, body: "Another tab saved a candidate" } })).run;
+        if (mode === "user-paused") interleaved = (await s.core.pause(projectId, s.run.id, { expectedVersion: interleaved.rowVersion })).run;
+      }
+      return result;
+    });
+    const { upload } = await s.service.createUpload(projectId, s.run.id, { expectedVersion: s.run.rowVersion, packageArtifactId: s.pack.id,
+      manifestHash: s.pack.content.manifestHash, unitId: "scene1_unit_1", fileName: "fixture.mp4", byteSize: video.length, contentType: "video/mp4" }, "concurrent-ready");
+    await s.service.putUpload(projectId, s.run.id, upload.id, createReadStream(join(workDir, "fixture.mp4")), { contentType: "video/mp4", contentLength: String(video.length) });
+    const completed = await s.service.completeUpload(projectId, s.run.id, upload.id, "concurrent-complete");
+    expect(interleaved).not.toBeNull(); expect(completed.upload.state).toBe("READY");
+    expect(completed.run).toMatchObject({ state: mode === "automatic" ? "POSTPROCESSING" : "PAUSED", currentStage: "postprocess" });
+    expect(completed.run.rowVersion).toBeGreaterThan(interleaved!.rowVersion);
+    expect(completed.run.artifacts.find(a => a.content.body === "Another tab saved a candidate")).toMatchObject({ current: false, adoption: null });
+    if (mode === "user-paused") expect(completed.run.blockers[0]?.code).toBe("FILM_USER_PAUSED");
+    if (mode === "manual-policy") expect(completed.run.blockers[0]?.code).toBe("FILM_POSTPROCESS_PAUSED");
+    const replay = await s.service.completeUpload(projectId, s.run.id, upload.id, "concurrent-complete");
+    expect(replay.run.state).toBe(completed.run.state);
+    expect(replay.run.artifacts.filter(a => a.kind === "external_video")).toHaveLength(1);
+    expect(s.scheduled).toHaveBeenCalledTimes(mode === "automatic" ? 1 : 0);
+    expect(s.gen.calls).toHaveLength(2); expect(replay.run.callsUsed).toBe(0);
+    expect(s.obj.putFile.mock.calls.filter(([input]) => input.key.endsWith(".mp4"))).toHaveLength(1);
+  }, 30000);
+  it.each(["frame", "prompt"] as const)("retains a new manual %s as a candidate beside a human-approved current source under autoAccept", async kind => {
+    const s = await scene(), before = (await s.core.get(projectId, s.run.id)).run;
+    const key = `${kind === "frame" ? "frame" : "video_prompt"}:s1`, previous = before.artifacts.find(a => a.key === key && a.current)!;
+    const protectedRun = (await s.core.acceptArtifact(projectId, s.run.id, previous.id, { expectedVersion: before.rowVersion,
+      expectedCurrentArtifactId: previous.id, contentHash: previous.contentHash })).run;
+    let saved: FilmProductionRun;
+    if (kind === "prompt") {
+      const frame = protectedRun.artifacts.find(a => a.key === "frame:s1" && a.current)!;
+      saved = (await s.service.editPrompt(projectId, s.run.id, "s1", { expectedVersion: protectedRun.rowVersion, frameArtifactId: frame.id,
+        frameSha256: (frame.content.object as FilmMediaObject).checksumSha256, text: "A deliberate manual prompt revision" })).run;
+    } else {
+      const checksumSha256 = filmSha256(image), assetId = randomUUID(), object: FilmMediaObject = {
+        objectKey: `uploads/${workspaceId}/${projectId}/${assetId}/${checksumSha256}.png`, checksumSha256, byteSize: image.length, mimeType: "image/png", width: 90, height: 160 };
+      await s.obj.store.put({ key: object.objectKey, bytes: image, contentType: object.mimeType, checksumSha256, ifNoneMatch: "*" });
+      const service = new FilmMediaService({ workspaceId, core: s.core, store: s.uploads, objects: s.obj.store, workDir, uploadedAsset: async () => ({ ...object }) });
+      saved = (await service.replaceFrame(projectId, s.run.id, "s1", { expectedVersion: protectedRun.rowVersion, assetId })).run;
+    }
+    const candidate = saved.artifacts.at(-1)!;
+    expect(saved.input.policy.autoAccept).toBe(true);
+    expect(saved).toMatchObject({ state: "WAITING_EXTERNAL_VIDEO", currentStage: null, blockers: [], generation: protectedRun.generation });
+    expect(candidate).toMatchObject({ key, current: false, stale: false, acceptance: "validated", source: "external", adoption: null, validation: { status: "passed" } });
+    expect(saved.artifacts.find(a => a.id === previous.id)).toEqual(protectedRun.artifacts.find(a => a.id === previous.id));
+    expect(saved.artifacts.find(a => a.id === s.pack.id)).toMatchObject({ current: true, stale: false });
+    expect((await s.service.view(projectId, s.run.id)).shots[0]![kind === "frame" ? "frame" : "prompt"]?.artifactId).toBe(previous.id);
+    expect(s.scheduled).not.toHaveBeenCalled();
+    const adopted = (await s.core.acceptArtifact(projectId, s.run.id, candidate.id, { expectedVersion: saved.rowVersion,
+      expectedCurrentArtifactId: previous.id, contentHash: candidate.contentHash })).run;
+    expect(adopted).toMatchObject({ state: "NEEDS_ATTENTION", currentStage: "cinedance", generation: protectedRun.generation + 1 });
+    expect(adopted.artifacts.find(a => a.id === candidate.id)).toMatchObject({ current: true, acceptance: "human_approved", adoption: { mode: "human" } });
+    expect(adopted.artifacts.find(a => a.id === s.pack.id)).toMatchObject({ current: false, stale: true });
+    expect(s.gen.calls).toHaveLength(2); expect(s.scheduled).not.toHaveBeenCalled();
+  }, 30000);
   it("blocks the incompatible frozen OpenAI 2:3 profile in readiness and before authorizing or creating a new film run", async () => {
     const obj = objects(), gen = production(obj.store, undefined, openAiImageProfile), store = new InMemoryFilmProductionStore();
     const unused = vi.fn(async () => { throw new Error("No model dispatch is authorized"); }), authorizeStart = vi.fn(async () => undefined);
@@ -353,9 +418,21 @@ describe("film media real offline pipeline", () => {
     expect(result.outcome).toBe("answered"); if (result.outcome !== "answered") throw new Error(JSON.stringify(result));
     const delivery = result.artifacts[0]!, object = delivery.content.object as { objectKey: string; durationMs: number; width: number; height: number };
     expect(object.durationMs).toBeGreaterThanOrEqual(2000); expect(object.durationMs).toBeLessThan(2100); expect(object.width / object.height).toBe(9 / 16);
-    expect(delivery.content.subtitlePolicy).toBe("measured-speech"); expect(delivery.content.subtitleCues).toMatchObject([{ startMs: 0, endMs: 280 }, { startMs: 1000, endMs: 1280 }]);
+    expect(delivery.content.subtitlePolicy).toBe("measured-speech");
+    const cues = delivery.content.subtitleCues as Array<{ startMs: number; endMs: number }>;
+    expect(cues).toHaveLength(2); expect(cues.map(cue => cue.endMs - cue.startMs)).toEqual([280, 280]);
+    expect(cues[1]!.startMs - cues[0]!.startMs).toBe(1000);
     const path = join(workDir, "result.mp4"); await writeFile(path, s.obj.values.get(object.objectKey)!);
     const probe = await filmValidateVideo(path, { workDir }, { contentType: "video/mp4", durationMs: 2000, aspectRatio: "9:16" }); expect(probe.decoded).toBe(true); expect(probe.hasAudio).toBe(true);
+    const timeline = JSON.parse((await execute("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "json", path])).stdout) as { packets: Array<{ pts_time: string }> };
+    const frames = timeline.packets.map(packet => Number(packet.pts_time) * 1000).sort((a, b) => a - b);
+    expect(frames.length).toBeGreaterThanOrEqual(50); expect(frames.every(Number.isFinite)).toBe(true);
+    // Two one-second shots at the fixed 25fps render rate. Compare final presentation times,
+    // allowing one frame for the single AAC mux origin and burn-in re-encoding quantization.
+    for (const [index, cue] of cues.entries()) {
+      expect(Math.abs(cue.startMs - frames[index * 25]!)).toBeLessThanOrEqual(40);
+      expect(cue.startMs).toBeGreaterThanOrEqual(0); expect(cue.endMs).toBeLessThanOrEqual(object.durationMs);
+    }
     expect(s.gen.calls.map(c => c.capability)).toEqual(["image.generate", "image.generate", "audio.tts", "audio.tts"]);
     expect(s.gen.authorize).toHaveBeenCalledTimes(4); expect(s.gen.authorize.mock.calls.every(c => typeof c[2] === "string")).toBe(true);
   }, 90000);

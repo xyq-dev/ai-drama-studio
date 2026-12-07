@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { FilmProductionRun, FilmVideoUpload } from "@ai-drama/contracts";
+import type { FilmArtifact, FilmMediaObject, FilmProductionRun, FilmVideoPrompt, FilmVideoUpload } from "@ai-drama/contracts";
+import { filmAdoptArtifact, filmMakeArtifact } from "@ai-drama/domain";
 import { FilmProductionClient, rememberFilmPending } from "../lib/film-production-client";
 import { StudioClient } from "../lib/studio-client";
 import { FilmProductionWorkspace } from "./film-production-workspace";
@@ -476,6 +477,148 @@ it("offers explicit adoption for a prompt candidate bound to the current frame",
   render(<FilmShotWorkspace run={run} media={media} busy={false} onSave={async () => true} onRegenerate={async () => true} onDownload={async () => {}} onAccept={accept} />);
   fireEvent.click(screen.getByRole("button", { name: "采用提示词候选" }));
   expect(accept).toHaveBeenCalledWith(candidate);
+});
+
+function protectedReplacementFixture(kind: "frame" | "video_prompt") {
+  const run = filmFixtureRun(), initialMedia = filmFixtureMedia(run), initialShot = initialMedia.shots[0]!;
+  run.input.policy.autoAccept = true;
+  const reference = (artifact: FilmArtifact) => ({ artifactId: artifact.id, contentHash: artifact.contentHash });
+  const url = (artifact: FilmArtifact) => `/api/v1/projects/${run.projectId}/film-runs/${run.id}/media/${artifact.id}/content`;
+  const validation = { status: "passed" as const, checks: [{ code: "FIXTURE", passed: true, message: "Isolated candidate checks passed" }] };
+  const adoptInitial = (artifactKind: string, key: string, id: string, content: Record<string, unknown>, dependencies: FilmArtifact["dependencies"] = []) => {
+    const artifact = filmMakeArtifact(run, "cinedance", { kind: artifactKind, key, content, dependencies, validation, source: "external" }, FILM_TEST_DATE);
+    artifact.id = id; run.artifacts.push(artifact);
+    filmAdoptArtifact(run, id, null, "human_approved", artifact.contentHash, run.actorId, FILM_TEST_DATE);
+    return artifact;
+  };
+  const frame = adoptInitial("frame", `frame:${initialShot.shot.shotId}`, initialShot.frame!.artifactId, { object: initialShot.frame!.object });
+  const prompt = adoptInitial("video_prompt", `video_prompt:${initialShot.shot.shotId}`, initialShot.prompt!.artifactId, { ...initialShot.prompt!.value }, [reference(frame)]);
+  const pack = adoptInitial("video_package", `video_package:${initialShot.shot.sceneId}`, initialMedia.packages[0]!.artifactId,
+    { ...initialMedia.packages[0]!.manifest }, [reference(frame), reference(prompt)]);
+  const old = kind === "frame" ? frame : prompt, assetId = filmFixtureId(930), replacementText = "保留人工构图，镜头缓慢推近信封。";
+  let candidate: FilmArtifact | null = null;
+  const appendCandidate = () => {
+    // Match the server acknowledgement: save the checked candidate, preserving the human current and run state.
+    candidate = filmMakeArtifact(run, "cinedance", { kind, key: old.key, dependencies: old.dependencies, validation, source: "external",
+      content: kind === "frame" ? { object: { ...initialShot.frame!.object, objectKey: "fixture/replacement.png", checksumSha256: "e".repeat(64) }, uploadedAssetId: assetId }
+        : { ...initialShot.prompt!.value, text: replacementText } }, FILM_TEST_DATE);
+    run.artifacts.push(candidate); run.rowVersion++;
+    return candidate;
+  };
+  const readMedia = () => {
+    const media = structuredClone(initialMedia), shot = media.shots[0]!;
+    media.runVersion = run.rowVersion; media.runState = run.state;
+    const activeFrame = run.artifacts.find(artifact => artifact.key === frame.key && artifact.current && !artifact.stale)!;
+    const activePrompt = run.artifacts.find(artifact => artifact.key === prompt.key && artifact.current && !artifact.stale);
+    shot.frame = { artifactId: activeFrame.id, object: activeFrame.content.object as FilmMediaObject, contentUrl: url(activeFrame), acceptance: activeFrame.acceptance };
+    shot.prompt = activePrompt ? { artifactId: activePrompt.id, value: activePrompt.content as FilmVideoPrompt, stale: false, manual: true } : null;
+    shot.state = activePrompt ? "ready" : "stale";
+    media.packages = media.packages.filter(item => item.artifactId !== pack.id || pack.current);
+    return media;
+  };
+  const writes: Array<{ path: string; method: string; body: Record<string, unknown> }> = [];
+  const client = new FilmProductionClient(new StudioClient(async (path, init) => {
+    const method = init?.method ?? "GET";
+    if (method === "GET") {
+      if (path.endsWith("/options")) return json(filmFixtureOptions());
+      if (path === `/api/v1/projects/${run.projectId}`) return json({ id: run.projectId, title: "人工采用版本保护", version: 1 });
+      if (path.endsWith("/media")) return json(readMedia());
+      return json({ run });
+    }
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>; writes.push({ path, method, body });
+    expect(body.expectedVersion).toBe(run.rowVersion);
+    if (path.endsWith(`/shots/${initialShot.shot.shotId}/${kind === "frame" ? "frame" : "prompt"}`)) {
+      expect(body).toEqual(kind === "frame" ? { expectedVersion: run.rowVersion, assetId }
+        : { expectedVersion: run.rowVersion, frameArtifactId: frame.id, frameSha256: initialShot.frame!.object.checksumSha256, text: replacementText });
+      appendCandidate();
+    } else if (candidate && path.endsWith(`/artifacts/${candidate.id}/accept`)) {
+      expect(body).toEqual({ expectedVersion: run.rowVersion, expectedCurrentArtifactId: old.id, contentHash: candidate.contentHash });
+      // Use the actual adoption graph: descendants become stale only after this explicit request.
+      filmAdoptArtifact(run, candidate.id, old.id, "human_approved", candidate.contentHash, run.actorId, FILM_TEST_DATE);
+      run.generation++; run.currentStage = "cinedance"; run.stages.find(stage => stage.key === "cinedance")!.state = "pending";
+      run.state = "NEEDS_ATTENTION"; run.blockers = [{ code: "FILM_SOURCE_CHANGED", message: "新版本已采用，点击继续同步受影响的生产成果。", stage: "cinedance" }];
+      run.rowVersion++;
+    } else throw new Error(`Unexpected write: ${method} ${path}`);
+    return json({ run });
+  }));
+  return { run, frame, prompt, pack, old, assetId, replacementText, initialShot, url, readMedia, appendCandidate, candidate: () => candidate!, client, writes };
+}
+
+it.each(["frame", "video_prompt"] as const)("keeps an autoAccept %s replacement separate from the human current until explicit exact adoption", async kind => {
+  const f = protectedReplacementFixture(kind), initialVersion = f.run.rowVersion;
+  const originalState = { state: f.run.state, currentStage: f.run.currentStage, generation: f.run.generation, blockers: structuredClone(f.run.blockers) };
+  await act(async () => { render(<FilmProductionWorkspace projectId={FILM_TEST_PROJECT} initialView="shots" client={f.client} />); });
+  const editor = await screen.findByRole("textbox", { name: "视频提示词正文" });
+  expect(screen.getByRole("img", { name: "镜头 1 的分镜图" }).getAttribute("src")).toBe(f.url(f.frame));
+  await waitFor(() => expect(screen.getByRole("button", { name: "复制视频提示词" }).hasAttribute("disabled")).toBe(false));
+  if (kind === "frame") {
+    const upload = vi.spyOn(f.client, "uploadFrameFile").mockResolvedValue(f.assetId);
+    const file = new File(["isolated upload fixture"], "replacement.png", { type: "image/png" });
+    fireEvent.change(screen.getByLabelText("上传分镜图"), { target: { files: [file] } });
+    await screen.findByRole("option", { name: "版本 2 · 待采用候选" });
+    expect(upload).toHaveBeenCalledExactlyOnceWith(FILM_TEST_PROJECT, file);
+  } else {
+    fireEvent.change(editor, { target: { value: f.replacementText } });
+    expect((screen.getByRole("textbox", { name: "视频提示词正文" }) as HTMLTextAreaElement).value).toBe(f.replacementText);
+    fireEvent.click(screen.getByRole("button", { name: "保存提示词版本" }));
+    await waitFor(() => expect(f.writes).toHaveLength(1));
+    expect(f.writes[0]!.body).toEqual({ expectedVersion: initialVersion, frameArtifactId: f.frame.id, frameSha256: f.initialShot.frame!.object.checksumSha256, text: f.replacementText });
+    await screen.findByText("已保存提示词版本，采用状态以当前服务器记录为准。");
+  }
+  const candidate = f.candidate();
+  await waitFor(() => expect(screen.getByRole("button", { name: "复制视频提示词" }).hasAttribute("disabled")).toBe(false));
+  expect(f.writes).toHaveLength(1);
+  expect(f.writes[0]).toMatchObject({ method: kind === "frame" ? "POST" : "PUT", body: { expectedVersion: initialVersion } });
+  expect({ state: f.run.state, currentStage: f.run.currentStage, generation: f.run.generation, blockers: f.run.blockers }).toEqual(originalState);
+  expect(candidate).toMatchObject({ current: false, stale: false, acceptance: "validated", adoption: null });
+  expect(f.frame).toMatchObject({ current: true, acceptance: "human_approved", stale: false });
+  expect(f.prompt).toMatchObject({ current: true, acceptance: "human_approved", stale: false });
+  expect(f.pack).toMatchObject({ current: true, stale: false });
+  expect((screen.getByRole("textbox", { name: "视频提示词正文" }) as HTMLTextAreaElement).value).toBe(f.initialShot.prompt!.value.text);
+  expect(screen.getAllByRole("button", { name: "下载本场制作包" }).every(button => !button.hasAttribute("disabled"))).toBe(true);
+  if (kind === "frame") {
+    fireEvent.change(screen.getByRole("combobox", { name: "分镜图版本" }), { target: { value: candidate.id } });
+    expect(screen.getByRole("img", { name: "镜头 1 的分镜图候选" }).getAttribute("src")).toBe(f.url(candidate));
+    expect(screen.queryByRole("button", { name: "复制视频提示词" })).toBeNull();
+  } else {
+    const preview = screen.getByRole("region", { name: "待采用的提示词" });
+    fireEvent.click(within(preview).getByText("查看候选正文"));
+    expect(within(preview).getByText(f.replacementText)).toBeTruthy();
+  }
+  expect(f.writes).toHaveLength(1); expect(f.old.current).toBe(true); expect(f.pack.stale).toBe(false);
+  const accept = screen.getByRole("button", { name: kind === "frame" ? "采用这张分镜图" : "采用提示词候选" });
+  expect(accept.hasAttribute("disabled")).toBe(false);
+  fireEvent.click(accept);
+  await screen.findByText("新版本已采用，点击继续同步受影响的生产成果。");
+  await waitFor(() => expect(screen.queryByRole("button", { name: kind === "frame" ? "采用这张分镜图" : "采用提示词候选" })).toBeNull());
+  expect(f.writes).toHaveLength(2);
+  expect(f.writes[1]).toEqual({ method: "POST", path: `/api/v1/projects/${f.run.projectId}/film-runs/${f.run.id}/artifacts/${candidate.id}/accept`,
+    body: { expectedVersion: initialVersion + 1, expectedCurrentArtifactId: f.old.id, contentHash: candidate.contentHash } });
+  expect(f.old.current).toBe(false); expect(candidate).toMatchObject({ current: true, acceptance: "human_approved", adoption: { mode: "human" } });
+  expect(f.pack).toMatchObject({ current: false, stale: true }); expect(f.run.input.policy.autoAccept).toBe(true);
+  expect(screen.getAllByRole("button", { name: "下载本场制作包" }).every(button => button.hasAttribute("disabled"))).toBe(true);
+  if (kind === "frame") {
+    expect(screen.getByRole("img", { name: "镜头 1 的分镜图" }).getAttribute("src")).toBe(f.url(candidate));
+    expect(screen.queryByRole("textbox", { name: "视频提示词正文" })).toBeNull();
+  } else expect((screen.getByRole("textbox", { name: "视频提示词正文" }) as HTMLTextAreaElement).value).toBe(f.replacementText);
+  fireEvent.click(within(screen.getByRole("navigation", { name: "制作导航" })).getByRole("button", { name: "创作流程" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "继续任务" }).hasAttribute("disabled")).toBe(false));
+  expect(f.writes).toHaveLength(2); // Viewing/adopting never implicitly submits resume or generation.
+});
+
+it.each([
+  { kind: "frame", reason: "unchecked" }, { kind: "frame", reason: "stale" },
+  { kind: "video_prompt", reason: "unchecked" }, { kind: "video_prompt", reason: "changed-frame" },
+] as const)("blocks explicit adoption of an autoAccept $kind candidate when $reason", ({ kind, reason }) => {
+  const f = protectedReplacementFixture(kind), candidate = f.appendCandidate(), accept = vi.fn(async () => true);
+  if (reason === "unchecked") { candidate.validation.status = "not_checked"; candidate.acceptance = "generated"; }
+  if (reason === "stale") candidate.stale = true;
+  if (reason === "changed-frame") candidate.content.frameArtifactId = filmFixtureId(931);
+  render(<FilmShotWorkspace run={f.run} media={f.readMedia()} busy={false} onSave={async () => true} onRegenerate={async () => true} onDownload={async () => {}} onAccept={accept} />);
+  if (kind === "frame") fireEvent.change(screen.getByRole("combobox", { name: "分镜图版本" }), { target: { value: candidate.id } });
+  const button = screen.getByRole("button", { name: kind === "frame" ? "采用这张分镜图" : "采用提示词候选" });
+  expect(button.hasAttribute("disabled")).toBe(true); fireEvent.click(button);
+  expect(accept).not.toHaveBeenCalled(); expect(f.old.current).toBe(true); expect(f.pack.stale).toBe(false);
 });
 
 it("keeps a failed quality candidate playable and identifies the measured interval", () => {
