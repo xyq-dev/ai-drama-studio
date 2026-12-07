@@ -13,7 +13,7 @@ from media_worker.compose_cli import ComposeFailure
 
 
 class FilmShotLimitTests(unittest.TestCase):
-    def render_count(self, count: int, shot_ms: int = 1000, final_padding_ms: int = 0) -> None:
+    def render_count(self, count: int, shot_ms: int = 1000, final_padding_ms: int = 0, short_picture_stage: str | None = None) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "input.mp4").write_bytes(b"offline probe fixture")
@@ -33,7 +33,15 @@ class FilmShotLimitTests(unittest.TestCase):
                 if command[-1] != "-":
                     Path(command[-1]).write_bytes(b"offline rendered fixture")
 
+            def video_timeline(path: Path) -> list[tuple[Fraction, Fraction]]:
+                measured_ms = count * shot_ms + final_padding_ms if path == output else shot_ms
+                if short_picture_stage == "segment" and path.name.startswith("render-") or short_picture_stage == "final" and path == output:
+                    measured_ms = 1000
+                return [(Fraction(0), Fraction(measured_ms))]
+
             with patch.object(film_compose, "probe", side_effect=probe), patch.object(film_compose, "run", side_effect=run), \
+                    patch.object(film_compose, "video_timeline_ms", side_effect=video_timeline), \
+                    patch.object(film_compose, "concat_video_offsets_ms", return_value=[Fraction(i * shot_ms + final_padding_ms) for i in range(count)]), \
                     patch.object(film_compose, "check_episode", return_value={"status": "PASS", "findings": []}):
                 result = film_compose.render(root, output)
             self.assertTrue(result["ok"])
@@ -63,6 +71,12 @@ class FilmShotLimitTests(unittest.TestCase):
         with self.assertRaises(ComposeFailure):
             self.render_count(10, 60_000, final_padding_ms=401)
 
+    def test_segment_and_final_picture_coverage_cannot_be_masked_by_container_duration(self) -> None:
+        for stage in ["segment", "final"]:
+            with self.subTest(stage=stage), self.assertRaises(ComposeFailure) as failure:
+                self.render_count(1, 15_000, short_picture_stage=stage)
+            self.assertEqual(failure.exception.code, "FILM_VIDEO_COVERAGE_INVALID")
+
     def test_eleven_minute_plan_cannot_produce_a_delivery(self) -> None:
         with self.assertRaises(ComposeFailure) as failure:
             self.render_count(11, 60_000)
@@ -88,16 +102,17 @@ class FilmShotLimitTests(unittest.TestCase):
 
 class FilmSubtitleTimelineTests(unittest.TestCase):
     def render_timeline(self, segment_seconds: str, final_seconds: str, joined_start_pts: int = 0,
-                        voice_seconds: str = "0.200375") -> tuple[dict, list[list[str]], str]:
+                        voice_seconds: str = "0.200375", final_video_seconds: str | None = None,
+                        audio_policy: str = "replace-dialogue") -> tuple[dict, list[list[str]], str]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "input.mp4").write_bytes(b"controlled video")
             (root / "voice.wav").write_bytes(b"controlled PCM")
             shots = [{"shotId": f"shot{i}", "videoFile": "input.mp4", "startMs": 0, "endMs": 1050,
                       "speech": [{"file": "voice.wav", "durationMs": round(Fraction(voice_seconds) * 1000),
-                                  "lineId": f"line{i}-{line}", "text": "Keep the complete dialogue."} for line in range(2)]}
+                                  "lineId": f"line{i}-{line}", "text": "Keep the complete dialogue."} for line in range(2)] if audio_policy == "replace-dialogue" else []}
                      for i in range(100)]
-            (root / "plan.json").write_text(json.dumps({"audioPolicy": "replace-dialogue", "aspectRatio": "9:16", "shots": shots}), "utf-8")
+            (root / "plan.json").write_text(json.dumps({"audioPolicy": audio_policy, "aspectRatio": "9:16", "shots": shots}), "utf-8")
             output = root / "delivery.mp4"
             commands: list[list[str]] = []
 
@@ -121,7 +136,12 @@ class FilmSubtitleTimelineTests(unittest.TestCase):
                         "tags": {"lavf.concatdec.start_time": str(int(index * step))}}
                        for index in range(100) for relative in [40000, 0]]  # Decode order need not be presentation order.
             measured = subprocess.CompletedProcess([], 0, json.dumps({"streams": [{"time_base": "1/1000000"}], "packets": packets}).encode(), b"")
+            def video_timeline(path: Path) -> list[tuple[Fraction, Fraction]]:
+                seconds = (final_video_seconds or final_seconds) if path == output else "2" if path.name == "input.mp4" else segment_seconds
+                return [(Fraction(0), Fraction(seconds) * 1000)]
+
             with patch.object(film_compose, "probe", side_effect=probe), patch.object(film_compose, "run", side_effect=run), \
+                    patch.object(film_compose, "video_timeline_ms", side_effect=video_timeline), \
                     patch.object(film_compose, "_run_tool", return_value=measured) as timeline_probe, \
                     patch.object(film_compose, "check_episode", return_value={"status": "PASS", "findings": []}):
                 result = film_compose.render(root, output)
@@ -149,6 +169,19 @@ class FilmSubtitleTimelineTests(unittest.TestCase):
         self.assertEqual(result["subtitles"][-1]["endMs"], 107379)
         self.assertIn("00:01:46.978 -->", captions)
 
+    def test_original_audio_uses_the_measured_picture_endpoint_even_without_subtitles(self) -> None:
+        result, _, captions = self.render_timeline("1.08", "108", audio_policy="preserve-original")
+        self.assertEqual(result["durationMs"], 108000)
+        self.assertEqual(result["subtitles"], [])
+        self.assertNotIn("-->", captions)
+
+    def test_cumulative_encoding_tolerance_cannot_cover_a_short_final_video_track(self) -> None:
+        for policy in ["replace-dialogue", "preserve-original"]:
+            with self.subTest(policy=policy), self.assertRaises(ComposeFailure) as failure:
+                # Container +3s and picture -1s both fit the old 4s plan tolerance; actual video must reach 108s.
+                self.render_timeline("1.08", "108", final_video_seconds="104", audio_policy=policy)
+            self.assertEqual(failure.exception.code, "FILM_VIDEO_COVERAGE_INVALID")
+
     def test_real_speech_fraction_beyond_the_shot_is_rejected_without_truncation(self) -> None:
         with self.assertRaises(ComposeFailure) as failure:
             self.render_timeline("1.08", "108", voice_seconds="1.050375")
@@ -166,8 +199,61 @@ class FilmSubtitleTimelineTests(unittest.TestCase):
         self.assertEqual(failure.exception.code, "FILM_MEDIA_DURATION_INVALID")
 
 
+class FilmVideoCoverageTests(unittest.TestCase):
+    def test_decoded_presentation_intervals_sort_b_frames_and_keep_fractional_precision(self) -> None:
+        data = {"streams": [{"time_base": "1/48000"}], "frames": [
+            {"best_effort_timestamp": 3840, "duration": 1920},
+            {"best_effort_timestamp": 0, "pkt_duration": 1920},
+            {"best_effort_timestamp": 1920, "duration": 1920},
+        ]}
+        measured = subprocess.CompletedProcess([], 0, json.dumps(data).encode(), b"")
+        with patch.object(film_compose, "_run_tool", return_value=measured) as called:
+            timeline = film_compose.video_timeline_ms(Path("controlled.mp4"))
+        self.assertEqual(timeline, [(Fraction(0), Fraction(40)), (Fraction(40), Fraction(80)), (Fraction(80), Fraction(120))])
+        film_compose.require_video_coverage(timeline, 0, 120, 40, exact=True)
+        self.assertIn("-show_frames", called.call_args.args[0])
+
+    def test_internal_gaps_do_not_borrow_the_larger_output_endpoint_tolerance(self) -> None:
+        with self.assertRaises(ComposeFailure) as failure:
+            film_compose.require_video_coverage([(Fraction(0), Fraction(1000)), (Fraction(14000), Fraction(15000))], 0, 15000, 1000, exact=True)
+        self.assertEqual(failure.exception.code, "FILM_VIDEO_COVERAGE_INVALID")
+        film_compose.require_video_coverage([(Fraction(0), Fraction(1000)), (Fraction(1040), Fraction(15000))], 0, 15000, 40)
+
+    def test_required_source_window_has_the_original_forty_millisecond_margin(self) -> None:
+        film_compose.require_video_coverage([(Fraction(0), Fraction(14960))], 0, 15000, 40)
+        with self.assertRaises(ComposeFailure) as failure:
+            film_compose.require_video_coverage([(Fraction(0), Fraction("14959.999"))], 0, 15000, 40)
+        self.assertEqual(failure.exception.code, "FILM_VIDEO_COVERAGE_INVALID")
+
+
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are required")
 class FilmRealSubtitleTimelineTests(unittest.TestCase):
+    def test_real_picture_shortfall_and_internal_gap_are_rejected_before_rendering(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for label, seconds, gap in [("short", "1", False), ("near-short", "14.8", False), ("gap", "15", True), ("normal", "15", False)]:
+                work = root / label
+                work.mkdir()
+                command = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c=blue:s=90x160:r=25:d={seconds}",
+                           "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=15"]
+                if gap:
+                    command.extend(["-vf", "select=lt(t\\,0.5)+gte(t\\,14.5)", "-fps_mode", "vfr"])
+                command.extend(["-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", str(work / "input.mp4")])
+                subprocess.run(command, check=True, capture_output=True, timeout=60)
+                self.assertEqual(film_compose.duration(film_compose.probe(work / "input.mp4")), Fraction(15))
+                for policy in ["replace-dialogue", "preserve-original"]:
+                    with self.subTest(label=label, policy=policy):
+                        (work / "plan.json").write_text(json.dumps({"audioPolicy": policy, "aspectRatio": "9:16", "shots": [
+                            {"shotId": "s1", "videoFile": "input.mp4", "startMs": 0, "endMs": 15000, "speech": []}]}), "utf-8")
+                        if label == "normal":
+                            film_compose.require_video_coverage(film_compose.video_timeline_ms(work / "input.mp4"), 0, 15000, 40)
+                            continue
+                        with self.assertRaises(ComposeFailure) as failure:
+                            film_compose.render(work, work / "delivery.mp4")
+                        self.assertEqual(failure.exception.code, "FILM_VIDEO_COVERAGE_INVALID")
+                        self.assertFalse((work / "render-000.mp4").exists())
+                        self.assertFalse((work / "delivery.mp4").exists())
+
     def test_two_real_fractional_frame_shots_align_with_final_video_and_preserve_original_has_no_captions(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

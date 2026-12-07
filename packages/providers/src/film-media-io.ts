@@ -98,6 +98,34 @@ export async function filmDecode(path: string, tools: FilmMediaTools): Promise<v
   await execute(tools.ffmpegBin ?? "ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-xerror", "-threads", "2", "-protocol_whitelist", "file", "-i", path,
     "-map", "0:v?", "-map", "0:a?", "-f", "null", "-"], { timeout: 300_000, maxBuffer: 1024 * 1024 });
 }
+/** Container/audio duration cannot establish picture coverage. Inspect decoded frame presentation intervals. */
+async function assertFilmVideoCoverage(path: string, tools: FilmMediaTools, expectedMs: number): Promise<void> {
+  const result = await execute(tools.ffprobeBin ?? "ffprobe", ["-v", "error", "-threads", "2", "-protocol_whitelist", "file", "-select_streams", "v:0",
+    "-show_frames", "-show_streams", "-show_entries", "stream=time_base:frame=best_effort_timestamp,duration,pkt_duration", "-of", "json", path],
+  { timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
+  try {
+    const data = JSON.parse(result.stdout) as { streams?: Array<{ time_base?: string }>; frames?: Array<{ best_effort_timestamp?: number; duration?: number; pkt_duration?: number }> };
+    const [n, d] = (data.streams?.[0]?.time_base ?? "").split("/").map(Number), tickMs = n! / d! * 1000;
+    if (data.streams?.length !== 1 || !Number.isSafeInteger(n) || !Number.isSafeInteger(d) || n! <= 0 || d! <= 0
+      || !Number.isFinite(tickMs) || !Array.isArray(data.frames) || !data.frames.length || data.frames.length > 600 * 120 + 1) throw invalid();
+    const frames = data.frames.map(frame => {
+      const pts = frame.best_effort_timestamp, duration = frame.duration ?? frame.pkt_duration;
+      if (!Number.isSafeInteger(pts) || !Number.isSafeInteger(duration) || duration! <= 0 || !Number.isSafeInteger(pts! + duration!)) throw invalid();
+      return { start: pts! * tickMs, end: (pts! + duration!) * tickMs };
+    }).sort((a, b) => a.start - b.start); // B-frame decode order is not presentation order.
+    const first = frames[0]!; let end = first.end;
+    if (first.start > 40 + 1e-6) throw invalid();
+    for (let i = 1; i < frames.length; i++) {
+      const frame = frames[i]!;
+      // Keep at most one 25fps output-frame discontinuity; do not let distant endpoints conceal a missing interval.
+      if (frame.start <= frames[i - 1]!.start || frame.start - end > 40 + 1e-6) throw invalid();
+      end = Math.max(end, frame.end);
+    }
+    // The worker requires the complete requested source interval within 40ms. Retain the
+    // old 250ms container/extra-tail limit, but never publish a picture-short source it must reject.
+    if (expectedMs - end > 40 + 1e-6 || end - expectedMs > 250 + 1e-6) throw invalid();
+  } catch { throw invalid("FILM_VIDEO_COVERAGE_INVALID"); }
+}
 export async function filmValidateVideo(path: string, tools: FilmMediaTools,
   expected: { contentType: "video/mp4" | "video/webm"; durationMs: number; aspectRatio: "9:16" | "16:9" | "1:1" }): Promise<FilmVideoProbe> {
   const hash = await filmHashFile(path), probe = await filmProbe(path, tools);
@@ -112,6 +140,7 @@ export async function filmValidateVideo(path: string, tools: FilmMediaTools,
     || !Number.isFinite(frameRate) || frameRate < 1 || frameRate > 120 || !Number.isSafeInteger(durationMs)
     || durationMs < 1 || durationMs > 600000 || Math.abs(durationMs - expected.durationMs) > 250
     || !(expected.contentType === "video/mp4" ? probe.format.format_name?.split(",").includes("mp4") : probe.format.format_name?.split(",").includes("webm"))) throw invalid("FILM_VIDEO_PROFILE_INVALID");
+  await assertFilmVideoCoverage(path, tools, expected.durationMs);
   await filmDecode(path, tools);
   return { width: v.width!, height: v.height!, durationMs, frameRate, videoCodec: v.codec_name,
     audioCodec: audio[0]?.codec_name ?? null, hasAudio: audio.length > 0, decoded: true, ...hash };

@@ -107,11 +107,20 @@ async function imageOutput(width: number, height: number): Promise<MediaProvider
   await execute("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=c=blue:s=${width}x${height}`, "-frames:v", "1", "-threads", "1", "-c:v", "png", path]);
   return { kind: "IMAGE", retrieval: { kind: "URI", uri: `data:image/png;base64,${(await readFile(path)).toString("base64")}` } };
 }
-async function scene(autoPostprocess = true) {
+async function coverageVideo(videoSeconds: number, audioSeconds: number, gap = false, contentType: "video/mp4" | "video/webm" = "video/mp4") {
+  const path = join(workDir, `coverage-${randomUUID()}.${contentType === "video/mp4" ? "mp4" : "webm"}`);
+  await execute("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=c=blue:s=90x160:r=25:d=${videoSeconds}`,
+    "-f", "lavfi", "-i", `sine=frequency=440:sample_rate=48000:duration=${audioSeconds}`,
+    ...(gap ? ["-vf", "select=lt(t\\,0.5)+gte(t\\,14.5)", "-fps_mode", "vfr"] : []),
+    "-c:v", contentType === "video/mp4" ? "libx264" : "libvpx-vp9", "-threads", "1", "-pix_fmt", "yuv420p",
+    "-c:a", contentType === "video/mp4" ? "aac" : "libopus", path], { timeout: 30000 });
+  return path;
+}
+async function scene(autoPostprocess = true, shotDurationMs = 1000) {
   const obj = objects(), gen = production(obj.store);
   const run = newFilmRun({ workspaceId, projectId, actorId: "server-owner", ownerAccountId: null, input: filmProductionStartSchema.parse({ idea: "离线夹具", policy: { maximumAmount: "20", autoPostprocess } }) });
   adopt(run, { key: "configuration", kind: "configuration", content: { media: await gen.port.freeze(run) }, validation }, "synopsis");
-  const shots: FilmShot[] = [1, 2].map(n => ({ shotId: `s${n}`, sceneId: "scene1", episodeNo: 1, shotNo: n, title: `镜头 ${n}`, purpose: "fixture", durationMs: 1000,
+  const shots: FilmShot[] = [1, 2].map(n => ({ shotId: `s${n}`, sceneId: "scene1", episodeNo: 1, shotNo: n, title: `镜头 ${n}`, purpose: "fixture", durationMs: shotDurationMs,
     imagePrompt: "fixture", action: "move", camera: "static", environment: "room", characterIds: ["hero"], dialogue: [{ lineId: `line${n}`, characterId: "hero", text: "你好" }] }));
   const plan = adopt(run, { key: "shot_plan:1", kind: "shot_plan", content: { shots }, validation });
   const script = adopt(run, { key: "screenplay:1", kind: "screenplay", content: { body: "fixture" }, validation }, "screenplay");
@@ -125,7 +134,7 @@ async function scene(autoPostprocess = true) {
     const frame = adopt(run, answer.artifacts[0]!);
     const object = frame.content.object as { checksumSha256: string };
     const prompt = adopt(run, { key: `video_prompt:${shot.shotId}`, kind: "video_prompt", content: { shotId: shot.shotId, frameArtifactId: frame.id, frameSha256: object.checksumSha256,
-      scriptArtifactId: script.id, planningArtifactId: plan.id, actingArtifactId: acting.id, templateVersion: "generic.image-to-video.v1", referenceRole: "first-frame", aspectRatio: "9:16", durationMs: 1000,
+      scriptArtifactId: script.id, planningArtifactId: plan.id, actingArtifactId: acting.id, templateVersion: "generic.image-to-video.v1", referenceRole: "first-frame", aspectRatio: "9:16", durationMs: shotDurationMs,
       audioPolicy: "replace-dialogue", observedImage: "fixture actual image", continuityEvidence: ["fixture"], conflicts: [], text: "Use this actual first frame", inputMode: "verified-image-bytes" },
       dependencies: [ref(frame), ref(plan), ref(script), ref(acting)], validation });
     entries.push({ shot, shotRevisionId: plan.id, frameArtifactId: frame.id, frameSha256: object.checksumSha256, promptArtifactId: prompt.id, promptContentHash: prompt.contentHash,
@@ -134,7 +143,7 @@ async function scene(autoPostprocess = true) {
   const dependencies = run.artifacts.filter(a => ["frame", "video_prompt"].includes(a.kind)).map(ref);
   const body = { schema: "ads.external-video-package.v1" as const, packageId: randomUUID(), runId: run.id, projectId, runGeneration: run.generation,
     createdAt: new Date().toISOString(), aspectRatio: "9:16" as const, audioPolicy: "replace-dialogue" as const,
-    units: [{ unitId: "scene1_unit_1", shots: shots.map((s, i) => ({ shotId: s.shotId, shotRevisionId: plan.id, startMs: i * 1000, endMs: (i + 1) * 1000 })), durationMs: 2000 }], dependencies, shots: entries };
+    units: [{ unitId: "scene1_unit_1", shots: shots.map((s, i) => ({ shotId: s.shotId, shotRevisionId: plan.id, startMs: i * shotDurationMs, endMs: (i + 1) * shotDurationMs })), durationMs: shots.length * shotDurationMs }], dependencies, shots: entries };
   const pack = adopt(run, { key: "video_package:scene1", kind: "video_package", content: { ...body, manifestHash: filmHash(body) }, dependencies, validation });
   run.state = "WAITING_EXTERNAL_VIDEO"; run.currentStage = null;
   const coreStore = new InMemoryFilmProductionStore(); coreStore.runs.set(run.id, structuredClone(run));
@@ -487,6 +496,33 @@ describe("film media real offline pipeline", () => {
     await expect(filmValidateVideo(join(workDir, "fixture.mp4"), { workDir }, { contentType: "video/mp4", durationMs: 2000, aspectRatio: "16:9" })).rejects.toThrow("FILM_VIDEO_PROFILE_INVALID");
     const s = await scene(), frame = s.run.artifacts.find(a => a.kind === "frame")!;
     await expect(filmReadImage(s.obj.store, { workspaceId, projectId: randomUUID(), runId: s.run.id }, frame.content.object as never)).rejects.toThrow("FILM_MEDIA_SOURCE_INVALID");
+  }, 30000);
+  it.each([
+    { label: "one second of picture with fifteen seconds of audio", videoSeconds: 1, audioSeconds: 15, gap: false, code: "FILM_VIDEO_COVERAGE_INVALID" },
+    { label: "a 200ms picture shortfall hidden by audio", videoSeconds: 14.8, audioSeconds: 15, gap: false, code: "FILM_VIDEO_COVERAGE_INVALID" },
+    { label: "a fourteen-second internal picture gap", videoSeconds: 15, audioSeconds: 15, gap: true, code: "FILM_VIDEO_COVERAGE_INVALID" },
+    { label: "overlong audio despite complete picture", videoSeconds: 15, audioSeconds: 30, gap: false, code: "FILM_VIDEO_PROFILE_INVALID" },
+  ])("refuses $label without substituting container duration for picture coverage", async ({ videoSeconds, audioSeconds, gap, code }) => {
+    const path = await coverageVideo(videoSeconds, audioSeconds, gap);
+    await expect(filmValidateVideo(path, { workDir }, { contentType: "video/mp4", durationMs: 15000, aspectRatio: "9:16" })).rejects.toThrow(code);
+  }, 30000);
+  it.each(["video/mp4", "video/webm"] as const)("accepts normal equal-length decoded picture and audio in %s", async contentType => {
+    const path = await coverageVideo(15, 15, false, contentType);
+    const probe = await filmValidateVideo(path, { workDir }, { contentType, durationMs: 15000, aspectRatio: "9:16" });
+    expect(probe).toMatchObject({ decoded: true, hasAudio: true, width: 90, height: 160 });
+    expect(Math.abs(probe.durationMs - 15000)).toBeLessThanOrEqual(250);
+  }, 30000);
+  it("never publishes a completed upload whose one-second video track is masked by fifteen-second audio", async () => {
+    const s = await scene(true, 7500), path = await coverageVideo(1, 15), bytes = await readFile(path);
+    const objectWrites = s.obj.putFile.mock.calls.length; // Earlier image-receipt objects are already persisted.
+    const { upload } = await s.service.createUpload(projectId, s.run.id, { expectedVersion: s.run.rowVersion, packageArtifactId: s.pack.id,
+      manifestHash: s.pack.content.manifestHash, unitId: "scene1_unit_1", fileName: "short-picture.mp4", byteSize: bytes.length, contentType: "video/mp4" }, "short-picture");
+    await s.service.putUpload(projectId, s.run.id, upload.id, createReadStream(path), { contentType: "video/mp4", contentLength: String(bytes.length) });
+    await expect(s.service.completeUpload(projectId, s.run.id, upload.id, "complete-short-picture")).rejects.toMatchObject({ code: "FILM_VIDEO_COVERAGE_INVALID" });
+    expect(s.uploads.records.get(upload.id)).toMatchObject({ state: "FAILED", uploadPath: null, probe: null, videoArtifactId: null });
+    const current = (await s.core.get(projectId, s.run.id)).run;
+    expect(current.state).toBe("WAITING_EXTERNAL_VIDEO"); expect(current.artifacts.some(a => a.kind === "external_video")).toBe(false);
+    expect(s.obj.putFile).toHaveBeenCalledTimes(objectWrites); expect(s.scheduled).not.toHaveBeenCalled(); expect(s.gen.calls).toHaveLength(2);
   }, 30000);
   it("replays a saved paid receipt after admin disable without resubmitting", async () => {
     const obj = objects(), gen = production(obj.store), run = newFilmRun({ workspaceId, projectId, actorId: "server-owner", ownerAccountId: null, input: filmProductionStartSchema.parse({ idea: "fixture" }) });

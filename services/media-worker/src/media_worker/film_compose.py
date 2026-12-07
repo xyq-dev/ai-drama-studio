@@ -35,6 +35,59 @@ def duration(info: dict, maximum_seconds: float = 600) -> Fraction:
     return value
 
 
+def video_timeline_ms(path: Path) -> list[tuple[Fraction, Fraction]]:
+    """Decoded video-frame coverage, independent of longer audio/container metadata."""
+    result = _run_tool(["ffprobe", "-v", "error", "-threads", "2", "-protocol_whitelist", "file", "-select_streams", "v:0",
+                        "-show_frames", "-show_streams", "-show_entries",
+                        "stream=time_base:frame=best_effort_timestamp,duration,pkt_duration", "-of", "json", str(path)], 300)
+    if result.returncode or len(result.stdout) > 16 * 1024 * 1024:
+        raise ComposeFailure("FILM_VIDEO_COVERAGE_INVALID", False)
+    try:
+        data = json.loads(result.stdout)
+        streams, frames = data["streams"], data["frames"]
+        # Same 120fps input ceiling, with only the already allowed output encoding margin.
+        if len(streams) != 1 or not isinstance(frames, list) or not 1 <= len(frames) <= (600000 + MAX_SHOTS * 80) * 120 // 1000 + 1:
+            raise ValueError("invalid frame bounds")
+        tick_ms = Fraction(streams[0]["time_base"]) * 1000
+        if tick_ms <= 0:
+            raise ValueError("invalid video time base")
+        intervals = []
+        for frame in frames:
+            pts, span = frame["best_effort_timestamp"], frame.get("duration", frame.get("pkt_duration"))
+            if type(pts) is not int or type(span) is not int or span <= 0:
+                raise ValueError("missing frame interval")
+            intervals.append((pts * tick_ms, (pts + span) * tick_ms))
+        intervals.sort()  # B-frame decoding does not imply presentation order.
+        if any(right[0] <= left[0] for left, right in zip(intervals, intervals[1:])):
+            raise ValueError("ambiguous frame timestamps")
+        return intervals
+    except (ValueError, KeyError, TypeError, IndexError, ZeroDivisionError) as error:
+        raise ComposeFailure("FILM_VIDEO_COVERAGE_INVALID", False) from error
+
+
+def require_video_coverage(intervals: list[tuple[Fraction, Fraction]], start_ms: int | Fraction, end_ms: int | Fraction,
+                           tolerance_ms: int, exact: bool = False) -> None:
+    """Require the requested picture interval; never synthesize a held frame to fill a gap."""
+    if not intervals:
+        raise ComposeFailure("FILM_VIDEO_COVERAGE_INVALID", False)
+    if exact and (abs(intervals[0][0] - start_ms) > tolerance_ms or abs(max(end for _, end in intervals) - end_ms) > tolerance_ms):
+        raise ComposeFailure("FILM_VIDEO_COVERAGE_INVALID", False)
+    covered = Fraction(start_ms)
+    found = False
+    for start, end in intervals:
+        if end <= start_ms:
+            continue
+        if start >= end_ms:
+            break
+        # Endpoint tolerances remain those of the caller. Internal holes never exceed one 25fps frame.
+        if start - covered > (40 if found else tolerance_ms):
+            raise ComposeFailure("FILM_VIDEO_COVERAGE_INVALID", False)
+        covered = max(covered, end)
+        found = True
+    if not found or end_ms - covered > tolerance_ms:
+        raise ComposeFailure("FILM_VIDEO_COVERAGE_INVALID", False)
+
+
 def run(command: list[str], timeout: int = 300) -> None:
     result = _run_tool(command, timeout)
     if result.returncode:
@@ -103,6 +156,8 @@ def render(input_dir: Path, output: Path) -> dict:
     cues: list[dict] = []
     shot_cues: list[list[dict]] = []
     segments: list[Path] = []
+    segment_video_spans: list[Fraction] = []
+    source_timelines: dict[Path, list[tuple[Fraction, Fraction]]] = {}
     for index, shot in enumerate(shots):
         video = _file(root, shot["videoFile"])
         info = probe(video)
@@ -113,6 +168,9 @@ def render(input_dir: Path, output: Path) -> dict:
         start_ms, end_ms = shot["startMs"], shot["endMs"]
         if not isinstance(start_ms, int) or not isinstance(end_ms, int) or start_ms < 0 or end_ms <= start_ms or end_ms > duration(info) * 1000 + 40:
             raise ComposeFailure("FILM_MEDIA_SEGMENT_INVALID", False)
+        if video not in source_timelines:
+            source_timelines[video] = video_timeline_ms(video)
+        require_video_coverage(source_timelines[video], start_ms, end_ms, 40)
         clip_ms = end_ms - start_ms
         if clip_ms > 90000 or total_ms + clip_ms > 600000:
             raise ComposeFailure("FILM_COMPOSE_DURATION_LIMIT", False)
@@ -155,14 +213,20 @@ def render(input_dir: Path, output: Path) -> dict:
         actual = duration(probe(segment)) * 1000
         if abs(actual - clip_ms) > 80:
             raise ComposeFailure("FILM_COMPOSE_TIMING_INVALID", False)
+        segment_timeline = video_timeline_ms(segment)
+        require_video_coverage(segment_timeline, 0, clip_ms, 80, exact=True)
+        segment_video_spans.append(max(end for _, end in segment_timeline) - segment_timeline[0][0])
         segments.append(segment)
         shot_cues.append(local_cues)
         total_ms += clip_ms
     (root / "concat.txt").write_text("\n".join(f"file '{p.name}'" for p in segments), "utf-8")
     joined = root / "joined.mp4"
     run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-n", "-protocol_whitelist", "file", "-f", "concat", "-safe", "1", "-i", str(root / "concat.txt"), "-c", "copy", str(joined)])
+    # This timeline also protects the no-subtitle path. Accumulated encoding drift is not
+    # permission to lose picture: the output must cover the actual assembled video intervals.
+    offsets = concat_video_offsets_ms(root, joined, len(shots))
+    expected_video_end = max(offset + span for offset, span in zip(offsets, segment_video_spans))
     if any(shot_cues):
-        offsets = concat_video_offsets_ms(root, joined, len(shots))
         for offset, local_cues in zip(offsets, shot_cues):
             for cue in local_cues:
                 # Only the public millisecond timestamps are rounded; no per-shot rounding is accumulated.
@@ -192,6 +256,7 @@ def render(input_dir: Path, output: Path) -> dict:
     actual_ms = round(duration(final, 600 + timing_tolerance_ms / 1000) * 1000)
     if abs(actual_ms - total_ms) > timing_tolerance_ms or output.stat().st_size > 512 * 1024 * 1024 or any(cue["endMs"] > actual_ms for cue in cues):
         raise ComposeFailure("FILM_OUTPUT_INVALID", False)
+    require_video_coverage(video_timeline_ms(output), offsets[0], expected_video_end, 40, exact=True)
     run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-threads", "2", "-protocol_whitelist", "file", "-i", str(output), "-map", "0:v", "-map", "0:a", "-f", "null", "-"], 300)
     sha = hashlib.sha256()
     with output.open("rb") as source:

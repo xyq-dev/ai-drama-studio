@@ -9,15 +9,16 @@ import type { Readable } from "node:stream";
 import { parse, type UrlWithParsedQuery } from "node:url";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { filmProductionStartSchema, type FilmProductionExecutor, type FilmProductionRun } from "@ai-drama/contracts";
+import { filmProductionStartSchema, filmReviseArtifactSchema, type FilmArtifact, type FilmProductionExecutor, type FilmProductionRun } from "@ai-drama/contracts";
 import { InMemoryFilmProductionStore } from "@ai-drama/database";
+import { FILM_MAX_ARTIFACT_BYTES, filmHash, filmMakeArtifact } from "@ai-drama/domain";
 import { AuthModule } from "../auth/auth.module";
 import { hashPassword } from "../auth/password-hash";
 import { SiteAuth } from "../auth/site-auth";
 import type { ApiEnv } from "../config/env";
 import { FILM_PRODUCTION_SERVICE, FilmProductionController } from "../studio/film-production.controller";
 import { FilmProductionService } from "../studio/film-production.service";
-import { DEFAULT_JSON_BODY_BYTES, FILM_START_JSON_BODY_BYTES, IMAGE_UPLOAD_BODY_BYTES, registerApiBodyParsers } from "./body-parsers";
+import { DEFAULT_JSON_BODY_BYTES, FILM_START_JSON_BODY_BYTES, FILM_REVISION_JSON_BODY_BYTES, IMAGE_UPLOAD_BODY_BYTES, registerApiBodyParsers } from "./body-parsers";
 import { SafeExceptionFilter } from "./safe-exception.filter";
 
 const PROJECT = "00000000-0000-4000-8000-000000000001";
@@ -60,7 +61,20 @@ function escapedJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
-describe("bounded film-start JSON body parsing over HTTP", () => {
+/** Same body-plus-scenes representation as the editor, with each action/dialogue/body inside its existing bound. */
+function screenplayContent(actionLength = 9000, dialogueLength = 1900) {
+  const title = "修订正文原样保留", scenes = Array.from({ length: 5 }, (_, index) => ({
+    sceneId: `S0${index + 1}`, heading: `场 ${index + 1} · 便利店 · 夜`, action: "动".repeat(actionLength), ending: "门口的灯熄灭。😀",
+    dialogue: [{ lineId: `L0${index + 1}`, characterId: "LINWAN", text: `  ${"话".repeat(dialogueLength)}\r\n\t  ` }],
+    sound: "雨".repeat(100), sourceExcerpt: "", estimatedDurationMs: 20000,
+  }));
+  const body = [`第1集 · ${title}`, ...scenes.map(scene => [scene.heading, scene.action,
+    ...scene.dialogue.map(line => `${line.characterId}：${line.text}`), `声音：${scene.sound}`, `场尾：${scene.ending}`,
+  ].join("\n\n"))].join("\n\n");
+  return { episodeNo: 1, title, body, scenes };
+}
+
+describe("bounded film JSON body parsing over HTTP", () => {
   let app: INestApplication;
   let upstream: string;
   let proxy: Server;
@@ -136,6 +150,38 @@ describe("bounded film-start JSON body parsing over HTTP", () => {
     expect(response.status).toBe(413);
     expect(await response.json()).toEqual({ error: { code: "REQUEST_BODY_TOO_LARGE", message: "请求内容超过大小上限。", traceId: "api" } });
   }
+  async function seedRevision() {
+    const response = await post(JSON.stringify({ idea: "HTTP 修订隔离夹具", settings: { episodeSeconds: 100 } }));
+    expect(response.status).toBe(201);
+    const { run } = await response.json() as { run: FilmProductionRun };
+    const stored = store.runs.get(run.id)!;
+    const artifact = filmMakeArtifact(stored, "screenplay", { key: "screenplay:1", kind: "screenplay", content: screenplayContent(1, 1),
+      scope: { episodeNos: [1], sceneIds: [], shotIds: [] }, validation: { status: "not_checked", checks: [] }, source: "generated" }, stored.createdAt);
+    stored.artifacts.push(artifact);
+    return { run, artifact, path: `${START}/${run.id}/artifacts/${artifact.id}/revisions` };
+  }
+  async function expectRevision(response: Response, original: FilmArtifact, content: Record<string, unknown>) {
+    expect(response.status).toBe(201);
+    const { run } = await response.json() as { run: FilmProductionRun };
+    const candidate = run.artifacts.find(artifact => artifact.key === original.key && artifact.id !== original.id)!;
+    expect(run.artifacts.find(artifact => artifact.id === original.id)).toEqual(original);
+    expect(candidate.content).toEqual(content); expect(candidate.contentHash).toBe(filmHash(content));
+    expect(candidate).toMatchObject({ current: false, validation: { status: "not_checked" } });
+    expect(run.calls).toHaveLength(0);
+    return run;
+  }
+  async function postChunked(body: Buffer, path: string) {
+    return new Promise<{ status: number | undefined; body: string }>((done, reject) => {
+      const outgoing = request(`${upstream}${path}`, { method: "POST", headers: { ...headers, "idempotency-key": randomUUID() } }, response => {
+        const chunks: Buffer[] = [];
+        response.on("data", chunk => chunks.push(Buffer.from(chunk)));
+        response.on("end", () => done({ status: response.statusCode, body: Buffer.concat(chunks).toString("utf8") }));
+      });
+      outgoing.on("error", reject);
+      for (let offset = 0; offset < body.length; offset += 64 * 1024) outgoing.write(body.subarray(offset, offset + 64 * 1024));
+      expect(outgoing.getHeader("content-length")).toBeUndefined(); outgoing.end();
+    });
+  }
 
   it.each([110_000, 120_000])("accepts %i Chinese script characters without trimming or truncation", async count => {
     const script = "剧".repeat(count), body = JSON.stringify({ entry: "script", authorScript: script });
@@ -171,6 +217,56 @@ describe("bounded film-start JSON body parsing over HTTP", () => {
     await expectCreated(await post(JSON.stringify({ entry: "script", authorScript: script }), `${START}/?fixture=large`, proxyOrigin), script);
   });
 
+  it.each([false, true])("saves a legal large screenplay revision through Next without changing text or scene bytes (escaped=%s)", async escaped => {
+    const fixture = await seedRevision(), content = screenplayContent();
+    const input = filmReviseArtifactSchema.parse({ expectedVersion: fixture.run.rowVersion, content });
+    const ordinary = JSON.stringify(input), body = escaped ? escapedJson(input) : ordinary;
+    expect(ordinary.length).toBeLessThan(DEFAULT_JSON_BODY_BYTES);
+    expect(Buffer.byteLength(ordinary)).toBeGreaterThan(DEFAULT_JSON_BODY_BYTES);
+    expect(Buffer.byteLength(JSON.stringify(content))).toBeLessThan(FILM_MAX_ARTIFACT_BYTES);
+    expect(Buffer.byteLength(body)).toBeLessThan(FILM_REVISION_JSON_BODY_BYTES);
+    expect(FILM_REVISION_JSON_BODY_BYTES).toBeLessThan(nextCloneLimit);
+    await expectRevision(await post(body, `${fixture.path}/?fixture=revision`, proxyOrigin), fixture.artifact, content);
+  });
+
+  it("allows UUID percent-encoding on the exact revision route while preserving the large UTF-8 content", async () => {
+    const fixture = await seedRevision(), content = screenplayContent();
+    const encoded = (id: string) => `%${id.charCodeAt(0).toString(16)}${id.slice(1)}`;
+    const path = `/api/v1/projects/${encoded(PROJECT)}/film-runs/${encoded(fixture.run.id)}/artifacts/${encoded(fixture.artifact.id)}/revisions`;
+    await expectRevision(await post(JSON.stringify({ expectedVersion: fixture.run.rowVersion, content }), path), fixture.artifact, content);
+  });
+
+  it("transports the 512 KiB artifact limit even when escaped while retaining the domain rejection one byte beyond it", async () => {
+    const fixture = await seedRevision();
+    // This probes the generic content/storage boundary; no semantic validator or model is claimed to have passed.
+    const content = { body: "x".repeat(FILM_MAX_ARTIFACT_BYTES - Buffer.byteLength(JSON.stringify({ body: "" }))) };
+    expect(Buffer.byteLength(JSON.stringify(content))).toBe(FILM_MAX_ARTIFACT_BYTES);
+    const body = escapedJson({ expectedVersion: fixture.run.rowVersion, content });
+    expect(Buffer.byteLength(body)).toBeGreaterThan(FILM_START_JSON_BODY_BYTES);
+    expect(Buffer.byteLength(body)).toBeLessThan(FILM_REVISION_JSON_BODY_BYTES);
+    const saved = await expectRevision(await post(body, fixture.path, proxyOrigin), fixture.artifact, content);
+    const oversized = { body: content.body + "x" };
+    expect(Buffer.byteLength(JSON.stringify(oversized))).toBe(FILM_MAX_ARTIFACT_BYTES + 1);
+    const refused = await post(JSON.stringify({ expectedVersion: saved.rowVersion, content: oversized }), fixture.path);
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ error: { code: "FILM_ARTIFACT_INVALID" } });
+    expect(store.runs.get(fixture.run.id)?.rowVersion).toBe(saved.rowVersion);
+  });
+
+  it("bounds the exact revision JSON envelope at 4 MiB, including whitespace, chunking and gzip expansion", async () => {
+    const fixture = await seedRevision(), content = screenplayContent(2, 2);
+    const input = JSON.stringify({ expectedVersion: fixture.run.rowVersion, content });
+    const atLimit = input + " ".repeat(FILM_REVISION_JSON_BODY_BYTES - Buffer.byteLength(input));
+    const saved = await expectRevision(await post(atLimit, fixture.path), fixture.artifact, content);
+    await expectTooLarge(await post(atLimit + " ", fixture.path));
+    const chunked = await postChunked(Buffer.from(atLimit + " "), fixture.path);
+    expect(chunked.status).toBe(413); expect(JSON.parse(chunked.body)).toMatchObject({ error: { code: "REQUEST_BODY_TOO_LARGE" } });
+    const compressed = gzipSync(atLimit + " ");
+    expect(compressed.byteLength).toBeLessThan(DEFAULT_JSON_BODY_BYTES);
+    await expectTooLarge(await fetch(`${upstream}${fixture.path}`, { method: "POST", headers: { ...headers, "content-encoding": "gzip" }, body: compressed }));
+    expect(store.runs.get(fixture.run.id)?.rowVersion).toBe(saved.rowVersion);
+  });
+
   it("keeps the start limit at exactly 2 MiB, including otherwise valid JSON whitespace", async () => {
     const body = JSON.stringify({ entry: "script", authorScript: "剧" });
     const atLimit = body + " ".repeat(FILM_START_JSON_BODY_BYTES - Buffer.byteLength(body));
@@ -181,17 +277,7 @@ describe("bounded film-start JSON body parsing over HTTP", () => {
   it("bounds chunked bodies without a declared Content-Length", async () => {
     const body = JSON.stringify({ entry: "script", authorScript: "剧" });
     const oversized = Buffer.from(body + " ".repeat(FILM_START_JSON_BODY_BYTES - Buffer.byteLength(body) + 1));
-    const result = await new Promise<{ status: number | undefined; body: string }>((done, reject) => {
-      const outgoing = request(`${upstream}${START}`, { method: "POST", headers: { ...headers, "idempotency-key": randomUUID() } }, response => {
-        const chunks: Buffer[] = [];
-        response.on("data", chunk => chunks.push(Buffer.from(chunk)));
-        response.on("end", () => done({ status: response.statusCode, body: Buffer.concat(chunks).toString("utf8") }));
-      });
-      outgoing.on("error", reject);
-      for (let offset = 0; offset < oversized.length; offset += 64 * 1024) outgoing.write(oversized.subarray(offset, offset + 64 * 1024));
-      expect(outgoing.getHeader("content-length")).toBeUndefined();
-      outgoing.end();
-    });
+    const result = await postChunked(oversized, START);
     expect(result.status).toBe(413);
     expect(JSON.parse(result.body)).toMatchObject({ error: { code: "REQUEST_BODY_TOO_LARGE" } });
   });
@@ -212,18 +298,26 @@ describe("bounded film-start JSON body parsing over HTTP", () => {
 
   it.each([
     ["POST", `${START}/${PROJECT}/rework`], ["POST", `${START}-other`], ["PUT", START],
+    ["POST", `${START}/${PROJECT}/artifacts/${PROJECT}/accept`],
+    ["POST", `${START}/${PROJECT}/artifacts/${PROJECT}/revisions-other`],
+    ["PUT", `${START}/${PROJECT}/artifacts/${PROJECT}/revisions`],
+    ["POST", `/api/v1/projects/not-a-uuid/film-runs/${PROJECT}/artifacts/${PROJECT}/revisions`],
+    ["POST", `${START}/not-a-uuid/artifacts/${PROJECT}/revisions`],
+    ["POST", `${START}/${PROJECT}/artifacts/not-a-uuid/revisions`],
   ])("does not grant the larger parser to %s %s", async (method, path) => {
     await expectTooLarge(await fetch(`${upstream}${path}`, { method, headers, body: JSON.stringify({ text: "x".repeat(DEFAULT_JSON_BODY_BYTES) }) }));
   });
 
-  it("keeps login, Origin and CSRF checks on the enlarged start route", async () => {
-    const body = JSON.stringify({ entry: "script", authorScript: "剧".repeat(110_000) });
+  it.each(["start", "revision"])("keeps login, Origin and CSRF checks on the enlarged %s route", async kind => {
+    const fixture = kind === "revision" ? await seedRevision() : null;
+    const body = fixture ? JSON.stringify({ expectedVersion: fixture.run.rowVersion, content: screenplayContent() })
+      : JSON.stringify({ entry: "script", authorScript: "剧".repeat(110_000) });
     const before = authorizeStart.mock.calls.length;
     for (const [extra, status, code] of [
       [{ cookie: "" }, 401, "AUTH_REQUIRED"], [{ "x-csrf-token": "" }, 403, "AUTH_CSRF_REJECTED"],
       [{ origin: "https://untrusted.example.test" }, 403, "AUTH_ORIGIN_REJECTED"],
     ] as const) {
-      const response = await post(body, START, upstream, extra);
+      const response = await post(body, fixture?.path ?? START, upstream, extra);
       expect(response.status).toBe(status);
       expect(await response.json()).toMatchObject({ error: { code } });
     }
