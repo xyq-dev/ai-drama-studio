@@ -6,11 +6,16 @@ import { AccountControl } from "./account-control";
 import styles from "./creator-shell.module.css";
 
 /**
- * Creator navigation (phase 1): 我的作品 (+ categories via workspaceNavigation), 新建分类, 回收站.
- * No 界面示例 / 服务状态 / 设置 / admin entry points.
+ * Creator navigation: 我的作品 (+ categories via workspaceNavigation), then 界面示例 / 服务状态 / 设置.
  */
 const LINKS = [
   { href: "/studio", label: "我的作品", icon: "works" as const },
+] as const;
+
+const MORE_LINKS = [
+  { href: "/preview", label: "界面示例" },
+  { href: "/status", label: "服务状态" },
+  { href: "/settings", label: "设置" },
 ] as const;
 
 function NavIcon({ icon }: { icon: "works" }) {
@@ -91,7 +96,15 @@ export function CreatorShell({ children, activePath, workspaceNavigation, header
       </a>
       {workspaceNavigation}
     </li>)}
-  </ul></nav>;
+  </ul>
+  <div className={styles.more}>
+    <span className={styles.navSection} aria-hidden="true">更多</span>
+    <ul>
+      {MORE_LINKS.map((link) => <li key={link.href}>
+        <a className={styles.navLink} href={link.href} aria-current={activePath === link.href ? "page" : undefined}>{link.label}</a>
+      </li>)}
+    </ul>
+  </div></nav>;
 
   if (navigationMode === "top") return <div className={`creator-app ${styles.shell} ${styles.topShell}`} data-ui="hongguo" data-navigation="top">
     <a className={styles.skip} href="#main">跳到正文</a>
