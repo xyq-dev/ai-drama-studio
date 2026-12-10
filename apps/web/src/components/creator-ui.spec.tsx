@@ -145,12 +145,16 @@ describe("creator interface", () => {
     fireEvent.click(screen.getByRole("button", { name: "打开导航" }));
     const dialog = await screen.findByRole("dialog", { name: "导航" });
     const close = screen.getByRole("button", { name: "关闭菜单" });
-    const works = within(dialog).getByRole("link", { name: "我的作品" });
-    works.focus();
+    const settings = within(dialog).getByRole("link", { name: "设置" });
+    // The trap wraps between its first and last focusable: 关闭菜单 and 设置 (更多's last link).
+    const focusable = [...dialog.querySelectorAll<HTMLElement>("a[href], button:not([disabled])")].filter((element) => element.closest("[hidden]") === null);
+    expect(focusable[0]).toBe(close);
+    expect(focusable[focusable.length - 1]).toBe(settings);
+    settings.focus();
     fireEvent.keyDown(window, { key: "Tab" });
     expect(document.activeElement).toBe(close);
     fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
-    expect(document.activeElement).toBe(works);
+    expect(document.activeElement).toBe(settings);
     expect(dialog.contains(document.activeElement)).toBe(true);
     matches = true;
     act(() => {
