@@ -44,6 +44,7 @@
 .navLink:hover { background: var(--studio-soft); }
 .navLink[aria-current=page] { background: var(--studio-selected); color: var(--studio-accent); }
 .more { margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--studio-line); }
+.more > ul { display: flex; flex-direction: column; gap: 2px; padding: 0; margin: 0; list-style: none; }
 .footer { min-height: 70px; padding: 12px; margin: 22px 0 0; border-radius: 12px; background: var(--studio-bg); color: var(--studio-muted); font-size: 11px; line-height: 1.8; }
 .footer > span { display: block; color: var(--studio-text); font-size: 13px; font-weight: 500; }
 .page { grid-column: 2; grid-row: 1; min-width: 0; }
