@@ -698,6 +698,15 @@ describe("title writing in a real browser, real web and API, isolated PostgreSQL
 
       for (const [label, size] of sizes) {
         await page.setViewportSize(size);
+        if (label === "390") {
+          const scenes = page.getByRole("button", { name: /^场景与分镜/ });
+          await scenes.waitFor();
+          expect(await scenes.getAttribute("aria-expanded")).toBe("false");
+          expect(await panel.isVisible()).toBe(false);
+          await scenes.click();
+          expect(await scenes.getAttribute("aria-expanded")).toBe("true");
+        }
+        await panel.waitFor();
         const start = panel.getByRole("button", { name: "生成场景与分镜" });
         expect(await blocked.textContent()).toBe("剧本拆解尚未开启。");
         expect(await start.isDisabled()).toBe(true);

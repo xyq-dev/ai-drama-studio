@@ -432,7 +432,8 @@ async function main() {
         { ...process.env, NEXT_PUBLIC_API_BASE_URL: apiOrigin }, join(root, "apps/web"));
       await waitFor(async () => (await fetch(webOrigin)).ok || "web not up", "web");
       if (!(await fetch(`${webOrigin}/api/v1/health/live`)).ok) throw new Error("web /api/v1 rewrite did not reach the API");
-      browser = await chromium.launch({ headless: true, channel: "chrome" });
+      const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE;
+      browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : { channel: "chrome" }) });
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
       page = await context.newPage();
       page.on("pageerror", (error) => { evidence.checks.pageErrors = [...(evidence.checks.pageErrors ?? []), error.message]; });
@@ -508,16 +509,23 @@ async function main() {
       await importCandidate(episodeDraft);
       await page.getByText(/保存状态：有未保存修改/).waitFor();
       const draftText = await page.getByLabel("正文").first().inputValue();
-      // The advanced page is only opened to see the draft survive; nothing is saved there.
-      await page.getByRole("link", { name: "高级编辑" }).click();
-      await page.waitForURL(/focus=script&episode=1/);
-      await page.getByRole("button", { name: "编剧助手" }).waitFor();
-      if ((await page.getByLabel("正文").first().inputValue()) !== draftText) throw new Error("advanced editor lost the beginner draft");
-      await page.getByRole("link", { name: "新手模式" }).click();
-      await page.waitForURL(/\/create/);
-      await stepButton("看剧本");
-      await page.getByRole("tab", { name: /第 1 集/ }).click();
-      await waitFor(async () => (await page.getByLabel("正文").first().inputValue()) === draftText || "draft not restored", "draft back", 15_000);
+      // Switch work modes with the visible controls on each viewport before saving the same draft.
+      for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+        await page.setViewportSize(viewport);
+        await page.getByRole("link", { name: "高级编辑", exact: true }).click();
+        await page.waitForURL(/focus=script&episode=1/);
+        const advancedBody = page.getByRole("textbox", { name: "正文", exact: true });
+        await advancedBody.waitFor();
+        if (await advancedBody.inputValue() !== draftText) throw new Error(`${viewport.width}px: advanced editor lost the beginner draft`);
+        await page.getByLabel("其他工作方式", { exact: true }).click();
+        await page.getByRole("link", { name: "新手模式", exact: true }).click();
+        await page.waitForURL(url => url.pathname === `/projects/${world.projectId}/create`);
+        await page.getByRole("heading", { name: "第 2 步 · 看剧本", exact: true }).waitFor();
+        await page.getByRole("tab", { name: /第 1 集/, selected: true }).waitFor();
+        await waitFor(async () => (await page.getByLabel("正文").first().inputValue()) === draftText || "draft not restored",
+          `${viewport.width}px: draft back from advanced mode`, 15_000);
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
       const save = page.waitForResponse((response) => response.request().method() === "POST" && response.url().includes("/scripts"));
       await page.getByRole("button", { name: "保存新版本", exact: true }).first().click();
       if ((await save).status() !== 201) throw new Error("script save failed");
@@ -542,7 +550,7 @@ async function main() {
       world.sceneId = scenes[0].entityId;
       await page.reload({ waitUntil: "domcontentloaded" });
       await page.getByRole("heading", { name: "第 2 步 · 看剧本" }).waitFor();
-      browserDid("step 2: episode 1 draft survived the advanced switch, was saved and approved; scene created from the page");
+      browserDid("step 2: episode 1 draft survived switching to advanced and back through the work modes menu at 1440px and 390px; saved and approved, then created the scene");
     });
 
     await stage("compose-off-state", async () => {

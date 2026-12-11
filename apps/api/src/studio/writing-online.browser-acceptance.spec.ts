@@ -3,7 +3,7 @@
  * Online writing in a real browser with the site login on: a member signs in to their creator account and starts a title run
  * with DeepSeek (the default after its quick setup), asks for an episode candidate (DeepSeek), an episode candidate from
  * Claude and a story candidate from OpenAI (both chosen in the advanced settings), adopts candidates into the editor draft
- * and saves them with the editor's own "保存新版本" — without ever typing an operator token. A real browser drives the
+ * and saves them with the editor's save action — without ever typing an operator token. A real browser drives the
  * built Next app, which reaches the real Nest API through its same-origin /api/v1 rewrite; the API runs on a new, empty,
  * disposable PostgreSQL database with the writing, creator account and membership migrations applied. The script
  * breakdown migration stays unapplied. NOT part of `test`
@@ -259,9 +259,12 @@ async function waitFor(what: string, check: () => Promise<boolean>, ms = 60_000)
 // Page helpers.
 
 /** At 1280×800 and 390×844: no horizontal overflow, the primary action on screen and not covered, then a screenshot. */
-async function viewports(name: string, ready: Locator, primary?: Locator): Promise<void> {
+async function viewports(name: string, ready: Locator, primary?: Locator, mobileDisclosure?: Locator): Promise<void> {
   for (const [label, size] of [["1280", DESKTOP], ["390", PHONE]] as const) {
     await page.setViewportSize(size);
+    if (label === "390" && mobileDisclosure && await mobileDisclosure.getAttribute("aria-expanded") === "false") {
+      await mobileDisclosure.click();
+    }
     await ready.first().waitFor({ state: "visible", timeout: 20_000 });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow, `${name} ${label}: horizontal overflow`).toBeLessThanOrEqual(0);
@@ -290,9 +293,10 @@ function headline(): Locator {
   return page.locator("main").getByRole("status").first();
 }
 
-/** The editor card of one title ("故事" or "第 N 集剧本") and its assistant. */
-function editor(title: string): Locator {
-  return page.locator("form").filter({ has: page.getByRole("heading", { name: title, exact: true }) }).first();
+/** Locate the editor by episode number even when the project supplies its own episode title. */
+function editor(target: "故事" | number): Locator {
+  const name = typeof target === "number" ? new RegExp(`^第 ${target} 集(?: · |$)`) : target;
+  return page.locator("form").filter({ has: page.getByRole("heading", { name, exact: true }) }).first();
 }
 
 async function editorText(card: Locator): Promise<string> {
@@ -495,7 +499,7 @@ describe("online writing in a real browser with the site login, real web and API
     const before = await scriptRows(projectId, 1);
     expect(before).toHaveLength(1);
     await page.goto(`${WEB}/projects/${projectId}?focus=script&episode=1`, { waitUntil: "domcontentloaded" });
-    const card = editor("第 1 集剧本");
+    const card = editor(1);
     await card.getByRole("button", { name: "编剧助手" }).click();
     const panel = card.getByTestId("online-candidate");
     await expect.poll(async () => await panel.getByTestId("online-provider").textContent(), { timeout: 30_000 }).toContain("DeepSeek · deepseek-flash");
@@ -522,11 +526,11 @@ describe("online writing in a real browser with the site login, real web and API
     expect(await scriptRows(projectId, 1)).toEqual(before);
     await viewports("03-episode-candidate", card.getByLabel("候选正文"), card.getByRole("button", { name: "采纳到草稿" }));
     await card.getByRole("button", { name: "采纳到草稿" }).click();
-    await card.getByText("已放入编辑草稿。还没有保存，请使用原来的保存新版本。").waitFor();
+    await card.getByText("已采纳到草稿，保存后才会生成新版本。").waitFor();
     expect(await editorText(card)).toContain(ONLINE_MARK);
     expect(await scriptRows(projectId, 1)).toEqual(before);
     const saved = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith(`/scripts`) && response.url().includes("/episodes/"), { timeout: 20_000 });
-    await card.getByRole("button", { name: "保存新版本" }).click();
+    await card.getByRole("button", { name: "保存为第 2 版", exact: true }).click();
     expect((await saved).status()).toBe(201);
     await expect.poll(async () => (await scriptRows(projectId, 1)).length, { timeout: 20_000 }).toBe(2);
     const after = await scriptRows(projectId, 1);
@@ -534,9 +538,9 @@ describe("online writing in a real browser with the site login, real web and API
     expect(after[1]!.text).toContain(ONLINE_MARK);
     // A refresh reads the saved version, and the request is in the history; nothing is sent again.
     await page.reload({ waitUntil: "domcontentloaded" });
-    await expect.poll(async () => await editorText(editor("第 1 集剧本")), { timeout: 30_000 }).toContain(ONLINE_MARK);
-    await editor("第 1 集剧本").getByRole("button", { name: "编剧助手" }).click();
-    await editor("第 1 集剧本").getByText(/DeepSeek deepseek-flash · 已生成/).waitFor({ timeout: 30_000 });
+    await expect.poll(async () => await editorText(editor(1)), { timeout: 30_000 }).toContain(ONLINE_MARK);
+    await editor(1).getByRole("button", { name: "编剧助手" }).click();
+    await editor(1).getByText(/DeepSeek deepseek-flash · 已生成/).waitFor({ timeout: 30_000 });
     expect(sends("candidate:")).toBe(1);
     expect(sent.filter((item) => item.kind === "candidate:episode:1").map((item) => item.endpoint)).toEqual([DEEPSEEK_ENDPOINT]);
     expect(await candidateRows(projectId)).toEqual([{ mode: "episode", episode_no: 1, provider_key: "deepseek", model: "deepseek-flash", state: "completed",
@@ -548,7 +552,7 @@ describe("online writing in a real browser with the site login, real web and API
     // DeepSeek 503 (server overloaded): the request may have run, so the result is unknown and never resent.
     episodePlans.set(2, [{ status: 503, body: { error: { message: "stub overloaded", type: "server_error" } } }]);
     await page.goto(`${WEB}/projects/${projectId}?focus=script&episode=2`, { waitUntil: "domcontentloaded" });
-    let card = editor("第 2 集剧本");
+    let card = editor(2);
     await card.getByRole("button", { name: "编剧助手" }).click();
     await expect.poll(async () => await card.getByTestId("online-provider").textContent(), { timeout: 30_000 }).toContain("DeepSeek");
     await card.getByLabel("确认使用当前已加载的故事与分集材料").check();
@@ -556,7 +560,7 @@ describe("online writing in a real browser with the site login, real web and API
     await card.getByText(/结果不确定：模型服务可能已经处理并产生费用，系统不会自动重发/).waitFor({ timeout: 30_000 });
     expect(sends("candidate:episode:2")).toBe(1);
     await page.reload({ waitUntil: "domcontentloaded" });
-    card = editor("第 2 集剧本");
+    card = editor(2);
     await card.getByRole("button", { name: "编剧助手" }).click();
     await card.getByText(/结果不确定（可能已产生费用）/).waitFor({ timeout: 30_000 });
     const confirm = card.getByRole("checkbox", { name: /上一次结果不确定的请求可能已经产生费用/ });
@@ -579,7 +583,7 @@ describe("online writing in a real browser with the site login, real web and API
   it("C2: Claude chosen in the advanced settings answers an episode candidate with its own key and workspace; nothing is adopted", async () => {
     const before = await scriptRows(projectId, 3);
     await page.goto(`${WEB}/projects/${projectId}?focus=script&episode=3`, { waitUntil: "domcontentloaded" });
-    const card = editor("第 3 集剧本");
+    const card = editor(3);
     await card.getByRole("button", { name: "编剧助手" }).click();
     const panel = card.getByTestId("online-candidate");
     await expect.poll(async () => await panel.getByTestId("online-provider").textContent(), { timeout: 30_000 }).toContain("DeepSeek");
@@ -629,7 +633,7 @@ describe("online writing in a real browser with the site login, real web and API
     await page.goto(`${WEB}/projects/${projectId}?focus=script&episode=1`, { waitUntil: "domcontentloaded" });
     const blocked = page.locator('section[aria-labelledby^="breakdown-"]').getByTestId("breakdown-blocked");
     await expect.poll(async () => await blocked.textContent(), { timeout: 30_000 }).toBe("剧本拆解尚未开启。");
-    await viewports("05-breakdown-off", blocked);
+    await viewports("05-breakdown-off", blocked, undefined, page.getByRole("button", { name: /^场景与分镜/ }));
     flows.story = { provider: "openai", storyRevisions: { before: storiesBefore.length, after: storiesBefore.length + 1 }, breakdown: "剧本拆解尚未开启。" };
   }, 240_000);
 
