@@ -30,7 +30,7 @@ export async function projectCostSummary(ctx) {
   const world = await readSummary(ctx, ctx.apiOrigin, ctx.state.world.projectId);
   assertSameCurrencies(world.currencies, await oracleCurrencies(ctx, ctx.state.world.projectId), "world ledger");
   assertSameCoverage(world.coverage, await oracleCoverage(ctx, ctx.state.world.projectId), "world coverage");
-  const worldText = await openCost(ctx, ctx.state.world.projectId, "project-cost-world-390.png");
+  const worldText = await openCost(ctx, ctx.state.world.projectId, "project-cost-world-390.png", { refresh: true });
   if (world.ledgerRowCount === 0) {
     if (!worldText.includes(EMPTY_COPY)) throw new Error("empty world ledger did not explain that missing rows are not free");
   } else {
@@ -40,12 +40,6 @@ export async function projectCostSummary(ctx) {
       if (!worldText.includes(`实际 ${row.actualEntryCount} 笔`)) throw new Error(`world page missed ${row.currency} actual count`);
     }
   }
-  const refresh = ctx.state.page.waitForResponse((response) => response.url().includes("/cost-summary") && response.request().method() === "GET", { timeout: 20_000 });
-  await ctx.state.page.getByRole("button", { name: "刷新已记录成本" }).click();
-  const refreshed = await refresh;
-  if (!refreshed.ok()) throw new Error(`world cost refresh ${refreshed.status()}`);
-  const refreshedText = await ctx.state.page.locator("body").innerText();
-  if (!refreshedText.includes(BOUNDARY) || refreshedText.includes("刷新没有完成")) throw new Error("world cost refresh did not keep the recorded view");
   const created = ctx.expectStatus(await ctx.callApi(ctx.apiOrigin, "POST", "/projects", {
     body: { title: "M4 cost summary empty", premise: "no ledger rows" },
   }), 201).body;
@@ -336,14 +330,15 @@ async function oracleCoverage(ctx, projectId) {
   };
 }
 
-async function openCost(ctx, projectId, screenshot) {
+async function openCost(ctx, projectId, screenshot, { refresh = false } = {}) {
   const page = ctx.state.page;
   if (!page) throw new Error("project cost page was not prepared");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`${ctx.webOrigin}/projects/${projectId}`, { waitUntil: "domcontentloaded", timeout: 30_000 });
-  const button = page.getByRole("button", { name: "已记录成本" });
-  await button.waitFor({ timeout: 20_000 });
-  const responsePromise = page.waitForResponse((response) => response.url().includes(`/projects/${projectId}/cost-summary`) && response.request().method() === "GET", { timeout: 20_000 });
+  await page.locator("summary").filter({ hasText: "梗概" }).click({ timeout: 20_000 });
+  const button = page.getByRole("button", { name: "查看已记录成本", exact: true });
+  const waitForCost = () => page.waitForResponse((response) => response.url().includes(`/projects/${projectId}/cost-summary`) && response.request().method() === "GET", { timeout: 20_000 });
+  const responsePromise = waitForCost();
   await button.click();
   const response = await responsePromise;
   if (!response.ok()) throw new Error(`cost summary page read ${response.status()}`);
@@ -353,6 +348,14 @@ async function openCost(ctx, projectId, screenshot) {
   if (overflow > 1) throw new Error(`project cost overflow ${overflow}`);
   const text = await page.locator("body").innerText();
   if (text.includes("整剧免费") || text.includes("成本完整")) throw new Error("cost summary presented a complete or free total");
+  if (refresh) {
+    const refreshedResponse = waitForCost();
+    await page.getByRole("button", { name: "刷新已记录成本", exact: true }).click();
+    const refreshed = await refreshedResponse;
+    if (!refreshed.ok()) throw new Error(`world cost refresh ${refreshed.status()}`);
+    const refreshedText = await page.locator("body").innerText();
+    if (!refreshedText.includes(BOUNDARY) || refreshedText.includes("刷新没有完成")) throw new Error("world cost refresh did not keep the recorded view");
+  }
   await page.setViewportSize({ width: 1280, height: 900 });
   return text;
 }
