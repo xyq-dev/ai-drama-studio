@@ -180,8 +180,8 @@
 
 - 用 Chrome 157 与 Noto Sans CJK SC 打开 [preview.html](./preview.html)，渲染 17 张图（故事页 7 张、单集页 10 张）：文档宽度都没有超出视口，没有页面脚本错误，没有外部网络请求。手机正文末尾一图在页面里实测：最后一个区块下沿 744px，底部栏上沿 759px。
 - 当前页面截图：用 Vite 渲染 main 上的 `Workbench` 组件，接口全部返回本地模拟数据（与仓库 `scripts/project-library-ui-check.mjs` 的方式相同）。单集页另补了「剧本拆解」两个接口的空结果，避免把模拟缺失显示成错误。
-- Figma 节点逐张截图，与 preview.html 对照文案、版本号和主按钮；手机「滚到正文末尾」帧里最后一个区块到底部栏仍是 15px。
-- **未验证**：键盘操作、焦点顺序、对比度测量、真机、安全区和软键盘，Figma 原型在演示模式里的实际点击，实现后的同尺寸截图对照。没有运行 `pnpm verify`，因为本轮没有产品代码改动。
+- Figma 节点逐张截图，与 preview.html 对照文案、版本号和主按钮；手机「滚到正文末尾」帧里最后一个区块到底部栏仍是 15px。用 Plugin API 读回全部原型连线，共 10 条，起点节点、热区尺寸和目标帧都与上面的「原型」说明一致。
+- **未验证**：键盘操作、焦点顺序、对比度测量、真机、安全区和软键盘，Figma 原型在 Present 模式里的实际点击（本环境没有 Figma 登录会话，无法打开私有文件的 Present 链接），实现后的同尺寸截图对照。没有运行 `pnpm verify`，因为本轮没有产品代码改动。
 
 ## Figma 节点
 
@@ -200,10 +200,11 @@
 | [M4 第 2 集 · 滚到正文末尾](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=125-1793) | `125:1793` | 390 × 844 |
 | [M5 第 2 集 · 已保存待提交](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=125-1901) | `125:1901` | 390 × 844 |
 | [M6 第 2 集 · 保存冲突](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=125-2011) | `125:2011` | 390 × 844，纵向滚动 |
+| [M7 第 2 集 · 第 4 版审核中](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=131-1958) | `131:1958` | 390 × 844，纵向滚动 |
 | [组件区](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=126-1967) | `126:1967` | — |
 | [交互说明](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=126-1970) | `126:1970` | — |
 
 - **变量**：新建变量集「红果 / Studio（globals.css）」，颜色、圆角、间距和控件高度与 `apps/web/src/app/globals.css` 的 `--studio-*` 逐项一致。文件里原有的「红果 / TailAdmin V2」是冷灰色板（如背景 `#f9fafb`、正文 `#101828`），与工作台使用的暖色变量不同，保留未动；工作台画板只绑定新变量集。
 - **组件**：Button（主/次 × 默认/禁用，文字和图标可替换）、IconButton、Badge（5 种色调）、Alert（错误/提醒/成功）、TasksButton、SaveStatus（未修改/有未保存修改/已保存/版本冲突）、Directory/Item（默认/当前/锁定）、Directory/Group、Version/Row（当前/历史）、Script/Line（正文/场次/已修改）、Conflict/LinePair、Shell/Sidebar、Shell/Topbar、Workbench/Header、Mobile/TopBar、Mobile/WorkHeader、Mobile/LocationBar、Mobile/Fold、Mobile/BottomBar，图标 15 个。
-- **原型**：D1 目录「第 2 集」→ D2；D2「保存为第 4 版」→ D3；D3「提交第 4 版审核」→ D4。M1 位置栏 → M2；M2「第 2 集」→ M3，点遮罩或关闭返回；M3/M4 底栏 → M5。起点：桌面主流程、手机主流程、桌面保存冲突、手机保存冲突。手机底部栏设为滚动时固定。
+- **原型**：D1 目录「第 2 集」→ D2；D2「保存为第 4 版」→ D3；D3「提交第 4 版审核」→ D4。M1 位置栏选择器 → M2；M2「第 2 集」→ M3，点遮罩或关闭返回；M3/M4「保存为第 4 版」→ M5；M5「提交第 4 版审核」→ M7。所有跳转热区都只在对应按钮上（手机主按钮 304 × 44），编剧助手和底栏空白处不触发。M7 正文与 M5 相同，审核区展开为「通过第 4 版 / 退回第 4 版」，底栏「保存为第 5 版」禁用。起点：桌面主流程、手机主流程、桌面保存冲突、手机保存冲突。手机底部栏设为滚动时固定。
 - **与 preview.html 的差异**：桌面「已保存待提交」「审核中」两态在 preview 里只有流程图卡片，Figma 补成整页，主按钮留在编辑区右上角，依次为「保存为第 4 版」「提交第 4 版审核」，审核中为禁用的「保存为第 5 版」。冲突对照里「第 4 版」行底色原为 `#f3f6fb`（不在 `--studio-*` 里），preview.html、两张冲突图和 Figma 已统一为 `--studio-soft`。
