@@ -1,6 +1,6 @@
 # 作品工作台 `/projects/[projectId]` · 改版效果图 V1
 
-2026-12-11 · 设计预览，待英群确认视觉方向。确认前不做 Figma。
+2026-12-11 · 两页布局已在 PR #170 确认（评审提交 3a3bdc3），可编辑 Figma 见 [Figma 节点](#figma-节点)。
 
 - 产品基线：`xyq-dev/ai-drama-studio` main `41f0c772beb668bd58620d9cb5c39e5e2fddaa5b`
 - 设计规范：`xyq-dev/project-playbook` main `8772135b0cc4c52fc4796ae4f753219fc09e3ebd`（DESIGN.md、checklists/ui-review.md）。该库没有 `projects/ai-drama-studio/` 记录，本稿以本仓库 [UI_SYSTEM.md](../../UI_SYSTEM.md)、`globals.css` 的 `--studio-*` 变量和 [创作者端任务书](../creator-frontend-figma-brief.md) 为准。
@@ -180,8 +180,30 @@
 
 - 用 Chrome 157 与 Noto Sans CJK SC 打开 [preview.html](./preview.html)，渲染 17 张图（故事页 7 张、单集页 10 张）：文档宽度都没有超出视口，没有页面脚本错误，没有外部网络请求。手机正文末尾一图在页面里实测：最后一个区块下沿 744px，底部栏上沿 759px。
 - 当前页面截图：用 Vite 渲染 main 上的 `Workbench` 组件，接口全部返回本地模拟数据（与仓库 `scripts/project-library-ui-check.mjs` 的方式相同）。单集页另补了「剧本拆解」两个接口的空结果，避免把模拟缺失显示成错误。
-- **未验证**：键盘操作、焦点顺序、对比度测量、真机、安全区和软键盘，Figma 节点（尚未制作），实现后的同尺寸截图对照。没有运行 `pnpm verify`，因为本轮没有产品代码改动。
+- Figma 节点逐张截图，与 preview.html 对照文案、版本号和主按钮；手机「滚到正文末尾」帧里最后一个区块到底部栏仍是 15px。
+- **未验证**：键盘操作、焦点顺序、对比度测量、真机、安全区和软键盘，Figma 原型在演示模式里的实际点击，实现后的同尺寸截图对照。没有运行 `pnpm verify`，因为本轮没有产品代码改动。
 
-## 确认后
+## Figma 节点
 
-整理成可编辑的 Figma 图层：复用 `--studio-*` 变量，组件包括页头、目录项（含状态变体）、版本说明条、主按钮的版本号变体、审核区（① ② ③ 和冲突）、冲突差异列表、手机定位栏和底部操作栏。登记节点链接和可点击原型，再交给实现。
+文件：[红果作品与自动创作设计](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d)，新页「03 · 作品工作台 V1」（`120:503`），原有页面和画板未改动。
+
+| 帧 | 节点 | 尺寸 |
+|---|---|---|
+| [D1 故事 · 已通过](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=124-564) | `124:564` | 1440 × 1000 |
+| [D2 第 2 集 · 编辑中](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=124-769) | `124:769` | 1440 × 1000 |
+| [D3 第 2 集 · 已保存待提交](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=124-1175) | `124:1175` | 1440 × 1000 |
+| [D4 第 2 集 · 第 4 版审核中](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=124-1586) | `124:1586` | 1440 × 1000 |
+| [D5 第 2 集 · 保存冲突](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=124-1990) | `124:1990` | 1440 × 1193 |
+| [M1 故事 · 已通过](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=125-1467) | `125:1467` | 390 × 844 |
+| [M2 作品目录抽屉](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=125-1544) | `125:1544` | 390 × 844 |
+| [M3 第 2 集 · 编辑中](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=125-1685) | `125:1685` | 390 × 844，纵向滚动 |
+| [M4 第 2 集 · 滚到正文末尾](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=125-1793) | `125:1793` | 390 × 844 |
+| [M5 第 2 集 · 已保存待提交](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=125-1901) | `125:1901` | 390 × 844 |
+| [M6 第 2 集 · 保存冲突](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=125-2011) | `125:2011` | 390 × 844，纵向滚动 |
+| [组件区](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=126-1967) | `126:1967` | — |
+| [交互说明](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d?node-id=126-1970) | `126:1970` | — |
+
+- **变量**：新建变量集「红果 / Studio（globals.css）」，颜色、圆角、间距和控件高度与 `apps/web/src/app/globals.css` 的 `--studio-*` 逐项一致。文件里原有的「红果 / TailAdmin V2」是冷灰色板（如背景 `#f9fafb`、正文 `#101828`），与工作台使用的暖色变量不同，保留未动；工作台画板只绑定新变量集。
+- **组件**：Button（主/次 × 默认/禁用，文字和图标可替换）、IconButton、Badge（5 种色调）、Alert（错误/提醒/成功）、TasksButton、SaveStatus（未修改/有未保存修改/已保存/版本冲突）、Directory/Item（默认/当前/锁定）、Directory/Group、Version/Row（当前/历史）、Script/Line（正文/场次/已修改）、Conflict/LinePair、Shell/Sidebar、Shell/Topbar、Workbench/Header、Mobile/TopBar、Mobile/WorkHeader、Mobile/LocationBar、Mobile/Fold、Mobile/BottomBar，图标 15 个。
+- **原型**：D1 目录「第 2 集」→ D2；D2「保存为第 4 版」→ D3；D3「提交第 4 版审核」→ D4。M1 位置栏 → M2；M2「第 2 集」→ M3，点遮罩或关闭返回；M3/M4 底栏 → M5。起点：桌面主流程、手机主流程、桌面保存冲突、手机保存冲突。手机底部栏设为滚动时固定。
+- **与 preview.html 的差异**：桌面「已保存待提交」「审核中」两态在 preview 里只有流程图卡片，Figma 补成整页，主按钮留在编辑区右上角，依次为「保存为第 4 版」「提交第 4 版审核」，审核中为禁用的「保存为第 5 版」。冲突对照里「第 4 版」行底色原为 `#f3f6fb`（不在 `--studio-*` 里），preview.html、两张冲突图和 Figma 已统一为 `--studio-soft`。
