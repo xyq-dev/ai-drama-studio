@@ -1,7 +1,9 @@
 "use client";
 
 import { createPortal } from "react-dom";
+import { useModalKeyboard } from "../lib/modal-keyboard";
 import { CreatorShell } from "./creator-shell";
+import { WorkbenchWritingScope, WritingBadge, WritingLinePairs, differingLines, useWorkbenchWriting, writingStatus, type WritingRevision } from "./workbench-writing";
 import { TITLE_WRITING_MAX_EPISODES, type EpisodeEdit } from "@ai-drama/contracts";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -12,7 +14,7 @@ import { adoptStructuredEpisodeEdit } from "../lib/structured-episode-edit";
 import { WritingAssistant } from "./writing-assistant";
 import { CharacterReferencePanel } from "./character-reference-panel";
 import { EpisodeComposePreflight } from "./episode-compose-preflight";
-import { ProjectCostSummary } from "./project-cost-summary";
+import { WorkbenchBadge, WorkbenchFrame, type WorkbenchFocus as Focus } from "./workbench-navigation";
 import { ScriptBreakdownPanel } from "./script-breakdown-panel";
 import { VimaxPreviewPanel } from "./vimax-preview-panel";
 import { RealMediaPanel } from "./real-media-panel";
@@ -59,6 +61,7 @@ import {
   reviewActions,
   reviewRequest,
   shouldApplyLoad,
+  shouldPoll,
   sourceUsable,
   stableJson,
   textOf,
@@ -96,6 +99,8 @@ const MEDIA_RETRY_REASONS: Record<MediaRetryRejection, string> = {
 };
 
 interface ScriptRevision {
+  reviewNote?: string | null;
+  staleReason?: string | null;
   id: string;
   revisionNo: number;
   sourceStoryRevisionId: string;
@@ -164,15 +169,6 @@ function plannedSecondsText(record: Record<string, unknown> | null, current: num
   return typeof current === "number" ? String(current / 1000) : "";
 }
 
-type Focus =
-  | { kind: "story" }
-  | { kind: "script"; episodeNo: number }
-  | { kind: "episode-compose"; episodeNo: number }
-  | { kind: "character" }
-  | { kind: "location" }
-  | { kind: "scene"; episodeNo: number; sceneId: string }
-  | { kind: "shot"; episodeNo: number; sceneId: string; shotId: string };
-
 const REVIEW_TEXT: Record<string, string> = {
   DRAFT: "草稿 DRAFT",
   IN_REVIEW: "审核中 IN_REVIEW",
@@ -200,6 +196,8 @@ function focusLabel(focus: Focus): string {
 
 const InspectContext = createContext<{
   visible: boolean;
+  writingFold?: boolean;
+  toggleInspect?: () => void;
   openInspect: () => void;
   registerInspect: () => void;
   unregisterInspect: () => void;
@@ -215,16 +213,19 @@ function EditorGrid({ children }: { children: ReactNode }) {
   return <div className={`creator-editor-grid grid gap-4 ${visible ? "xl:grid-cols-[minmax(0,1fr)_20rem]" : ""}`}>{children}</div>;
 }
 
-function InspectSlot({ children }: { children: ReactNode }) {
-  const { visible, registerInspect, unregisterInspect } = useContext(InspectContext);
+function InspectSlot({ children, status }: { children: ReactNode; status?: string | null }) {
+  const { visible, writingFold, toggleInspect, registerInspect, unregisterInspect } = useContext(InspectContext);
   useEffect(() => {
     registerInspect();
     return () => unregisterInspect();
   }, [registerInspect, unregisterInspect]);
   return (
-    <aside aria-label="检查面板" className={visible ? "min-w-0 [overflow-wrap:anywhere]" : "hidden"}>
-      {children}
-    </aside>
+    <div className={visible || writingFold ? "wb-inspect-slot" : "hidden"}>
+      {writingFold && <button type="button" className="wb-fold-trigger" aria-expanded={visible} onClick={toggleInspect}>
+        版本与审核 <WorkbenchBadge status={status}/><span aria-hidden="true">{visible ? "⌃" : "⌄"}</span>
+      </button>}
+      <aside aria-label="检查面板" className={visible ? "min-w-0 [overflow-wrap:anywhere]" : "hidden"}>{children}</aside>
+    </div>
   );
 }
 
@@ -240,13 +241,16 @@ function focusQuery(focus: Focus): string {
 }
 
 export function Workbench({ projectId }: { projectId: string }) {
+  return <ProjectWorkbench key={projectId} projectId={projectId}/>;
+}
+
+function ProjectWorkbench({ projectId }: { projectId: string }) {
   const base = useProjectBase(projectId, "工作台加载失败");
-  const { project, episodes, stories, characters, locations, workflows, loading, error, refreshEpoch, imageEpoch,
+  const { project, episodes, stories, characters, locations, loading, error, refreshEpoch, imageEpoch,
     reloadBase } = base;
   const [focus, setFocus] = useState<Focus>({ kind: "story" });
   const [focusInitialized, setFocusInitialized] = useState(false);
   const [scriptHandoff, setScriptHandoff] = useState<{ episodeNo: number; hash: string; revisionId: string | null } | null>(null);
-  const [navOpen, setNavOpen] = useState(false);
   const [wide, setWide] = useState(false);
   const [narrowOpen, setNarrowOpen] = useState(false);
   const [desktopOpen, setDesktopOpen] = useState(true);
@@ -276,12 +280,19 @@ export function Workbench({ projectId }: { projectId: string }) {
   }, []);
   const unregisterInspect = useCallback(() => setInspectCount((count) => count - 1), []);
   const inspectVisible = wide ? desktopOpen : narrowOpen;
+  const writingFocus = focus.kind === "script" || focus.kind === "story";
+  const writingFold = !wide && writingFocus;
   const inspect = useMemo(
-    () => ({ visible: inspectVisible, openInspect, registerInspect, unregisterInspect }),
-    [inspectVisible, openInspect, registerInspect, unregisterInspect],
+    () => ({ visible: inspectVisible, writingFold, toggleInspect, openInspect, registerInspect, unregisterInspect }),
+    [inspectVisible, writingFold, toggleInspect, openInspect, registerInspect, unregisterInspect],
   );
   const [tasksOpen, setTasksOpen] = useState(false);
-  const [saveState, setSaveState] = useState("尚未修改");
+  const selectedItem = focusQuery(focus);
+  const [saveStates, setSaveStates] = useState<Record<string, string>>({});
+  const saveState = saveStates[selectedItem] ?? "未修改";
+  const setSaveState = useCallback((value: string) => {
+    setSaveStates(previous => previous[selectedItem] === value ? previous : { ...previous, [selectedItem]: value });
+  }, [selectedItem]);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const kind = params.get("focus");
@@ -312,7 +323,6 @@ export function Workbench({ projectId }: { projectId: string }) {
 
   function choose(next: Focus) {
     setFocus(next);
-    setNavOpen(false);
     base.keepScopedPages();
   }
 
@@ -323,96 +333,33 @@ export function Workbench({ projectId }: { projectId: string }) {
   const episodeNumbers = project ? projectEpisodeNumbers(project) : [];
   const focusedEpisode = "episodeNo" in focus ? episodes.find(item => item.episodeNo === focus.episodeNo) ?? null : null;
   const storyCurrent = currentStoryRevision(stories?.items ?? []);
-  const textWorkflows = workflows;
   const storyboardFocused = focus.kind === "scene" || focus.kind === "shot";
-  const projectSummary = project ? (
-    <article className="creator-project-summary mb-4 rounded-lg bg-white p-4">
-      <h2 className="font-medium">作品</h2>
-      <p className="mt-2 text-sm">标题：{project.title}</p>
-      <p className="text-sm">梗概：{project.premise || "无"}</p>
-      <details className="mt-2 text-sm text-neutral-600">
-        <summary>标题和梗概的保存范围</summary>
-        <p className="mt-2">当前接口没有项目更新路由，标题和梗概只在创建时写入。</p>
-      </details>
-      <ProjectCostSummary projectId={projectId} />
-    </article>
-  ) : null;
+  const writingStatus = focus.kind === "story" ? storyCurrent?.reviewStatus : focusedEpisode?.currentScriptReviewStatus;
+  useEffect(() => {
+    if (!wide && writingFocus) setNarrowOpen(writingStatus === "IN_REVIEW");
+  }, [selectedItem, wide, writingFocus, writingStatus]);
 
   return (
     <InspectContext.Provider value={inspect}>
     <CreatorShell activePath="/studio">
-    <main className="creator-workbench min-h-screen bg-neutral-100 text-neutral-900">
-      <header className={`creator-workbench-header flex flex-wrap items-center gap-3 border-b border-neutral-200 bg-white px-4 py-3${storyboardFocused ? " storyboard-page-header" : ""}`}>
-        <a className="text-sm underline" href="/studio">我的作品</a>
-        <a className="text-sm underline" href={`/projects/${projectId}/film`}>自动制作</a>
-        <a className="text-sm underline" href={`/projects/${projectId}/script`}>剧本工作台</a>
-        <a className="text-sm underline" href={`/projects/${projectId}/create`}>新手模式</a>
-        <div className="min-w-0">
-          <p className="text-xs text-neutral-600">作品</p>
-          <h1 className="text-lg font-semibold [overflow-wrap:anywhere]">{project?.title ?? "加载中"}</h1>
-        </div>
-        {!storyboardFocused && <p className="text-sm text-neutral-600">当前内容：<span>{focusLabel(focus)}</span></p>}
-        <p className="text-sm">保存状态：<span>{saveState}</span></p>
-        <button className="ml-auto rounded border border-neutral-300 px-3 py-1 text-sm lg:hidden" type="button" onClick={() => setNavOpen(true)}>目录</button>
-        <button className="rounded border border-neutral-300 px-3 py-1 text-sm" type="button" aria-expanded={inspectVisible} onClick={toggleInspect}>检查</button>
-        <button className={storyboardFocused ? "storyboard-secondary" : "rounded bg-red-700 px-3 py-1 text-sm text-white"} type="button" onClick={() => setTasksOpen(true)}>任务</button>
-      </header>
-      {error ? <p className="px-4 py-2 text-sm" role="alert">{error}</p> : null}
-      {loading ? <p className="px-4 py-6 text-sm">正在加载工作台</p> : null}
-      <div className="creator-workbench-layout grid lg:grid-cols-[16rem_minmax(0,1fr)]">
-        <nav className={`creator-workbench-directory ${navOpen ? "fixed inset-y-0 left-0 z-20 w-72 overflow-auto bg-white p-4 shadow-xl" : "hidden"} lg:static lg:block lg:bg-transparent lg:p-4 lg:shadow-none`} aria-label="创作步骤">
-          <button className="mb-3 text-sm underline lg:hidden" type="button" onClick={() => setNavOpen(false)}>关闭目录</button>
-          <p className="px-2 pt-2 text-xs text-neutral-600">故事与剧本</p>
-          <button className="block w-full rounded px-2 py-2 text-left hover:bg-white" type="button" aria-current={focus.kind === "story" ? "page" : undefined} onClick={() => choose({ kind: "story" })}>故事</button>
-          {project && <p className="px-2 pt-3 text-xs text-neutral-600">本作品共 {episodeNumbers.length} 集</p>}
-          {episodeNumbers.map((episodeNo) => {
-            const episode = episodes.find((item) => item.episodeNo === episodeNo);
-            return (
-              <div key={episodeNo}>
-                <button
-                  className="block w-full rounded px-2 py-2 text-left hover:bg-white disabled:text-neutral-400"
-                  type="button"
-                  disabled={!episode}
-                  aria-current={focus.kind === "script" && focus.episodeNo === episodeNo ? "page" : undefined}
-                  onClick={() => choose({ kind: "script", episodeNo })}
-                >
-                  {episode ? `第 ${episodeNo} 集` : `第 ${episodeNo} 集（故事通过后出现）`}
-                </button>
-              </div>
-            );
-          })}
-          <p className="mt-4 px-2 text-xs text-neutral-600">角色与场地</p>
-          <button className="block w-full rounded px-2 py-2 text-left hover:bg-white" type="button" aria-current={focus.kind === "character" ? "page" : undefined} onClick={() => choose({ kind: "character" })}>角色</button>
-          <button className="block w-full rounded px-2 py-2 text-left hover:bg-white" type="button" aria-current={focus.kind === "location" ? "page" : undefined} onClick={() => choose({ kind: "location" })}>场地</button>
-          <p className="mt-4 px-2 text-xs text-neutral-600">分镜与素材</p>
-          <p className="px-2 py-2 text-sm text-neutral-600">打开某一集后，在正文里进入场景和镜头。这里不提供可保存的集数、风格或时长选项。</p>
-          <p className="mt-4 px-2 text-xs text-neutral-600">合成与导出</p>
-          {episodeNumbers.map((episodeNo) => {
-            const episode = episodes.find((item) => item.episodeNo === episodeNo);
-            if (!episode) return null;
-            return (
-              <button
-                key={`compose-${episodeNo}`}
-                className="block w-full rounded px-2 py-2 text-left hover:bg-white"
-                type="button"
-                aria-current={focus.kind === "episode-compose" && focus.episodeNo === episodeNo ? "page" : undefined}
-                onClick={() => choose({ kind: "episode-compose", episodeNo })}
-              >
-                多镜编排 · 第 {episodeNo} 集
-              </button>
-            );
-          })}
-        </nav>
-        <section className="creator-workbench-content min-w-0 p-4">
-          {!storyboardFocused && projectSummary}
+    <main className="creator-workbench min-h-screen bg-neutral-100 text-neutral-900" data-writing={writingFocus || undefined}>
+      <WorkbenchFrame projectId={projectId} project={project} episodes={episodes}
+        storyReady={storyCurrent?.reviewStatus === "APPROVED" && storyCurrent.freshnessStatus === "CURRENT"}
+        storyStatus={storyCurrent?.reviewStatus} focus={focus} focusLabel={focusLabel(focus)}
+        saveState={saveState === "未保存" ? "有未保存修改" : saveState}
+        characters={`${characters?.items.length ?? 0}${characters?.nextCursor ? "+" : ""}`}
+        locations={`${locations?.items.length ?? 0}${locations?.nextCursor ? "+" : ""}`}
+        activeTasks={base.allRuns.filter(run => shouldPoll(run.status, false)).length}
+        wide={wide} inspectVisible={inspectVisible} onInspect={toggleInspect} onTasks={() => setTasksOpen(true)} onChoose={choose}
+        loading={loading} error={error} refreshFailed={base.refreshFailed} refreshPaused={base.refreshPaused} onRetry={() => void base.retryNow()}>
           {project && focus.kind === "story" ? (
-            <StoryPane
+            <WorkbenchWritingScope key={selectedItem}><StoryPane
               project={project}
               stories={stories}
               onMore={() => void more("stories")}
               onSaved={base.reloadAfterWrite}
               onStatus={setSaveState}
-            />
+            /></WorkbenchWritingScope>
           ) : null}
           {project && focus.kind === "episode-compose" ? (
             <EpisodeComposePreflight
@@ -422,7 +369,7 @@ export function Workbench({ projectId }: { projectId: string }) {
             />
           ) : null}
           {project && focus.kind === "script" ? (
-            <ScriptPane
+            <WorkbenchWritingScope key={selectedItem}><ScriptPane
               projectId={projectId}
               projectVersion={project.version}
               episodeCount={episodeNumbers.length}
@@ -434,8 +381,8 @@ export function Workbench({ projectId }: { projectId: string }) {
               refreshEpoch={refreshEpoch}
               onSaved={base.reloadAfterWrite}
               onStatus={setSaveState}
-              onOpenScene={(sceneId) => setFocus({ kind: "scene", episodeNo: focus.episodeNo, sceneId })}
-            />
+              onOpenScene={(sceneId) => choose({ kind: "scene", episodeNo: focus.episodeNo, sceneId })}
+            /></WorkbenchWritingScope>
           ) : null}
           {project && (focus.kind === "character" || focus.kind === "location") ? (
             <EntityPane
@@ -463,21 +410,20 @@ export function Workbench({ projectId }: { projectId: string }) {
               onSaved={base.reloadAfterWrite}
               onStatus={setSaveState}
               onViewEpisode={() => choose({ kind: "episode-compose", episodeNo: focus.episodeNo })}
-              onOpenShot={(shotId) => setFocus(shotId === null
+              onOpenShot={(shotId) => choose(shotId === null
                 ? { kind: "scene", episodeNo: focus.episodeNo, sceneId: focus.sceneId }
                 : { kind: "shot", episodeNo: focus.episodeNo, sceneId: focus.sceneId, shotId })}
             />
           ) : null}
-          {storyboardFocused && projectSummary}
           {!loading && project && inspectVisible && inspectCount === 0 && !(focus.kind === "script" && focusedEpisode) ? (
             <p className="mt-4 rounded-lg bg-white p-4 text-sm [overflow-wrap:anywhere]" role="status">当前内容没有版本、比较、来源或审核。</p>
           ) : null}
-        </section>
-      </div>
+      </WorkbenchFrame>
       {tasksOpen ? (
         <TaskDrawer
           projectId={projectId}
-          runs={textWorkflows}
+          runs={base.allRuns}
+          showOverview={writingFocus}
           onClose={() => setTasksOpen(false)}
           onChanged={reloadBase}
         />
@@ -502,6 +448,7 @@ export function StoryPane(props: {
         <ContentEditor
           title="故事"
           projectId={props.project.id}
+          workbenchRevision={{ revisionNo: current?.revisionNo ?? 0, status: current?.reviewStatus ?? "DRAFT", freshness: current?.freshnessStatus }}
           entityKey="story"
           baseRevisionId={current?.id ?? null}
           content={current?.content ?? EMPTY_CONTENT}
@@ -512,7 +459,8 @@ export function StoryPane(props: {
               client.get<ProjectRecord>(`/projects/${props.project.id}`),
               client.get<{ items: StoryRevision[] }>(`/projects/${props.project.id}/stories`),
             ]);
-            return { ifMatch: nextProject.version, server: currentStoryRevision(page.items)?.content ?? { text: "" } };
+            const latest = currentStoryRevision(page.items);
+            return { ifMatch: nextProject.version, server: latest?.content ?? { text: "" }, revisionNo: latest?.revisionNo ?? 0 };
           }}
         onStatus={props.onStatus}
           onSubmit={async (content, draft) => {
@@ -536,7 +484,7 @@ export function StoryPane(props: {
           loaded: props.stories !== null,
         }}
       />
-      <InspectSlot>
+      <InspectSlot status={current?.reviewStatus}>
       <RevisionColumn
         items={(props.stories?.items ?? []).map((item) => ({
           id: item.id,
@@ -592,6 +540,8 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
   const [error, setError] = useState<string | null>(null);
   const loadToken = useRef(0);
   const openedHandoffSection = useRef("");
+  const writing = useWorkbenchWriting();
+  const [scenesExpanded, setScenesExpanded] = useState(false);
   const episode = props.episode;
   const episodeId = episode.id;
   const scriptScope = `${props.projectId}:${episodeId}:${episode.currentScriptRevisionId ?? "new"}`;
@@ -638,7 +588,8 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
     const section = document.getElementById(anchor);
     if (section) {
       openedHandoffSection.current = target;
-      section.scrollIntoView?.({ block: "start" });
+      setScenesExpanded(true);
+      requestAnimationFrame(() => section.scrollIntoView?.({ block: "start" }));
     }
   }, [episodeId, props.textOnly, scripts, scenes]);
 
@@ -648,6 +599,9 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
   if (scripts?.scope !== scriptScope) return readError || <p role="status">正在读取剧本…</p>;
 
   const current = scripts.items.find(item => item.id === episode.currentScriptRevisionId) ?? null;
+  const scriptReady = episode.currentScriptRevisionId !== null
+    && episode.currentScriptRevisionId === episode.approvedScriptRevisionId
+    && episode.currentScriptReviewStatus === "APPROVED" && episode.currentScriptFreshnessStatus === "CURRENT";
   const currentNotLoaded = Boolean(episode.currentScriptRevisionId) && current === null;
   const source = props.storyCurrent ? sourceUsable({
     reviewStatus: props.storyCurrent.reviewStatus,
@@ -666,7 +620,8 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
             <button type="button" className="underline" onClick={() => { void load().catch(() => undefined); }}>重新读取剧本</button>
           )}</p>
         ) : <ContentEditor
-          title={`第 ${episode.episodeNo} 集剧本`}
+          title={writing ? [`第 ${episode.episodeNo} 集`, episode.title].filter(Boolean).join(" · ") : `第 ${episode.episodeNo} 集剧本`}
+          workbenchRevision={{ revisionNo: current?.revisionNo ?? 0, status: current?.reviewStatus ?? "DRAFT", freshness: current?.freshnessStatus }}
           projectId={props.projectId}
           entityKey={`script:${episodeId}`}
           baseRevisionId={current?.id ?? null}
@@ -681,7 +636,8 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
             const nextEpisode = page.items.find((item) => item.id === episodeId);
             const nextScript = scriptsPage.items.find((item) => item.id === nextEpisode?.currentScriptRevisionId);
             if (!nextEpisode) throw new Error("episode missing");
-            return { ifMatch: nextEpisode.rowVersion, server: nextScript?.content ?? { text: "" } };
+            if (nextEpisode.currentScriptRevisionId && !nextScript) throw new Error("当前剧本版本尚未载入");
+            return { ifMatch: nextEpisode.rowVersion, server: nextScript?.content ?? { text: "" }, revisionNo: nextScript?.revisionNo ?? 0 };
           }}
           extra={source.usable ? null : `来源不可用：${source.reason}`}
           onStatus={props.onStatus}
@@ -712,8 +668,9 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
             await load();
           }}
         />}
-        <InspectSlot>
+        <InspectSlot status={current?.reviewStatus}>
         <RevisionColumn
+          episodeNo={episode.episodeNo}
           items={scripts.items.map((item) => ({
             id: item.id,
             revisionNo: item.revisionNo,
@@ -721,8 +678,8 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
             freshnessStatus: item.freshnessStatus,
             reviewVersion: item.reviewVersion,
             source: item.sourceStoryRevisionId,
-            note: null,
-            staleReason: null,
+            note: item.reviewNote ?? null,
+            staleReason: item.staleReason ?? null,
             body: item.content,
           }))}
           currentId={current?.id ?? null}
@@ -753,16 +710,18 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
         </InspectSlot>
       </EditorGrid>
       {props.textOnly || !scenes ? null : (
-        <>
+        <section className={writing ? "wb-scene-fold" : undefined} data-expanded={scenesExpanded}>
+          {writing && <button className="wb-scene-toggle" type="button" aria-expanded={scenesExpanded}
+            aria-controls={`wb-scenes-${episodeId}`} onClick={() => setScenesExpanded(open => !open)}>
+            <span>场景与分镜</span><small>{scriptReady ? `${scenes.items.length} 个场景` : "剧本通过后可用"}</small>
+          </button>}
+          <div id={`wb-scenes-${episodeId}`} className={writing ? "wb-scene-panels space-y-4" : "space-y-4"}>
           <div id="script-breakdown"><ScriptBreakdownPanel
             refreshEpoch={props.refreshEpoch}
             projectId={props.projectId}
             episodeId={episode.id}
             episodeNo={episode.episodeNo}
-            scriptReady={episode.currentScriptRevisionId !== null
-              && episode.currentScriptRevisionId === episode.approvedScriptRevisionId
-              && episode.currentScriptReviewStatus === "APPROVED"
-              && episode.currentScriptFreshnessStatus === "CURRENT"}
+            scriptReady={scriptReady}
             sceneCount={scenes?.items.length ?? 0}
             onOpenScene={props.onOpenScene}
             onChanged={async () => {
@@ -776,10 +735,7 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
               refreshEpoch={props.refreshEpoch}
               projectId={props.projectId}
               episodeId={episode.id}
-              scriptReady={episode.currentScriptRevisionId !== null
-                && episode.currentScriptRevisionId === episode.approvedScriptRevisionId
-                && episode.currentScriptReviewStatus === "APPROVED"
-                && episode.currentScriptFreshnessStatus === "CURRENT"}
+              scriptReady={scriptReady}
               onOpenScene={props.onOpenScene}
               onChanged={async () => {
                 await props.onSaved();
@@ -797,10 +753,7 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
             projectId={props.projectId}
             episode={episode}
             page={scenes}
-            scriptReady={episode.currentScriptRevisionId !== null
-              && episode.currentScriptRevisionId === episode.approvedScriptRevisionId
-              && episode.currentScriptReviewStatus === "APPROVED"
-              && episode.currentScriptFreshnessStatus === "CURRENT"}
+            scriptReady={scriptReady}
             onOpen={props.onOpenScene}
             onReload={load}
             onMore={async () => {
@@ -819,7 +772,8 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
             }}
             onStatus={props.onStatus}
           /></div>
-        </>
+        </div>
+        </section>
       )}
     </div>
   );
@@ -960,6 +914,7 @@ interface SourceChoice {
 }
 
 interface SeenBaseline {
+  revisionNo?: number;
   ifMatch: number;
   server: unknown;
 }
@@ -993,6 +948,7 @@ function isShotRevision(value: unknown): value is ShotRevision {
 }
 
 interface EditorDraft {
+  baseRevisionNo?: number;
   mode: "text" | "json";
   text: string;
   raw: string;
@@ -1004,6 +960,7 @@ function editorDraftFrom(payload: unknown, fallback: unknown, sourceId: string |
   if (payload && typeof payload === "object" && !Array.isArray(payload) && "mode" in payload) {
     const record = payload as Partial<EditorDraft>;
     return {
+      baseRevisionNo: record.baseRevisionNo,
       mode: record.mode === "json" ? "json" : "text",
       text: typeof record.text === "string" ? record.text : "",
       raw: typeof record.raw === "string" ? record.raw : "",
@@ -1033,6 +990,7 @@ function contentFromDraft(draft: EditorDraft, fallback: unknown): Record<string,
 
 function ContentEditor(props: {
   title: string;
+  workbenchRevision?: WritingRevision;
   projectId: string;
   entityKey: string;
   baseRevisionId: string | null;
@@ -1058,6 +1016,12 @@ function ContentEditor(props: {
     loaded: boolean;
   };
 }) {
+  const writing = useWorkbenchWriting();
+  const revision = writing ? props.workbenchRevision : undefined;
+  const workbenchEditor = revision !== undefined;
+  const episodeWriting = Boolean(revision && props.assistant?.mode === "episode");
+  const [assistantTarget, setAssistantTarget] = useState<HTMLSpanElement | null>(null);
+  const [saveNeedsReload, setSaveNeedsReload] = useState(false);
   const scope = `${props.projectId}:${props.entityKey}:${props.baseRevisionId ?? "new"}`;
   const storageKey = activeStorageKey(props.projectId, props.entityKey, props.baseRevisionId);
   const initial = editorDraftFrom(readDraft(window.sessionStorage, storageKey)?.payload ?? null, props.content, props.initialSourceId ?? null);
@@ -1084,6 +1048,7 @@ function ContentEditor(props: {
 
   function currentDraft(next?: Partial<EditorDraft>): EditorDraft {
     return {
+      baseRevisionNo: initial.baseRevisionNo ?? revision?.revisionNo,
       mode: next?.mode ?? (advanced ? "json" : "text"),
       text: next?.text ?? text,
       raw: next?.raw ?? raw,
@@ -1141,12 +1106,13 @@ function ContentEditor(props: {
   }
 
   function remember(next: EditorDraft) {
+    if (revision) next.baseRevisionNo = initial.baseRevisionNo ?? revision.revisionNo;
     const existing = readDraft(window.sessionStorage, storageKey);
     const baseline = existing ? existing.ifMatch : props.ifMatch;
     const draft = nextDraft(existing, next, baseline, () => crypto.randomUUID());
     writeDraft(window.sessionStorage, storageKey, draft);
     rememberActiveDraft(window.sessionStorage, props.projectId, props.entityKey, storageKey);
-    props.onStatus("未保存");
+    if (!revision) props.onStatus("未保存");
   }
 
   useEffect(() => {
@@ -1209,8 +1175,10 @@ function ContentEditor(props: {
     writeDraft(window.sessionStorage, storageKey, draft);
     rememberActiveDraft(window.sessionStorage, props.projectId, props.entityKey, storageKey);
     props.onStatus("保存中");
+    let committed = false;
     try {
       await props.onSubmit(body, draft, snapshot.sourceId);
+      committed = true;
       if (releaseSubmittedDraft(window.sessionStorage, storageKey, draft)) {
         clearActiveDraft(window.sessionStorage, props.projectId, props.entityKey);
       }
@@ -1218,8 +1186,15 @@ function ContentEditor(props: {
       setSeen(null);
       setError(null);
       props.onStatus("已保存");
+      if (revision) writing?.setSavedVersion(((force ? serverNo : revision.revisionNo) ?? revision.revisionNo) + 1);
       await props.onSaved();
     } catch (caught) {
+      if (revision && committed) {
+        setSaveNeedsReload(true);
+        setError("版本已保存，暂未读取最新状态。");
+        props.onStatus("已保存，待重新读取");
+        return;
+      }
       if (isRevisionConflict(caught)) {
         await beginConflict();
         return;
@@ -1232,8 +1207,58 @@ function ContentEditor(props: {
   const editorDrift = displayedConflict(readDraft(window.sessionStorage, storageKey), props.ifMatch, props.content);
   const shownSeen = editorDrift.blocked && editorDrift.seen ? editorDrift.seen : seen;
   const shownConflict = editorDrift.blocked ? (conflict ?? "编辑基线已变化，草稿保留") : conflict;
+  const loadedVersion = revision?.revisionNo ?? 0;
+  const serverNo = shownSeen?.revisionNo ?? (shownSeen?.ifMatch === props.ifMatch ? loadedVersion : null);
+  const targetNo = (shownConflict ? serverNo ?? loadedVersion : loadedVersion) + 1;
+  const validBody = !(complex || advanced) || parsed !== null;
+  const dirty = advanced || complex
+    ? !validBody || stableJson(parsed) !== contentStamp
+    : text !== textOf(props.content);
+  const isSaved = Boolean(revision && writing?.savedVersion === loadedVersion);
+  const submitSaved = episodeWriting && !dirty && !shownConflict && loadedVersion > 0 && revision?.status === "DRAFT";
+  const reportEditor = writing?.setEditor;
+  const blocked = pending.busy || saveNeedsReload;
+  useEffect(() => {
+    if (workbenchEditor) reportEditor?.({ dirty, conflict: Boolean(shownConflict), busy: blocked, serverNo: shownConflict ? serverNo : null });
+  }, [workbenchEditor, reportEditor, dirty, shownConflict, blocked, serverNo]);
+  useEffect(() => {
+    if (!workbenchEditor || blocked || error) return;
+    props.onStatus(shownConflict ? "版本冲突，草稿保留" : dirty ? "有未保存修改" : isSaved ? "已保存" : "未修改");
+  }, [workbenchEditor, blocked, dirty, error, shownConflict, isSaved, props.onStatus]);
+  const submitDisabled = blocked || Boolean(writing?.reviewBlocked) || (!submitSaved && Boolean(props.extra)) || !validBody || sourceBlocked
+    || (submitSaved && revision?.freshness === "STALE")
+    || (shownConflict ? !shownSeen : episodeWriting && !dirty && !submitSaved);
+  const primaryText = shownConflict ? (serverNo === null ? "用我的内容保存新版本" : `用我的内容保存为第 ${targetNo} 版`)
+    : submitSaved ? `提交第 ${loadedVersion} 版审核` : episodeWriting ? `保存为第 ${targetNo} 版` : "保存新版本";
+  const changes = revision && !advanced && dirty ? differingLines(textOf(props.content), text) : [];
+  const button = <button className="wb-writing-primary" type="submit"
+    form={submitSaved ? writing?.reviewForm : undefined} disabled={submitDisabled}>{primaryText}</button>;
+  const editorActions = <div className={`wb-writing-actions${shownConflict && shownSeen ? " is-conflict" : ""}`}>
+    <span ref={setAssistantTarget} />{button}
+  </div>;
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport || !workbenchEditor) return;
+    const resize = () => setKeyboardOpen(viewport.scale === 1 && window.innerHeight - viewport.height > 120);
+    resize();
+    viewport.addEventListener("resize", resize);
+    return () => viewport.removeEventListener("resize", resize);
+  }, [workbenchEditor]);
+  useEffect(() => {
+    const field = textareaRef.current;
+    if (!field || !workbenchEditor || (typeof CSS !== "undefined" && CSS.supports?.("field-sizing", "content"))) return;
+    const resize = () => {
+      field.style.height = "auto";
+      field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
+    };
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [workbenchEditor, raw, text, advanced]);
   let serverDiff: ReturnType<typeof diffJson> = [];
-  if (shownSeen) {
+  if (shownSeen && !(revision && !advanced && isSimpleContent(shownSeen.server))) {
     try {
       serverDiff = diffJson(shownSeen.server, contentFromDraft(currentDraft(), props.content));
     } catch {
@@ -1242,8 +1267,26 @@ function ContentEditor(props: {
   }
 
   return (
-    <form className="creator-editor-card rounded-lg bg-white p-4" onSubmit={(event) => { event.preventDefault(); void pending.run(() => save(false)); }}>
-      <h2 className="font-medium">{props.title}</h2>
+    <form data-keyboard-open={keyboardOpen || undefined} data-writing-mode={revision && (episodeWriting ? "episode" : "story")} className={`creator-editor-card rounded-lg bg-white p-4${revision ? " wb-writing-editor" : ""}`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (revision && (submitDisabled || submitSaved)) return;
+        void pending.run(() => save(Boolean(revision && shownConflict)));
+      }}>
+      {revision ? <>
+        <header className="wb-writing-heading">
+          <h2>{props.title}</h2>
+          {!episodeWriting && loadedVersion > 0 && <WritingBadge status={revision.status}>第 {loadedVersion} 版 · {writingStatus(revision.status)}</WritingBadge>}
+          {!(shownConflict && shownSeen) && editorActions}
+        </header>
+        {shownConflict ? <p className="wb-writing-help">你改的是{initial.baseRevisionNo === undefined ? "本机草稿" : `第 ${initial.baseRevisionNo} 版`}{serverNo !== null && ` · 服务器最新第 ${serverNo} 版`}</p>
+          : episodeWriting ? <p className="wb-writing-help">
+            {loadedVersion > 0 && <>{dirty ? "正在改 " : "当前 "} <strong>第 {loadedVersion} 版</strong> <WritingBadge status={revision.status}>{writingStatus(revision.status)}</WritingBadge></>}
+            {dirty && ` → 保存后成为第 ${targetNo} 版，再提交审核`}
+          </p> : <p className="wb-writing-help">各集剧本以通过的故事为准。保存后生成第 {targetNo} 版，需要重新提交审核。</p>}
+        {shownConflict && <p className="wb-writing-notice error" role="alert"><strong>这次没有保存，你的修改还在。</strong> {shownSeen ? "请对照服务器版本后再保存。" : shownConflict}</p>}
+        {episodeWriting && !shownConflict && isSaved && !dirty && revision.status === "DRAFT" && <p className="wb-writing-notice success" role="status">已保存为第 {loadedVersion} 版，还没有提交审核。</p>}
+      </> : <h2 className="font-medium">{props.title}</h2>}
       {props.assistantUnavailableReason ? <p className="mt-2 text-sm" role="status">{props.assistantUnavailableReason}</p> : props.assistant ? (
         <WritingAssistant
           mode={props.assistant.mode}
@@ -1257,6 +1300,7 @@ function ContentEditor(props: {
           loaded={props.assistant.loaded}
           capture={captureTarget}
           onAdopt={adoptText}
+          toggleTarget={revision ? assistantTarget : undefined}
         />
       ) : null}
       {props.empty ? <p className="mt-2 text-sm">尚无版本。保存将创建第一版。</p> : null}
@@ -1279,7 +1323,7 @@ function ContentEditor(props: {
       {complex || advanced ? (
         <>
           <label className="mt-3 block text-sm" htmlFor={`${storageKey}-json`}>高级 JSON</label>
-          <textarea id={`${storageKey}-json`} className={`${BODY_FIELD} font-mono text-sm`} rows={12} value={raw} onChange={(event) => {
+          <textarea ref={textareaRef} id={`${storageKey}-json`} className={`${BODY_FIELD} font-mono text-sm`} rows={12} value={raw} onChange={(event) => {
             const nextRaw = event.target.value;
             setRaw(nextRaw);
             try {
@@ -1296,8 +1340,10 @@ function ContentEditor(props: {
         </>
       ) : (
         <>
-          <label className="mt-3 block text-sm" htmlFor={`${storageKey}-text`}>正文</label>
-          <textarea id={`${storageKey}-text`} className={BODY_FIELD} rows={12} value={text} onChange={(event) => {
+          <label className="mt-3 block text-sm" htmlFor={`${storageKey}-text`}>正文{revision && <small>{episodeWriting
+            ? `${changes.length === 1 ? `第 ${changes[0]!.no} 行已修改 · ` : changes.length ? `${changes.length} 行已修改 · ` : ""}共 ${text ? text.split("\n").length : 0} 行`
+            : `${Array.from(text).length} 字`}</small>}</label>
+          <textarea ref={textareaRef} aria-label="正文" id={`${storageKey}-text`} className={BODY_FIELD} rows={12} value={text} onChange={(event) => {
             const nextText = event.target.value;
             const next = applyTextContent(parsed ?? props.content, nextText);
             setText(nextText);
@@ -1330,10 +1376,20 @@ function ContentEditor(props: {
           remember(currentDraft({ mode: "json", text: textOf(next), raw: nextRaw, parsed: next }));
         }}>{advanced ? "返回正文" : "高级 JSON"}</button>
       )}
-      <button className="mt-3 rounded bg-red-700 px-4 py-2 text-white disabled:opacity-50" type="submit" disabled={pending.busy || Boolean(shownConflict) || sourceBlocked}>保存新版本</button>
+      {!revision && <button className="mt-3 rounded bg-red-700 px-4 py-2 text-white disabled:opacity-50" type="submit" disabled={pending.busy || Boolean(shownConflict) || sourceBlocked}>保存新版本</button>}
+      {saveNeedsReload && <button type="button" disabled={pending.busy} onClick={() => void pending.run(async () => {
+        try { await props.onSaved(); setSaveNeedsReload(false); setError(null); }
+        catch { setError("暂未读取最新状态，请重新读取。"); }
+      })}>重新读取</button>}
       {sourceBlocked ? <p className="mt-2 text-sm">{selectedSource?.reason || "来源需要是当前、已批准且 CURRENT。"}</p> : null}
       {error ? <p className="mt-2 text-sm" role="alert">{error}</p> : null}
-      {shownConflict ? (
+      {revision && shownConflict && shownSeen ? <section aria-label="保存冲突对照" className="wb-conflict-panel">
+        {advanced || !isSimpleContent(shownSeen.server) ? <DiffList rows={serverDiff} />
+          : <WritingLinePairs before={textOf(shownSeen.server)} after={text} serverLabel={serverNo === null ? "服务器版本" : `第 ${serverNo} 版`} />}
+        <p className="wb-writing-help">保存后以我的内容为准。服务器版本里我没有的改动不会带进来，需要的话先手动补进编辑框。</p>
+        {editorActions}
+      </section> : null}
+      {!revision && shownConflict ? (
         <div className="mt-3 rounded border border-neutral-300 p-3" role="alert">
           <p>{shownConflict}</p>
           <p className="mt-1 text-sm">{shownSeen ? `已看到的并发版本 ${shownSeen.ifMatch}。确认后只按这个版本和新的幂等键提交。` : "草稿已保留。还没有可读的新基线，不能确认提交。"}</p>
@@ -2638,6 +2694,7 @@ interface RevisionItem {
 }
 
 function RevisionColumn(props: {
+  episodeNo?: number;
   reviewId?: string;
   items: RevisionItem[];
   currentId: string | null;
@@ -2650,10 +2707,12 @@ function RevisionColumn(props: {
   promoteSubmit?: boolean;
   submitTarget?: HTMLElement | null;
 }) {
+  const writing = useWorkbenchWriting();
   const latest = props.items[0];
   const previous = props.items[1];
   const [leftId, setLeftId] = useState(latest?.id ?? "");
   const [rightId, setRightId] = useState(previous?.id ?? "");
+  const [showComparison, setShowComparison] = useState(false);
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const pendingReview = useRef<DraftRecord | null>(null);
@@ -2668,6 +2727,12 @@ function RevisionColumn(props: {
     isCurrent: true,
   }) : [];
 
+  const hasDraft = Boolean(writing?.editor.dirty || writing?.editor.conflict);
+  const cannotSubmit = !actions.some(action => action.to === "IN_REVIEW" && action.enabled) || pending.busy || needsReviewReload;
+  const reportReview = writing?.setReviewBlocked;
+  useEffect(() => {
+    reportReview?.(pending.busy || needsReviewReload);
+  }, [reportReview, pending.busy, needsReviewReload]);
   const latestId = props.items[0]?.id ?? "";
   const previousId = props.items[1]?.id ?? "";
   useEffect(() => {
@@ -2688,7 +2753,8 @@ function RevisionColumn(props: {
   }
 
   async function review(to: string) {
-    if (!current || props.readOnly) return;
+    if (!current || props.readOnly || (writing && (needsReviewReload || hasDraft || writing.editor.busy
+      || !actions.some(action => action.enabled && action.to === to)))) return;
     const body = reviewRequest(current, to, note);
     const draft = nextDraft(pendingReview.current, body, props.ifMatch, () => crypto.randomUUID());
     pendingReview.current = draft;
@@ -2705,7 +2771,7 @@ function RevisionColumn(props: {
       setError(null);
       await props.onSaved();
     } catch (caught) {
-      if (props.promoteSubmit && committed) {
+      if ((props.promoteSubmit || writing) && committed) {
         setNeedsReviewReload(true);
         setError("审核请求已受理，暂未读取最新状态。");
         return;
@@ -2726,6 +2792,72 @@ function RevisionColumn(props: {
     {needsReviewReload ? <button className="rounded border px-2 py-1" type="button" disabled={pending.busy}
       onClick={() => void pending.run(reloadReview)}>重新载入</button> : null}
   </>;
+
+  if (writing) {
+    const nextNo = (current?.revisionNo ?? 0) + 1;
+    const pendingNo = hasDraft ? nextNo : current?.revisionNo ?? 1;
+    const isScript = props.episodeNo !== undefined;
+    const submitLabel = isScript ? `提交第 ${pendingNo} 版审核` : "提交审核";
+    const conflictServerNo = writing.editor.serverNo;
+    const blockedReason = writing.editor.conflict ? "还没有保存你的修改。"
+      : hasDraft ? `编辑框有未保存修改，先保存为第 ${nextNo} 版。`
+      : !current ? "保存第一版后可以提交审核。"
+      : current.freshnessStatus === "STALE" ? "当前版本已过期，请先更新来源并保存新版本。"
+      : current.reviewStatus === "APPROVED" || current.reviewStatus === "REJECTED" ? `当前版本${writingStatus(current.reviewStatus)}。修改正文并保存新版本后才能再次提交。` : null;
+    const compareControls = <div className="wb-writing-compare">
+      {[{ label: "左侧版本", value: left, update: setLeftId }, { label: "右侧版本", value: right, update: setRightId }].map(side =>
+        <label key={side.label}>{side.label}<select value={side.value?.id ?? ""} onChange={e => side.update(e.target.value)}>
+          {props.items.map(item => <option key={item.id} value={item.id}>第 {item.revisionNo} 版</option>)}
+        </select></label>)}
+      {left && right && <DiffList rows={diffJson(right.body, left.body)} />}
+    </div>;
+    const history = <section>
+      <h3>{isScript ? `第 ${props.episodeNo} 集版本` : "版本"}</h3>
+      {props.items.length === 0 && <p>没有历史版本</p>}
+      <ul className="wb-writing-versions">
+        {conflictServerNo !== null && !props.items.some(item => item.revisionNo === conflictServerNo) &&
+          <li><b>第 {conflictServerNo} 版</b><WritingBadge>服务器最新</WritingBadge></li>}
+        {props.items.map(item => <li key={item.id} data-current={item.id === props.currentId}>
+          <b>第 {item.revisionNo} 版</b>
+          <span className="wb-writing-tags"><WritingBadge status={item.reviewStatus}>{writingStatus(item.reviewStatus)}</WritingBadge>
+            {item.id === props.currentId && <WritingBadge>{conflictServerNo === item.revisionNo ? "服务器最新" : hasDraft ? "编辑基线" : "当前"}</WritingBadge>}
+            {item.freshnessStatus === "STALE" && <WritingBadge>已过期</WritingBadge>}</span>
+          {item.id !== props.currentId && <small>历史只读</small>}
+          {item.note && <small>{item.reviewStatus === "REJECTED" ? "退回备注" : "审核备注"}：{item.note}</small>}
+        </li>)}
+      </ul>
+      {props.nextCursor && <button type="button" onClick={props.onMore}>加载更多版本</button>}
+      {props.items.length > 1 && <button type="button" aria-expanded={showComparison} onClick={() => setShowComparison(value => !value)}>
+        {showComparison ? "收起版本比较" : "比较版本"}</button>}
+      {showComparison && props.items.length > 1 && compareControls}
+    </section>;
+    const inReview = current?.reviewStatus === "IN_REVIEW";
+    const reviewControls = <section>
+      <h3>审核</h3>
+      {inReview && <p>第 {current.revisionNo} 版 · 审核中</p>}
+      <form id={writing.reviewForm} onSubmit={event => {
+        event.preventDefault();
+        if (!cannotSubmit && !hasDraft && !writing.editor.busy) void pending.run(() => review("IN_REVIEW"));
+      }}>
+        {current && (inReview || current.reviewStatus === "DRAFT" && !hasDraft) &&
+          <label htmlFor={`note-${current.id}`}>备注
+            <textarea id={`note-${current.id}`} maxLength={LIMITS.reviewNote}
+              value={note} onChange={event => setNote(event.target.value)} />
+          </label>}
+        {inReview && !hasDraft ? <div className="wb-writing-review-actions">
+          {actions.filter(action => action.to !== "IN_REVIEW").map(action =>
+            <button key={action.to} disabled={!action.enabled || pending.busy || needsReviewReload || writing.editor.busy}
+              type="button" onClick={() => void pending.run(() => review(action.to))}>{isScript ? `${action.label}第 ${current.revisionNo} 版` : action.label}</button>)}
+        </div> : <button type="submit" disabled={cannotSubmit || hasDraft || writing.editor.busy}>{submitLabel}</button>}
+        {blockedReason && <p className="wb-writing-help">{blockedReason}</p>}
+        {current?.staleReason && <p>过期原因：{current.staleReason}</p>}
+        {feedback}
+      </form>
+    </section>;
+    return <aside className="wb-writing-review" aria-label="版本与审核">
+      {isScript ? <>{reviewControls}{history}</> : <>{history}{reviewControls}</>}
+    </aside>;
+  }
 
   return (<>
     {promoted && props.submitTarget && createPortal(<div className="storyboard-review-cta">
@@ -3245,12 +3377,43 @@ function AttemptList(props: { attempts?: WorkflowAttempt[] }) {
   );
 }
 
+function TaskOverview({ runs }: { runs: WorkflowRun[] }) {
+  if (!runs.length) return <p className="wb-empty-tasks">这部作品还没有任务。编剧、出图、配音等生成任务会显示在这里。</p>;
+  const names: Record<string, string> = {
+    MOCK_TEXT_SCENES: "演示场景", MOCK_TEXT_SHOTS: "演示分镜", MEDIA_CHARACTER_REFERENCE: "角色参考图",
+    STORY: "故事", SCRIPT: "剧本", SCENES: "场景", SHOTS: "分镜",
+  };
+  const outcomes: Record<string, string> = { SUCCEEDED: "已完成", FAILED: "失败", PARTIAL_FAILED: "部分失败", CANCELED: "已取消" };
+  return <>{[true, false].map(active => {
+    const group = runs.filter(run => shouldPoll(run.status, false) === active);
+    if (!group.length) return null;
+    return <section className="wb-task-group" key={String(active)}><h3>{active ? "进行中" : "已结束"}</h3>
+      <ul>{group.map(run => <li key={run.id}>
+        <span>{names[run.type] ?? (MEDIA_WORKFLOW_TYPES.has(run.type) || run.type === "MEDIA_COMPOSE" ? mediaTaskLabel(run.type) : "生成任务")}</span>
+        <span className="wb-badge">{outcomes[run.status] ?? "进行中"}</span>
+        <time dateTime={run.createdAt}>{new Date(run.createdAt).toLocaleString("zh-CN")}</time>
+      </li>)}</ul>
+    </section>;
+  })}</>;
+}
+
 export function TaskDrawer(props: {
   projectId: string;
   runs: WorkflowRun[];
+  showOverview?: boolean;
   onClose: () => void;
   onChanged: () => Promise<void>;
 }) {
+  const [showActions, setShowActions] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+  useModalKeyboard(Boolean(props.showOverview), panel, props.onClose);
+  useEffect(() => {
+    if (!props.showOverview) return;
+    const previous = document.activeElement;
+    close.current?.focus();
+    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+  }, [props.showOverview]);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const pendingKeys = useRef<Record<string, string>>({});
@@ -3291,8 +3454,17 @@ export function TaskDrawer(props: {
   const referenceRuns = props.runs.filter((run) => run.type === REFERENCE_WORKFLOW_TYPE);
 
   return (
-    <div className="creator-task-drawer fixed inset-y-0 right-0 z-30 w-full max-w-md overflow-auto bg-white p-4 shadow-xl">
-      <button className="text-sm underline" type="button" onClick={props.onClose}>关闭任务</button>
+    <div ref={panel} role={props.showOverview ? "dialog" : undefined} aria-label={props.showOverview ? "任务" : undefined}
+      aria-modal={props.showOverview || undefined} className="creator-task-drawer fixed inset-y-0 right-0 z-30 w-full max-w-md overflow-auto bg-white p-4 shadow-xl">
+      <button ref={close} className="text-sm underline" type="button" onClick={props.onClose}>关闭任务</button>
+      {props.showOverview && <>
+        <h2 className="mt-3 text-xl font-semibold">任务</h2>
+        <TaskOverview runs={props.runs}/>
+        <button type="button" className="wb-ctl mt-3" aria-expanded={showActions} onClick={() => setShowActions(open => !open)}>
+          {showActions ? "收起任务操作" : "任务详情与操作"}
+        </button>
+      </>}
+      <div hidden={props.showOverview && !showActions}>
       <h2 className="mt-3 font-medium">Mock 文本任务</h2>
       <p className="mt-2 text-sm">每集生成一个场景或镜头的演示草稿，保留已有的第一个场景和镜头。生成场景前请先通过各集当前剧本的审核，生成镜头还需通过对应场景的审核。</p>
       <div className="mt-3 flex gap-2">
@@ -3366,6 +3538,7 @@ export function TaskDrawer(props: {
           </li>
         ))}
       </ul>
+      </div>
     </div>
   );
 }

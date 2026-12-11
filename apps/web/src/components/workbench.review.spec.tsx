@@ -323,7 +323,8 @@ function createSim(): Sim {
     }
     if (path === `/api/v1/projects/${PROJECT}/episodes` && method === "GET") return json({ items: [episode()] });
     if (path === `/api/v1/projects/${PROJECT}/stories` && method === "GET") {
-      return json({ items: [storyRevision(storyText())], nextCursor: null });
+      const revisionNo = sim.storyConflict ? storyConflictStage + 1 : 1;
+      return json({ items: [{ ...storyRevision(storyText()), id: `story-${revisionNo}`, revisionNo }], nextCursor: null });
     }
     if (path === `/api/v1/projects/${PROJECT}/stories` && method === "POST") {
       if (sim.storyConflict) {
@@ -1191,16 +1192,16 @@ describe("workbench review interactions against a simulated API", () => {
     renderAt("focus=story");
     fireEvent.change(await screen.findByLabelText("正文"), { target: { value: "我的故事草稿" } });
     fireEvent.click(within(formOf("故事")).getByRole("button", { name: "保存新版本" }));
-    expect(await screen.findByText(/已看到的并发版本 2/)).toBeTruthy();
-    expect(screen.getByText(/服务器版本/)).toBeTruthy();
-    const save = within(formOf("故事")).getByRole("button", { name: "保存新版本" });
-    expect((save as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(save);
-    fireEvent.click(screen.getByRole("button", { name: "确认后重新提交" }));
-    expect(await screen.findByText(/已看到的并发版本 9/)).toBeTruthy();
+    const comparison = await screen.findByRole("region", { name: "保存冲突对照" });
+    const confirm = within(comparison).getByRole("button", { name: "用我的内容保存为第 3 版" });
+    expect(within(screen.getByRole("region", { name: "第 1 行差异" })).getByText("服务器版本")).toBeTruthy();
+    expect(within(formOf("故事")).queryByRole("button", { name: "保存新版本" })).toBeNull();
+    expect(postsEnding(sim, "/stories")).toHaveLength(1);
+    fireEvent.click(confirm);
+    const confirmNewer = await within(comparison).findByRole("button", { name: "用我的内容保存为第 4 版" });
     expect(postsEnding(sim, "/stories").map((call) => call.ifMatch)).toEqual(["1", "2"]);
     expect((screen.getByLabelText("正文") as HTMLTextAreaElement).value).toBe("我的故事草稿");
-    fireEvent.click(screen.getByRole("button", { name: "确认后重新提交" }));
+    fireEvent.click(confirmNewer);
     await screen.findByText("已保存");
     const storyPosts = postsEnding(sim, "/stories");
     expect(storyPosts.map((call) => call.ifMatch)).toEqual(["1", "2", "9"]);
@@ -1218,7 +1219,7 @@ describe("workbench review interactions against a simulated API", () => {
     fireEvent.change(await screen.findByLabelText("正文"), { target: { value: "我的故事草稿" } });
     fireEvent.click(within(formOf("故事")).getByRole("button", { name: "保存新版本" }));
     expect(await screen.findByText(/未能读取新基线，草稿保留/)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "确认后重新提交" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "用我的内容保存新版本" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByLabelText("正文") as HTMLTextAreaElement).value).toBe("我的故事草稿");
     expect(postsEnding(sim, "/stories")).toHaveLength(1);
   });
@@ -1275,6 +1276,90 @@ describe("workbench review interactions against a simulated API", () => {
     ]);
     expect(writes[1]?.key).toBeTruthy();
     expect(writes[1]?.key).not.toBe(writes[0]?.key);
+  });
+
+  it("allows editing a stale episode draft against the current approved story, but cannot submit the stale version", async () => {
+    const sim = createSim();
+    const fallback = sim.fetch;
+    const path = `/api/v1/projects/${PROJECT}/episodes`;
+    const scriptPath = `${path}/episode-1/scripts`;
+    const writes: Array<{ ifMatch: string | null; body: Record<string, unknown> }> = [];
+    let revision = { ...scriptRevision(), reviewStatus: "DRAFT", freshnessStatus: "STALE", sourceStoryRevisionId: "previous-story" };
+    sim.fetch = async (url, init) => {
+      if (url === path) return json({ items: [{ ...episode(), rowVersion: writes.length + 3, currentScriptRevisionId: revision.id,
+        approvedScriptRevisionId: null, currentScriptReviewStatus: "DRAFT", currentScriptFreshnessStatus: revision.freshnessStatus }] });
+      if (url === scriptPath && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        writes.push({ ifMatch: new Headers(init.headers).get("If-Match"), body });
+        revision = { ...revision, id: "script-saved", revisionNo: 2, content: body.content,
+          sourceStoryRevisionId: body.sourceStoryRevisionId, freshnessStatus: "CURRENT" };
+        return json({ id: revision.id, revisionNo: revision.revisionNo }, 201);
+      }
+      if (url === scriptPath) return json({ items: [revision], nextCursor: null });
+      return fallback(url, init);
+    };
+    install(sim);
+    renderAt("focus=script&episode=1");
+    const editor = await screen.findByLabelText("正文");
+    const form = within(editor.closest("form")!);
+    expect((form.getByRole("button", { name: "提交第 1 版审核" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(editor, { target: { value: "按已通过的新故事重写" } });
+    const save = form.getByRole("button", { name: "保存为第 2 版" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await screen.findByText("已保存为第 2 版，还没有提交审核。");
+    const refreshedEditor = screen.getByDisplayValue("按已通过的新故事重写");
+    expect((within(refreshedEditor.closest("form")!).getByRole("button", { name: "提交第 2 版审核" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(writes).toEqual([{ ifMatch: "3", body: {
+      sourceStoryRevisionId: "story-1", storyRevisionId: "story-1", content: { text: "按已通过的新故事重写" },
+    } }]);
+    expect(postsEnding(sim, "/review")).toHaveLength(0);
+  });
+
+  it("only rereads the episode after its review write succeeds but the refresh fails", async () => {
+    const sim = createSim();
+    const fallback = sim.fetch;
+    const path = `/api/v1/projects/${PROJECT}/episodes`;
+    const scriptPath = `${path}/episode-1/scripts`;
+    const reviewPath = `${scriptPath}/script-new/review`;
+    let reviewWrites = 0;
+    let canReadAgain = false;
+    sim.fetch = async (url, init) => {
+      if (url === reviewPath && init?.method === "POST") {
+        reviewWrites++;
+        expect(new Headers(init.headers).get("If-Match")).toBe("3");
+        expect(JSON.parse(String(init.body))).toMatchObject({ to: "IN_REVIEW", expectedReviewVersion: 1 });
+        return json({ rowVersion: 4, reviewVersion: 2 });
+      }
+      const status = reviewWrites ? "IN_REVIEW" : "DRAFT";
+      if (url === path) {
+        if (reviewWrites && !canReadAgain) return fail(503, "UNAVAILABLE", "暂时无法读取");
+        return json({ items: [{ ...episode(), approvedScriptRevisionId: null, currentScriptReviewStatus: status,
+          rowVersion: reviewWrites ? 4 : 3 }] });
+      }
+      if (url === scriptPath) {
+        return json({ items: [{ ...scriptRevision(), revisionNo: 4, reviewStatus: status, reviewVersion: reviewWrites + 1 }], nextCursor: null });
+      }
+      return fallback(url, init);
+    };
+    install(sim);
+    renderAt("focus=script&episode=1");
+    const editor = (await screen.findByLabelText("正文")).closest("form")!;
+    const editorSubmit = within(editor).getByRole("button", { name: "提交第 4 版审核" }) as HTMLButtonElement;
+    const review = screen.getByRole("complementary", { name: "版本与审核" });
+    const submit = within(review).getByRole("button", { name: "提交第 4 版审核" }) as HTMLButtonElement;
+    expect(editorSubmit.getAttribute("form")).toBe(submit.form?.id);
+    fireEvent.click(submit);
+    await screen.findByText(/审核请求已受理，暂未读取最新状态/);
+    expect(submit.disabled).toBe(true);
+    expect(editorSubmit.disabled).toBe(true);
+    fireEvent.click(submit);
+    expect(reviewWrites).toBe(1);
+    canReadAgain = true;
+    fireEvent.click(screen.getByRole("button", { name: "重新载入" }));
+    await screen.findByRole("button", { name: "通过第 4 版" });
+    expect(reviewWrites).toBe(1);
+    expect((screen.getByLabelText("正文") as HTMLTextAreaElement).value).toBe("剧本");
   });
 
   it("refreshes character history after save and lets review continue on the new baseline", async () => {
@@ -1929,7 +2014,7 @@ describe("workbench review interactions against a simulated API", () => {
     release();
     // Nothing was running, so only the acceptance can make the page read the runs again.
     await waitFor(() => expect(sim.workflowReads).toBeGreaterThan(before));
-    fireEvent.click(screen.getByRole("button", { name: "任务" }));
+    fireEvent.click(screen.getByRole("button", { name: "任务，1 个进行中" }));
     expect(await screen.findByText("角色参考图 · 进行中 QUEUED")).toBeTruthy();
     // Character B's panel does not adopt character A's job.
     expect(screen.queryByText(/参考图任务 referenc/)).toBeNull();
@@ -1940,7 +2025,7 @@ describe("workbench review interactions against a simulated API", () => {
     sim.referenceTaskState = "RUNNING";
     install(sim);
     renderAt(`focus=shot&episode=1&scene=scene-1&shot=${SHOT_A}`);
-    fireEvent.click(await screen.findByRole("button", { name: "任务" }));
+    fireEvent.click(await screen.findByRole("button", { name: "任务，1 个进行中" }));
     expect(await screen.findByText(/角色参考图 · /)).toBeTruthy();
     expect(screen.queryByText("没有参考图任务")).toBeNull();
     const reads = sim.workflowReads;

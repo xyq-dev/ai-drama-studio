@@ -260,6 +260,7 @@ function stringifyValue(value: unknown): string {
 }
 
 export interface DraftBaseline {
+  revisionNo?: number;
   ifMatch: number;
   server: unknown;
 }

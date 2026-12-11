@@ -2,10 +2,12 @@
 @import "../components/creator-editors.css";
 @import "../components/creator-flow.css";
 @import "../components/creator-workbench.css";
+@import "../components/workbench-writing.css";
 @import "../components/secondary-pages.css";
 
-/* Product-wide design tokens. There is one application theme on every route. */
-:root {
+/* The advanced writing pages use the Studio palette inside the separate CreatorShell theme. */
+:root,
+.creator-workbench[data-writing] {
   color-scheme: light;
   --studio-bg: #f6f5f2;
   --studio-card: #ffffff;

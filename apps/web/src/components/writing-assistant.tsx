@@ -1,5 +1,6 @@
 "use client";
 
+import { createPortal } from "react-dom";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DomainError,
@@ -121,6 +122,7 @@ function readAssistant(projectId: string, entityKey: string): AssistantDraft {
 }
 
 export function WritingAssistant(props: {
+  toggleTarget?: HTMLElement | null;
   episodeCount?: number;
   mode: "story" | "episode";
   projectId: string;
@@ -369,19 +371,24 @@ export function WritingAssistant(props: {
       return;
     }
     setDifferences([]);
-    setAdoptNote("已放入编辑草稿。还没有保存，请使用原来的保存新版本。");
+    setAdoptNote(props.toggleTarget
+      ? "已采纳到草稿，保存后才会生成新版本。"
+      : "已放入编辑草稿。还没有保存，请使用原来的保存新版本。");
   }
 
   const formatted = draft.imported ? safeFormat(draft.imported, episodeCount) : "";
   const current = props.capture().loaded || props.loaded ? readCurrent(props) : "";
   const diff = formatted ? lineDiff(current, formatted).filter((line) => line.kind !== "same") : [];
 
+  const toggle = <button className={props.toggleTarget ? "wb-writing-assistant-toggle" : "creator-assistant-toggle mt-2 text-sm underline"}
+    type="button" aria-expanded={open} aria-label={open ? "收起编剧助手" : "编剧助手"} onClick={() => setOpen(value => !value)}>
+    {props.toggleTarget && <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z" /></svg>}
+    <span>{open ? "收起编剧助手" : "编剧助手"}</span>
+  </button>;
   return (
-    <section className="creator-writing-assistant mt-4 min-w-0 rounded border border-neutral-300 p-3" aria-label="编剧助手">
+    <section className="creator-writing-assistant mt-4 min-w-0 rounded border border-neutral-300 p-3" hidden={props.toggleTarget !== undefined && !open} aria-label="编剧助手">
       <p className="text-sm">可以在线生成候选，也可以复制指令到外部 AI 后导入。网页不会自动生成、采纳或保存。</p>
-      <button className="creator-assistant-toggle mt-2 text-sm underline" type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-        {open ? "收起编剧助手" : "编剧助手"}
-      </button>
+      {props.toggleTarget ? createPortal(toggle, props.toggleTarget) : toggle}
       {open ? (
         <div className="creator-assistant-content mt-3 space-y-3">
           <p className="text-sm text-neutral-600">题材、观众和人物设定只保存在这次助手草稿里，不会写成项目配置。</p>

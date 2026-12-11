@@ -11,23 +11,29 @@ afterEach(() => {
 
 function fixture(episodeCount: number, episodeNo?: number, writingMode: "short" | "series" = "short", projectRead?: Promise<void>) {
   const requests: Array<{ path: string; method: string; body: unknown }> = [];
+  let savedStory: { text: string } | null = null;
+  let savedScript: { text: string } | null = null;
   vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
     const path = String(input).split("?")[0] ?? String(input);
     const method = init?.method ?? "GET";
-    requests.push({ path, method, body: init?.body ? JSON.parse(String(init.body)) : null });
+    const payload = init?.body ? JSON.parse(String(init.body)) : null;
+    requests.push({ path, method, body: payload });
     let body: unknown = { items: [], nextCursor: null };
     if (path.endsWith("/projects/project-1")) {
       await projectRead;
-      body = { id: "project-1", title: "分集作品", premise: "测试故事", version: 1, status: "ACTIVE", episodeCount, writingMode, targetEpisodeSeconds: 60 };
+      body = { id: "project-1", title: "分集作品", premise: "测试故事", version: savedStory ? 2 : 1, status: "ACTIVE", episodeCount, writingMode, targetEpisodeSeconds: 60 };
     } else if (path.endsWith("/episodes")) {
       body = { items: Array.from({ length: episodeCount }, (_, index) => ({
-        id: `episode-${index + 1}`, episodeNo: index + 1, title: `第${index + 1}集`, rowVersion: 1,
-        currentScriptRevisionId: `script-${index + 1}`, approvedScriptRevisionId: null,
+        id: `episode-${index + 1}`, episodeNo: index + 1, title: `第${index + 1}集`, rowVersion: savedScript && index + 1 === episodeNo ? 2 : 1,
+        currentScriptRevisionId: savedScript && index + 1 === episodeNo ? "script-saved" : `script-${index + 1}`,
+        approvedScriptRevisionId: null, currentScriptReviewStatus: "DRAFT", currentScriptFreshnessStatus: "CURRENT",
       })) };
     } else if (path.endsWith("/stories")) {
-      body = { items: [{ id: "story-1", revisionNo: 1, content: { text: "已批准的故事" }, reviewStatus: "APPROVED", freshnessStatus: "CURRENT", reviewVersion: 1 }], nextCursor: null };
+      if (method === "POST") savedStory = payload.content;
+      body = { items: [{ id: savedStory ? "story-2" : "story-1", revisionNo: savedStory ? 2 : 1, content: savedStory ?? { text: "已批准的故事" }, reviewStatus: savedStory ? "DRAFT" : "APPROVED", freshnessStatus: "CURRENT", reviewVersion: 1 }], nextCursor: null };
     } else if (path.endsWith("/scripts")) {
-      body = { items: [{ id: `script-${episodeNo}`, revisionNo: 1, sourceStoryRevisionId: "story-1", content: { text: "原剧本" }, reviewStatus: "DRAFT", freshnessStatus: "CURRENT", reviewVersion: 1 }], nextCursor: null };
+      if (method === "POST") savedScript = payload.content;
+      body = { items: [{ id: savedScript ? "script-saved" : `script-${episodeNo}`, revisionNo: savedScript ? 2 : 1, sourceStoryRevisionId: "story-1", content: savedScript ?? { text: "原剧本" }, reviewStatus: "DRAFT", freshnessStatus: "CURRENT", reviewVersion: 1 }], nextCursor: null };
     } else if (path.endsWith("/workflow-runs")) {
       body = [];
     }
@@ -43,7 +49,7 @@ describe("writing assistant with variable episode projects", () => {
     let release!: () => void;
     const projectRead = new Promise<void>(resolve => { release = resolve; });
     fixture(1, 1, "short", projectRead);
-    expect(screen.getByText("正在加载工作台")).toBeTruthy();
+    expect(screen.getByText("正在读取作品")).toBeTruthy();
     expect(screen.queryByText(/本作品共/)).toBeNull();
     expect(screen.queryByText(/第 3 集/)).toBeNull();
     await act(async () => { release(); });
@@ -98,7 +104,7 @@ describe("writing assistant with variable episode projects", () => {
     expect(screen.getByRole("button", { name: "编剧助手" })).toBeTruthy();
     expect(requests.some((request) => request.path.includes("qwen"))).toBe(false);
     fireEvent.change(screen.getByLabelText("正文"), { target: { value: "手动修改这一集" } });
-    fireEvent.click(within(screen.getByLabelText("正文").closest("form")!).getByRole("button", { name: "保存新版本" }));
+    fireEvent.click(within(screen.getByLabelText("正文").closest("form")!).getByRole("button", { name: "保存为第 2 版" }));
     await waitFor(() => expect(requests.filter((request) => request.method === "POST")).toEqual([
       { path: `/api/v1/projects/project-1/episodes/episode-${episodeNo}/scripts`, method: "POST", body: {
         storyRevisionId: "story-1", sourceStoryRevisionId: "story-1", content: { text: "手动修改这一集" },

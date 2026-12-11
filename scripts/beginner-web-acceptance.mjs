@@ -1088,10 +1088,11 @@ async function main() {
       for (const width of [1440, 390]) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
         await page.goto(`${webOrigin}/projects/${wrappingProject.id}`, { waitUntil: "domcontentloaded" });
-        const premise = page.locator(".creator-project-summary p").filter({ hasText: longPremise });
+        if (width === 390) await page.locator(".wb-mobile-premise summary").click();
+        const premise = page.getByText(longPremise, { exact: true }).filter({ visible: true });
         await premise.waitFor({ timeout: 20_000 });
         const text = await premise.textContent();
-        if (text !== `梗概：${longPremise}`) throw new Error("long premise was truncated or changed");
+        if (text !== longPremise) throw new Error("long premise was truncated or changed");
         const lines = await premise.evaluate((element) => {
           const range = document.createRange();
           range.selectNodeContents(element);

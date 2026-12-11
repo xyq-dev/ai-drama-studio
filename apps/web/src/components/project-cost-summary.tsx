@@ -23,7 +23,7 @@ interface CostSummary {
   };
 }
 
-export function ProjectCostSummary(props: { projectId: string; client?: StudioClient }) {
+export function ProjectCostSummary(props: { projectId: string; client?: StudioClient; closedLabel?: string }) {
   const fallback = useRef<StudioClient | null>(null);
   if (!fallback.current) fallback.current = new StudioClient();
   const client = props.client ?? fallback.current;
@@ -83,7 +83,7 @@ export function ProjectCostSummary(props: { projectId: string; client?: StudioCl
           if (next && !summary && !loading) void load("open");
         }}
       >
-        {open ? "收起已记录成本" : "已记录成本"}
+        {open ? "收起已记录成本" : props.closedLabel ?? "已记录成本"}
       </button>
       {open ? (
         <div className="mt-3 min-w-0 text-sm">
