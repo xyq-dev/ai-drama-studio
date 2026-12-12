@@ -1278,21 +1278,79 @@ describe("workbench review interactions against a simulated API", () => {
     expect(writes[1]?.key).not.toBe(writes[0]?.key);
   });
 
-  it("allows editing a stale episode draft against the current approved story, but cannot submit the stale version", async () => {
+  function installStaleScript(status: "DRAFT" | "APPROVED") {
     const sim = createSim();
     const fallback = sim.fetch;
     const path = `/api/v1/projects/${PROJECT}/episodes`;
     const scriptPath = `${path}/episode-1/scripts`;
     const writes: Array<{ ifMatch: string | null; body: Record<string, unknown> }> = [];
-    let revision = { ...scriptRevision(), reviewStatus: "DRAFT", freshnessStatus: "STALE", sourceStoryRevisionId: "previous-story" };
+    const stale = { ...scriptRevision(), reviewStatus: status, freshnessStatus: "STALE", sourceStoryRevisionId: "previous-story" };
+    let items = [stale];
     sim.fetch = async (url, init) => {
-      if (url === path) return json({ items: [{ ...episode(), rowVersion: writes.length + 3, currentScriptRevisionId: revision.id,
-        approvedScriptRevisionId: null, currentScriptReviewStatus: "DRAFT", currentScriptFreshnessStatus: revision.freshnessStatus }] });
+      const current = items[0]!;
+      if (url === path) return json({ items: [{ ...episode(), rowVersion: writes.length + 3, currentScriptRevisionId: current.id,
+        approvedScriptRevisionId: status === "APPROVED" && current.freshnessStatus === "STALE" ? current.id : null,
+        currentScriptReviewStatus: current.reviewStatus, currentScriptFreshnessStatus: current.freshnessStatus }] });
       if (url === scriptPath && init?.method === "POST") {
         const body = JSON.parse(String(init.body));
         writes.push({ ifMatch: new Headers(init.headers).get("If-Match"), body });
-        revision = { ...revision, id: "script-saved", revisionNo: 2, content: body.content,
-          sourceStoryRevisionId: body.sourceStoryRevisionId, freshnessStatus: "CURRENT" };
+        items = [{ ...current, id: `script-saved-${writes.length}`, revisionNo: current.revisionNo + 1, content: body.content,
+          reviewStatus: "DRAFT", sourceStoryRevisionId: body.sourceStoryRevisionId, freshnessStatus: "CURRENT" }, ...items];
+        return json({ id: items[0]!.id, revisionNo: items[0]!.revisionNo }, 201);
+      }
+      if (url === scriptPath) return json({ items, nextCursor: null });
+      return fallback(url, init);
+    };
+    install(sim);
+    return { sim, writes };
+  }
+
+  it("saves an unchanged stale episode draft against the current approved story and keeps history", async () => {
+    const { sim, writes } = installStaleScript("DRAFT");
+    renderAt("focus=script&episode=1");
+    const editor = await screen.findByLabelText("正文");
+    const form = within(editor.closest("form")!);
+    expect((editor as HTMLTextAreaElement).value).toBe("剧本");
+    const save = form.getByRole("button", { name: "保存为第 2 版" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await screen.findByText("已保存为第 2 版，还没有提交审核。");
+    expect((within(screen.getByDisplayValue("剧本").closest("form")!).getByRole("button", { name: "提交第 2 版审核" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(writes).toEqual([{ ifMatch: "3", body: {
+      sourceStoryRevisionId: "story-1", storyRevisionId: "story-1", content: { text: "剧本" },
+    } }]);
+    expect(screen.getByText("第 1 版")).toBeTruthy();
+    expect(postsEnding(sim, "/review")).toHaveLength(0);
+  });
+
+  it("saves an unchanged stale approved episode script against the current approved story", async () => {
+    const { writes } = installStaleScript("APPROVED");
+    renderAt("focus=script&episode=1");
+    const form = within((await screen.findByLabelText("正文")).closest("form")!);
+    const save = form.getByRole("button", { name: "保存为第 2 版" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await screen.findByText("已保存为第 2 版，还没有提交审核。");
+    expect((within(screen.getByDisplayValue("剧本").closest("form")!).getByRole("button", { name: "提交第 2 版审核" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(writes[0]?.body).toEqual({
+      sourceStoryRevisionId: "story-1", storyRevisionId: "story-1", content: { text: "剧本" },
+    });
+  });
+
+  it("treats advanced JSON field edits as unsaved after returning to the text editor", async () => {
+    const sim = createSim();
+    const fallback = sim.fetch;
+    const path = `/api/v1/projects/${PROJECT}/episodes`;
+    const scriptPath = `${path}/episode-1/scripts`;
+    const writes: Array<{ ifMatch: string | null; body: Record<string, unknown> }> = [];
+    let revision = { ...scriptRevision(), reviewStatus: "DRAFT", content: { text: "剧本" } };
+    sim.fetch = async (url, init) => {
+      if (url === path) return json({ items: [{ ...episode(), rowVersion: writes.length + 3, currentScriptRevisionId: revision.id,
+        approvedScriptRevisionId: null, currentScriptReviewStatus: revision.reviewStatus, currentScriptFreshnessStatus: "CURRENT" }] });
+      if (url === scriptPath && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        writes.push({ ifMatch: new Headers(init.headers).get("If-Match"), body });
+        revision = { ...revision, id: "script-json", revisionNo: 2, content: body.content };
         return json({ id: revision.id, revisionNo: revision.revisionNo }, 201);
       }
       if (url === scriptPath) return json({ items: [revision], nextCursor: null });
@@ -1300,20 +1358,19 @@ describe("workbench review interactions against a simulated API", () => {
     };
     install(sim);
     renderAt("focus=script&episode=1");
-    const editor = await screen.findByLabelText("正文");
-    const form = within(editor.closest("form")!);
-    expect((form.getByRole("button", { name: "提交第 1 版审核" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.change(editor, { target: { value: "按已通过的新故事重写" } });
+    const form = within((await screen.findByLabelText("正文")).closest("form")!);
+    expect((form.getByRole("button", { name: "提交第 1 版审核" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(form.getByRole("button", { name: "高级 JSON" }));
+    fireEvent.change(form.getByLabelText("高级 JSON"), { target: { value: '{\n  "beat": "车门",\n  "text": "剧本"\n}' } });
+    fireEvent.click(form.getByRole("button", { name: "返回正文" }));
+    expect((form.getByLabelText("正文") as HTMLTextAreaElement).value).toBe("剧本");
     const save = form.getByRole("button", { name: "保存为第 2 版" }) as HTMLButtonElement;
     expect(save.disabled).toBe(false);
     fireEvent.click(save);
     await screen.findByText("已保存为第 2 版，还没有提交审核。");
-    const refreshedEditor = screen.getByDisplayValue("按已通过的新故事重写");
-    expect((within(refreshedEditor.closest("form")!).getByRole("button", { name: "提交第 2 版审核" }) as HTMLButtonElement).disabled).toBe(false);
     expect(writes).toEqual([{ ifMatch: "3", body: {
-      sourceStoryRevisionId: "story-1", storyRevisionId: "story-1", content: { text: "按已通过的新故事重写" },
+      sourceStoryRevisionId: "story-1", storyRevisionId: "story-1", content: { beat: "车门", text: "剧本" },
     } }]);
-    expect(postsEnding(sim, "/review")).toHaveLength(0);
   });
 
   it("only rereads the episode after its review write succeeds but the refresh fails", async () => {

@@ -988,6 +988,14 @@ function contentFromDraft(draft: EditorDraft, fallback: unknown): Record<string,
   return applyTextContent(draft.parsed ?? fallback, draft.text);
 }
 
+function draftDiffersFromSaved(draft: EditorDraft, saved: unknown): boolean {
+  try {
+    return stableJson(contentFromDraft(draft, saved)) !== stableJson(saved);
+  } catch {
+    return true;
+  }
+}
+
 function ContentEditor(props: {
   title: string;
   workbenchRevision?: WritingRevision;
@@ -1211,11 +1219,10 @@ function ContentEditor(props: {
   const serverNo = shownSeen?.revisionNo ?? (shownSeen?.ifMatch === props.ifMatch ? loadedVersion : null);
   const targetNo = (shownConflict ? serverNo ?? loadedVersion : loadedVersion) + 1;
   const validBody = !(complex || advanced) || parsed !== null;
-  const dirty = advanced || complex
-    ? !validBody || stableJson(parsed) !== contentStamp
-    : text !== textOf(props.content);
+  const dirty = draftDiffersFromSaved(currentDraft(), props.content);
+  const staleCurrent = revision?.freshness === "STALE";
   const isSaved = Boolean(revision && writing?.savedVersion === loadedVersion);
-  const submitSaved = episodeWriting && !dirty && !shownConflict && loadedVersion > 0 && revision?.status === "DRAFT";
+  const submitSaved = episodeWriting && !dirty && !shownConflict && loadedVersion > 0 && revision?.status === "DRAFT" && !staleCurrent;
   const reportEditor = writing?.setEditor;
   const blocked = pending.busy || saveNeedsReload;
   useEffect(() => {
@@ -1226,8 +1233,7 @@ function ContentEditor(props: {
     props.onStatus(shownConflict ? "版本冲突，草稿保留" : dirty ? "有未保存修改" : isSaved ? "已保存" : "未修改");
   }, [workbenchEditor, blocked, dirty, error, shownConflict, isSaved, props.onStatus]);
   const submitDisabled = blocked || Boolean(writing?.reviewBlocked) || (!submitSaved && Boolean(props.extra)) || !validBody || sourceBlocked
-    || (submitSaved && revision?.freshness === "STALE")
-    || (shownConflict ? !shownSeen : episodeWriting && !dirty && !submitSaved);
+    || (shownConflict ? !shownSeen : episodeWriting && !dirty && !submitSaved && !staleCurrent);
   const primaryText = shownConflict ? (serverNo === null ? "用我的内容保存新版本" : `用我的内容保存为第 ${targetNo} 版`)
     : submitSaved ? `提交第 ${loadedVersion} 版审核` : episodeWriting ? `保存为第 ${targetNo} 版` : "保存新版本";
   const changes = revision && !advanced && dirty ? differingLines(textOf(props.content), text) : [];
@@ -1282,7 +1288,7 @@ function ContentEditor(props: {
         {shownConflict ? <p className="wb-writing-help">你改的是{initial.baseRevisionNo === undefined ? "本机草稿" : `第 ${initial.baseRevisionNo} 版`}{serverNo !== null && ` · 服务器最新第 ${serverNo} 版`}</p>
           : episodeWriting ? <p className="wb-writing-help">
             {loadedVersion > 0 && <>{dirty ? "正在改 " : "当前 "} <strong>第 {loadedVersion} 版</strong> <WritingBadge status={revision.status}>{writingStatus(revision.status)}</WritingBadge></>}
-            {dirty && ` → 保存后成为第 ${targetNo} 版，再提交审核`}
+            {(dirty || staleCurrent) && ` → 保存后成为第 ${targetNo} 版，再提交审核`}
           </p> : <p className="wb-writing-help">各集剧本以通过的故事为准。保存后生成第 {targetNo} 版，需要重新提交审核。</p>}
         {shownConflict && <p className="wb-writing-notice error" role="alert"><strong>这次没有保存，你的修改还在。</strong> {shownSeen ? "请对照服务器版本后再保存。" : shownConflict}</p>}
         {episodeWriting && !shownConflict && isSaved && !dirty && revision.status === "DRAFT" && <p className="wb-writing-notice success" role="status">已保存为第 {loadedVersion} 版，还没有提交审核。</p>}

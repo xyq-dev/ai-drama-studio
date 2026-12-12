@@ -176,6 +176,20 @@ export async function runProjectEditor({ page, pool, web, request, output, usern
     assert.equal(history.find(rev => rev.id === resolved.revisionId).reviewStatus, "DRAFT");
     evidence.checks.push(`${width}px: real 409, reload, save v5 using refreshed baseline; historical v4 preserved.`);
 
+    await button("高级 JSON").first().click();
+    const jsonField = page.getByRole("textbox", { name: "高级 JSON", exact: true });
+    await jsonField.fill(JSON.stringify({ beat: "车门", text: mine }, null, 2));
+    await button("返回正文").first().click();
+    assert.equal(await body.inputValue(), mine);
+    const jsonSave = "保存为第 6 版";
+    await button(jsonSave).first().waitFor();
+    const jsonSaved = await clickAndRead(jsonSave, race.scripts, 201);
+    assert.equal(jsonSaved.revisionNo, 6);
+    const jsonCurrent = (await request(race.scripts)).items.find(rev => rev.id === jsonSaved.revisionId);
+    assert.equal(jsonCurrent.content.beat, "车门");
+    assert.equal(jsonCurrent.content.text, mine);
+    evidence.checks.push(`${width}px: extra JSON field remains after returning to the text editor and persists on save.`);
+
     await page.goto(web + race.base);
     await page.waitForFunction(value => [...document.querySelectorAll("textarea")].some(el => el.value === value), story);
     const revisedStory = story + "\n车在桥边停住。";
@@ -188,5 +202,26 @@ export async function runProjectEditor({ page, pool, web, request, output, usern
     assert.equal(storyHistory.find(item => item.id === storySaved.revisionId).reviewStatus, "DRAFT");
     assert.equal(storyHistory.find(item => item.revisionNo === 2).content.text, story);
     evidence.checks.push(`${width}px: a story edit creates v3 DRAFT and preserves v2 content.`);
+
+    const storyDraft = storyHistory.find(item => item.id === storySaved.revisionId);
+    const storyInReview = await request(`${storyPath}/${storySaved.revisionId}/review`, { to: "IN_REVIEW", expectedReviewVersion: storyDraft.reviewVersion }, storySaved.rowVersion);
+    await request(`${storyPath}/${storySaved.revisionId}/review`, { to: "APPROVED", expectedReviewVersion: storyInReview.reviewVersion }, storyInReview.rowVersion);
+    await page.goto(web + race.base + "?focus=script&episode=2");
+    await page.waitForFunction(value => [...document.querySelectorAll("textarea")].some(el => el.value === value), mine);
+    const staleSave = page.getByRole("button", { name: /^保存为第 \d+ 版$/ }).first();
+    await staleSave.waitFor();
+    assert.equal(await staleSave.isDisabled(), false);
+    assert.equal(await body.inputValue(), mine);
+    const staleLabel = (await staleSave.textContent()).trim();
+    const staleSaved = await clickAndRead(staleLabel, race.scripts, 201);
+    const afterStale = await request(race.scripts);
+    const relinked = afterStale.items.find(rev => rev.id === staleSaved.revisionId);
+    assert.equal(relinked.content.text, mine);
+    assert.equal(relinked.content.beat, "车门");
+    assert.equal(relinked.sourceStoryRevisionId, storySaved.revisionId);
+    assert.equal(relinked.reviewStatus, "DRAFT");
+    assert.equal(relinked.freshnessStatus, "CURRENT");
+    assert.ok(afterStale.items.some(rev => rev.id === jsonSaved.revisionId));
+    evidence.checks.push(`${width}px: unchanged stale script saves a new version against the approved story and keeps history.`);
   }
 }
