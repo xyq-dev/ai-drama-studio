@@ -9,6 +9,7 @@ import {
   episodeDraftCandidateSchema,
   storyPlanCandidateSchema,
   episodeEditSchema,
+  writingReviewSchema,
   type EpisodeDraftCandidate,
   type EpisodeEdit,
   type StoryPlanCandidate,
@@ -98,6 +99,20 @@ export function applyEpisodeEdit(source: string, raw: unknown): string {
   text += source.slice(cursor);
   if (!text.trim()) throw new DomainError("WRITING_INVALID_CANDIDATE", "修改后剧本为空。");
   return assertFormatted(text);
+}
+
+/** Validate the entire response against the submitted text, including unselected suggestions. */
+export function parseWritingReview(source: string, raw: unknown) {
+  const review = writingReviewSchema.parse(raw);
+  assertSafe(review);
+  const changes = review.suggestions.map(({ before, after, reason }) => {
+    if (!reason.trim() || !before.trim() || !after.trim() || (before + after + reason).includes("\0")) {
+      throw new DomainError("WRITING_INVALID_CANDIDATE", "审稿建议缺少有效原句、理由或改文。");
+    }
+    return { before, after };
+  });
+  if (changes.length) applyEpisodeEdit(source, { changes });
+  return review;
 }
 
 const storyRules = (episodeCount: number) => [

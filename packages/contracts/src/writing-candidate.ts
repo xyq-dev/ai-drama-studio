@@ -30,6 +30,16 @@ function body() {
   return z.string().max(WRITING_BODY_MAX_CHARS).refine((value) => !value.includes("\u0000"), "文本含有空字符");
 }
 
+export const reviewFocusSchema = z.enum(["综合", "开场与追读", "人物与逻辑", "对白与节奏", "结尾与伏笔"]);
+export const writingReviewSchema = z.object({
+  suggestions: z.array(z.object({
+    before: z.string().min(1).max(500),
+    after: z.string().min(1).max(750),
+    reason: z.string().min(1).max(160),
+  }).strict()).max(5),
+}).strict();
+export type WritingReview = z.infer<typeof writingReviewSchema>;
+
 /** The story request of the assistant (domain StoryPlanRequest), plus an optional revision request. */
 export const writingCandidateStoryRequestSchema = z.object({
   premise: note(),
@@ -40,6 +50,7 @@ export const writingCandidateStoryRequestSchema = z.object({
   mustNotChange: note(),
   revisionRequest: note().optional(),
   currentText: body(),
+  reviewFocus: reviewFocusSchema.optional(),
 }).strict();
 
 /** The episode request of the assistant (domain EpisodeDraftRequest). */
@@ -51,6 +62,7 @@ export const writingCandidateEpisodeRequestSchema = z.object({
   characters: note(),
   confirmedStory: body(),
   currentText: body(),
+  reviewFocus: reviewFocusSchema.optional(),
   revisionRequest: note(),
   mustKeep: note(),
   mustKeepDialogue: note(),
@@ -82,7 +94,10 @@ export const writingCandidateStartSchema = z.discriminatedUnion("mode", [
   }).strict(),
 ]).refine(value => value.mode !== "episode" || Boolean(value.skill) === Boolean(value.confirmedTextSend), {
   message: "使用短剧编剧需要确认本次文本生成", path: ["confirmedTextSend"],
-});
+}).refine(value => !value.request.reviewFocus || (
+  Boolean(value.request.currentText.trim()) && value.base.sourceRevisionId !== null &&
+  (value.mode !== "episode" || !value.skill)
+), { message: "审稿需单独提交已保存的正文", path: ["request", "reviewFocus"] });
 export type WritingCandidateStart = z.infer<typeof writingCandidateStartSchema>;
 export type WritingCandidateStoryRequest = z.infer<typeof writingCandidateStoryRequestSchema>;
 export type WritingCandidateEpisodeRequest = z.infer<typeof writingCandidateEpisodeRequestSchema>;
@@ -123,6 +138,7 @@ export const episodeEditSchema = z.object({
 export type EpisodeEdit = z.infer<typeof episodeEditSchema>;
 
 export type WritingCandidateOutput =
+  | { mode: "review"; review: WritingReview }
   | { mode: "episode-edit"; edit: EpisodeEdit }
   | { mode: "story"; plan: StoryPlanCandidate }
   | { mode: "episode"; draft: EpisodeDraftCandidate };

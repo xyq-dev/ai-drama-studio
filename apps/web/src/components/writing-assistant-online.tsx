@@ -9,12 +9,15 @@ import type {
   WritingCandidateState,
   WritingCandidateStoryRequest,
   WritingCandidateView,
+  WritingReview,
 } from "@ai-drama/contracts";
 import {
   DomainError,
   applyEpisodeEdit,
   formatWritingImport,
   parseWritingImport,
+  parseWritingReview,
+  writingInputFingerprint,
   type FrozenWritingContext,
   type WritingImport,
 } from "@ai-drama/domain/writing-assistant";
@@ -86,7 +89,7 @@ function decided(error: unknown): error is TitleWritingError {
 }
 
 export function candidateImport(view: WritingCandidateView): WritingImport | null {
-  if (!view.candidate) return null;
+  if (!view.candidate || view.candidate.mode === "review" || view.request?.reviewFocus) return null;
   try {
     if (view.candidate.mode === "episode-edit") {
       if (view.skill !== "short-drama-write" || view.mode !== "episode") return null;
@@ -134,7 +137,19 @@ const SHORT_STATE: Record<WritingCandidateState, string> = {
   unknown: "结果不确定",
 };
 
+function reviewOf(view: WritingCandidateView) {
+  if (!view.request?.reviewFocus || view.candidate?.mode !== "review") return null;
+  try {
+    return parseWritingReview(view.request.currentText, view.candidate.review);
+  } catch {
+    return null;
+  }
+}
+
 export function OnlineCandidatePanel(props: {
+  onReview?: (review: WritingReview, frozen: FrozenWritingContext) => void;
+  onReviewStart?: () => void;
+  reviewDisabled?: boolean;
   agentWrite?: boolean;
   mode: "story" | "episode";
   projectId: string;
@@ -235,7 +250,16 @@ export function OnlineCandidatePanel(props: {
       if (candidateTerminal(view)) {
         if (view.state === "completed" && !latest.delivered) {
           const imported = candidateImport(view);
-          if (imported) {
+          const review = props.onReview && reviewOf(view);
+          if (review && props.onReview && view.requestId === requestId && view.projectId === props.projectId
+            && view.mode === props.mode && view.episodeId === props.episodeId
+            && writingInputFingerprint(view.request) === latest.frozen.inputFingerprint
+            && view.base?.sourceRevisionId === latest.frozen.sourceRevisionId && view.base.ifMatch === latest.frozen.ifMatch
+            && view.request.currentText === latest.frozen.currentText) {
+            props.onReview(review, latest.frozen);
+            latest = { ...latest, delivered: true };
+            setMessage(null);
+          } else if (imported && !props.onReview) {
             props.onCandidate(imported, latest.frozen);
             latest = { ...latest, delivered: true };
             setMessage("候选已生成，已放进下面的预览。请比较差异后再决定是否采纳；采纳前正文不会改变。");
@@ -291,7 +315,7 @@ export function OnlineCandidatePanel(props: {
   const unavailable = unavailableText(options, optionsFailed);
   const unconfirmed = record !== null && record.requestId === null;
   const open = record?.requestId && (record.state === "reserved" || record.state === "submitted");
-  const blocked = !options || unavailable !== null || sending || Boolean(open)
+  const blocked = props.reviewDisabled || !chosen || !options || unavailable !== null || sending || Boolean(open)
     || (needsToken && token.trim().length === 0) || (!unconfirmed && uncertainId !== null && !confirmUncertain);
 
   async function send(next: OnlineRecord, mine: number, forIdentity: string): Promise<void> {
@@ -359,6 +383,7 @@ export function OnlineCandidatePanel(props: {
     sendingRef.current = true;
     setSending(true);
     setRecord(next);
+    props.onReviewStart?.();
     setMessage("正在请求模型…");
     await send(next, mine, forIdentity);
   }
@@ -372,7 +397,8 @@ export function OnlineCandidatePanel(props: {
 
   const viewed = history.find((item) => item.requestId === viewing) ?? null;
   const viewedImport = viewed ? candidateImport(viewed) : null;
-  let viewedText = "";
+  const pastReview = viewed && reviewOf(viewed);
+  let viewedText = pastReview ? pastReview.suggestions.map(s => `原句 ${s.before}\n理由 ${s.reason}\n建议 ${s.after}`).join("\n\n") || "未发现需要修改的地方。" : "";
   if (viewedImport) {
     try {
       viewedText = formatWritingImport(viewedImport, viewed?.episodeCount);
@@ -383,8 +409,8 @@ export function OnlineCandidatePanel(props: {
 
   return (
     <section className="rounded border border-neutral-200 p-3" aria-label="在线生成候选" data-testid="online-candidate">
-      <h3 className="font-medium">在线生成候选</h3>
-      <p className="text-sm text-neutral-600">由网站服务端调用模型，只生成候选。候选放进下面的预览后，由你比较、采纳到草稿，再用「保存新版本」保存。</p>
+      {!props.onReview && <><h3 className="font-medium">在线生成候选</h3>
+      <p className="text-sm text-neutral-600">由网站服务端调用模型，只生成候选。候选放进下面的预览后，由你比较、采纳到草稿，再用「保存新版本」保存。</p></>}
       {!options && !optionsFailed ? <p className="text-sm" role="status">正在读取在线创作配置…</p> : null}
       {unavailable ? (
         <p className="text-sm" role="status" data-testid="online-unavailable">
@@ -441,20 +467,21 @@ export function OnlineCandidatePanel(props: {
           <button className="underline" type="button" disabled={sending} onClick={abandon}>放弃上次请求</button>
         </div>
       ) : null}
+      {props.onReview && !unconfirmed && !unavailable && chosen && <p>将发送正文和相关故事资料，使用写作额度，可能产生模型费用。审核由你决定。</p>}
       {props.agentWrite && !unconfirmed && !unavailable && chosen && <p className="mt-2 text-sm">确认后会使用本集的写作额度，并可能产生模型费用。</p>}
-      <button className="mt-2 rounded bg-neutral-900 px-3 py-1 text-sm text-white disabled:opacity-50" type="button"
+      <button data-review-start={props.onReview ? "true" : undefined} className="mt-2 rounded bg-neutral-900 px-3 py-1 text-sm text-white disabled:opacity-50" type="button"
         disabled={unconfirmed ? sending || (needsToken && token.trim().length === 0) : blocked} onClick={() => void generate()}>
-        {sending ? "正在生成…" : unconfirmed ? "确认上次请求" : props.mode === "story" ? "在线生成故事候选" : props.agentWrite ? "确认并生成剧本候选" : "在线生成本集候选"}
+        {sending ? "正在生成…" : unconfirmed ? "确认上次请求" : props.onReview ? "确认并开始审稿" : props.mode === "story" ? "在线生成故事候选" : props.agentWrite ? "确认并生成剧本候选" : "在线生成本集候选"}
       </button>
       {message ? <p className="mt-2 text-sm [overflow-wrap:anywhere]" role="status" data-testid="online-message">{message}</p> : null}
-      <div className="mt-3">
-        <h4 className="text-sm font-medium">在线生成记录</h4>
+      <details className="mt-3" open={!props.onReview}>
+        <summary className="text-sm font-medium">在线生成记录</summary>
         {historyError ? <p className="text-sm" role="status">暂时没能读取记录。</p> : null}
         {history.length === 0 && !historyError ? <p className="text-sm text-neutral-600">这个编辑对象还没有在线生成记录。</p> : null}
         <ul className="space-y-1 text-sm">
           {history.map((item) => (
             <li key={item.requestId} className="[overflow-wrap:anywhere]">
-              {new Date(item.createdAt).toLocaleString("zh-CN", { hour12: false })} · {item.providerLabel} {item.model} · {SHORT_STATE[item.state]}
+              {new Date(item.createdAt).toLocaleString("zh-CN", { hour12: false })} · {item.request?.reviewFocus ? "审稿 · " : ""}{item.providerLabel} {item.model} · {SHORT_STATE[item.state]}
               {item.state === "rejected" ? `（${candidateErrorText(item.errorCode)}）` : ""}
               {item.state === "unknown" ? "（可能已产生费用）" : ""}
               {item.state === "completed" ? (
@@ -470,7 +497,7 @@ export function OnlineCandidatePanel(props: {
             <textarea className="mt-1 w-full rounded border px-2 py-1 text-sm [overflow-wrap:anywhere]" readOnly rows={6} value={viewedText || "这条候选没有通过本页校验，不显示。"} />
           </label>
         ) : null}
-      </div>
+      </details>
     </section>
   );
 }

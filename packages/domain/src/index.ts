@@ -171,6 +171,7 @@ export {
   formatEpisodeDraft,
   formatStoryPlan,
   applyEpisodeEdit,
+  parseWritingReview,
   formatWritingImport,
   freezeWritingContext,
   parseWritingImport,

@@ -509,3 +509,20 @@ describe("DeepSeek online candidates", () => {
     expect([store.records.size, sent.length]).toEqual([0, 0]);
   });
 });
+
+it("returns anchored review suggestions under the original key without a second call", async () => {
+  const review = { suggestions: [{ before: "旧故事", reason: "开场缺少地点。", after: "便利店里，门铃响了。" }] };
+  const { service, sent, settle } = setup({ answer: () => ({ status: 200, body: responsesAnswer(review) }) });
+  const input = { ...STORY, providerKey: "openai", request: { ...STORY.request, reviewFocus: "开场与追读" } };
+  const started = await service.start(P1, input, TOKEN, CONTEXT("review-1"));
+  expect(started.status).toBe(202);
+  await settle();
+  const id = String(requestOf(started).requestId);
+  expect(requestOf(await service.get(P1, id))).toMatchObject({
+    state: "completed", base: STORY.base, candidate: { mode: "review", review },
+  });
+  expect(requestOf(await service.start(P1, input, TOKEN, CONTEXT("review-1"))).requestId).toBe(id);
+  expect((await service.start(P1, STORY, TOKEN, CONTEXT("review-1"))).status).toBe(409);
+  await settle();
+  expect(sent).toHaveLength(1);
+});

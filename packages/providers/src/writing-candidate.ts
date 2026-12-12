@@ -7,6 +7,7 @@ import {
   WRITING_CANDIDATE_INPUT_SCHEMA,
   WRITING_IMPORT_MAX_BYTES,
   episodeEditSchema,
+  writingReviewSchema,
   writingCandidateJsonSchema,
   type TitleWritingProviderKey,
   type WritingCandidateCreation,
@@ -24,6 +25,7 @@ import {
   DomainError,
   WRITING_PROMPT_VERSION,
   applyEpisodeEdit,
+  parseWritingReview,
   buildEpisodeDraftInstruction,
   buildStoryPlanInstruction,
   canonicalInputHash,
@@ -58,7 +60,7 @@ const UNKNOWN_USAGE = { status: "unknown", inputTokens: null, outputTokens: null
 export function hashWritingCandidate(input: WritingCandidateFrozenInput, confirmedRequestId: string | null = null): string {
   // Legacy requests use the text-chain identity, which normalizes line endings. Skill edits
   // anchor to exact saved characters, so distinguish sources even when that identity normalizes them.
-  const exactSourceHash = input.skill ? createHash("sha256").update(input.request.currentText, "utf8").digest("hex") : undefined;
+  const exactSourceHash = input.skill || input.request.reviewFocus ? createHash("sha256").update(input.request.currentText, "utf8").digest("hex") : undefined;
   return canonicalInputHash({ kind: "writing_candidate", input, confirmedRequestId, ...(exactSourceHash && { exactSourceHash }) });
 }
 
@@ -159,6 +161,16 @@ function episodeToEdit(input: WritingCandidateFrozenInput): WritingCandidateEpis
 }
 
 export function buildWritingCandidatePrompt(input: WritingCandidateFrozenInput): { system: string; user: string } {
+  if (input.request.reviewFocus) return {
+    system: [
+      SYSTEM,
+      "你是协助人工审核的短剧责编。只审 currentText，按 reviewFocus 和作者的 revisionRequest 挑最值得改的 0 至 5 处，按影响排序。",
+      "综合检查开头是否立刻有冲突、人物动机和知情顺序、对白是否可演、节奏与结尾伏笔。专项检查只给所选方向。区分人物的愿望、谎言和事实，别把有意的悬念当漏洞。",
+      "遵守已确认故事和保留要求，不编造前后集事实，不改变人物关系或结局。不得代人通过、退回或预测热度。",
+      "只返回 JSON 对象 suggestions 数组。每项 before 逐字摘录正文中唯一的连续原文，reason 讲清具体问题及影响，after 给出可直接替换的改文。每项独立、不重叠，保留说话人和格式。没有可靠改法返回空数组。",
+    ].join("\n"),
+    user: JSON.stringify({ mode: input.mode, episodeCount: input.episodeCount, ...input.request }),
+  };
   const edit = episodeToEdit(input);
   if (edit) return {
     system: [SYSTEM, dramaSkillInstructions("short-drama-write", input.skillVersion),
@@ -179,6 +191,11 @@ export function validateWritingCandidate(content: string, input: WritingCandidat
   { ok: true; output: WritingCandidateOutput } | { ok: false; code: string } {
   try {
     const bytes = new TextEncoder().encode(content);
+    if (input.request.reviewFocus) {
+      if (bytes.byteLength > WRITING_IMPORT_MAX_BYTES) return { ok: false, code: "too_large" };
+      const review = parseWritingReview(input.request.currentText, JSON.parse(content));
+      return { ok: true, output: { mode: "review", review } };
+    }
     const request = episodeToEdit(input);
     if (request) {
       if (bytes.byteLength > WRITING_IMPORT_MAX_BYTES) return { ok: false, code: "too_large" };
@@ -250,7 +267,7 @@ export class WritingCandidateExecutor {
     }
     let prompt: { system: string; user: string };
     try {
-      if (input.skill && record.requestHash !== hashWritingCandidate(input, record.confirmedRequestId)) {
+      if ((input.skill || input.request.reviewFocus) && record.requestHash !== hashWritingCandidate(input, record.confirmedRequestId)) {
         throw new Error("Frozen writing input changed");
       }
       prompt = buildWritingCandidatePrompt(input);
@@ -258,7 +275,9 @@ export class WritingCandidateExecutor {
       await store.closeUnsent(workspaceId, requestId, this.executorId, "invalid_input", this.now().toISOString());
       return;
     }
-    const schema = episodeToEdit(input)
+    const schema = input.request.reviewFocus
+      ? { name: "writing_review", schema: z.toJSONSchema(writingReviewSchema, { target: "draft-7" }) }
+      : episodeToEdit(input)
       ? { name: "episode_edit", schema: z.toJSONSchema(episodeEditSchema, { target: "draft-7" }) }
       : writingCandidateJsonSchema(input.mode, input.episodeNo, input.episodeCount);
     const submittedAt = this.now();

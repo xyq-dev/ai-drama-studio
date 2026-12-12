@@ -9,6 +9,7 @@ import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WritingCandidateView } from "@ai-drama/contracts";
 import type { StoryPlanCandidate, WritingTargetSnapshot } from "@ai-drama/domain/writing-assistant";
+import { ReviewAssistant } from "./review-assistant";
 import { WritingAssistant } from "./writing-assistant";
 import { CreatorSkillContext } from "./creator-skill-assistant";
 
@@ -415,4 +416,55 @@ it("adopts a validated skill revision with the untouched editor text intact", as
   expect(onAdopt).toHaveBeenCalledWith(currentText.replace("司机：走吧。", after), expect.objectContaining({ currentText }),
     { changes: [{ before: "司机：走吧。", after }] });
   expect(server.posts).toHaveLength(1);
+});
+
+describe("human review", () => {
+  const suggestions = [
+    { before: "旧", after: "新", reason: "强调变化" },
+    { before: "故事", after: "篇章", reason: "避免重复" },
+  ];
+
+  it("preserves notes and applies only checked changes to a draft", async () => {
+    const server = fakeServer({ candidate: { mode: "review", review: { suggestions } } });
+    vi.stubGlobal("fetch", server.fetch);
+    const onAdopt = vi.fn(() => true);
+    const onNote = vi.fn();
+    const input = { snapshot: target(), revisionNo: 3, episodeId: null, premise: "", story: "", blocked: false,
+      note: "保留结尾", onNote, onAdopt };
+    const view = render(<ReviewAssistant {...input} />);
+    fireEvent.click(screen.getByText("AI 辅助审稿"));
+    await screen.findByTestId("online-provider");
+    expect(server.posts).toHaveLength(0);
+    fireEvent.click(screen.getByText("确认并开始审稿"));
+    await screen.findByText("强调变化");
+    expect(server.posts[0]?.body).toMatchObject({ request: { reviewFocus: "综合", currentText: "旧故事" } });
+    const apply = screen.getByText("将所选改文放入草稿") as HTMLButtonElement;
+    expect(apply.disabled).toBe(true);
+    fireEvent.click(screen.getByText("强调变化"));
+    fireEvent.click(screen.getByText("将所选意见加入备注"));
+    expect(onNote).toHaveBeenCalledWith("保留结尾\n第 1 行 · 强调变化\n建议改为「新」");
+    expect(onAdopt).not.toHaveBeenCalled();
+    view.rerender(<ReviewAssistant {...input} snapshot={target(P1, "changed")} />);
+    expect(screen.queryByText("将所选改文放入草稿")).toBeNull();
+    expect(screen.getByText(/旧建议不能应用/)).toBeTruthy();
+    view.rerender(<ReviewAssistant {...input} />);
+    fireEvent.click(screen.getByText("将所选改文放入草稿"));
+    expect(onAdopt).toHaveBeenCalledWith("新故事", expect.objectContaining({ projectId: P1 }), { changes: [{ before: "旧", after: "新" }] });
+    expect(server.posts).toHaveLength(1);
+  });
+
+  it("allows an empty episode report without approving it", async () => {
+    const server = fakeServer({ candidate: { mode: "review", review: { suggestions: [] } } });
+    vi.stubGlobal("fetch", server.fetch);
+    const onAdopt = vi.fn();
+    render(<ReviewAssistant snapshot={{ ...target(), mode: "episode", episodeNo: 2, entityKey: "script:" + E2 }} episodeId={E2}
+      revisionNo={4} premise="" story="确认过的故事" blocked={false} note="" onAdopt={onAdopt} onNote={null} />);
+    fireEvent.click(screen.getByText("AI 辅助审稿"));
+    await screen.findByTestId("online-provider");
+    fireEvent.click(screen.getByText("确认并开始审稿"));
+    await screen.findByText(/本次没有具体修改建议/);
+    expect(server.posts[0]?.body).toMatchObject({ episodeId: E2, request: { episodeNo: 2, confirmedStory: "确认过的故事" } });
+    expect(onAdopt).not.toHaveBeenCalled();
+    expect(server.posts).toHaveLength(1);
+  });
 });

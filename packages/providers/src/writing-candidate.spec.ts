@@ -1,6 +1,6 @@
 import { applyEpisodeEdit } from "@ai-drama/domain";
 import { describe, expect, it } from "vitest";
-import { DRAMA_TEXT_SKILL_VERSION, writingCandidateJsonSchema, type WritingCandidateRecord } from "@ai-drama/contracts";
+import { writingCandidateStartSchema, DRAMA_TEXT_SKILL_VERSION, writingCandidateJsonSchema, type WritingCandidateRecord } from "@ai-drama/contracts";
 import {
   ANTHROPIC_MESSAGES_URL,
   OPENAI_RESPONSES_URL,
@@ -274,6 +274,32 @@ describe("Claude Console keys and the optional workspace reach the online candid
         ...(workspace ? { "anthropic-workspace-id": workspace } : {}) });
       expect(JSON.stringify(sent[0]!.body)).not.toContain(svcKey);
       expect((await store.get(WS, P1, created.record.id))!.state).toBe("completed");
+    }
+  });
+});
+
+describe("AI assistance for a human reviewer", () => {
+  const change = { before: "她说出秘密。", reason: "她还没收到来信，不该知道秘密。", after: "她拆开来信。" };
+  it.each(["episode", "story"] as const)("requests only anchored feedback for %s", async mode => {
+    const review = { suggestions: [change] };
+    const h = setup({ providerKey: "openai", answer: () => ({ status: 200, body: responsesAnswer(review) }) });
+    const record = h.make(mode);
+    Object.assign(record.input.request, { currentText: "门响了。\n她说出秘密。", reviewFocus: "人物与逻辑" });
+    record.input.base.sourceRevisionId = E2;
+    h.store.targets.get(P1 + ":" + (mode === "story" ? "story" : E2))!.revisions.push(E2);
+    const body = { mode, ...(mode === "episode" && { episodeId: E2 }), request: record.input.request, base: record.input.base };
+    expect(writingCandidateStartSchema.safeParse(body).success).toBe(true);
+    expect(writingCandidateStartSchema.safeParse({ ...body, base: { ifMatch: 1, sourceRevisionId: null } }).success).toBe(false);
+    record.requestHash = hashWritingCandidate(record.input);
+    await h.create(record);
+    await Promise.all([h.executor.execute(record.id), h.executor.execute(record.id)]);
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.body.instructions).toContain("协助人工审核");
+    expect((await h.store.getById(WS, record.id))?.candidate).toEqual({ mode: "review", review });
+    expect(validateWritingCandidate('{"suggestions":[]}', record.input).ok).toBe(true);
+    for (const suggestions of [[change, change], [{ ...change, before: "编造" }], [{ ...change, reason: " " }],
+      [{ ...change, reason: "<script>bad()</script>" }], [{ ...change, after: change.before }], [{ ...change, to: "APPROVED" }]]) {
+      expect(validateWritingCandidate(JSON.stringify({ suggestions }), record.input).ok).toBe(false);
     }
   });
 });

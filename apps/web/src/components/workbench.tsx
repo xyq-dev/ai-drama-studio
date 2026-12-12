@@ -11,6 +11,7 @@ import { canAdopt, type FrozenWritingContext, type WritingTargetSnapshot } from 
 import { MAX_MANUAL_MEDIA_RETRIES, mediaRetryDecision, type MediaRetryRejection } from "@ai-drama/domain/media-retry";
 import { ComposePreflight } from "./compose-preflight";
 import { adoptStructuredEpisodeEdit } from "../lib/structured-episode-edit";
+import { ReviewAssistant } from "./review-assistant";
 import { WritingAssistant } from "./writing-assistant";
 import { CharacterReferencePanel } from "./character-reference-panel";
 import { EpisodeComposePreflight } from "./episode-compose-preflight";
@@ -1293,6 +1294,14 @@ function ContentEditor(props: {
         {shownConflict && <p className="wb-writing-notice error" role="alert"><strong>这次没有保存，你的修改还在。</strong> {shownSeen ? "请对照服务器版本后再保存。" : shownConflict}</p>}
         {episodeWriting && !shownConflict && isSaved && !dirty && revision.status === "DRAFT" && <p className="wb-writing-notice success" role="status">已保存为第 {loadedVersion} 版，还没有提交审核。</p>}
       </> : <h2 className="font-medium">{props.title}</h2>}
+      {writing?.reviewSlot && revision && props.assistant && props.baseRevisionId &&
+        !props.assistantUnavailableReason && ["IN_REVIEW", "DRAFT", "REJECTED"].includes(revision.status) &&
+        createPortal(<ReviewAssistant key={scope} snapshot={captureTarget()} revisionNo={loadedVersion}
+          episodeId={props.assistant.episodeId ?? null} premise={props.assistant.premise}
+          story={props.assistant.confirmedMaterials} onAdopt={adoptText}
+          blocked={Boolean(shownConflict || dirty || staleCurrent || blocked || writing.reviewBlocked || props.extra || !validBody)}
+          note={writing.reviewNote} onNote={revision.status === "REJECTED" ? null : writing.setReviewNote}
+        />, writing.reviewSlot)}
       {props.assistantUnavailableReason ? <p className="mt-2 text-sm" role="status">{props.assistantUnavailableReason}</p> : props.assistant ? (
         <WritingAssistant
           mode={props.assistant.mode}
@@ -2719,7 +2728,9 @@ function RevisionColumn(props: {
   const [leftId, setLeftId] = useState(latest?.id ?? "");
   const [rightId, setRightId] = useState(previous?.id ?? "");
   const [showComparison, setShowComparison] = useState(false);
-  const [note, setNote] = useState("");
+  const [localNote, setLocalNote] = useState("");
+  const note = writing?.reviewNote ?? localNote;
+  const setNote = writing?.setReviewNote ?? setLocalNote;
   const [error, setError] = useState<string | null>(null);
   const pendingReview = useRef<DraftRecord | null>(null);
   const [needsReviewReload, setNeedsReviewReload] = useState(false);
@@ -2841,6 +2852,7 @@ function RevisionColumn(props: {
     const reviewControls = <section>
       <h3>审核</h3>
       {inReview && <p>第 {current.revisionNo} 版 · 审核中</p>}
+      <div ref={writing.setReviewSlot} className="wb-review-slot" />
       <form id={writing.reviewForm} onSubmit={event => {
         event.preventDefault();
         if (!cannotSubmit && !hasDraft && !writing.editor.busy) void pending.run(() => review("IN_REVIEW"));
