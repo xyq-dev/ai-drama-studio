@@ -3,10 +3,16 @@
   "checks": [
     "1440px: story, directory, v3 → save v4 → submit the same v4; persisted text and review state match.",
     "1440px: real 409, reload, save v5 using refreshed baseline; historical v4 preserved.",
+    "1440px: extra JSON field remains after returning to the text editor and persists on save.",
+    "1440px: beginner/advanced roundtrip keeps the unsaved story draft.",
     "1440px: a story edit creates v3 DRAFT and preserves v2 content.",
+    "1440px: unchanged stale script saves a new version against the approved story and keeps history.",
     "390px: story, directory, v3 → save v4 → submit the same v4; persisted text and review state match.",
     "390px: real 409, reload, save v5 using refreshed baseline; historical v4 preserved.",
-    "390px: a story edit creates v3 DRAFT and preserves v2 content."
+    "390px: extra JSON field remains after returning to the text editor and persists on save.",
+    "390px: beginner/advanced roundtrip keeps the unsaved story draft.",
+    "390px: a story edit creates v3 DRAFT and preserves v2 content.",
+    "390px: unchanged stale script saves a new version against the approved story and keeps history."
   ],
   "screenshots": [
     "story-1440.png",
@@ -14,13 +20,17 @@
     "episode-saved-1440.png",
     "episode-review-1440.png",
     "episode-conflict-1440.png",
+    "episode-json-field-1440.png",
+    "episode-stale-relink-1440.png",
     "story-390.png",
     "directory-390.png",
     "episode-edit-390.png",
     "episode-end-390.png",
     "episode-saved-390.png",
     "episode-review-390.png",
-    "episode-conflict-390.png"
+    "episode-conflict-390.png",
+    "episode-json-field-390.png",
+    "episode-stale-relink-390.png"
   ],
   "errors": [],
   "externalRequests": [],

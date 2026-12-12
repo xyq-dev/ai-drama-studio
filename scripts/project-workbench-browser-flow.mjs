@@ -188,12 +188,26 @@ export async function runProjectEditor({ page, pool, web, request, output, usern
     const jsonCurrent = (await request(race.scripts)).items.find(rev => rev.id === jsonSaved.revisionId);
     assert.equal(jsonCurrent.content.beat, "车门");
     assert.equal(jsonCurrent.content.text, mine);
+    await capture("episode-json-field");
     evidence.checks.push(`${width}px: extra JSON field remains after returning to the text editor and persists on save.`);
 
     await page.goto(web + race.base);
     await page.waitForFunction(value => [...document.querySelectorAll("textarea")].some(el => el.value === value), story);
     const revisedStory = story + "\n车在桥边停住。";
     await body.fill(revisedStory);
+    await page.getByLabel("其他工作方式", { exact: true }).click();
+    await page.getByRole("link", { name: "新手模式", exact: true }).click();
+    await page.waitForURL(/\/create/);
+    await page.getByRole("navigation", { name: "创作步骤" }).waitFor();
+    await page.getByRole("button", { name: /第 1 步 定故事/ }).click();
+    await page.getByRole("heading", { name: "第 1 步 · 定故事" }).waitFor();
+    await page.waitForFunction(value => [...document.querySelectorAll("textarea")].some(el => el.value === value), revisedStory);
+    assert.equal(await page.getByRole("textbox", { name: "正文", exact: true }).inputValue(), revisedStory);
+    await page.getByRole("link", { name: "高级编辑" }).click();
+    await page.waitForURL(/focus=story/);
+    await page.waitForFunction(value => [...document.querySelectorAll("textarea")].some(el => el.value === value), revisedStory);
+    assert.equal(await body.inputValue(), revisedStory);
+    evidence.checks.push(`${width}px: beginner/advanced roundtrip keeps the unsaved story draft.`);
     const storyPath = `${race.base}/stories`;
     const storySaved = await clickAndRead("保存新版本", storyPath, 201);
     assert.equal(storySaved.revisionNo, 3);
@@ -207,11 +221,17 @@ export async function runProjectEditor({ page, pool, web, request, output, usern
     const storyInReview = await request(`${storyPath}/${storySaved.revisionId}/review`, { to: "IN_REVIEW", expectedReviewVersion: storyDraft.reviewVersion }, storySaved.rowVersion);
     await request(`${storyPath}/${storySaved.revisionId}/review`, { to: "APPROVED", expectedReviewVersion: storyInReview.reviewVersion }, storyInReview.rowVersion);
     await page.goto(web + race.base + "?focus=script&episode=2");
-    await page.waitForFunction(value => [...document.querySelectorAll("textarea")].some(el => el.value === value), mine);
     const staleSave = page.getByRole("button", { name: /^保存为第 \d+ 版$/ }).first();
     await staleSave.waitFor();
     assert.equal(await staleSave.isDisabled(), false);
-    assert.equal(await body.inputValue(), mine);
+    const jsonRelink = page.getByRole("textbox", { name: "高级 JSON", exact: true });
+    if (await jsonRelink.isVisible()) {
+      const raw = JSON.parse(await jsonRelink.inputValue());
+      assert.equal(raw.beat, "车门");
+      assert.equal(raw.text, mine);
+    } else {
+      assert.equal(await body.inputValue(), mine);
+    }
     const staleLabel = (await staleSave.textContent()).trim();
     const staleSaved = await clickAndRead(staleLabel, race.scripts, 201);
     const afterStale = await request(race.scripts);
@@ -222,6 +242,7 @@ export async function runProjectEditor({ page, pool, web, request, output, usern
     assert.equal(relinked.reviewStatus, "DRAFT");
     assert.equal(relinked.freshnessStatus, "CURRENT");
     assert.ok(afterStale.items.some(rev => rev.id === jsonSaved.revisionId));
+    await capture("episode-stale-relink");
     evidence.checks.push(`${width}px: unchanged stale script saves a new version against the approved story and keeps history.`);
   }
 }
