@@ -133,14 +133,24 @@ function trackWrites(page) {
   return writes;
 }
 
-async function assertOperable(page, editor) {
+async function assertAssistantOperable(page) {
   const viewport = page.viewportSize();
   if (!viewport) throw new Error("missing viewport");
   const names = ["准备创作指令", "校验并预览", "采纳到草稿"];
   for (const name of names) {
     await assertButton(page.getByRole("button", { name, exact: true }), name, viewport);
   }
-  await assertButton(editor.getByRole("button", { name: "保存新版本", exact: true }), "保存新版本", viewport);
+}
+
+async function checkSaveAtBothSizes(page, editor, name) {
+  const original = page.viewportSize();
+  const button = editor.getByRole("button", { name, exact: true });
+  for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(size);
+    await assertButton(button, name, size);
+  }
+  await page.setViewportSize(original);
+  return button;
 }
 
 async function assertButton(button, name, viewport) {
@@ -243,15 +253,16 @@ async function main() {
       throw new Error("story instruction used the wrong mode");
     }
     if (writes.length !== beforeStory) throw new Error("story preview sent a business write");
-    await assertOperable(page, storyEditor);
+    await assertAssistantOperable(page);
     await page.setViewportSize({ width: 390, height: 844 });
-    await assertOperable(page, storyEditor);
+    await assertAssistantOperable(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.getByRole("button", { name: "采纳到草稿" }).click();
-    await page.getByText("已放入编辑草稿。还没有保存，请使用原来的保存新版本。").waitFor();
+    await page.getByText("已采纳到草稿，保存后才会生成新版本。").waitFor();
     if (writes.length !== beforeStory) throw new Error("story adoption sent a business write");
+    const saveStoryButton = await checkSaveAtBothSizes(page, storyEditor, "保存新版本");
     const storySave = page.waitForResponse((response) => response.request().method() === "POST" && response.url().includes(`/projects/${project.id}/stories`));
-    await storyEditor.getByRole("button", { name: "保存新版本", exact: true }).click();
+    await saveStoryButton.click();
     const storyResponse = await storySave;
     if (storyResponse.status() !== 201) throw new Error(`story save returned ${storyResponse.status()}`);
     const storyBody = await storyResponse.json();
@@ -297,15 +308,16 @@ async function main() {
       throw new Error("episode instruction used the wrong mode");
     }
     if (writes.length !== beforeEpisode) throw new Error("episode preview sent a business write");
-    await assertOperable(page, episodeEditor);
+    await assertAssistantOperable(page);
     await page.setViewportSize({ width: 1440, height: 900 });
-    await assertOperable(page, episodeEditor);
+    await assertAssistantOperable(page);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("button", { name: "采纳到草稿" }).click();
-    await page.getByText("已放入编辑草稿。还没有保存，请使用原来的保存新版本。").waitFor();
+    await page.getByText("已采纳到草稿，保存后才会生成新版本。").waitFor();
     if (writes.length !== beforeEpisode) throw new Error("episode adoption sent a business write");
+    const saveScriptButton = await checkSaveAtBothSizes(page, episodeEditor, "保存为第 1 版");
     const scriptSave = page.waitForResponse((response) => response.request().method() === "POST" && response.url().includes("/scripts"));
-    await episodeEditor.getByRole("button", { name: "保存新版本", exact: true }).click();
+    await saveScriptButton.click();
     const scriptResponse = await scriptSave;
     if (scriptResponse.status() !== 201) throw new Error(`script save returned ${scriptResponse.status()}`);
     const scriptWrite = writes.find((item) => item.method === "POST" && item.url.includes("/scripts"));

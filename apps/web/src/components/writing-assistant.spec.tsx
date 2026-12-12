@@ -106,7 +106,7 @@ describe("writing assistant beside the editor", () => {
     expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "采纳到草稿" }));
     await waitFor(() => expect((screen.getByLabelText("正文") as HTMLTextAreaElement).value).toContain("一句话故事"));
-    expect(screen.getByText("已放入编辑草稿。还没有保存，请使用原来的保存新版本。")).toBeTruthy();
+    expect(screen.getByText("已采纳到草稿，保存后才会生成新版本。")).toBeTruthy();
     expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
     const draftRaw = sessionStorage.getItem("ads-draft:project-1:story:story-1");
     const draft = JSON.parse(draftRaw ?? "null") as { ifMatch: number; idempotencyKey: string };

@@ -412,7 +412,13 @@ try {
     if (target.hostname !== '127.0.0.1') { evidence.externalRequests.push(target.origin); return route.abort(); }
     return route.continue();
   });
-  if (process.argv.includes('--history-only')) await runHistoryFlow();
+  if (process.argv.includes('--project-editor')) {
+    const { runProjectEditor } = await import('./project-workbench-browser-flow.mjs');
+    const { createWritingCreator } = requireApi('tsx/cjs/api').require('./test/creator-browser-acceptance.ts', resolve(root, 'apps/api/package.json'));
+    const creatorPassword = `qa-${randomUUID()}`;
+    const { username } = await createWritingCreator(pool, WORKSPACE, creatorPassword);
+    await runProjectEditor({ page, pool, web: WEB, request, output, username, password: creatorPassword, evidence });
+  } else if (process.argv.includes('--history-only')) await runHistoryFlow();
   else await runFlows();
   assert.deepEqual(evidence.errors, []);
   assert.deepEqual(evidence.externalRequests, []);
