@@ -5,21 +5,19 @@ import { useModalKeyboard } from "../lib/modal-keyboard";
 import { AccountControl } from "./account-control";
 import styles from "./creator-shell.module.css";
 
-/**
- * Creator navigation: 我的作品 (+ categories via workspaceNavigation), then 界面示例 / 服务状态 / 设置.
- */
 const LINKS = [
-  { href: "/studio", label: "我的作品", icon: "works" as const },
+  { href: "/", label: "创作中心", icon: "icon-clapperboard" },
+  { href: "/studio", label: "我的作品", icon: "nav-icon" },
 ] as const;
 
 const MORE_LINKS = [
-  { href: "/preview", label: "界面示例" },
-  { href: "/status", label: "服务状态" },
-  { href: "/settings", label: "设置" },
+  { href: "/preview", label: "界面示例", icon: "icon-panels-top-left" },
+  { href: "/status", label: "服务状态", icon: "icon-status" },
+  { href: "/settings", label: "设置", icon: "icon-settings" },
 ] as const;
 
-function NavIcon({ icon }: { icon: "works" }) {
-  return <img src={`/design/tailadmin-v2/nav-icon.svg`} width={20} height={20} alt="" data-icon={icon} />;
+function NavIcon({ icon }: { icon: string }) {
+  return <img src={`/design/tailadmin-v2/${icon}.svg`} width={20} height={20} alt="" />;
 }
 
 function Brand({ compact = false }: { compact?: boolean }) {
@@ -51,8 +49,9 @@ export function CreatorShell({ children, activePath, workspaceNavigation, header
   const account = useRef<HTMLDetailsElement>(null);
   const drawerOpen = open && !wide;
   const sidebarHidden = wide ? collapsed : !open;
-  const currentSection = LINKS.find((link) => link.href === activePath)?.label
-    ?? (activePath === "/create" ? "开始创作" : activePath === "/help" ? "创作指南" : activePath === "/studio/trash" ? "回收站" : "创作中心");
+  const selectedPath = activePath === "/create" ? "/" : activePath;
+  const currentSection = [...LINKS, ...MORE_LINKS].find((link) => link.href === selectedPath)?.label
+    ?? (activePath === "/help" ? "创作指南" : activePath === "/studio/trash" ? "回收站" : null);
   useModalKeyboard(drawerOpen, panel, () => setOpen(false));
 
   useEffect(() => {
@@ -88,23 +87,32 @@ export function CreatorShell({ children, activePath, workspaceNavigation, header
 
   const navigation = <nav aria-label="主导航" className={styles.navigation} onClick={(event) => {
     if (drawerOpen && event.target instanceof Element && event.target.closest("a[href], button:not([disabled])")) setOpen(false);
-  }}><ul>
-    {LINKS.map((link) => <li key={link.href}>
-      <span className={styles.navSection} aria-hidden="true">创作工作区</span>
-      <a className={styles.navLink} href={link.href} aria-current={activePath === link.href ? "page" : undefined}>
-        <NavIcon icon={link.icon} />{link.label}
-      </a>
-      {workspaceNavigation}
-    </li>)}
-  </ul>
-  <div className={styles.more}>
-    <span className={styles.navSection} aria-hidden="true">更多</span>
+  }}>
+    <span className={styles.navSection} aria-hidden="true">创作工作区</span>
     <ul>
-      {MORE_LINKS.map((link) => <li key={link.href}>
-        <a className={styles.navLink} href={link.href} aria-current={activePath === link.href ? "page" : undefined}>{link.label}</a>
+      {LINKS.map((link) => <li key={link.href}>
+        <a className={styles.navLink} href={link.href} aria-current={selectedPath === link.href ? "page" : undefined}>
+          <NavIcon icon={link.icon} />{link.label}
+        </a>
+        {link.href === "/studio" && workspaceNavigation}
       </li>)}
     </ul>
-  </div></nav>;
+    <div className={styles.more}>
+      <span className={styles.navSection} aria-hidden="true">更多</span>
+      <ul>
+        {drawerOpen && <li>
+          <a className={styles.navLink} href="/help" aria-current={activePath === "/help" ? "page" : undefined}>
+            <NavIcon icon="icon-clipboard-list" />创作指南
+          </a>
+        </li>}
+        {MORE_LINKS.map((link) => <li key={link.href}>
+          <a className={styles.navLink} href={link.href} aria-current={activePath === link.href ? "page" : undefined}>
+            <NavIcon icon={link.icon} />{link.label}
+          </a>
+        </li>)}
+      </ul>
+    </div>
+  </nav>;
 
   if (navigationMode === "top") return <div className={`creator-app ${styles.shell} ${styles.topShell}`} data-ui="hongguo" data-navigation="top">
     <a className={styles.skip} href="#main">跳到正文</a>
@@ -126,7 +134,6 @@ export function CreatorShell({ children, activePath, workspaceNavigation, header
       hidden={sidebarHidden} role={drawerOpen ? "dialog" : undefined} aria-modal={drawerOpen ? true : undefined} aria-label={drawerOpen ? "导航" : undefined}>
       {drawerOpen ? <button className={styles.close} type="button" onClick={() => setOpen(false)}>关闭菜单 <span aria-hidden="true">×</span></button> : null}
       <Brand />{navigation}
-      <p className={styles.footer}><span>把故事，做成短剧</span>每个好故事，都值得慢慢见。</p>
       {drawerOpen ? <AccountControl variant="drawer" /> : null}
     </aside>
     <div className={styles.page}>
@@ -137,7 +144,9 @@ export function CreatorShell({ children, activePath, workspaceNavigation, header
             aria-expanded={wide ? !collapsed : open} onClick={() => wide ? setCollapsed((value) => !value) : setOpen(true)}>
             <img src="/design/tailadmin-v2/icon-menu.svg" width={20} height={20} alt="" />
           </button>
-          <div className={styles.headerContent}>{headerContent ?? <p className={styles.breadcrumb}>创作工作区<span aria-hidden="true">/</span><strong>{currentSection}</strong></p>}</div>
+          <div className={styles.headerContent}>{headerContent ?? <p className={styles.breadcrumb}>
+            创作工作区{currentSection && <><span aria-hidden="true">/</span><strong>{currentSection}</strong></>}
+          </p>}</div>
           <div className={styles.mobileBrand}><Brand compact /></div>
         </div>
         <div className={styles.topbarActions}><a className={styles.guide} href="/help">创作指南<span aria-hidden="true"> ↗</span></a><AccountControl variant="header" /></div>

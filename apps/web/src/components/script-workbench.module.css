@@ -1,15 +1,6 @@
 .theme {
-  --studio-bg: #f8f9f6;
-  --studio-raised: #f2f5ef;
-  --studio-selected: #eaf2e7;
-  --studio-accent: #204f40;
-  --studio-accent-hover: #173e32;
-  --studio-accent-line: #cbded0;
-  --studio-line: #d5deda;
-  --studio-input-line: #ccd6cf;
-  --studio-text: #17231e;
-  --studio-muted: #66726c;
   min-height: 100dvh;
+  overflow-wrap: anywhere;
 }
 .page {
   padding: 28px 24px 40px;
@@ -32,7 +23,7 @@
 }
 .heading h1 {
   margin: 0;
-  font-size: 36px;
+  font-size: var(--studio-heading);
   line-height: 1.35;
   letter-spacing: -0.04em;
   font-weight: 750;
@@ -58,13 +49,13 @@
   justify-content: center;
   gap: 8px;
   border: 1px solid var(--studio-line);
-  border-radius: 9px;
+  border-radius: var(--studio-control-radius);
   padding: 9px 16px;
-  min-height: 44px;
+  min-height: var(--studio-control-height);
   font-size: 14px;
   font-weight: 600;
   text-decoration: none;
-  background: white;
+  background: var(--studio-card);
   color: var(--studio-text);
 }
 .primary {
@@ -73,8 +64,8 @@
   color: #fff;
 }
 .danger {
-  background: #b7472c;
-  border-color: #b7472c;
+  background: var(--studio-error);
+  border-color: var(--studio-error);
   color: #fff;
 }
 .theme button:disabled {
@@ -98,7 +89,7 @@
   background: var(--studio-selected);
 }
 .dangerText {
-  color: #b7472c;
+  color: var(--studio-error);
 }
 .stages {
   display: flex;
@@ -125,7 +116,7 @@
   font-weight: 600;
 }
 .stage[aria-selected="true"] {
-  color: var(--studio-accent);
+  color: var(--studio-accent-hover);
   background: linear-gradient(to bottom, var(--studio-selected) 82%, transparent 82%);
   border-radius: 9px 9px 0 0;
 }
@@ -162,8 +153,9 @@
 .card {
   min-width: 0;
   border: 1px solid var(--studio-line);
-  border-radius: 14px;
-  background: #fff;
+  border-radius: var(--studio-radius-lg);
+  background: var(--studio-card);
+  box-shadow: var(--studio-shadow);
   overflow: hidden;
 }
 .cardHeader {
@@ -203,14 +195,14 @@
   display: inline-flex;
   padding: 3px 9px;
   border-radius: 6px;
-  background: #f0eee5;
-  color: #6b695c;
+  background: var(--studio-soft);
+  color: var(--studio-muted);
   white-space: nowrap;
   font-size: 12px;
 }
 .locked {
-  background: #e8f2e8;
-  color: #23523d;
+  background: var(--studio-success-bg);
+  color: var(--studio-success);
 }
 .notice,
 .error,
@@ -226,19 +218,19 @@
   overflow-wrap: anywhere;
 }
 .error {
-  background: #fff2ed;
-  border-color: #ebc8bc;
-  color: #a13f29;
+  background: var(--studio-error-bg);
+  border-color: var(--studio-error-line);
+  color: var(--studio-error);
 }
 .success {
-  background: #edf5eb;
-  border-color: #cbdfcc;
-  color: #28513a;
+  background: var(--studio-success-bg);
+  border-color: var(--studio-success-line);
+  color: var(--studio-success);
 }
 .warning {
-  background: #fff8e9;
-  border-color: #ead7b1;
-  color: #805b20;
+  background: var(--studio-warning-bg);
+  border-color: var(--studio-warning-line);
+  color: var(--studio-warning);
 }
 .error button,
 .warning button {
@@ -300,7 +292,7 @@
   gap: 10px;
   padding: 15px 18px;
   border-top: 1px solid var(--studio-line);
-  background: #fcfdfb;
+  background: var(--studio-raised);
 }
 .formFooter .muted {
   margin-right: auto;
@@ -352,7 +344,7 @@
   width: 34px;
   min-width: 34px;
   padding: 0;
-  color: #b7472c;
+  color: var(--studio-error);
   background: transparent;
   border: 0;
 }
@@ -360,7 +352,7 @@
   list-style: none;
   padding: 4px 0 4px 12px;
   margin: 4px 8px 0;
-  border-left: 2px solid #e1e9de;
+  border-left: 2px solid var(--studio-line);
 }
 .sceneList button {
   width: 100%;
@@ -402,7 +394,7 @@
   font-weight: 550;
 }
 .meter .over {
-  color: #a3452e;
+  color: var(--studio-error);
 }
 .sceneHeading {
   display: flex;
@@ -460,13 +452,13 @@
   margin: 20px 0;
 }
 .beat {
-  background: #f3f5ef;
+  background: var(--studio-soft);
   padding: 12px;
   border-radius: 8px;
 }
 .beat[data-kind="dialogue"] {
-  background: #fff;
-  border: 1px solid #e2e7df;
+  background: var(--studio-card);
+  border: 1px solid var(--studio-line);
 }
 .beatTools {
   display: flex;
@@ -477,7 +469,6 @@
 }
 .beatTools select {
   max-width: 160px;
-  min-height: 34px !important;
   padding: 4px 6px;
   font-size: 13px;
   border: 1px solid var(--studio-input-line);
@@ -491,16 +482,15 @@
 }
 .beatTools input {
   width: 60px;
-  min-height: 32px !important;
   border: 1px solid var(--studio-line);
   padding: 3px 5px;
   font-size: 13px;
 }
 .beatTools button {
-  min-height: 32px !important;
+  min-width: var(--studio-control-height);
   margin-left: auto;
   padding: 0 6px;
-  color: #a35340;
+  color: var(--studio-error);
   font-size: 12px;
 }
 .beat textarea {
@@ -520,7 +510,6 @@
 .addBeats button {
   font-size: 12px;
   padding: 6px 10px;
-  min-height: 36px !important;
 }
 .continuity {
   padding: 0 18px;
@@ -648,16 +637,16 @@
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgb(21 34 27 / 0.32);
+  background: color-mix(in srgb, var(--studio-text) 44%, transparent);
 }
 .modal {
   width: min(680px, 100%);
   max-height: calc(100dvh - 40px);
   display: flex;
   flex-direction: column;
-  background: white;
+  background: var(--studio-card);
   border: 1px solid var(--studio-line);
-  border-radius: 14px;
+  border-radius: var(--studio-radius-lg);
   box-shadow: 0 18px 70px rgb(21 34 27 / 0.2);
 }
 .modal.small {
@@ -677,8 +666,8 @@
   font-size: 22px;
 }
 .modalHeader button {
-  flex: 0 0 36px;
-  min-height: 36px !important;
+  flex: 0 0 var(--studio-control-height);
+  min-height: var(--studio-control-height);
   font-size: 25px;
   color: var(--studio-muted);
 }
@@ -810,7 +799,7 @@
     padding: 22px 16px 32px;
   }
   .heading h1 {
-    font-size: 28px;
+    font-size: var(--studio-heading-mobile);
   }
   .heading p {
     font-size: 14px;
@@ -820,17 +809,19 @@
     justify-content: space-between;
   }
   .stages {
-    gap: 6px;
+    gap: 0;
+    flex-wrap: wrap;
+    overflow: visible;
     margin-bottom: 18px;
   }
   .stage {
-    padding-inline: 12px;
-    font-size: 14px;
+    flex: 1 0 auto;
+    min-width: var(--studio-control-height);
+    padding-inline: 2px;
+    font-size: clamp(13px, 3.6vw, 14px);
   }
   .stageNumber {
-    width: 18px;
-    height: 18px;
-    font-size: 10px;
+    display: none;
   }
   .workspace,
   .twoColumn {

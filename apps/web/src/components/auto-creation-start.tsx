@@ -345,10 +345,10 @@ export function AutoCreationStart() {
 
   const research = options?.research;
   return (
-    <section className={styles.startCard} aria-labelledby="auto-start-title" data-testid="auto-creation-start">
+    <section className={`${styles.startCard} ${autoStyles.autoCard}`} aria-labelledby="auto-start-title" data-testid="auto-creation-start">
       <h2 id="auto-start-title" className={styles.cardTitle}>AI 自动创作</h2>
       <p className={styles.cardIntro}>
-        可以先选题材，只写一句想法，或直接交给 AI 策划。AI 会自动选定故事、写出完整正文和分集剧本，并进行质量检查。过程中不需要逐步确认。
+        选一个题材或写下想法，AI 会完成故事、分集剧本和质量检查。
       </p>
       {pending && !busy ? (
         <div className={styles.notice} role="status">
@@ -365,21 +365,27 @@ export function AutoCreationStart() {
         <legend className={styles.label}>选题材开始</legend>
         <div className={autoStyles.genreCards}>
           {GENRES.map((option) => (
-            <button className={`${styles.secondary} ${autoStyles.genreCard}`} key={option} type="button"
-              aria-pressed={shownGenre === option}
+            <button className={autoStyles.genreCard} key={option} type="button"
+              aria-label={option} aria-pressed={shownGenre === option}
               onClick={() => setGenre((current) => current.trim() === option ? "" : option)}>
-              {option}
+              <span>{option}</span>
             </button>
           ))}
         </div>
       </fieldset>
-      <label className={styles.label} htmlFor="auto-work-title">作品名（可选）</label>
-      <input id="auto-work-title" className={styles.input} maxLength={LIMITS.title} value={pending?.title ?? title}
-        disabled={locked} onChange={(event) => setTitle(event.target.value)} />
-      <label className={styles.label} htmlFor="auto-idea">一句话想法（可不填）</label>
-      <input id="auto-idea" className={styles.input} maxLength={300} placeholder="不填则由 AI 根据资料自主策划" value={shown.idea}
-        disabled={locked} onChange={(event) => setIdea(event.target.value)} />
-      <div className={styles.planGrid}>
+      <div className={autoStyles.concept}>
+        <div>
+          <label className={styles.label} htmlFor="auto-work-title">作品名（可选）</label>
+          <input id="auto-work-title" className={styles.input} maxLength={LIMITS.title} value={pending?.title ?? title}
+            placeholder="给短剧起个名字" disabled={locked} onChange={(event) => setTitle(event.target.value)} />
+        </div>
+        <div>
+          <label className={styles.label} htmlFor="auto-idea">一句话想法（可不填）</label>
+          <input id="auto-idea" className={styles.input} maxLength={300} placeholder="不填则由 AI 根据资料自主策划" value={shown.idea}
+            disabled={locked} onChange={(event) => setIdea(event.target.value)} />
+        </div>
+      </div>
+      <div className={autoStyles.plan}>
         <div>
           <label className={styles.label} htmlFor="auto-episodes">集数</label>
           <select id="auto-episodes" className={styles.input} value={shown.episodeCount} disabled={locked}
@@ -395,7 +401,7 @@ export function AutoCreationStart() {
           </select>
         </div>
       </div>
-      <fieldset className={autoStyles.genres} disabled={locked} data-testid="auto-storyboard-source">
+      <fieldset className={autoStyles.source} disabled={locked} data-testid="auto-storyboard-source">
         <legend className={styles.label}>分镜来源</legend>
         <label className={styles.check}>
           <input type="radio" name="auto-storyboard-source" checked={shown.storyboardSource === "model"} disabled={locked}
@@ -413,7 +419,7 @@ export function AutoCreationStart() {
       </fieldset>
       {shown.storyboardSource === "model" ? (
         <>
-          <fieldset className={autoStyles.genres} disabled={locked} data-testid="auto-storyboard-image-provider">
+          <fieldset className={autoStyles.providers} disabled={locked} data-testid="auto-storyboard-image-provider">
             <legend className={styles.label}>生图模型</legend>
             <label className={styles.check}>
               <input type="radio" name="auto-storyboard-image-provider" checked={shown.storyboardImageProvider === "openai-media"}
@@ -447,7 +453,8 @@ export function AutoCreationStart() {
         <p className={styles.helper} data-testid="auto-storyboard-upload-note">{formatStoryboardUploadSourceNote()}</p>
       )}
       {options ? (
-        <>
+        <details className={styles.more}>
+          <summary>查看生图、配音与成片服务状态</summary>
           <p className={styles.helper} data-testid="auto-storyboard-image-status">
             {shown.storyboardSource === "upload"
               ? formatStoryboardUploadSourceNote()
@@ -469,7 +476,7 @@ export function AutoCreationStart() {
               options.media.missing,
             )}
           </p>
-        </>
+        </details>
       ) : null}
       <details className={styles.more}>
         <summary>高级设置（可不填，留空由 AI 决定；填写的内容是必须遵守的硬约束）</summary>

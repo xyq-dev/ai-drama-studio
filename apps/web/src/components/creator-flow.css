@@ -206,6 +206,12 @@
   border-radius: var(--studio-control-radius);
 }
 
+.creator-app :is(.creator-episode-tabs, .creator-cast-tabs) [aria-selected=true] {
+  border-color: var(--studio-accent);
+  background: var(--studio-selected);
+  color: var(--studio-accent-hover);
+}
+
 @media (min-width: 1280px) {
   .creator-app .creator-step-overview {
     padding-right: 240px;
