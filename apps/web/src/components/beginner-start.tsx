@@ -20,6 +20,84 @@ interface ProjectItem {
   title: string;
 }
 
+const START_METHODS = [
+  ["auto-start", "AI 自动创作", "自动"],
+  ["series-start", "系列编剧", "系列"],
+  ["title-start", "标题创作", "标题"],
+  ["script-import", "导入剧本", "导入"],
+  ["manual-start", "手动构思", "手写"],
+] as const;
+
+function revealMethod(id: string) {
+  const panel = document.getElementById(id);
+  if (panel instanceof HTMLDetailsElement) panel.open = true;
+  return panel;
+}
+
+function CreationNavigation() {
+  const [current, setCurrent] = useState<string>("auto-start");
+  const nav = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const sections = START_METHODS.map(([id]) => document.getElementById(id));
+    const update = () => {
+      if (!sections[0]) return;
+      // Match scroll-margin-top, allowing fractional CSS pixel positions after a jump.
+      const top = Math.ceil(parseFloat(getComputedStyle(sections[0]).scrollMarginTop) || 86) + 1;
+      const active = sections.findLast(section => section && section.getBoundingClientRect().top <= top);
+      setCurrent(active?.id ?? "auto-start");
+    };
+    // On a deep link, loading model options above the target can move it after
+    // the browser's initial jump. Stop compensating as soon as the user interacts.
+    let layout: ResizeObserver | undefined;
+    const stop = () => layout?.disconnect();
+    const jump = () => {
+      stop();
+      const id = window.location.hash?.slice(1);
+      const index = START_METHODS.findIndex(([key]) => key === id);
+      if (index < 0) return;
+      const target = revealMethod(id);
+      if (!target) return;
+      const align = () => {
+        target.scrollIntoView({ block: "start" });
+        update();
+      };
+      align();
+      if (typeof ResizeObserver !== "undefined") {
+        layout = new ResizeObserver(align);
+        const header = nav.current?.closest("main")?.querySelector("header");
+        if (header) layout.observe(header);
+        sections.slice(0, index).forEach(section => { if (section) layout?.observe(section); });
+      }
+    };
+    const inputs = ["wheel", "touchstart", "pointerdown", "keydown"];
+    inputs.forEach(event => window.addEventListener(event, stop, { passive: true }));
+    jump();
+    update();
+    window.addEventListener("hashchange", jump);
+    window.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    return () => {
+      stop();
+      inputs.forEach(event => window.removeEventListener(event, stop));
+      window.removeEventListener("hashchange", jump);
+      window.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+    };
+  }, []);
+
+  return (
+    <nav ref={nav} aria-label="创作方式" className={styles.creationNav}>
+      {START_METHODS.map(([id, name, short]) => (
+        <a key={id} href={`#${id}`} aria-current={current === id ? "location" : undefined}
+          aria-label={name} onClick={() => revealMethod(id)}>
+          <span>{name}</span><span>{short}</span>
+        </a>
+      ))}
+    </nav>
+  );
+}
+
 const client = new StudioClient();
 /** Same draft slot as the earlier create dialog, so an unfinished create keeps its idempotency key. */
 const CREATE_KEY = draftStorageKey("new", "project", null);
@@ -57,6 +135,7 @@ export function BeginnerStart({ active }: { active: "/create" | undefined }) {
   const [ownedLost, setOwnedLost] = useState(false);
   /** After an edited block blocked a switch: the direction the user may still add next to the old text. */
   const [keepAndAppend, setKeepAndAppend] = useState<DirectionDraft | null>(null);
+  const focusConfirm = useRef(false);
   const confirmHeading = useRef<HTMLHeadingElement>(null);
   const creatingRef = useRef(false);
   const ideaRef = useRef<HTMLTextAreaElement>(null);
@@ -78,7 +157,10 @@ export function BeginnerStart({ active }: { active: "/create" | undefined }) {
       // A broken draft slot only means nothing is restored.
     }
     // Only an idea that was actually written returns to confirmation; a blank one must pass 开始构思 again.
-    if (restored !== null && restored.trim().length > 0) setConfirming(true);
+    if (restored !== null && restored.trim().length > 0) {
+      focusConfirm.current = !window.location.hash;
+      setConfirming(true);
+    }
     try {
       // A stored direction is offered from the old "用这个方向新建作品" flag, or shown again after a reload when the
       // restored idea still carries its block. Ownership is not kept across a reload, so that text counts as the
@@ -97,7 +179,7 @@ export function BeginnerStart({ active }: { active: "/create" | undefined }) {
   }, []);
 
   useEffect(() => {
-    if (confirming) confirmHeading.current?.focus();
+    if (confirming && focusConfirm.current) confirmHeading.current?.focus();
   }, [confirming]);
 
   function remember(nextTitle: string, nextIdea: string, nextEpisodeCount = episodeCount) {
@@ -122,7 +204,9 @@ export function BeginnerStart({ active }: { active: "/create" | undefined }) {
     }
     setError(null);
     remember(title.trim().length > 0 ? title : suggestTitle(idea), idea);
-    setConfirming(true);
+    focusConfirm.current = true;
+    if (confirming) confirmHeading.current?.focus();
+    else setConfirming(true);
   }
 
   /** A change the user typed or picked: the owned block follows it, or stops being owned when the change touches it. */
@@ -245,26 +329,24 @@ export function BeginnerStart({ active }: { active: "/create" | undefined }) {
     : idea.includes(premiseBlock(direction)) ? "present" : "pending";
 
   return (
-    <BeginnerShell active={active}>
+    <BeginnerShell active={active ?? "/"}>
       <main className={`${styles.page} ${styles.startPage}`}>
         <header className={styles.headingRow}>
           <div>
-            <p className={styles.eyebrow}>开始一部新作品</p>
             <h1 className={styles.heading}>你的故事，从这里开始</h1>
             <p className={styles.intro}>有想法直接写，没想法也可以先选一个方向。</p>
-            {latest ? (
-              <p>
-                <a className={styles.continueLink} href={`/projects/${latest.id}/create`}>继续上次创作：{latest.title}<span aria-hidden="true">→</span></a>
-              </p>
-            ) : null}
           </div>
+          {latest ? (
+            <a className={styles.continueLink} href={`/projects/${latest.id}/create`}>继续上次创作：{latest.title}<span aria-hidden="true">→</span></a>
+          ) : null}
         </header>
 
         <div className={styles.startLayout}>
           <div className={styles.startContent}>
-            <AutoCreationStart />
-            <SeriesWritingStart />
-            <TitleWritingStart />
+            <CreationNavigation />
+            <div id="auto-start" tabIndex={-1}><AutoCreationStart /></div>
+            <div id="series-start" tabIndex={-1}><SeriesWritingStart /></div>
+            <div id="title-start" tabIndex={-1}><TitleWritingStart /></div>
             <ScriptImportStart />
             <section id="manual-start" className={styles.formCard} aria-label="写下想法">
               <label id="idea-label" className={styles.fieldLabel} htmlFor="idea">你想拍一个什么样的故事？</label>
@@ -328,7 +410,7 @@ export function BeginnerStart({ active }: { active: "/create" | undefined }) {
                 {episodeCount !== TITLE_WRITING_DEFAULT_EPISODE_COUNT ? <p className="mt-1 text-sm text-[#5F5D66]">每集目标时长约 1 分钟。</p> : null}
                 <p className="mt-3 font-medium">故事想法</p>
                 <p className={styles.premise}>{idea}</p>
-                <div className={`${styles.confirmActions} fixed inset-x-0 bottom-0 sm:static`}>
+                <div className={styles.confirmActions}>
                   <button className={styles.primary} type="button"
                     disabled={creating || title.trim().length === 0} onClick={() => void create()}>
                     {creating ? "正在创建…" : "确认创建作品"}
@@ -340,15 +422,14 @@ export function BeginnerStart({ active }: { active: "/create" | undefined }) {
             {error ? <p id="start-error" className={styles.notice} role="alert">{error}</p> : null}
           </div>
           <aside className={styles.journey} aria-label="创作流程说明">
-            <h2 className={styles.journeyHeading}>接下来，只需做好五件事</h2>
-            <p className={styles.journeyIntro}>每一步都可以回来修改，不用一次想完。</p>
+            <h2 className={styles.journeyHeading}>创作流程</h2>
             <ol className={styles.journeySteps}>
               {[
-                ["定故事", "把想法写成完整故事，保存后检查确认。"],
-                ["看剧本", "编辑或导入本集剧本，保存后提交审核。"],
-                ["定人物", "设定主要角色的性格、关系和故事场地。"],
-                ["试一段", "先做一个镜头。当前使用演示素材，合成后看看效果。"],
-                ["出成片", "编排已批准的片段，合成、审核并下载本集。"],
+                ["定故事", "保存故事，确认后再写分集剧本。"],
+                ["看剧本", "逐集修改对白，保存并提交审核。"],
+                ["定人物", "设定主要角色、关系和故事场地。"],
+                ["试一段", "用演示素材先做一个镜头。"],
+                ["出成片", "编排已通过的片段，合成并审核成片。"],
               ].map(([step, description], index) => (
                 <li key={step} className={styles.journeyStep}>
                   <span className={styles.journeyNumber} aria-hidden="true">{index + 1}</span>

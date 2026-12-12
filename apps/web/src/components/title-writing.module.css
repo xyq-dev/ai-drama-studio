@@ -9,11 +9,6 @@
   box-shadow: var(--studio-shadow);
 }
 
-.startCard {
-  border-color: var(--studio-accent-line);
-  background: linear-gradient(160deg, var(--studio-selected), var(--studio-card) 48%);
-}
-
 .cardTitle {
   margin: 0;
   color: var(--studio-text);

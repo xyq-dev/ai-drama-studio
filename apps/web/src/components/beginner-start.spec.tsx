@@ -26,6 +26,23 @@ afterEach(() => {
 });
 
 describe("beginner start page", () => {
+  it("links each method to its own form and reveals import without replacing a manual draft", () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(json({ items: [], nextCursor: null }))));
+    render(<BeginnerStart active={undefined} />);
+    const nav = screen.getByRole("navigation", { name: "创作方式" });
+    const methods = Array.from(nav.querySelectorAll("a"));
+    expect(methods.map(link => link.getAttribute("href"))).toEqual([
+      "#auto-start", "#series-start", "#title-start", "#script-import", "#manual-start",
+    ]);
+    for (const method of methods) expect(document.querySelector(method.hash)).toBeTruthy();
+    const idea = screen.getByLabelText("你想拍一个什么样的故事？") as HTMLTextAreaElement;
+    fireEvent.change(idea, { target: { value: "末班车暗号" } });
+    fireEvent.click(screen.getByRole("link", { name: "导入剧本" }));
+    expect(document.querySelector("details#script-import[open]")).toBeTruthy();
+    expect(idea.value).toBe("末班车暗号");
+  });
+
+
   it("creates a project from pasted script and opens the editor with exact draft text", async () => {
     const id = "11111111-1111-4111-8111-111111111111";
     const script = "石铺 · 清晨\n许照青擦去石屑。\n陈长渡：我就是陈长渡。";

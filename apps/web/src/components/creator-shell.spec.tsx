@@ -21,8 +21,8 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-/** Creator nav: 我的作品 plus the 更多 group (界面示例 / 服务状态 / 设置). Categories come via workspaceNavigation. */
 const destinations = [
+  ["/", "创作中心"],
   ["/studio", "我的作品"],
 ] as const;
 
@@ -32,7 +32,7 @@ const moreDestinations = [
   ["/settings", "设置"],
 ] as const;
 
-it.each(destinations)("keeps creator destinations and marks the current page at %s", (path, label) => {
+it.each([...destinations, ["/create", "创作中心"] as const, ...moreDestinations])("keeps creator destinations and marks the current page at %s", (path, label) => {
   render(<CreatorShell activePath={path}><main>内容</main></CreatorShell>);
   const nav = screen.getByRole("navigation", { name: "主导航" });
   const links = within(nav).getAllByRole("link").map((link) => [link.getAttribute("href"), link.textContent]);
@@ -76,6 +76,8 @@ it("uses one mobile navigation instance, traps focus and returns focus after cho
   const opener = screen.getByRole("button", { name: "打开导航" });
   fireEvent.click(opener);
   const dialog = screen.getByRole("dialog", { name: "导航" });
+  expect(within(dialog).getByRole("link", { name: "创作中心" }).getAttribute("href")).toBe("/");
+  expect(within(dialog).getByRole("link", { name: "创作指南" }).getAttribute("href")).toBe("/help");
   expect(document.querySelectorAll("#category-entry")).toHaveLength(1);
   expect(screen.getAllByRole("navigation", { name: "主导航" })).toHaveLength(1);
   const close = within(dialog).getByRole("button", { name: "关闭菜单" });

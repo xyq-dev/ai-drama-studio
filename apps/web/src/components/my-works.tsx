@@ -418,7 +418,7 @@ export function MyWorks() {
     <BeginnerShell active="/studio" workspaceNavigation={categoryNavigation} headerContent={desktop ? searchForm : undefined}>
       <main className={styles.page}>
         <header className={styles.headingRow}>
-          <div><h1 className={styles.heading}>我的作品</h1><p className={styles.intro}>从一个想法，到一部作品。</p></div>
+          <h1 className={styles.heading}>我的作品</h1>
           <div className={styles.headingActions}><a className={styles.primary} href="/create"><span className={styles.plus} aria-hidden="true">+</span>开始创作</a></div>
         </header>
         {!desktop ? <div className={styles.mobileSearch}>{searchForm}</div> : null}
@@ -430,7 +430,7 @@ export function MyWorks() {
                 {!desktop ? <select className={styles.mobileCategory} aria-label="作品分类" disabled={bulkBusy} value={query.category} onChange={(event) => changeQuery({ ...queryRef.current, category: event.target.value })}>
                   <option value="all">全部作品</option>{categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}<option value="uncategorized" disabled={!summary?.categoriesReady}>未分类</option>
                 </select> : null}
-                <span>{summary ? `${summary.total} 部作品` : "读取中"}</span>
+                {summary && <span>{summary.total} 部作品</span>}
               </div>
               <div className={styles.toolbarControls}>
                 <select disabled={bulkBusy} aria-label="作品排序" className={styles.sort} value={query.sort} onChange={(event) => changeQuery({ ...queryRef.current, sort: event.target.value as LibraryQuery["sort"] })}><option value="updated">最近更新</option><option value="created">最近创建</option></select>
@@ -491,15 +491,18 @@ export function MyWorks() {
                   <td className={styles.actions}><div className={styles.actionLinks}>
                     {scriptHref ? <a className={styles.continue} href={scriptHref}>查看剧本</a>
                       : <a className={styles.continue} href={`${projectPath}/create`}>继续创作<span aria-hidden="true">→</span></a>}
-                    <a className={styles.advanced} href={projectPath} aria-label="高级编辑" title="高级编辑"><img src="/design/tailadmin-v2/icon-more.svg" width={20} height={20} alt="" /></a>
+                    <a className={styles.advanced} href={projectPath}>高级编辑</a>
                   </div></td>
                 </tr>;
               })}</tbody>
             </table> : null}
 
-            <div className={styles.pagination}><span>已显示 {items?.length ?? 0} / {summary?.total ?? 0} 部作品</span>{nextCursor ? <button className={styles.secondary} type="button" disabled={controlsBusy} onClick={() => void load(nextCursor)}>{loadingPage ? "正在加载" : "加载更多作品"}</button> : <span>已显示全部作品</span>}</div>
+            {items && items.length > 0 && summary && <div className={styles.pagination}>
+              <span>已显示 {items.length} / {summary.total} 部作品</span>
+              {nextCursor && <button className={styles.secondary} type="button" disabled={controlsBusy} onClick={() => void load(nextCursor)}>{loadingPage ? "正在加载" : "加载更多作品"}</button>}
+            </div>}
           </section>
-          <footer className={styles.bulkFooter} aria-label="作品批量管理" aria-busy={bulkBusy}>
+          <footer className={styles.bulkFooter} aria-label="作品批量管理" aria-busy={bulkBusy} hidden={!items?.length && !bulkBusy} data-selected={selectedItems.length > 0}>
             <div className={styles.bulkControls}>
               <label className={styles.selectAll}><SelectionCheckbox checked={allSelected} mixed={mixedSelection} disabled={controlsBusy || !items?.length} label="全选已显示作品" onChange={toggleAll} /><span>全选已显示</span></label>
               <strong className={styles.selectedCount}>已选 {selectedItems.length} 部</strong>
