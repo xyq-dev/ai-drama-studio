@@ -57,6 +57,10 @@ it("loads local channel settings and shows the saved model even before a key is 
   });
   render(<AiModelCatalog />);
   expect(await screen.findByText("默认模型 · GPT-6 Luna")).toBeTruthy();
+  const tabs = within(screen.getByRole("navigation", { name: "模型管理" }));
+  expect(screen.getByRole("heading", { name: "AI 大模型" })).toBeTruthy();
+  expect(tabs.getByRole("link", { current: "page" }).textContent).toBe("渠道与密钥");
+  expect(tabs.getByRole("link", { name: "功能配置" }).getAttribute("href")).toBe("/admin/features");
   const list = within(screen.getByRole("region", {name: "渠道与密钥"}));
   expect(list.getAllByRole("link").map(link => link.getAttribute("href"))).toEqual(
     ["ff-api", "deepseek", "openai", "bailian", "anthropic", "minimax"].map(id => "/admin/ai-models/" + id));

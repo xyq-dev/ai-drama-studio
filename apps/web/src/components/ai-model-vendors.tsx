@@ -27,6 +27,7 @@ import {
 } from "../lib/ai-model-vendors";
 import { createAdminModelsClient, AdminApiError } from "../lib/admin-models-client";
 import { useModalKeyboard } from "../lib/modal-keyboard";
+import { AiModelsHeader } from "./ai-models-header";
 import { FfApiConnectionCard, ffStatus, useChannelView } from "./ff-api-connection";
 import { ChannelSecretEditor } from "./channel-key-ui";
 import { ModelSelect } from "./model-select";
@@ -62,33 +63,26 @@ function SavedModel({ view }: { view: AdminVendorView }) {
 
 export function AiModelCatalog() {
   return (
-    <ChannelPage title="渠道与密钥" catalog>
+    <ChannelPage>
       <ChannelKeysPanel />
     </ChannelPage>
   );
 }
 
-function ChannelPage({
-  title,
-  catalog,
-  children,
-}: {
-  title: string;
-  catalog?: boolean;
-  children: ReactNode;
-}) {
+function ChannelPage({ title, children }: { title?: string; children: ReactNode }) {
   const { gate, reload } = useOperatorGate();
   return (
     <AdminFrame>
-      {!catalog && <BackLink />}
-      <header className={styles.intro}>
-        <h1>{title}</h1>
-        {catalog && (
-          <p>
-            在这里管理渠道密钥，到<a href="/admin/features">功能配置</a>选择生效模型。
-          </p>
-        )}
-      </header>
+      {title ? (
+        <>
+          <BackLink />
+          <header className={styles.intro}>
+            <h1>{title}</h1>
+          </header>
+        </>
+      ) : (
+        <AiModelsHeader current="channels" />
+      )}
       {gate === "ready" ? (
         children
       ) : (

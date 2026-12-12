@@ -98,7 +98,7 @@ async function signIn(page) {
     await page.getByLabel("密码", { exact: true }).fill(password);
     await page.getByRole("button", { name: "登录", exact: true }).click();
   }
-  await page.getByRole("heading", { name: "渠道与密钥", exact: true }).waitFor({ timeout: 60_000 });
+  await page.getByRole("heading", { name: "AI 大模型", exact: true }).waitFor({ timeout: 60_000 });
 }
 
 async function gotoReady(page, path, heading) {
@@ -120,7 +120,7 @@ try {
   const page = await desktop.newPage();
   await signIn(page);
 
-  await gotoReady(page, "/admin/ai-models", "渠道与密钥");
+  await gotoReady(page, "/admin/ai-models", "AI 大模型");
   await page.locator('[data-channel="deepseek"]').getByRole("button", { name: "添加密钥" }).waitFor();
   await shot(page, "desktop-vendor-catalog-empty");
 
@@ -143,7 +143,7 @@ try {
   await page.getByText("密钥已保存 · 连接待测试").first().waitFor();
   await shot(page, "desktop-deepseek-after-refresh");
 
-  await gotoReady(page, "/admin/features?feature=writing", "功能配置");
+  await gotoReady(page, "/admin/features?feature=writing", "AI 大模型");
   await page.getByRole("button", { name: "配置编剧" }).waitFor();
   assert.equal(await page.getByRole("region", { name: "配置变更" }).count(), 0);
   await shot(page, "desktop-writing-current-empty");
@@ -155,7 +155,7 @@ try {
   });
   const earlyPage = await earlyMobile.newPage();
   await signIn(earlyPage);
-  await gotoReady(earlyPage, "/admin/features?feature=writing", "功能配置");
+  await gotoReady(earlyPage, "/admin/features?feature=writing", "AI 大模型");
   await earlyPage.getByRole("button", { name: "配置编剧" }).waitFor();
   assert.equal(await earlyPage.getByRole("region", { name: "配置变更" }).count(), 0);
   await earlyPage.getByRole("button", { name: "配置编剧" }).click();
@@ -210,7 +210,7 @@ try {
   const mobilePage = await mobile.newPage();
   await signIn(mobilePage);
 
-  await gotoReady(mobilePage, "/admin/ai-models", "渠道与密钥");
+  await gotoReady(mobilePage, "/admin/ai-models", "AI 大模型");
   await mobilePage.locator('[data-channel="deepseek"]').getByRole("button", { name: "管理密钥" }).waitFor();
   await shot(mobilePage, "mobile-vendor-catalog");
 
@@ -219,7 +219,7 @@ try {
   await mobilePage.getByText("密钥已保存 · 连接待测试").first().waitFor();
   await shot(mobilePage, "mobile-deepseek-saved");
 
-  await gotoReady(mobilePage, "/admin/features?feature=writing", "功能配置");
+  await gotoReady(mobilePage, "/admin/features?feature=writing", "AI 大模型");
   await mobilePage.locator('[data-feature="writing"]').getByText("已启用", { exact: true }).waitFor();
   const rollback = mobilePage.getByRole("button", { name: "回退到上一配置版本" });
   if (await rollback.count()) {

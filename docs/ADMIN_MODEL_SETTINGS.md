@@ -1,6 +1,6 @@
 # 管理员模型配置
 
-> 下文保留早期界面记录。现行入口为「AI 大模型」和「功能配置」，详见[后台入口与操作对照](design/admin-simplify/README.md)。
+> 下文保留早期界面记录。现统一进入「AI 大模型」，在「功能配置」和「渠道与密钥」之间切换，详见[后台入口与操作对照](design/admin-simplify/README.md)。
 
 入口：`/admin/models`（`/admin` 跳转）。这是独立的管理员入口，不加入创作者导航。
 支持文本创作的 DeepSeek、Claude（Anthropic 官方 API）与 OpenAI 三家：密钥、固定官方端点、模型白名单、默认供应商、每日调用次数和同时运行数。

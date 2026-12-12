@@ -11,6 +11,7 @@ import {
   type FeatureSlotView,
   type FeatureVendor,
 } from "@ai-drama/contracts";
+import { AiModelsHeader } from "./ai-models-header";
 import { AdminFrame, AdminGateView, useOperatorGate } from "./admin-access";
 import { SAVED_SECRET_MASK } from "../lib/ai-model-vendors";
 import { AdminCreatorSkills } from "./admin-creator-skills";
@@ -40,23 +41,6 @@ const DESCRIPTIONS: Record<PageFeature, string> = {
 
 function Icon({ name, size = 16 }: { name: string; size?: number }) {
   return <img src={`/design/tailadmin-v2/icon-${name}.svg`} width={size} height={size} alt="" />;
-}
-
-function ConfigIntro({ manage = false }: { manage?: boolean }) {
-  return (
-    <header className={styles.bindingIntro}>
-      <h1>功能配置</h1>
-      {manage && (
-        <>
-          <p>先验证草稿，再启用新模型。已提交的任务沿用原配置。</p>
-          <a className={styles.manageLink} href="/admin/ai-models">
-            <Icon name="key-round" />
-            管理渠道
-          </a>
-        </>
-      )}
-    </header>
-  );
 }
 
 function readSelection(): {
@@ -390,7 +374,7 @@ export function FeatureConfig() {
   if (gate !== "ready") {
     return (
       <AdminFrame>
-        <ConfigIntro />
+        <AiModelsHeader current="features" />
         <AdminGateView gate={gate} onRetry={gate === "failed" ? reload : undefined} />
       </AdminFrame>
     );
@@ -398,7 +382,7 @@ export function FeatureConfig() {
   if (failed) {
     return (
       <AdminFrame>
-        <ConfigIntro />
+        <AiModelsHeader current="features" />
         <AdminGateView
           gate="failed"
           onRetry={() => {
@@ -412,7 +396,7 @@ export function FeatureConfig() {
   if (!view || !card) {
     return (
       <AdminFrame>
-        <ConfigIntro />
+        <AiModelsHeader current="features" />
         <AdminGateView gate="loading" />
       </AdminFrame>
     );
@@ -420,7 +404,7 @@ export function FeatureConfig() {
 
   return (
     <AdminFrame>
-      <ConfigIntro manage />
+      <AiModelsHeader current="features" />
       <FeatureBindings view={view} selected={feature} onEdit={beginConfigure} />
       {editing && card ? (
         <div className={`${styles.modal} ${styles.drawerBackdrop}`} hidden={Boolean(dialog)}>

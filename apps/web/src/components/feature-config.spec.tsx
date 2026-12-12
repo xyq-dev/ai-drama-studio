@@ -151,7 +151,7 @@ it("shows a loading state with no primary actions while the session is unread", 
   vi.stubGlobal("fetch", () => new Promise(() => undefined));
   render(<FeatureConfig />);
   expect(screen.getByRole("heading", { name: "正在加载配置" })).toBeTruthy();
-  expect(screen.getByRole("heading", { name: "功能配置" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "AI 大模型" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "检测连接" })).toBeNull();
   expect(screen.queryByRole("button", { name: "保存草稿" })).toBeNull();
   expect(screen.queryByRole("button", { name: "配置编剧" })).toBeNull();
@@ -217,7 +217,7 @@ it("links the missing Bailian credential to the dedicated channel instead of acc
   expect(editor.getByRole("link", { name: "配置密钥" }).getAttribute("href")).toBe(
     "/admin/ai-models/bailian",
   );
-  expect(screen.getByRole("link", { name: "管理渠道" }).getAttribute("href")).toBe(
+  expect(screen.getByRole("link", { name: "渠道与密钥" }).getAttribute("href")).toBe(
     "/admin/ai-models",
   );
   expect((editor.getByRole("button", { name: "保存草稿" }) as HTMLButtonElement).disabled).toBe(
@@ -311,8 +311,12 @@ it("defaults to writing when no feature is live and the query is absent", async 
   install(operatorSession(), view());
   render(<FeatureConfig />);
   expect(await screen.findByRole("button", { name: "配置编剧" })).toBeTruthy();
-  expect(screen.getByRole("heading", { name: "功能配置" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "AI 大模型" })).toBeTruthy();
   expect(within(currentCard()).getByText("待配置")).toBeTruthy();
+  const tabs = within(screen.getByRole("navigation", { name: "模型管理" }));
+  expect(tabs.getByRole("link", { current: "page" }).textContent).toBe("功能配置");
+  expect(tabs.getByRole("link", { name: "渠道与密钥" }).getAttribute("href")).toBe("/admin/ai-models");
+  expect(screen.queryByRole("link", { name: "管理渠道" })).toBeNull();
   expectFeatureSelected("编剧");
   expect(window.location.search).toBe("");
 });

@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import {
   AI_MODELS_CATALOG_HREF,
+  AI_MODELS_HOME_HREF,
   AI_MODEL_CHANNELS,
   isAiModelsPath,
   isFeatureConfigPath,
@@ -14,20 +15,6 @@ import styles from "./admin-shell.module.css";
 
 type LiveLink = { href: string; label: string; icon: string };
 type NavGroup = { label: string; items: LiveLink[] };
-
-/** Formal operator navigation. 「AI 大模型」and「功能配置」are sibling top-level entries (NAV-FIX.md). */
-const PRIMARY_LINKS: LiveLink[] = [
-  {
-    href: AI_MODELS_CATALOG_HREF,
-    label: "AI 大模型",
-    icon: "/design/tailadmin-v2/icon-ai-models.svg",
-  },
-  {
-    href: "/admin/features",
-    label: "功能配置",
-    icon: "/design/tailadmin-v2/icon-sliders-horizontal.svg",
-  },
-];
 
 const NAV_GROUPS: NavGroup[] = [
   {
@@ -71,7 +58,7 @@ const NAV_GROUPS: NavGroup[] = [
 ];
 
 function crumbFor(pathname: string): string[] {
-  if (isFeatureConfigPath(pathname)) return ["管理后台", "功能配置"];
+  if (isFeatureConfigPath(pathname)) return ["管理后台", "AI 大模型", "功能配置"];
   if (pathname === AI_MODELS_CATALOG_HREF) return ["管理后台", "AI 大模型", "渠道与密钥"];
   if (isAiModelsPath(pathname)) {
     const vendor = AI_MODEL_CHANNELS.find((item) => pathname === item.href);
@@ -85,20 +72,7 @@ function crumbFor(pathname: string): string[] {
   if (pathname.startsWith("/admin/membership")) return ["管理后台", "系统管理", "会员管理"];
   if (pathname.startsWith("/admin/logs")) return ["管理后台", "系统管理", "操作日志"];
   if (pathname.startsWith("/settings/storage")) return ["管理后台", "系统管理", "对象存储"];
-  return ["管理后台", "功能配置"];
-}
-
-function mobileCategory(pathname: string): string {
-  if (isAiModelsPath(pathname)) return "AI 大模型";
-  if (isFeatureConfigPath(pathname)) return "功能配置";
-  const items = crumbFor(pathname);
-  return items[1] ?? "功能配置";
-}
-
-function isCurrent(pathname: string, href: string): boolean {
-  if (href === AI_MODELS_CATALOG_HREF) return isAiModelsPath(pathname);
-  if (href === "/admin/features") return isFeatureConfigPath(pathname);
-  return pathname === href || pathname.startsWith(`${href}/`);
+  return ["管理后台", "AI 大模型", "功能配置"];
 }
 
 type ShellAccess = "loading" | "operator" | "creator" | "signed-out" | "open" | "failed";
@@ -152,7 +126,7 @@ function AccessHold({
 
 function Brand() {
   return (
-    <a className={styles.brand} href="/admin/features">
+    <a className={styles.brand} href={AI_MODELS_HOME_HREF}>
       <img
         className={styles.brandMark}
         src="/design/tailadmin-v2/brand-hongguo.svg"
@@ -172,6 +146,9 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? "/admin/features";
   const isWorksList = pathname === "/admin/works";
   const crumb = crumbFor(pathname);
+  const category = crumb[1] ?? "AI 大模型";
+  const inModels = isFeatureConfigPath(pathname) || isAiModelsPath(pathname);
+  const vendorDetail = isAiModelsPath(pathname) && pathname !== AI_MODELS_CATALOG_HREF;
   const [open, setOpen] = useState(false);
   const [wide, setWide] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -247,48 +224,38 @@ export function AdminShell({ children }: { children: ReactNode }) {
       }}
     >
       <ul className={styles.navList}>
-        {PRIMARY_LINKS.map((link) => {
-          const current = isCurrent(pathname, link.href);
-          const expandVendors =
-            link.href === AI_MODELS_CATALOG_HREF && current && pathname !== link.href;
-          return (
-            <li key={link.href}>
-              <a
-                className={styles.navLink}
-                href={link.href}
-                aria-current={current ? "page" : undefined}
-              >
-                <img src={link.icon} width={20} height={20} alt="" />
-                {link.label}
-              </a>
-              {expandVendors ? (
-                <ul className={styles.subnav} aria-label="供应商">
-                  {AI_MODEL_CHANNELS.map((vendor) => {
-                    const selected = pathname === vendor.href;
-                    return (
-                      <li key={vendor.id}>
-                        <a
-                          className={styles.subnavLink}
-                          href={vendor.href}
-                          aria-current={selected ? "page" : undefined}
-                        >
-                          {vendor.label}
-                        </a>
-                      </li>
-                    );
-                  })}
-                </ul>
-              ) : null}
-            </li>
-          );
-        })}
+        <li>
+          <a
+            className={styles.navLink}
+            href={AI_MODELS_HOME_HREF}
+            aria-current={inModels ? "page" : undefined}
+          >
+            <img src="/design/tailadmin-v2/icon-ai-models.svg" width={20} height={20} alt="" />
+            AI 大模型
+          </a>
+          {vendorDetail && (
+            <ul className={styles.subnav} aria-label="供应商">
+              {AI_MODEL_CHANNELS.map((vendor) => (
+                <li key={vendor.id}>
+                  <a
+                    className={styles.subnavLink}
+                    href={vendor.href}
+                    aria-current={pathname === vendor.href ? "page" : undefined}
+                  >
+                    {vendor.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+        </li>
       </ul>
       {NAV_GROUPS.map((group) => (
         <div key={group.label}>
           <span className={styles.navSection}>{group.label}</span>
           <ul className={styles.navList}>
             {group.items.map((link) => {
-              const current = isCurrent(pathname, link.href);
+              const current = pathname === link.href || pathname.startsWith(`${link.href}/`);
               return (
                 <li key={link.href}>
                   <a
@@ -393,7 +360,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
                 ))}
               </nav>
             ) : (
-              <a className={styles.mobileBrand} href="/admin/features">
+              <a className={styles.mobileBrand} href={AI_MODELS_HOME_HREF}>
                 <img src="/design/tailadmin-v2/brand-hongguo.svg" width={28} height={28} alt="" />
                 <span>红果运营后台</span>
               </a>
@@ -414,12 +381,12 @@ export function AdminShell({ children }: { children: ReactNode }) {
               type="button"
               className={styles.directory}
               aria-controls={sidebarId}
-              aria-label={`打开${mobileCategory(pathname)}目录`}
+              aria-label={`打开${category}目录`}
               aria-expanded={open}
               onClick={() => setOpen(true)}
             >
               <img src="/design/tailadmin-v2/icon-menu.svg" width={18} height={18} alt="" />
-              {mobileCategory(pathname)}
+              {inModels ? "目录" : category}
             </button>
           )}
         </header>
