@@ -22,6 +22,10 @@ const WritingContext = createContext<{
   editor: EditingState;
   setEditor: (next: EditingState) => void;
   reviewForm: string;
+  reviewSlot: HTMLDivElement | null;
+  setReviewSlot: (slot: HTMLDivElement | null) => void;
+  reviewNote: string;
+  setReviewNote: (note: string) => void;
   reviewBlocked: boolean;
   setReviewBlocked: (blocked: boolean) => void;
   savedVersion: number | null;
@@ -33,8 +37,10 @@ export function WorkbenchWritingScope({ children }: { children: ReactNode }) {
   const [savedVersion, setSavedVersion] = useState<number | null>(null);
   const [reviewBlocked, setReviewBlocked] = useState(false);
   const reviewForm = useId();
-  const value = useMemo(() => ({ editor, setEditor, reviewForm, reviewBlocked, setReviewBlocked, savedVersion, setSavedVersion }),
-    [editor, reviewForm, reviewBlocked, savedVersion]);
+  const [reviewSlot, setReviewSlot] = useState<HTMLDivElement | null>(null);
+  const [reviewNote, setReviewNote] = useState("");
+  const value = useMemo(() => ({ editor, setEditor, reviewSlot, setReviewSlot, reviewNote, setReviewNote, reviewForm, reviewBlocked, setReviewBlocked, savedVersion, setSavedVersion }),
+    [editor, reviewSlot, reviewNote, reviewForm, reviewBlocked, savedVersion]);
   return <WritingContext.Provider value={value}>{children}</WritingContext.Provider>;
 }
 
