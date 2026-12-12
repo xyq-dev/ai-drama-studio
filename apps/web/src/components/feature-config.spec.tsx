@@ -12,6 +12,7 @@ import {
   type FeatureConfigView,
   type FeatureKey,
 } from "@ai-drama/contracts";
+import { AiModelVendorSettings } from "./ai-model-vendors";
 import { FeatureConfig } from "./feature-config";
 
 const CSRF = "c".repeat(43);
@@ -150,7 +151,7 @@ it("shows a loading state with no primary actions while the session is unread", 
   vi.stubGlobal("fetch", () => new Promise(() => undefined));
   render(<FeatureConfig />);
   expect(screen.getByRole("heading", { name: "正在加载配置" })).toBeTruthy();
-  expect(screen.getByRole("heading", { name: "模型与密钥" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "功能配置" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "检测连接" })).toBeNull();
   expect(screen.queryByRole("button", { name: "保存草稿" })).toBeNull();
   expect(screen.queryByRole("button", { name: "配置编剧" })).toBeNull();
@@ -195,7 +196,7 @@ it("offers only connected channels, requires a deliberate choice, and keeps vide
 it("selects live writing when the feature query is absent", async () => {
   install(operatorSession(), liveWritingView());
   render(<FeatureConfig />);
-  expect(await screen.findByRole("heading", { name: "功能绑定" })).toBeTruthy();
+  expect(await screen.findByRole("table", { name: "功能绑定" })).toBeTruthy();
   expect(within(currentCard()).getByText("DeepSeek 官方直连")).toBeTruthy();
   expect(within(currentCard()).getByText("deepseek-flash")).toBeTruthy();
   expect(within(currentCard()).getByText("已启用")).toBeTruthy();
@@ -300,7 +301,7 @@ it("keeps an explicit storyboard query instead of switching to live writing", as
   window.history.replaceState(null, "", "/admin/features?feature=storyboard");
   install(operatorSession(), liveWritingView());
   render(<FeatureConfig />);
-  expect(await screen.findByRole("heading", { name: "功能绑定" })).toBeTruthy();
+  expect(await screen.findByRole("table", { name: "功能绑定" })).toBeTruthy();
   expect(within(currentCard()).getByText("待配置")).toBeTruthy();
   expectFeatureSelected("生图");
   expect(window.location.search).toBe("?feature=storyboard");
@@ -310,7 +311,7 @@ it("defaults to writing when no feature is live and the query is absent", async 
   install(operatorSession(), view());
   render(<FeatureConfig />);
   expect(await screen.findByRole("button", { name: "配置编剧" })).toBeTruthy();
-  expect(screen.getByRole("heading", { name: "模型与密钥" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "功能配置" })).toBeTruthy();
   expect(within(currentCard()).getByText("待配置")).toBeTruthy();
   expectFeatureSelected("编剧");
   expect(window.location.search).toBe("");
@@ -331,7 +332,7 @@ it("selects the live feature when writing is still unconfigured", async () => {
   });
   install(operatorSession(), config);
   render(<FeatureConfig />);
-  expect(await screen.findByRole("heading", { name: "功能绑定" })).toBeTruthy();
+  expect(await screen.findByRole("table", { name: "功能绑定" })).toBeTruthy();
   expect(within(currentCard()).getByText("阿里云百炼")).toBeTruthy();
   expect(within(currentCard()).getByText("qwen-image-3.0")).toBeTruthy();
   expectFeatureSelected("生图");
@@ -447,7 +448,7 @@ it("does not treat a passed draft as enabled until it matches the live config", 
   });
   install(operatorSession(), config);
   render(<FeatureConfig />);
-  await screen.findByRole("heading", { name: "功能绑定" });
+  await screen.findByRole("table", { name: "功能绑定" });
   expect(within(currentCard()).getByText("DeepSeek 官方直连")).toBeTruthy();
   const editor = await openEditor();
   expect(editor.getByText("检测通过")).toBeTruthy();
@@ -533,7 +534,7 @@ it("shows the saved failure only in the drawer for the vendor with the pending d
   });
   install(operatorSession(), config);
   render(<FeatureConfig />);
-  await screen.findByRole("heading", { name: "功能绑定" });
+  await screen.findByRole("table", { name: "功能绑定" });
   expect(screen.queryByRole("heading", { name: "配置变更" })).toBeNull();
   expect(screen.queryByRole("button", { name: /验证草稿|检测连接/ })).toBeNull();
   expect(screen.queryByText("检测未通过")).toBeNull();
@@ -771,9 +772,15 @@ it("uses a catalog ID unchanged for the FF draft and requires separate cost and 
     }
     throw new Error("unexpected write");
   });
+  window.history.replaceState(
+    null,
+    "",
+    "/admin/features?feature=writing&vendor=ff-api&model=" + encodeURIComponent(ffModel),
+  );
   render(<FeatureConfig />);
-  fireEvent.click(await screen.findByRole("button", { name: "查看模型目录" }));
-  fireEvent.click(screen.getByRole("button", { name: "用于编剧" }));
+  await screen.findByRole("dialog", { name: "编剧配置" });
+  expect(screen.queryByRole("region", { name: "FF API 接入" })).toBeNull();
+  expect(calls.some(({ url }) => url.endsWith("/models/ff-api"))).toBe(false);
   const writes = () => calls.filter(({ init }) => init?.method && init.method !== "GET");
   const drawer = within(screen.getByRole("dialog", { name: "编剧配置" }));
   expect((drawer.getByLabelText("调用渠道") as HTMLSelectElement).value).toBe("ff-api");
@@ -876,11 +883,13 @@ it("refreshes the binding after FF catalog sync and prevents probing or enabling
       syncedAt: "2026-12-05T00:00:00Z",
     });
   });
-  render(<FeatureConfig />);
+  const settings = render(<AiModelVendorSettings vendorId="ff-api" />);
   const sync = await screen.findByRole("button", { name: "同步模型" });
   await act(async () => {
     fireEvent.click(sync);
   });
+  settings.unmount();
+  render(<FeatureConfig />);
   const drawer = await openEditor("编剧");
   expect(drawer.getByRole("combobox", { name: "模型" }).textContent).toBe(ffModel);
   expect(drawer.getByText("当前列表不可用")).toBeTruthy();
@@ -1017,4 +1026,17 @@ it("keeps the enabled FF ID visible when its credential can no longer access the
     false,
   );
   expect(row.getByText("retired/ff")).toBeTruthy();
+});
+
+it("reloads bindings after returning from channel settings through the back-forward cache", async () => {
+  install(operatorSession(), ffView());
+  render(<FeatureConfig />);
+  await screen.findByRole("table", { name: "功能绑定" });
+  const reads = () => calls.filter(({ url }) => url.endsWith("/admin/features")).length;
+  expect(reads()).toBe(1);
+  await act(async () => {
+    window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+  });
+  expect(reads()).toBe(2);
+  expect(calls.some(({ url }) => url.endsWith("/models/ff-api"))).toBe(false);
 });

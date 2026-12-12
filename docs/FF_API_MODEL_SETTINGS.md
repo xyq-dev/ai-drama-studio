@@ -1,13 +1,13 @@
 # 红果后台模型与密钥
 
-[Figma 可编辑设计](https://www.figma.com/design/dboh2Kg4ZNPIgVkY5BxVLv/Hongguo?node-id=99-1920) · [UI 规范](https://github.com/xyq-dev/workflow-ui-library/tree/ce8c649ab7e40a8b722ecb3f62f50b2925f1b158) · [FF API 接口基线](https://github.com/xyq-dev/ff-api/tree/0a52486f1f68652477ee5c5af1c4c23cbc413d5d)
+[本次后台实测与入口](design/admin-simplify/README.md) · [原版 Figma 设计](https://www.figma.com/design/dboh2Kg4ZNPIgVkY5BxVLv/Hongguo?node-id=99-1920) · [UI 规范](https://github.com/xyq-dev/workflow-ui-library/tree/ce8c649ab7e40a8b722ecb3f62f50b2925f1b158) · [FF API 接口基线](https://github.com/xyq-dev/ff-api/tree/0a52486f1f68652477ee5c5af1c4c23cbc413d5d)
 [桌面原型](https://www.figma.com/proto/dboh2Kg4ZNPIgVkY5BxVLv/Hongguo?page-id=99%3A1920&node-id=103-3273&starting-point-node-id=103-3273) · [手机原型](https://www.figma.com/proto/dboh2Kg4ZNPIgVkY5BxVLv/Hongguo?page-id=99%3A1920&node-id=103-12500&starting-point-node-id=103-12500)
 
 ## 管理员操作
 
-1. 在「AI 大模型 → 渠道与密钥」或「功能配置 → 模型与密钥 → 接入设置」保存 FF API 通用密钥。服务地址固定为 `https://api.playhubs.cn/v1`。保存只写入加密配置。
+1. 从「AI 大模型」进入 FF API 行的「接入设置」，首次点击「添加密钥」，后续用「管理密钥」更换。服务地址固定为 `https://api.playhubs.cn/v1`。保存只写入加密配置。
 2. 点击「同步模型」。服务端读取一次 `GET /v1/models`，按当前密钥可见的模型 ID 生成目录。只有明确同步才刷新目录。没有可选项时检查 FF API 的模型权限。
-3. 从目录搜索模型，点击「用于编剧」，或在编剧抽屉里依次选择渠道和模型，然后保存草稿。切换渠道会清空未保存的模型。若历史 ID 已下架，请手动选择新模型。
+3. 从目录搜索模型，点击「用于编剧」，或从「功能配置 → 编剧 → 配置」依次选择渠道和模型，然后保存草稿。切换渠道会清空未保存的模型。若历史 ID 已下架，请手动选择新模型。
 4. 验证草稿可能计费。确认后红果仅发送一次 `POST /v1/chat/completions` 检查中文标题及模型 ID。结果未知时先在 FF API 核对调用记录。成功后还需「确认启用」，其间原配置继续生效。FF API 内部的转发与结算以其自身记录为准。
 
 更换通用密钥后，重新同步目录、保存草稿、验证并启用后，新任务才改用新密钥。已提交任务继续使用原凭据。停用旧密钥前应先检查是否还有未完成的任务。FF API 管理模型价格，红果继续按会员额度计次。

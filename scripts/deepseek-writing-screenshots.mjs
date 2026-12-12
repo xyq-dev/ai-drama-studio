@@ -143,7 +143,7 @@ try {
   await page.getByText("密钥已保存 · 连接待测试").first().waitFor();
   await shot(page, "desktop-deepseek-after-refresh");
 
-  await gotoReady(page, "/admin/features?feature=writing", "模型与密钥");
+  await gotoReady(page, "/admin/features?feature=writing", "功能配置");
   await page.getByRole("button", { name: "配置编剧" }).waitFor();
   assert.equal(await page.getByRole("region", { name: "配置变更" }).count(), 0);
   await shot(page, "desktop-writing-current-empty");
@@ -155,7 +155,7 @@ try {
   });
   const earlyPage = await earlyMobile.newPage();
   await signIn(earlyPage);
-  await gotoReady(earlyPage, "/admin/features?feature=writing", "模型与密钥");
+  await gotoReady(earlyPage, "/admin/features?feature=writing", "功能配置");
   await earlyPage.getByRole("button", { name: "配置编剧" }).waitFor();
   assert.equal(await earlyPage.getByRole("region", { name: "配置变更" }).count(), 0);
   await earlyPage.getByRole("button", { name: "配置编剧" }).click();
@@ -219,7 +219,7 @@ try {
   await mobilePage.getByText("密钥已保存 · 连接待测试").first().waitFor();
   await shot(mobilePage, "mobile-deepseek-saved");
 
-  await gotoReady(mobilePage, "/admin/features?feature=writing", "模型与密钥");
+  await gotoReady(mobilePage, "/admin/features?feature=writing", "功能配置");
   await mobilePage.locator('[data-feature="writing"]').getByText("已启用", { exact: true }).waitFor();
   const rollback = mobilePage.getByRole("button", { name: "回退到上一配置版本" });
   if (await rollback.count()) {

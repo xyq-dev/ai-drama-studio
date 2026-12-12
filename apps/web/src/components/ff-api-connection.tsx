@@ -48,13 +48,7 @@ export function useChannelView<T>(read: () => Promise<T>) {
   return { view, setView, failed, reload, epoch };
 }
 
-export function FfApiConnectionCard({
-  onChanged,
-  onChooseModel,
-}: {
-  onChanged?: () => void;
-  onChooseModel?: (id: string) => void;
-}) {
+export function FfApiConnectionCard() {
   const [client] = useState(() => createAdminModelsClient());
   const { view, setView, failed, reload, epoch } = useChannelView(client.ffApi);
   const [drawer, setDrawer] = useState<"settings" | "catalog" | null>(null);
@@ -76,7 +70,6 @@ export function FfApiConnectionCard({
     setSyncing(false);
     setView(next);
     setSyncProblem(null);
-    onChanged?.();
   }
 
   async function sync() {
@@ -91,7 +84,6 @@ export function FfApiConnectionCard({
       if (next.revision < view.revision || !next.keyConfigured)
         throw new AdminApiError(409, "ADMIN_CONFIG_CONFLICT");
       setView(next);
-      onChanged?.();
     } catch (error) {
       if (epoch.current !== id) return;
       const code = error instanceof AdminApiError ? error.status : 0;
@@ -112,7 +104,6 @@ export function FfApiConnectionCard({
   function reread() {
     setSyncProblem(null);
     reload();
-    onChanged?.();
   }
 
   const text = !view
@@ -134,11 +125,9 @@ export function FfApiConnectionCard({
   const requiresRead = failed || syncProblem !== null;
   function choose(id: string) {
     close();
-    if (onChooseModel) onChooseModel(id);
-    else
-      window.location.assign(
-        "/admin/features?feature=writing&vendor=ff-api&model=" + encodeURIComponent(id),
-      );
+    window.location.assign(
+      "/admin/features?feature=writing&vendor=ff-api&model=" + encodeURIComponent(id),
+    );
   }
   return (
     <>
@@ -185,7 +174,7 @@ export function FfApiConnectionCard({
           <div className={ui.actions}>
             {view && (
               <button type="button" onClick={() => setDrawer("settings")}>
-                接入设置
+                {view.keyConfigured ? "管理密钥" : "添加密钥"}
               </button>
             )}
             {requiresRead ? (

@@ -91,7 +91,7 @@ const COPY: Record<Kind, {
   },
   assets: {
     title: "素材库",
-    summary: "按类型和作品查看生产过程中的分镜图、音频和视频，便于运营核对预览。上传原始素材不是后台的主要工作。",
+    summary: "按作品和类型查看分镜图、音频和视频。",
     emptyTitle: "还没有可预览素材",
     emptyBody: "当前没有可供核对的分镜图、配音或成片。素材来自制作任务产出，运营不会在此上传原始文件。",
     loadingTitle: "正在加载素材库",
@@ -100,14 +100,14 @@ const COPY: Record<Kind, {
     deniedBody: "素材预览仅平台管理员可查看。普通创作者请返回创作工作台。",
     failedTitle: "素材库加载失败",
     failedBody: "暂时无法读取素材数据，请重试。本次不会上传或发布素材。",
-    footnote: "素材来自制作任务产出，不在此页上传原始文件。",
+    footnote: "",
     search: "搜索素材名称",
     count: (total) => `${total} 项素材`,
     time: "short",
   },
   jobs: {
     title: "生成任务",
-    summary: "查看编剧、分镜、配音和视频生成队列，定位所属作品与分集。失败或结果未知的任务不会自动重试计费调用。",
+    summary: "按作品和分集查看生成进度与失败原因。",
     emptyTitle: "还没有生成任务",
     emptyBody: "当前没有编剧、分镜、配音或视频任务。失败或结果未知的任务不会自动重试。",
     loadingTitle: "正在加载生成任务",
@@ -123,23 +123,23 @@ const COPY: Record<Kind, {
   },
   users: {
     title: "用户与权限",
-    summary: "管理平台管理员与创作者账号。公开注册保持关闭；管理员可为验收或制作需要创建创作者账号。创作者不能进入 /admin。",
+    summary: "",
     emptyTitle: "还没有账号",
-    emptyBody: "公开注册保持关闭。管理员可以创建创作者账号，对方只能进入 /studio。",
+    emptyBody: "创建账号后，创作者就可以登录创作中心。",
     loadingTitle: "正在加载用户与权限",
-    loadingBody: "正在读取平台管理员与创作者账号，请稍候。本次不会创建账号。",
+    loadingBody: "正在读取创作者账号。",
     deniedTitle: "没有用户管理权限",
     deniedBody: "账号管理仅平台管理员可查看。普通创作者请返回创作工作台，不能进入 /admin。",
     failedTitle: "用户列表加载失败",
     failedBody: "暂时无法读取账号数据，请重试。本次不会创建或停用账号。",
-    footnote: "角色仅区分平台管理员与创作者，不设多租户工作空间。公开注册保持关闭。",
-    search: "搜索用户",
+    footnote: "",
+    search: "搜索创作者账号",
     count: (total) => `${total} 个账号`,
     time: "full",
   },
   logs: {
     title: "操作日志",
-    summary: "追踪管理员登录、配置变更、密钥保存或清除（仅显示掩码状态）以及角色变更。日志中不展示密钥明文。",
+    summary: "查询登录、权限和配置变更。密钥只显示掩码。",
     emptyTitle: "还没有操作记录",
     emptyBody: "当前没有可展示的审计记录。新的登录、配置和确认操作会记在这里，不会补写历史。",
     loadingTitle: "正在加载操作日志",
@@ -148,7 +148,7 @@ const COPY: Record<Kind, {
     deniedBody: "审计记录仅平台管理员可查看。普通创作者请返回创作工作台。",
     failedTitle: "操作日志加载失败",
     failedBody: "暂时无法读取审计记录，请重试。完整密钥不会出现在列表或详情中。",
-    footnote: "密钥仅显示已保存或已清除，以及掩码后缀。完整密钥不会出现在列表或详情中。",
+    footnote: "",
     search: "搜索操作或对象",
     count: (total) => `${total} 条记录`,
     time: "full",
@@ -182,7 +182,6 @@ export function AdminDirectory({ kind, fetchImpl }: { kind: Kind; fetchImpl?: Fe
   const [status, setStatus] = useState("all");
   const [owner, setOwner] = useState("all");
   const [type, setType] = useState("all");
-  const [role, setRole] = useState("all");
   const [range, setRange] = useState("7d");
   const [listEpoch, setListEpoch] = useState(0);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -209,7 +208,7 @@ export function AdminDirectory({ kind, fetchImpl }: { kind: Kind; fetchImpl?: Fe
     return () => query.removeEventListener("change", sync);
   }, []);
 
-  const filters = [kind, q, status, owner, type, role, range].join("\0");
+  const filters = [kind, q, status, owner, type, range].join("\0");
   const requestCursor = cursor.filters === filters ? cursor.value : null;
 
   useEffect(() => {
@@ -222,7 +221,7 @@ export function AdminDirectory({ kind, fetchImpl }: { kind: Kind; fetchImpl?: Fe
     if (kind === "assets" && owner !== "all") params.set("project", owner);
     if (kind === "jobs" && type !== "all") params.set("type", type);
     if (kind === "jobs" && status !== "all") params.set("status", status);
-    if (kind === "users" && role !== "all") params.set("role", role);
+    if (kind === "users") params.set("role", "creator");
     if (kind === "users" && status !== "all") params.set("status", status);
     if (kind === "logs" && owner !== "all") params.set("actor", owner);
     if (kind === "logs") params.set("range", range);
@@ -263,7 +262,7 @@ export function AdminDirectory({ kind, fetchImpl }: { kind: Kind; fetchImpl?: Fe
       })
       .catch(() => { if (live) setPhase("failed"); });
     return () => { live = false; };
-  }, [filters, gate, impl, kind, listEpoch, owner, q, range, requestCursor, role, status, type]);
+  }, [filters, gate, impl, kind, listEpoch, owner, q, range, requestCursor, status, type]);
 
   function openRetry(item: JobItem) {
     setRetryError("");
@@ -309,22 +308,21 @@ export function AdminDirectory({ kind, fetchImpl }: { kind: Kind; fetchImpl?: Fe
     </div>;
   }
 
-  const filtering = Boolean(q.trim() || status !== "all" || owner !== "all" || type !== "all" || role !== "all" || (kind === "logs" && range !== "7d"));
+  const filtering = Boolean(q.trim() || status !== "all" || owner !== "all" || type !== "all" || (kind === "logs" && range !== "7d"));
   const showToolbar = gate === "ready";
   const showList = gate === "ready" && (phase === "ready" || (phase === "loading" && items.length > 0) || (phase === "empty" && filtering));
   const showEmpty = gate === "ready" && phase === "empty" && !filtering;
 
   return (
     <div className={styles.page} data-page={kind} data-layout={wide ? "table" : "cards"}>
-      <header className={styles.intro}>
-        <div>
-          <h1>{copy.title}</h1>
-          <p>{copy.summary}</p>
-        </div>
-        {kind === "users" && gate === "ready" ? (
-          <button type="button" className={styles.primary} onClick={() => setCreating(true)}>创建创作者账号</button>
-        ) : null}
-      </header>
+      {kind !== "users" && (
+        <header className={styles.intro}>
+          <div>
+            <h1>{copy.title}</h1>
+            <p>{copy.summary}</p>
+          </div>
+        </header>
+      )}
       {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
       {gate !== "ready" ? <StateCard gate={gate} copy={copy} onRetry={reload} /> : null}
       {showToolbar ? (
@@ -334,7 +332,10 @@ export function AdminDirectory({ kind, fetchImpl }: { kind: Kind; fetchImpl?: Fe
             <input value={q} placeholder={copy.search} aria-label={copy.search} onChange={(event) => setQ(event.target.value)} />
           </label>
           <div className={styles.filters}>
-            <Filters kind={kind} status={status} setStatus={setStatus} owner={owner} setOwner={setOwner} type={type} setType={setType} role={role} setRole={setRole} range={range} setRange={setRange} projects={projects} actors={actors} />
+            <Filters kind={kind} status={status} setStatus={setStatus} owner={owner} setOwner={setOwner} type={type} setType={setType} range={range} setRange={setRange} projects={projects} actors={actors} />
+            {kind === "users" && (
+              <button type="button" className={styles.primary} onClick={() => setCreating(true)}>创建创作者账号</button>
+            )}
           </div>
         </form>
       ) : null}
@@ -345,7 +346,7 @@ export function AdminDirectory({ kind, fetchImpl }: { kind: Kind; fetchImpl?: Fe
         <>
           <section className={styles.panel}>
             <div className={styles.panelHead}>
-              <h2>{kind === "assets" ? "可预览素材" : kind === "jobs" ? "任务队列" : kind === "users" ? "账号列表" : "审计记录"}</h2>
+              <h2>{kind === "assets" ? "可预览素材" : kind === "jobs" ? "任务队列" : kind === "users" ? "创作者账号" : "审计记录"}</h2>
               <span>{copy.count(total)}</span>
             </div>
             {phase === "empty" ? <p className={styles.footnote}>没有符合当前筛选的记录。</p> : wide ? (
@@ -358,7 +359,7 @@ export function AdminDirectory({ kind, fetchImpl }: { kind: Kind; fetchImpl?: Fe
                 <button type="button" className={styles.secondary} disabled={phase === "loading"} onClick={() => setCursor({ filters, value: nextCursor })}>加载更多</button>
               </div>
             ) : null}
-            <p className={styles.footnote}>{copy.footnote}</p>
+            {copy.footnote && <p className={styles.footnote}>{copy.footnote}</p>}
           </section>
         </>
       ) : null}
@@ -442,8 +443,6 @@ function Filters(props: {
   setOwner: (value: string) => void;
   type: string;
   setType: (value: string) => void;
-  role: string;
-  setRole: (value: string) => void;
   range: string;
   setRange: (value: string) => void;
   projects: Array<{ id: string; title: string }>;
@@ -477,11 +476,6 @@ function Filters(props: {
   if (props.kind === "users") {
     return (
       <>
-        <select className={styles.select} aria-label="角色" value={props.role} onChange={(event) => props.setRole(event.target.value)}>
-          <option value="all">全部角色</option>
-          <option value="operator">平台管理员</option>
-          <option value="creator">创作者</option>
-        </select>
         <select className={styles.select} aria-label="账号状态" value={props.status} onChange={(event) => props.setStatus(event.target.value)}>
           <option value="all">全部状态</option>
           <option value="ACTIVE">已启用</option>
@@ -565,13 +559,11 @@ function Table({ kind, items, time, onAsset, onJob, onRetry, onUser, onLog }: Ro
     const rows = items as UserItem[];
     return (
       <table className={styles.table}>
-        <thead><tr><th>用户</th><th>登录账号</th><th>角色</th><th>最近访问</th><th>状态</th><th>操作</th></tr></thead>
+        <thead><tr><th>登录账号</th><th>更新时间</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>
           {rows.map((item) => (
             <tr key={item.id}>
-              <td>{item.displayName}</td>
               <td>{item.username}</td>
-              <td>{item.roleLabel}</td>
               <td>{formatShanghai(item.activityAt, time)}</td>
               <td><Pill label={item.statusLabel} /></td>
               <td><button type="button" className={styles.linkish} onClick={() => onUser(item)}>查看</button></td>
@@ -633,8 +625,8 @@ function Cards({ kind, items, time, onAsset, onJob, onRetry, onUser, onLog }: Ro
   if (kind === "users") {
     return <div className={styles.cards}>{(items as UserItem[]).map((item) => (
       <article className={styles.card} key={item.id}>
-        <div className={styles.cardHead}><strong>{item.displayName}</strong><Pill label={item.statusLabel} /></div>
-        <small>{item.username} · {item.roleLabel}</small>
+        <div className={styles.cardHead}><strong>{item.username}</strong><Pill label={item.statusLabel} /></div>
+        <small>更新时间 · {formatShanghai(item.activityAt, time)}</small>
         <button type="button" className={styles.linkish} onClick={() => onUser(item)}>查看</button>
       </article>
     ))}</div>;
@@ -829,12 +821,11 @@ function UserDrawer({ item, onClose, onStatus }: { item: UserItem; onClose: () =
   return (
     <DrawerFrame title={item.displayName} label="账号详情" onClose={onClose}>
       <dl className={styles.meta}>
-        <div><dt>登录账号</dt><dd>{item.username}</dd></div>
+        {item.displayName !== item.username && <div><dt>登录账号</dt><dd>{item.username}</dd></div>}
         <div><dt>角色</dt><dd>{item.roleLabel}</dd></div>
         <div><dt>状态</dt><dd>{item.statusLabel}</dd></div>
-        <div><dt>最近访问</dt><dd>{item.activityAt ? formatShanghai(item.activityAt, "full") : "—"}</dd></div>
+        <div><dt>更新时间</dt><dd>{item.activityAt ? formatShanghai(item.activityAt, "full") : "—"}</dd></div>
       </dl>
-      <p>{item.activitySource === "updated_at" ? "最近访问取自账号更新时间，不是精确的上次登录时间。" : "平台管理员来自站点登录配置，不能在此降级。"}创作者不能进入 /admin。</p>
       <div className={styles.drawerActions}>
         <button type="button" className={styles.secondary} onClick={onClose}>关闭</button>
         {item.mutable ? (
@@ -860,7 +851,7 @@ function StatusDialog({ item, fetchImpl, onClose, onDone }: { item: UserItem; fe
       setError("没有调整账号状态。");
       return;
     }
-    onDone(next === "DISABLED" ? "已停用该创作者。对方不能登录。" : "已启用该创作者。对方只能进入 /studio。");
+    onDone(next === "DISABLED" ? "已停用该创作者。对方不能登录。" : "已启用该创作者。对方只能进入创作中心。");
   }
   return (
     <>
@@ -899,7 +890,6 @@ function LogDrawer({ item, onClose }: { item: LogItem; onClose: () => void }) {
 
 function CreateCreator({ fetchImpl, onClose, onCreated }: { fetchImpl: FetchLike; onClose: () => void; onCreated: () => void }) {
   const ref = useRef<HTMLFormElement>(null);
-  const [displayName, setDisplayName] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -948,12 +938,7 @@ function CreateCreator({ fetchImpl, onClose, onCreated }: { fetchImpl: FetchLike
             <img src="/design/tailadmin-v2/icon-x.svg" width={18} height={18} alt="" />
           </button>
         </div>
-        <p>公开注册仍关闭。此操作由验收或制作开通创作者账号，对方只能进入 /studio，不能访问 /admin。</p>
-        <label className={styles.field}>
-          <span>显示名</span>
-          <input value={displayName} placeholder="例如：林夏" aria-label="显示名" onChange={(event) => setDisplayName(event.target.value)} />
-          <small>显示名只在这个对话框里填写。账号表没有这一列，不会被保存。</small>
-        </label>
+        <p>创作者只能登录创作中心，不能访问管理后台。</p>
         <label className={styles.field}>
           <span>登录账号</span>
           <input value={username} placeholder="例如：linxia" aria-label="登录账号" autoComplete="off" onChange={(event) => setUsername(event.target.value)} />
@@ -965,10 +950,6 @@ function CreateCreator({ fetchImpl, onClose, onCreated }: { fetchImpl: FetchLike
         <label className={styles.field}>
           <span>确认密码</span>
           <input type="password" value={confirm} aria-label="确认密码" autoComplete="new-password" onChange={(event) => setConfirm(event.target.value)} />
-        </label>
-        <label className={styles.field}>
-          <span>角色</span>
-          <input readOnly aria-label="角色" value="创作者（不可改为工作空间或其他租户角色）" />
         </label>
         {error ? <p role="alert">{error}</p> : null}
         <div className={styles.dialogActions}>

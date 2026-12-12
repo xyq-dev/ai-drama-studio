@@ -52,7 +52,7 @@ function enter(value = secret) {
   fireEvent.change(input, { target: { value } });
 }
 function saveKey() {
-  fireEvent.click(button("接入设置"));
+  fireEvent.click(button("管理密钥"));
   const replace = screen.queryByRole("button", { name: "更换" });
   if (replace) fireEvent.click(replace);
   enter();
@@ -77,18 +77,17 @@ afterEach(() => {
 
 it("saves once at a pinned address without synchronizing, persists a mask after refresh, then explicitly lists and selects a writing ID", async () => {
   let view = initial;
-  const changed = vi.fn();
-  const choose = vi.fn();
+  const choose = vi.spyOn(window.location, "assign").mockImplementation(() => {});
   const fetch = install((url, init) => {
     if (init?.method === "PUT") view = stored;
     if (url.endsWith("/sync")) view = listed;
     return Response.json(view);
   });
-  const mount = () => render(<FfApiConnectionCard onChanged={changed} onChooseModel={choose} />);
+  const mount = () => render(<FfApiConnectionCard />);
   const page = mount();
   await screen.findByText("待添加密钥");
   expect(button("同步模型").disabled).toBe(true);
-  fireEvent.click(button("接入设置"));
+  fireEvent.click(button("添加密钥"));
   const base = screen.getByLabelText("服务地址") as HTMLInputElement;
   expect(base.readOnly).toBe(true);
   expect(base.value).toBe(FF_API_BASE_URL);
@@ -126,8 +125,9 @@ it("saves once at a pinned address without synchronizing, persists a mask after 
   expect(screen.queryByText("模型甲")).toBeNull();
   fireEvent.change(search, { target: { value: "REVISION.2" } });
   fireEvent.click(button("用于编剧"));
-  expect(choose).toHaveBeenCalledExactlyOnceWith("writer:revision.2");
-  expect(changed).toHaveBeenCalledTimes(2);
+  expect(choose).toHaveBeenCalledExactlyOnceWith(
+    "/admin/features?feature=writing&vendor=ff-api&model=writer%3Arevision.2",
+  );
   expect(fetch.mock.calls.slice(2).map(([url, init]) => [url, init?.method])).toEqual([
     [ff, "GET"],
     [ff + "/sync", "POST"],
@@ -224,7 +224,7 @@ it("keeps credentials inside the drawer and restores focus when the edit is canc
   const fetch = install(() => Response.json(initial));
   render(<FfApiConnectionCard />);
   await screen.findByText("待添加密钥");
-  const open = button("接入设置");
+  const open = button("添加密钥");
   open.focus();
   fireEvent.click(open);
   expect(document.activeElement).toBe(screen.getByLabelText("API Key"));
@@ -246,7 +246,7 @@ it("does not mount FF settings for a creator", async () => {
   const fetch = install(() => Response.json(initial), true);
   render(<AiModelVendorSettings vendorId="ff-api" />);
   await screen.findByText("没有配置权限");
-  expect(screen.queryByRole("button", { name: "接入设置" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /添加密钥|管理密钥/ })).toBeNull();
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -267,7 +267,7 @@ it("finds FF and MiniMax under channel management while existing direct settings
     }
     return Response.json({}, { status: 503 });
   });
-  render(<AiModelCatalog />);
+  const catalog = render(<AiModelCatalog />);
   const miniRow = within((await screen.findByRole("link", { name: "MiniMax" })).closest("li")!);
   await miniRow.findByText("待添加密钥");
   fireEvent.click(miniRow.getByRole("button", { name: "添加密钥" }));
@@ -275,17 +275,22 @@ it("finds FF and MiniMax under channel management while existing direct settings
   enter();
   fireEvent.click(button("保存密钥"));
   await miniRow.findByText("密钥已保存");
-  const ffRow = within(screen.getByRole("link", { name: "FF API" }).closest("li")!);
-  fireEvent.click(ffRow.getByRole("button", { name: "添加密钥" }));
+  const link = screen.getByRole("link", { name: "FF API 接入设置" });
+  expect(link.getAttribute("href")).toBe("/admin/ai-models/ff-api");
+  expect(within(link.closest("li")!).queryByRole("button", { name: "添加密钥" })).toBeNull();
+  catalog.unmount();
+  render(<AiModelVendorSettings vendorId="ff-api" />);
+  await screen.findByText("待添加密钥");
+  fireEvent.click(button("添加密钥"));
   enter();
   fireEvent.click(button("保存密钥"));
-  await ffRow.findByText("密钥已保存 · 待同步");
+  await screen.findByText("密钥已保存 · 待同步");
   expect(writes).toEqual([
     [mini, { expectedRevision: 0, apiKey: secret }],
     [ff, { expectedRevision: 0, secretAction: "replace", apiKey: secret }],
   ]);
   expect(screen.queryByDisplayValue(secret)).toBeNull();
-  expect(fetch).toHaveBeenCalledTimes(6);
+  expect(fetch).toHaveBeenCalledTimes(8);
 });
 
 it("can save the OpenAI channel credential from the list without a model or a successful FF settings read", async () => {

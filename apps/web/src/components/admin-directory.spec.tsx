@@ -123,17 +123,19 @@ it("creates a creator only with a password and never prints that password", asyn
     if (String(input).includes("/auth/session")) return session("operator");
     if (init?.method === "POST") return json({ id: "u1", username: "linxia", status: "ACTIVE", role: "creator" });
     return json({
-      items: [{ id: "operator", displayName: "平台管理员", username: "admin", role: "operator", roleLabel: "平台管理员", status: "ACTIVE", statusLabel: "已启用", activityAt: null, activitySource: "unknown", mutable: false }],
-      total: 1,
+      items: [],
+      total: 0,
       publicRegistrationEnabled: false,
     });
   });
   render(<AdminDirectory kind="users" fetchImpl={fetchImpl} />);
   fireEvent.click(await screen.findByRole("button", { name: "创建创作者账号" }));
   const dialog = screen.getByRole("dialog");
-  expect(within(dialog).getByText(/公开注册仍关闭/)).toBeTruthy();
-  expect(within(dialog).getByText(/不能访问 \/admin/)).toBeTruthy();
-  expect((within(dialog).getByLabelText("角色") as HTMLInputElement).value).toContain("创作者");
+  expect(fetchImpl.mock.calls.some(([path]) => path.endsWith("/admin/users?role=creator"))).toBe(true);
+  expect(screen.queryByRole("combobox", { name: "角色" })).toBeNull();
+  expect(within(dialog).getByText(/不能访问管理后台/)).toBeTruthy();
+  expect(within(dialog).queryByLabelText("角色")).toBeNull();
+  expect(within(dialog).queryByLabelText("显示名")).toBeNull();
   fireEvent.change(within(dialog).getByLabelText("登录账号"), { target: { value: "linxia" } });
   fireEvent.change(within(dialog).getByLabelText("密码"), { target: { value: "synthetic-creator-password-A1" } });
   fireEvent.change(within(dialog).getByLabelText("确认密码"), { target: { value: "different-password" } });
@@ -205,9 +207,9 @@ it("shows a preview error and retries the content request", async () => {
     return json({ items: [ASSET], total: 1, projects: [] });
   });
   render(<AdminDirectory kind="assets" fetchImpl={fetchImpl} />);
-  expect(await screen.findByText(/素材来自制作任务产出，不在此页上传原始文件/)).toBeTruthy();
+  expect(await screen.findByText(/按作品和类型查看分镜图、音频和视频/)).toBeTruthy();
   expect(document.body.textContent).not.toContain("来自制任务");
-  fireEvent.click(screen.getByRole("button", { name: "预览" }));
+  fireEvent.click(await screen.findByRole("button", { name: "预览" }));
   const dialog = screen.getByRole("dialog");
   expect(await within(dialog).findByRole("alert")).toBeTruthy();
   expect(within(dialog).getByRole("alert").textContent).toContain("暂时无法预览这份素材");

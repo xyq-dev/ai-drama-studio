@@ -311,3 +311,59 @@
   .quotaToggle input { min-height: 0; }
   .membershipList .card { margin: 12px 0 0; }
 }
+
+.userTabs {
+  display: flex;
+  gap: 16px;
+  margin-top: 12px;
+  border-bottom: 1px solid var(--admin-line, #dce2ea);
+}
+.userTabs button {
+  padding: 0 12px;
+  min-height: 44px;
+  color: var(--admin-muted, #475467);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+}
+.userTabs button[aria-pressed="true"] {
+  color: #3349bb;
+  border-bottom-color: #465fff;
+  font-weight: 600;
+}
+.userTabs + .page { padding: 0; }
+.userTabs + section.page { padding-top: 16px; }
+
+.staffToolbar, .inviteForm, .staffList {
+  margin-top: 16px;
+  border: 1px solid var(--admin-line, #dce2ea);
+  border-radius: 12px;
+  padding: 14px 16px;
+  background: #fff;
+}
+.staffToolbar, .inviteForm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.staffToolbar .search { flex: 1 1 180px; }
+.staffToolbar .search input { min-width: 0; padding: 0; }
+.inviteForm { align-items: end; font-size: 14px; }
+.inviteForm .field { flex: 1 1 170px; margin: 0; min-width: 0; }
+.inviteForm input, .inviteForm select { min-width: 0; }
+.inviteLink { overflow-wrap: anywhere; }
+.staffList { padding: 8px; }
+.staffList th { border-top: 0; }
+.staffList td button + button { margin-left: 14px; }
+@media (max-width: 1023px) {
+  .staffToolbar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .staffToolbar .search, .staffToolbar button { grid-column: 1 / -1; }
+  .staffToolbar select { min-width: 0; }
+  .userTabs + .page :is(button, input, select) { min-height: 44px; }
+  .staffList .card { margin: 4px; overflow-wrap: anywhere; }
+  .staffList .card + .card { margin-top: 12px; }
+}

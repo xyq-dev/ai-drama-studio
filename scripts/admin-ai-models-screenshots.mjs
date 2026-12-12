@@ -57,7 +57,7 @@ async function setWritingKey(page, vendor, fixtureKey, modelId) {
   if (vendor === "bailian") await editor.getByLabel("业务空间 ID").fill("llm-isolated");
   await editor.getByRole("button", { name: "保存密钥" }).click();
   await editor.waitFor({ state: "detached" });
-  await gotoReady(page, "/admin/features?feature=writing", "模型与密钥");
+  await gotoReady(page, "/admin/features?feature=writing", "功能配置");
   await page.getByRole("button", { name: "配置编剧" }).click();
   await chooseWritingModel(page, vendor, modelId);
   const rebind = page.getByRole("checkbox", { name: /使用渠道最新密钥/ });
@@ -219,7 +219,7 @@ async function walkDesktop(page) {
     .catch(() => {});
   await shot(page, "desktop-vendor-catalog-openai-saved");
 
-  await gotoReady(page, "/admin/features?feature=writing", "模型与密钥");
+  await gotoReady(page, "/admin/features?feature=writing", "功能配置");
   await page.getByRole("button", { name: "配置编剧" }).waitFor();
   assert.equal(await page.getByRole("region", { name: "配置变更" }).count(), 0);
   await shot(page, "desktop-writing-current-empty");
@@ -322,7 +322,7 @@ async function walkMobile(page) {
   await page.getByText("密钥已保存 · 连接待测试").first().waitFor();
   await shot(page, "mobile-openai-settings");
 
-  await gotoReady(page, "/admin/features?feature=writing", "模型与密钥");
+  await gotoReady(page, "/admin/features?feature=writing", "功能配置");
   // After desktop walk, writing is enabled on Bailian and leftover test receipts are cleared.
   await page
     .locator('[data-feature="writing"]')
@@ -367,7 +367,7 @@ try {
   await walkMobile(mobilePage);
 
   // Mobile writing states. Each primary action is scrolled into view, hit-tested, and clicked.
-  await gotoReady(mobilePage, "/admin/features?feature=writing", "模型与密钥");
+  await gotoReady(mobilePage, "/admin/features?feature=writing", "功能配置");
   await setWritingKey(mobilePage, "deepseek", KEYS.deepseekFail, "deepseek-flash");
   await mobilePage.getByRole("button", { name: "保存草稿", exact: true }).click();
   await mobilePage.getByText("草稿已保存 · 待验证").waitFor();

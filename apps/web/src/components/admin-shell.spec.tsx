@@ -106,7 +106,7 @@ it("shows the four formal groups and Hongguo admin branding", async () => {
   const crumb = screen.getByRole("navigation", { name: "面包屑" });
   expect(crumb.textContent).toContain("管理后台");
   expect(crumb.textContent).toContain("功能配置");
-  expect(crumb.textContent).toContain("模型与密钥");
+  expect(crumb.textContent).not.toContain("模型与密钥");
   expect(crumb.textContent).not.toContain("模型与 API");
   expect(crumb.textContent).not.toContain("运维");
 });
@@ -126,6 +126,8 @@ it("uses the works breadcrumb instead of the old ops label", async () => {
   expect(
     within(screen.getByRole("navigation", { name: "管理菜单" })).queryByText("规划中"),
   ).toBeNull();
+  expect(document.querySelectorAll('a[href="/studio"]')).toHaveLength(1);
+  expect(screen.getAllByText("退出")).toHaveLength(1);
   const toggle = screen.getByRole("button", { name: "账户" });
   const menu = document.getElementById(toggle.getAttribute("popovertarget")!);
   expect(menu?.getAttribute("popover")).toBe("auto");
@@ -352,7 +354,7 @@ it("does not navigate away when the logout receipt is lost", async () => {
   expect(screen.getByText("正文")).toBeTruthy();
 });
 
-it("highlights AI 大模型, expands the vendor submenu, and uses the catalog breadcrumb", async () => {
+it("lists vendors once on the catalog page and keeps its breadcrumb", async () => {
   navState.pathname = "/admin/ai-models";
   ({ AdminShell } = await import("./admin-shell"));
   render(
@@ -367,15 +369,8 @@ it("highlights AI 大模型, expands the vendor submenu, and uses the catalog br
   expect(
     within(nav).getByRole("link", { name: "功能配置" }).getAttribute("aria-current"),
   ).toBeNull();
-  expect(within(nav).getByRole("link", { name: "OpenAI" }).getAttribute("href")).toBe(
-    "/admin/ai-models/openai",
-  );
-  expect(within(nav).getByRole("link", { name: "DeepSeek" })).toBeTruthy();
-  expect(within(nav).getByRole("link", { name: "阿里云百炼" })).toBeTruthy();
-  expect(within(nav).getByRole("link", { name: "FF API" }).getAttribute("href")).toBe("/admin/ai-models/ff-api");
-  expect(within(nav).getByRole("link", { name: "MiniMax" }).getAttribute("href")).toBe("/admin/ai-models/minimax");
+  expect(within(nav).queryByRole("list", { name: "供应商" })).toBeNull();
   expect(screen.queryByText("运营示例")).toBeNull();
-  expect(within(nav).getByRole("link", { name: "Anthropic (Claude)" })).toBeTruthy();
   const crumb = screen.getByRole("navigation", { name: "面包屑" });
   expect(crumb.textContent).toContain("管理后台");
   expect(crumb.textContent).toContain("AI 大模型");

@@ -350,26 +350,6 @@
   font-weight: 700;
   min-width: 0;
 }
-.sampleBadge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 999px;
-  background: var(--admin-soft);
-  color: var(--admin-muted);
-  font-size: 13px;
-  line-height: 20px;
-  white-space: nowrap;
-}
-.sampleBadge::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #98a2b3;
-}
 .directory {
   display: inline-flex;
   align-items: center;

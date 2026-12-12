@@ -71,7 +71,7 @@ const NAV_GROUPS: NavGroup[] = [
 ];
 
 function crumbFor(pathname: string): string[] {
-  if (isFeatureConfigPath(pathname)) return ["管理后台", "功能配置", "模型与密钥"];
+  if (isFeatureConfigPath(pathname)) return ["管理后台", "功能配置"];
   if (pathname === AI_MODELS_CATALOG_HREF) return ["管理后台", "AI 大模型", "渠道与密钥"];
   if (isAiModelsPath(pathname)) {
     const vendor = AI_MODEL_CHANNELS.find((item) => pathname === item.href);
@@ -85,7 +85,7 @@ function crumbFor(pathname: string): string[] {
   if (pathname.startsWith("/admin/membership")) return ["管理后台", "系统管理", "会员管理"];
   if (pathname.startsWith("/admin/logs")) return ["管理后台", "系统管理", "操作日志"];
   if (pathname.startsWith("/settings/storage")) return ["管理后台", "系统管理", "对象存储"];
-  return ["管理后台", "功能配置", "模型与密钥"];
+  return ["管理后台", "功能配置"];
 }
 
 function mobileCategory(pathname: string): string {
@@ -249,7 +249,8 @@ export function AdminShell({ children }: { children: ReactNode }) {
       <ul className={styles.navList}>
         {PRIMARY_LINKS.map((link) => {
           const current = isCurrent(pathname, link.href);
-          const expandVendors = link.href === AI_MODELS_CATALOG_HREF && isAiModelsPath(pathname);
+          const expandVendors =
+            link.href === AI_MODELS_CATALOG_HREF && current && pathname !== link.href;
           return (
             <li key={link.href}>
               <a
@@ -307,6 +308,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
     </nav>
   );
 
+  const showAccountMenu = wide && isWorksList && access === "operator";
   const accountActions = (
     <>
       <a className={styles.footerLink} href="/studio">返回创作中心</a>
@@ -330,7 +332,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
           </>
         ) : null}
       </div>
-      <div className={styles.adminActions}>{accountActions}</div>
+      {!showAccountMenu && <div className={styles.adminActions}>{accountActions}</div>}
     </div>
   );
 
@@ -397,7 +399,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
               </a>
             )}
           </div>
-          {wide && isWorksList && access === "operator" ? (
+          {showAccountMenu ? (
             <>
               <button type="button" className={styles.accountToggle} popoverTarget={accountMenuId}>
                 账户<img src="/design/tailadmin-v2/icon-chevron.svg" width={15} height={15} alt="" />
@@ -406,11 +408,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
                 {accountActions}
               </div>
             </>
-          ) : wide ? (
-            !isAiModelsPath(pathname) && !isFeatureConfigPath(pathname) && (
-              <span className={styles.sampleBadge}>运营示例</span>
-            )
-          ) : (
+          ) : wide ? null : (
             <button
               ref={opener}
               type="button"
