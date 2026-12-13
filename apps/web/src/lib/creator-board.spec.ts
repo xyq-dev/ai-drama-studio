@@ -1,0 +1,159 @@
+import { describe, expect, it } from "vitest";
+import type { SpeechBinding, SpeechPlanView, SpeechTakesPage } from "@ai-drama/contracts";
+import {
+  assembleShot,
+  clearEpisodeVoices,
+  ensureRegenKey,
+  ideaWithFrame,
+  loadBoard,
+  matchLineAudio,
+  nextPlayable,
+  readEpisodeVoices,
+  saveEpisodeVoices,
+  writeRegen,
+  type BoardLine,
+} from "./creator-board";
+
+const EPISODE = "11111111-1111-4111-8111-111111111111";
+const OTHER = "11111111-1111-4111-8111-111111111112";
+const SHOT = "22222222-2222-4222-8222-222222222221";
+const REVISION = "22222222-2222-4222-8222-222222222229";
+const LINE_A = "66666666-6666-4666-8666-666666666661";
+const LINE_B = "66666666-6666-4666-8666-666666666662";
+const INPUT_A = "55555555-5555-4555-8555-555555555551";
+const INPUT_B = "55555555-5555-4555-8555-555555555552";
+const ASSET_A = "77777777-7777-4777-8777-777777777771";
+const ASSET_B = "77777777-7777-4777-8777-777777777772";
+const VOICE = "44444444-4444-4444-8444-444444444441";
+const CHARACTER = "33333333-3333-4333-8333-333333333331";
+
+function memory(): Storage {
+  const values = new Map<string, string>();
+  return {
+    get length() { return values.size; },
+    clear: () => values.clear(),
+    getItem: (key) => values.get(key) ?? null,
+    key: (index) => [...values.keys()][index] ?? null,
+    removeItem: (key) => values.delete(key),
+    setItem: (key, value) => values.set(key, value),
+  };
+}
+
+function line(key: string, shotRevisionId: string, episodeId: string, status: BoardLine["status"]): BoardLine {
+  return {
+    key, lineId: key, lineInputRevisionId: key, shotRevisionId, episodeId, speakerId: "narrator", speakerName: "旁白",
+    delivery: "", text: key, assetId: status === "ready" ? ASSET_A : null, durationMs: 1000, status,
+  };
+}
+
+describe("creator board voice matching", () => {
+  it("matches a take by line and input revision when the lists are reversed", () => {
+    const audio = matchLineAudio(
+      { lineId: LINE_A, lineInputRevisionId: INPUT_A },
+      [
+        { assetId: ASSET_B, lineId: LINE_B, lineInputRevisionId: INPUT_B, durationMs: 2500, selectable: true },
+        { assetId: ASSET_A, lineId: LINE_A, lineInputRevisionId: INPUT_A, durationMs: 2900, selectable: true },
+      ],
+      [
+        { lineId: LINE_B, takeAssetId: ASSET_B, lineInputRevisionId: INPUT_B },
+        { lineId: LINE_A, takeAssetId: ASSET_A, lineInputRevisionId: INPUT_A },
+      ],
+    );
+    expect(audio).toEqual({ assetId: ASSET_A, durationMs: 2900, status: "ready" });
+    expect(matchLineAudio(
+      { lineId: LINE_A, lineInputRevisionId: INPUT_A },
+      [],
+      [{ lineId: LINE_A, takeAssetId: ASSET_A, lineInputRevisionId: INPUT_A, usable: true, durationMs: 2900 }],
+    )).toEqual({ assetId: ASSET_A, durationMs: 2900, status: "ready" });
+  });
+
+  it("marks audio stale when the selected take belongs to an older line revision", () => {
+    expect(matchLineAudio(
+      { lineId: LINE_A, lineInputRevisionId: INPUT_A },
+      [{ assetId: ASSET_A, lineId: LINE_A, lineInputRevisionId: INPUT_B, durationMs: 2900, selectable: true }],
+      [{ lineId: LINE_A, takeAssetId: ASSET_A, lineInputRevisionId: INPUT_B }],
+    ).status).toBe("stale");
+  });
+
+  it("keeps the shot when the voice plan cannot be read", async () => {
+    const board = await loadBoard({
+      project: async () => ({ title: "末班车暗号" }),
+      episodes: async () => ({ items: [{ id: EPISODE, episodeNo: 1 }] }),
+      scenes: async () => ({ items: [{ entityId: "scene-1" }] }),
+      shots: async () => ({ items: [{ entityId: SHOT, currentRevisionId: REVISION, storyboard: {
+        ordinal: 2, shotType: "近景", camera: "固定", action: "她打开红色信封", dialogue: "师傅，这封信是谁放的？",
+        durationHint: null, plannedDurationMs: 10000, promptText: "雨夜车厢，红色信封", sourceScene: "雨夜上车",
+        location: "末班车", characters: [], candidates: [], selectedAssetId: null,
+      } }] }),
+      capabilities: async () => null,
+      bindings: async () => [],
+      plan: async () => { throw new Error("voice unread"); },
+      takes: async () => null,
+    });
+    expect(board.shots).toHaveLength(1);
+    expect(board.shots[0]?.lines[0]?.text).toBe("师傅，这封信是谁放的？");
+    expect(board.shots[0]?.lines[0]?.status).toBe("unassigned");
+    expect(board.voiceNote).toContain("对白和剧本仍在");
+    expect(board.shots[0]?.imageStatus).toBe("missing");
+  });
+
+  it("binds the spoken line to the revision id returned by the server", () => {
+    const binding = { id: CHARACTER, speakerId: CHARACTER, rowVersion: 1, currentRevision: { id: VOICE } } as SpeechBinding;
+    const plan = { currentRevision: { lines: [{
+      lineId: LINE_A, lineInputRevisionId: INPUT_A, speakerBindingRevisionId: VOICE, emotion: "压低声音", displayText: "师傅，这封信是谁放的？",
+    }] } } as SpeechPlanView;
+    const takes = {
+      items: [{ assetId: ASSET_B, lineId: LINE_B, lineInputRevisionId: INPUT_B, durationMs: 1, selectable: true }, { assetId: ASSET_A, lineId: LINE_A, lineInputRevisionId: INPUT_A, durationMs: 2900, selectable: true }],
+      selected: [{ lineId: LINE_A, takeAssetId: ASSET_A, lineInputRevisionId: INPUT_A }],
+    } as SpeechTakesPage;
+    const shot = assembleShot({ id: EPISODE, episodeNo: 1 }, {
+      entityId: SHOT, currentRevisionId: REVISION, storyboard: {
+        ordinal: 2, shotType: "近景", camera: "固定", action: "她打开红色信封", dialogue: "旧文本",
+        durationHint: null, plannedDurationMs: 10000, promptText: "雨夜车厢", sourceScene: "雨夜上车",
+        location: "末班车", characters: [{ id: CHARACTER, name: "林夏" }], candidates: [], selectedAssetId: null,
+      },
+    }, [binding], plan, takes);
+    expect(shot.shotRevisionId).toBe(REVISION);
+    expect(shot.shotId).toBe(SHOT);
+    expect(shot.lines[0]).toMatchObject({ lineId: LINE_A, speakerName: "林夏", assetId: ASSET_A, status: "ready" });
+  });
+
+  it("walks the next playable line in the episode and stops inside one shot", () => {
+    const lines = [
+      line(LINE_A, SHOT, EPISODE, "ready"),
+      line(LINE_B, SHOT, EPISODE, "stale"),
+      line("next", "shot-2", EPISODE, "ready"),
+      line("other", "shot-3", OTHER, "ready"),
+    ];
+    expect(nextPlayable(lines, { lineKey: LINE_A, paused: false, scope: "episode" })).toBe("next");
+    expect(nextPlayable(lines, { lineKey: "next", paused: false, scope: "episode" })).toBeNull();
+    expect(nextPlayable(lines, { lineKey: LINE_A, paused: false, scope: "shot" })).toBeNull();
+    expect(nextPlayable(lines, { lineKey: LINE_A, paused: false, scope: "line" })).toBeNull();
+  });
+
+  it("stores a voice choice on one episode only and reuses one regeneration key", () => {
+    const storage = memory();
+    saveEpisodeVoices(storage, "project", EPISODE, [{ speakerId: CHARACTER, catalogVoiceId: "warm", speed: 1 }]);
+    saveEpisodeVoices(storage, "project", OTHER, [{ speakerId: CHARACTER, catalogVoiceId: "low", speed: 0.9 }]);
+    expect(readEpisodeVoices(storage, "project")[EPISODE]?.[0]?.catalogVoiceId).toBe("warm");
+    expect(readEpisodeVoices(storage, "project")[OTHER]?.[0]?.catalogVoiceId).toBe("low");
+    clearEpisodeVoices(storage, "project", EPISODE);
+    expect(readEpisodeVoices(storage, "project")[EPISODE]).toBeUndefined();
+    expect(readEpisodeVoices(storage, "project")[OTHER]?.[0]?.catalogVoiceId).toBe("low");
+
+    const first = ensureRegenKey(storage, INPUT_A);
+    writeRegen(storage, INPUT_A, { ...first, quoteId: "quote-1", jobId: null, maximumAmount: "1.00" });
+    const second = ensureRegenKey(storage, INPUT_A);
+    expect(second.key).toBe(first.key);
+    expect(second.quoteId).toBe("quote-1");
+    expect(ensureRegenKey(storage, INPUT_B).key).not.toBe(first.key);
+  });
+
+  it("adds a frame note only when a person picks one", () => {
+    const empty = ideaWithFrame("", "");
+    const framed = ideaWithFrame("雨夜来信", "9:16");
+    expect(empty.ok && empty.idea).toBe("");
+    expect(framed.ok && framed.idea).toBe("雨夜来信 画面比例9:16。");
+    expect(ideaWithFrame("词".repeat(300), "9:16").ok).toBe(false);
+  });
+});

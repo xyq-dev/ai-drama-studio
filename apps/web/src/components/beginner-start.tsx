@@ -48,7 +48,7 @@ export function BeginnerStart({ active }: { active: "/create" | undefined }) {
   }, [entry]);
 
   return (
-    <BeginnerShell active={active ?? "/"}>
+    <BeginnerShell active={active ?? "/"} navigationMode={entry === "#auto-start" ? "top" : "sidebar"} headerContent={entry === "#auto-start" ? <nav aria-label="创作导航"><a href="/" aria-current="page">创作中心</a><a href="/studio">我的作品</a></nav> : undefined}>
       <main className={entry === "#auto-start" ? styles.autoPage : `${styles.page} ${styles.startPage}`}>
         {!entry ? <p role="status">正在加载创作中心…</p>
           : entry === "#series-start" ? <div id="series-start"><SeriesWritingStart /></div>

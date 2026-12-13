@@ -26,6 +26,7 @@ import type { AutoStoryboardImageProviderKey } from "@ai-drama/contracts";
 import { ApiError, StudioClient } from "../lib/studio-client";
 import { LIMITS } from "../lib/studio-model";
 import { suggestTitle } from "../lib/beginner-start";
+import { ideaWithFrame } from "../lib/creator-board";
 import { TitleWritingError, TitleWritingUnconfirmedError, isEntityId, providerTarget, tokenRequired } from "../lib/title-writing-client";
 import {
   AutoCreationClient,
@@ -44,6 +45,7 @@ const DRAFT_KEY = "auto-creation:start";
 const EPISODE_COUNTS = [1, 2, 3, 4, 5, 6];
 const SECONDS = [{ value: 60, label: "约 1 分钟" }, { value: 90, label: "约 1.5 分钟" }];
 const GENRES = ["玄幻修仙", "都市情感", "豪门甜宠", "穿越重生", "悬疑推理", "年代家庭"] as const;
+const FRAMES = [{ value: "", label: "AI 自选" }, { value: "9:16", label: "9:16 竖屏" }, { value: "16:9", label: "16:9 横屏" }, { value: "1:1", label: "1:1" }] as const;
 
 /** One start whose result is not confirmed: the frozen request and the keys of both writes. */
 interface PendingAutoStart {
@@ -168,6 +170,7 @@ export function AutoCreationStart() {
   const [storyboardImageProvider, setStoryboardImageProvider] = useState<AutoStoryboardImageProviderKey>("openai-media");
   const [autoStoryboardAfterScripts, setAutoStoryboardAfterScripts] = useState(false);
   const [genre, setGenre] = useState("");
+  const [frame, setFrame] = useState("");
   const [audience, setAudience] = useState("");
   const [maxCharacters, setMaxCharacters] = useState("");
   const [maxLocations, setMaxLocations] = useState("");
@@ -302,9 +305,11 @@ export function AutoCreationStart() {
     if (constraintProblem) return setError(constraintProblem);
     if (needsToken && token.trim().length === 0) return setError("请先填写操作者令牌。");
     if (materialText.trim().length > 0 && !materialRights) return setError("请确认你拥有这份资料的使用权限，或清空资料。");
+    const framed = ideaWithFrame(idea, frame);
+    if (!framed.ok) return setError(framed.error);
     const source = storyboardSource === "upload" ? "upload" as const : "model" as const;
     const request: AutoStartBody = {
-      idea: idea.trim(),
+      idea: framed.idea,
       constraints: {
         genre: genre.trim(), audience: audience.trim(), maxCharacters: valueOr(charactersParsed, null), maxLocations: valueOr(locationsParsed, null),
         forbiddenThemes, endingRequirement: ending.trim(),
@@ -340,10 +345,11 @@ export function AutoCreationStart() {
 
   const research = options?.research;
   return (
-    <section id="auto-start" aria-labelledby="auto-start-title" data-testid="auto-creation-start">
+    <div className={autoStyles.home} data-testid="auto-creation-start">
+    <section id="auto-start" aria-labelledby="auto-start-title">
       <header className={autoStyles.intro}>
         <h1 id="auto-start-title">AI 自动创作</h1>
-        <p>留空即可由 AI 选题、写分集剧本并检查质量。</p>
+        <p>可以先写下灵感，也可以直接开始。剧本、分镜、配音和提示词一次生成。</p>
       </header>
       <div className={`${styles.startCard} ${autoStyles.autoCard}`}>
         {pending && !busy ? (
@@ -357,6 +363,7 @@ export function AutoCreationStart() {
             </p>
           </div>
         ) : null}
+        <button className={autoStyles.autoChoice} type="button" aria-pressed={shownGenre === ""} disabled={locked} onClick={() => setGenre("")}>AI 自选</button>
         <fieldset className={autoStyles.genres} disabled={locked}>
           <legend className={autoStyles.fieldTitle}>题材（可选）</legend>
           <div className={autoStyles.genreCards}>
@@ -390,6 +397,14 @@ export function AutoCreationStart() {
             </select>
           </div>
         </div>
+        <fieldset className={autoStyles.frames} disabled={locked}>
+          <legend className={autoStyles.fieldTitle}>画面比例</legend>
+          <div role="group" aria-label="画面比例">
+            {FRAMES.map((option) => (
+              <button key={option.value || "auto"} type="button" aria-pressed={frame === option.value} onClick={() => setFrame(option.value)}>{option.label}</button>
+            ))}
+          </div>
+        </fieldset>
         <details className={autoStyles.settings}>
           <summary>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
@@ -575,5 +590,18 @@ export function AutoCreationStart() {
         {error ? <p className={styles.error} role="alert">{error}</p> : null}
       </div>
     </section>
+    <aside className={autoStyles.rail} aria-label="这次会生成什么">
+      <p className={autoStyles.fieldTitle}>一次完成</p>
+      <ul>
+        <li>完整剧本</li>
+        <li>剧情图片</li>
+        <li>角色配音</li>
+        <li>场景提示词</li>
+        <li>视频提示词</li>
+      </ul>
+      <p>不填灵感也可以开始。题材、集数、时长和画面比例都可以交给 AI。供应商和密钥由后台配置，这里不用填写。</p>
+      <p>右侧示例不会写入作品。生图或配音未接通时，剧本、对白和提示词仍会保留。</p>
+    </aside>
+    </div>
   );
 }

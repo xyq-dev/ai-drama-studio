@@ -1,0 +1,148 @@
+.page {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 20px 24px calc(28px + env(safe-area-inset-bottom));
+  min-width: 0;
+  overflow-x: clip;
+  color: var(--studio-text);
+}
+
+.header, .shotHead, .line, .promptHead, .settingsActions, .playerBar, .nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.nav { justify-content: flex-start; }
+
+.header { justify-content: space-between; margin-bottom: 16px; }
+.title { margin: 0; font-size: 22px; line-height: 1.35; overflow-wrap: anywhere; }
+.back, .textButton, .iconButton, .primary, .secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  border-radius: 8px;
+  padding: 0 14px;
+  font-size: 14px;
+  text-decoration: none;
+}
+.back, .secondary, .textButton, .iconButton {
+  border: 1px solid var(--studio-line);
+  background: var(--studio-card);
+  color: var(--studio-text);
+}
+.primary { border: 0; background: var(--studio-accent); color: white; }
+.primary:disabled, .secondary:disabled, .iconButton:disabled { cursor: not-allowed; opacity: .55; }
+.textButton { background: transparent; }
+
+.layout {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr) minmax(280px, 380px);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+
+.column {
+  min-width: 0;
+  border: 1px solid var(--studio-line);
+  border-radius: 12px;
+  background: var(--studio-card);
+  padding: 12px;
+}
+
+.directory { max-height: calc(100dvh - 140px); overflow: auto; }
+.scene { margin: 12px 0 6px; color: var(--studio-muted); font-size: 13px; }
+.shotButton {
+  display: grid;
+  width: 100%;
+  min-height: 44px;
+  margin: 0 0 6px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--studio-text);
+  text-align: left;
+}
+.shotButton[aria-current="true"] { border-color: var(--studio-accent-line); background: var(--studio-selected); }
+.shotMeta, .muted, .status { color: var(--studio-muted); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+
+.frame {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 9 / 16;
+  max-height: 520px;
+  margin: 8px auto;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #16130f;
+}
+.frame img { width: 100%; height: 100%; object-fit: cover; }
+.frame p { margin: 0; padding: 16px; color: white; text-align: center; }
+
+.line {
+  align-items: flex-start;
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 8px;
+}
+.line[data-playing="true"] { background: var(--studio-selected); }
+.line p { flex: 1 1 16rem; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.prompt { margin-top: 14px; }
+.prompt pre {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.tabs { display: none; }
+
+.dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: end center;
+  padding: 16px;
+  padding-bottom: calc(16px + env(safe-area-inset-bottom));
+  background: rgb(16 12 9 / .4);
+}
+.sheet {
+  width: min(560px, 100%);
+  max-height: min(78dvh, 720px);
+  overflow: auto;
+  border-radius: 16px 16px 0 0;
+  background: var(--studio-card);
+  padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
+}
+.voices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.voices button { min-height: 44px; overflow-wrap: anywhere; }
+.script { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.7; }
+
+@media (max-width: 1024px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .directory { max-height: 240px; }
+}
+
+@media (max-width: 767px) {
+  .page { padding: 12px 16px calc(88px + env(safe-area-inset-bottom)); }
+  .title { font-size: 18px; }
+  .tabs { display: flex; }
+  .prompt[data-hidden="true"] { display: none; }
+  .playerBar {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    margin: 12px -16px 0;
+    padding: 8px 16px calc(8px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--studio-line);
+    background: var(--studio-card);
+  }
+  .voices { grid-template-columns: minmax(0, 1fr); }
+}
