@@ -418,8 +418,6 @@ div.autoCard { padding: clamp(22px, 2vw, 32px); margin-bottom: 0; }
   grid-template-columns: minmax(0, 1fr) minmax(220px, 300px);
   gap: 20px;
   align-items: start;
-  max-width: 1320px;
-  margin: 0 auto;
   min-width: 0;
 }
 .autoChoice, .frames button {

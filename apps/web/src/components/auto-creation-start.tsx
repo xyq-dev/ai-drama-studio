@@ -345,8 +345,8 @@ export function AutoCreationStart() {
 
   const research = options?.research;
   return (
-    <div className={autoStyles.home}>
-    <section id="auto-start" aria-labelledby="auto-start-title" data-testid="auto-creation-start">
+    <div className={autoStyles.home} data-testid="auto-creation-start">
+    <section id="auto-start" aria-labelledby="auto-start-title">
       <header className={autoStyles.intro}>
         <h1 id="auto-start-title">AI 自动创作</h1>
         <p>可以先写下灵感，也可以直接开始。剧本、分镜、配音和提示词一次生成。</p>
