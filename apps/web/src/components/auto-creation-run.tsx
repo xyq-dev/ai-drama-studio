@@ -4,6 +4,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   TITLE_WRITING_PROVIDER_LABELS,
   autoStageEpisodeNo,
+  autoRecoveryNote,
+  readAutoStageRecovery,
+  type AutoCreationStageView,
   autoNoticeText,
   autoResearchHasServerRecord,
   autoResearchMarketEvidence,
@@ -281,6 +284,7 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
           {run.stages.some((stage) => stage.kind === "episode" && stage.state === "completed" && stage.scriptSave !== "saved" && stage.output) ? (
             <p className={styles.helper} data-testid="auto-generated-not-drafted">任务已经生成分集正文，但还没有写入作品分集草稿。下面是这次任务的真实结果，不会因此再发起一次生成。</p>
           ) : null}
+          <AutoRecoverySummary stages={run.stages} />
           {runError ? <p className={run.state === "completed" ? styles.warning : styles.error} role="status">{runError}</p> : null}
           {run.openIssues.length > 0 ? (
             <ul className={autoStyles.list} data-testid="auto-open-issues">
@@ -725,5 +729,36 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
         </details>
       </main>
     </BeginnerShell>
+  );
+}
+
+function AutoRecoverySummary({ stages }: { stages: readonly AutoCreationStageView[] }) {
+  const records = stages.flatMap((stage) => {
+    const recovery = readAutoStageRecovery(stage.stageKey, stage.state, stage.output, stage.recovery);
+    return recovery ? [{ key: stage.stageKey, ...autoRecoveryNote(stage.stageKey, recovery) }] : [];
+  });
+  if (!records.length) return null;
+  return (
+    <details className={autoStyles.recovery} data-testid="auto-recovery">
+      <summary>
+        <svg width="22" height="22" viewBox="0 0 22 22" fill="none" aria-hidden="true">
+          <circle cx="11" cy="11" r="11" fill="currentColor" />
+          <path d="M6 11l3.4 3.4L16 7.8" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        <strong>已自动处理 {records.length} 项</strong>
+        <span className={autoStyles.recoveryAction}>
+          <span>查看详情</span><span>收起详情</span>
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <path d="m4 7 5 5 5-5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </span>
+        <span className={autoStyles.recoveryHint}>处理这些问题未额外调用模型。</span>
+      </summary>
+      <dl>
+        {records.map(({ key, title, text }) => (
+          <div key={key}><dt>{title}</dt><dd>{text}</dd></div>
+        ))}
+      </dl>
+    </details>
   );
 }

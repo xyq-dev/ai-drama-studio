@@ -382,7 +382,7 @@ function fixtureAutoStoryProse(soloCast: boolean): string[] {
 }
 
 /** A sixty-second episode within every limit, or one with six scenes when tooManyScenes (a deterministic finding). */
-export function fixtureAutoEpisode(episodeNo: number, options: { tooManyScenes?: boolean; tag?: string } = {}): AutoEpisode {
+export function fixtureAutoEpisode(episodeNo: number, options: { tooManyScenes?: boolean; tag?: string; scene4Assets?: string[] } = {}): AutoEpisode {
   const tag = options.tag ?? "模型替身样例";
   const scene = (sceneNo: number, seconds: number) => ({
     sceneNo,
@@ -396,9 +396,9 @@ export function fixtureAutoEpisode(episodeNo: number, options: { tooManyScenes?:
     sound: sceneNo === 1 ? "楼道感应灯咔嗒一声" : "",
     shots: Array.from({ length: Math.ceil(seconds / 10) }, (_, index) => ({ shotNo: index + 1, framing: index === 0 ? "近景" : "中景",
       description: index === 0 ? "手写单特写" : "陈默与对手的反应", seconds: Math.min(10, seconds - index * 10) })),
-    assetNeeds: sceneNo === 1 ? ["手写送餐单道具"] : [],
+    assetNeeds: sceneNo === 1 ? ["手写送餐单道具"] : sceneNo === 4 ? options.scene4Assets ?? [] : [],
   });
-  const count = options.tooManyScenes ? 6 : 3;
+  const count = options.tooManyScenes ? 6 : options.scene4Assets ? 4 : 3;
   return {
     schema: AUTO_CREATION_EPISODE_SCHEMA,
     episodeNo,
@@ -508,6 +508,8 @@ export interface AutoFixturePlan {
   longEpisodes?: number[];
   /** Every revision still has six scenes (so the run ends at needs work). */
   revisionsStayLong?: boolean;
+  /** Use a four-scene revision with these raw asset needs on its final scene. */
+  revisionScene4Assets?: string[];
   fabricatedNumber?: boolean;
   /** A structure quote found in no source, written by the double itself (refused at research by the strict answer schema). */
   forgedQuote?: boolean;
@@ -572,7 +574,7 @@ export interface AutoFixturePlan {
    */
   viewingDurationWhy?: AutoViewingDurationReason;
   /**
-   * checks v14 (synthetic, not the refused answer of any real run, which was never kept): the first structure's
+   * checks v14 (synthetic, not the refused answer of any real run, which was never kept): the last structure's
    * application.why. pending: a design time, the viewers' effect asked as a question (passes, no notice). choice: a
    * choice viewers make within a time (refused, not_pending). masked: an unmarked design time, then a share of viewers
    * (refused, proportion, not the time before it).
@@ -624,7 +626,7 @@ const FIXTURE_VIEWING_DURATION_WHY: Readonly<Record<AutoViewingDurationReason, s
   no_plan_verb: "模型替身样例：观众7天内会追完。",
 };
 
-/** The first structure's application.why for each viewingDurationBoundary (synthetic samples, checks v14). */
+/** The last structure's application.why for each viewingDurationBoundary (synthetic samples, checks v14). */
 const FIXTURE_DURATION_BOUNDARY_WHY: Readonly<Record<NonNullable<AutoFixturePlan["viewingDurationBoundary"]>, string>> = {
   pending: "模型替身样例：前3秒让主角陷入危机，待验证观众是否因此想继续看。",
   choice: "模型替身样例：观众会在前10秒决定是否继续看。",
@@ -665,7 +667,7 @@ export function autoFixtureAnswer(user: string, plan: AutoFixturePlan = {}): unk
     }
     if (plan.viewingDurationBoundary) {
       const why = FIXTURE_DURATION_BOUNDARY_WHY[plan.viewingDurationBoundary];
-      adjusted.contentStructure = adjusted.contentStructure.map((item, index) => index === 0 ? { ...item, application: { ...item.application, why } } : item);
+      adjusted.contentStructure = adjusted.contentStructure.map((item, index, all) => index === all.length - 1 ? { ...item, application: { ...item.application, why } } : item);
     }
     // The double follows the contract the prompt asks for, unless a plan says to break it: a method is the id of the
     // catalog passage the prompt lists (prompt v9).
@@ -705,7 +707,7 @@ export function autoFixtureAnswer(user: string, plan: AutoFixturePlan = {}): unk
     const revised = xianxia ? fixtureAutoXianxiaEpisode(episodeNo, count, autoFixtureEpisodeSeconds(user))
       : plan.soloCast ? fixtureAutoSoloEpisode(episodeNo, { tag: "模型替身样例（修订）" })
       : plan.crowdedCast ? fixtureAutoCrowdedEpisode(episodeNo, { tag: "模型替身样例（修订）", padding: plan.crowdedPadding })
-        : fixtureAutoEpisode(episodeNo, { tooManyScenes: plan.revisionsStayLong, tag: "模型替身样例（修订）" });
+        : fixtureAutoEpisode(episodeNo, { tooManyScenes: plan.revisionsStayLong, tag: "模型替身样例（修订）", scene4Assets: plan.revisionScene4Assets });
     const base = { ...revised, changes: ids.map((issueId) => ({ issueId, change: "按问题定向修改。" })) };
     // User-initiated multi-artifact path: also return outline + pointed bible sync (not the frozen single-episode path).
     if (user.includes("ads.auto-creation.user-revise.v1") || user.includes("用户发起的一致性改稿")) {

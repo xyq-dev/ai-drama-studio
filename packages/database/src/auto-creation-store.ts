@@ -7,6 +7,7 @@ import {
   currentUncertainCallIds,
   isAutoResearchRankingRejection,
   readAutoResearchRejectionDiagnostic,
+  readAutoStageRecovery,
   type AutoCallFinish,
   type AutoCallRecord,
   type AutoCallReservation,
@@ -55,6 +56,15 @@ const CALL_COLUMNS = AUTO_CREATION_TABLES.auto_creation_call!.filter((column) =>
 type Row = QueryResultRow & Record<string, unknown>;
 
 const RESEARCH_REJECTION_DIAGNOSTIC_KEY = "autoResearchRejectionDiagnostic";
+const STAGE_RECOVERY_KEY = "__adsRecovery";
+
+/** A recovery note shares the stage's JSON column, but must never be compared to an upstream output hash. */
+function withoutRecovery(metadata: Record<string, unknown> | null): Record<string, string> | null {
+  if (!metadata) return null;
+  const clean = { ...metadata };
+  delete clean[STAGE_RECOVERY_KEY];
+  return clean as Record<string, string>;
+}
 
 function iso(value: unknown): string {
   return (value instanceof Date ? value : new Date(String(value))).toISOString();
@@ -95,13 +105,15 @@ function toStage(row: Row): AutoStageRecord {
   const state = row.state as AutoStageRecord["state"];
   const errorCode = (row.error_code as string | null) ?? null;
   const metadata = row.depends_on_json as Record<string, unknown> | null;
+  const output = (row.output_json ?? null) as AutoStageOutput | null;
+  const recovery = readAutoStageRecovery(stageKey, state, output, metadata?.[STAGE_RECOVERY_KEY]);
   // Rejected research uses this JSON column for a separate diagnostic envelope, never an output dependency.
   const rejectionDiagnostic = isAutoResearchRankingRejection(stageKey, state, errorCode)
     ? readAutoResearchRejectionDiagnostic(metadata?.[RESEARCH_REJECTION_DIAGNOSTIC_KEY]) : null;
   // Completed stages keep upstream hashes; pending user-revise stages keep the brief under __adsUserRevise.
   const dependsOn = rejectionDiagnostic ? null
-    : state === "completed" ? (metadata ?? null) as Record<string, string> | null
-      : metadata && typeof metadata.__adsUserRevise === "string" ? metadata as Record<string, string>
+    : state === "completed" ? withoutRecovery(metadata)
+      : metadata && typeof metadata.__adsUserRevise === "string" ? withoutRecovery(metadata)
         : null;
   return {
     runId: String(row.run_id),
@@ -111,9 +123,10 @@ function toStage(row: Row): AutoStageRecord {
     attemptNo: Number(row.attempt_no),
     errorCode,
     // Written only after the output passed the domain checks.
-    output: (row.output_json ?? null) as AutoStageOutput | null,
+    output,
     outputHash: (row.output_hash as string | null) ?? null,
     dependsOn,
+    ...(recovery ? { recovery } : {}),
     ...(rejectionDiagnostic ? { rejectionDiagnostic } : {}),
     scriptSave: (row.script_save as AutoStageRecord["scriptSave"]) ?? null,
     scriptRevisionId: (row.script_revision_id as string | null) ?? null,
@@ -396,7 +409,10 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
       if (updated.rowCount !== 1) return false;
       const rejectionDiagnostic = isAutoResearchRankingRejection(String(found.stage_key), patch.state, patch.errorCode)
         ? readAutoResearchRejectionDiagnostic(patch.rejectionDiagnostic) : null;
-      const stageMetadata = rejectionDiagnostic ? { [RESEARCH_REJECTION_DIAGNOSTIC_KEY]: rejectionDiagnostic } : patch.dependsOn;
+      const recovery = readAutoStageRecovery(String(found.stage_key), patch.state, patch.output, patch.recovery);
+      const hashes = withoutRecovery(patch.dependsOn);
+      const stageMetadata = rejectionDiagnostic ? { [RESEARCH_REJECTION_DIAGNOSTIC_KEY]: rejectionDiagnostic }
+        : recovery ? { ...hashes, [STAGE_RECOVERY_KEY]: recovery } : hashes;
       await client.query(
         `UPDATE auto_creation_stage SET state = $3, error_code = $4, output_json = $5::jsonb, output_hash = $6, depends_on_json = $7::jsonb, updated_at = $8
           WHERE run_id = $1 AND stage_key = $2`,

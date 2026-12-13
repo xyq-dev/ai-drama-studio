@@ -701,19 +701,72 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     (evidence.v5Refused as Record<string, unknown>)[flag] = { runId, stageError: code };
   });
 
-  // checks v14 (synthetic texts, not a real refused answer): a choice viewers make within a time, and a share of viewers
-  // after an unmarked design time, reported for what it is.
+  it("checks v20: both local repairs persist through reload, review and script downloads without an extra send", async () => {
+    const assets = ["手写单", "长桌", "签字笔", "考勤屏", "手机"];
+    plan = { unplacedQuantities: true, viewingDurationBoundary: "choice", review: { highIssueRounds: [1] }, revisionScene4Assets: assets };
+    try {
+      const { svc, settle } = service();
+      const id = await project(1);
+      const before = seen.length;
+      const started = await svc.start(id, { revisionRounds: 1, callBudget: 8 }, TOKEN, ctx("v20-recovery"));
+      expect(started.status).toBe(201);
+      const runId = runOf(started.body).runId;
+      await settle();
+      const reload = service();
+      await reload.engine.maintain();
+      const run = runOf((await reload.svc.get(id, runId)).body);
+      expect(run).toMatchObject({ state: "completed", quality: "passed", callsUsed: 8, callCap: 8, revisionRoundsUsed: 1,
+        storySave: "saved", packageStatus: "ready", researchMode: "limited", currentEpisodes: { "episode:1": "revise:1:episode:1" } });
+      expect(run.stages.filter((stage) => stage.recovery).map(({ stageKey, recovery, upstreamChanged }) => ({ stageKey, recovery, upstreamChanged }))).toEqual([
+        { stageKey: "research", recovery: { kind: "research_planning" }, upstreamChanged: false },
+        { stageKey: "revise:1:episode:1", recovery: { kind: "asset_needs_compacted", sceneNos: [4] }, upstreamChanged: false },
+      ]);
+      const markdown = (await reload.svc.package(id, runId, "markdown")).download!.text;
+      const json = JSON.parse((await reload.svc.package(id, runId, "json")).download!.text) as {
+        research: { analysis: { contentStructure: Array<{ application: { why: string } }> } };
+        episodes: Array<AutoEpisode & { version: string }>;
+      };
+      const safeWhy = "本项仅用于叙事设计，实际观众反馈待验证。";
+      expect(json).toMatchObject({ status: { scriptPackage: "ready", humanReview: "not_confirmed", video: "not_started" },
+        run: { checksVersion: "ads.auto-creation.checks.v20", promptVersion: "ads.auto-creation.prompt.v17" },
+        recoveries: [{ stageKey: "research", kind: "research_planning" }, { stageKey: "revise:1:episode:1", kind: "asset_needs_compacted", sceneNos: [4] }],
+        episodes: [{ version: "revise:1:episode:1" }], reviews: [{ stageKey: "review:1" }, { stageKey: "review:2" }] });
+      expect(json.research.analysis.contentStructure[2]!.application.why).toBe(safeWhy);
+      const packed = json.episodes[0]!.scenes[3]!.assetNeeds;
+      expect(packed).toHaveLength(4);
+      expect(packed.join("、")).toBe(assets.join("、"));
+      expect(markdown).toContain("## 自动处理记录");
+      expect(markdown).toContain("处理这些问题未额外调用模型");
+      expect(markdown).toContain(safeWhy);
+      expect(markdown).toContain(assets.join("、"));
+      expect(await q("SELECT review_status FROM story_revision WHERE project_id = $1", [id])).toEqual([{ review_status: "DRAFT" }]);
+      const rows = [await q("SELECT * FROM auto_creation_stage WHERE run_id = $1", [runId]), await q("SELECT * FROM auto_creation_call WHERE run_id = $1", [runId]),
+        await q("SELECT * FROM auto_creation_run WHERE id = $1", [runId])];
+      expect(JSON.stringify([rows, run, markdown, json, seen.slice(before)])).not.toContain("观众会在前10秒决定是否继续看");
+      expect(seen.slice(before).map(({ stage }) => stage)).toEqual(["research", "directions", "bible", "outline", "episode:1", "review:1", "revise:1:episode:1", "review:2"]);
+      evidence.v20Recovery = { runId, calls: run.callsUsed, packageStatus: run.packageStatus };
+    } finally {
+      plan = {};
+    }
+  });
+
+  // A frozen v19 run still rejects the unqualified time. A masked statistic still fails for new runs.
   it.each([
     ["choice", "unsourced_number@contentStructure[0].application.why:digits+market_statistic+viewing_duration+not_pending", "决定是否继续看"],
     ["masked", "unsourced_number@contentStructure[0].application.why:percent+market_statistic+proportion", "七成观众"],
-  ] as const)("checks v14: %s is refused at research alone; one send counted, the code stored, nothing stored or sent after it", async (boundary, code, text) => {
+  ] as const)("%s is refused at research alone; one send counted, the code stored, nothing stored or sent after it", async (boundary, code, text) => {
     plan = { viewingDurationBoundary: boundary };
     const { svc, settle } = service();
     const id = await project(1);
     const before = seen.length;
     const started = await svc.start(id, { revisionRounds: 0, callBudget: 6 }, TOKEN, ctx(`v14-${boundary}`));
-    await settle();
     const runId = runOf(started.body).runId;
+    if (boundary === "choice") {
+      const [row] = await q<{ input_json: AutoCreationFrozenInput }>("SELECT input_json FROM auto_creation_run WHERE id = $1", [runId]);
+      const frozen = { ...row!.input_json, promptVersion: "ads.auto-creation.prompt.v17", checksVersion: "ads.auto-creation.checks.v19" } as const;
+      await q("UPDATE auto_creation_run SET input_json = $2, input_hash = $3 WHERE id = $1", [runId, JSON.stringify(frozen), hashAutoCreationInput(id, frozen)]);
+    }
+    await settle();
     expect(runOf((await svc.get(id, runId)).body)).toMatchObject({ state: "failed", errorCode: "unsourced_number", callsUsed: 1 });
     expect(seen.slice(before).map((item) => item.stage)).toEqual(["research"]);
     expect(await q("SELECT stage_key, state, error_code, output_json FROM auto_creation_stage WHERE run_id = $1 AND state <> 'pending' AND stage_key <> 'sources'", [runId]))

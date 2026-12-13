@@ -23,6 +23,7 @@ import {
   isAutoResearchRankingRejection,
   isLegacyDeepseekRun,
   readAutoResearchRejectionDiagnostic,
+  readAutoStageRecovery,
   type AutoCallFinish,
   type AutoCallRecord,
   type AutoCallReservation,
@@ -65,7 +66,7 @@ import {
   openIssues,
   readUserReviseBrief,
   revisionTargets,
-  validateAutoStageOutput,
+  validateAutoStageOutputWithRecovery,
   type FetchedPage,
 } from "@ai-drama/domain";
 import {
@@ -312,6 +313,7 @@ export function autoRunView(bundle: AutoRunBundle, options: { researchFetch?: bo
       });
       const rejectionDiagnostic = options.includeResearchRejectionDiagnostic && isAutoResearchRankingRejection(stage.stageKey, stage.state, stage.errorCode)
         ? readAutoResearchRejectionDiagnostic(stage.rejectionDiagnostic) : null;
+      const recovery = readAutoStageRecovery(stage.stageKey, stage.state, stage.output, stage.recovery);
       return {
         stageKey: stage.stageKey,
         kind,
@@ -319,6 +321,7 @@ export function autoRunView(bundle: AutoRunBundle, options: { researchFetch?: bo
         attemptNo: stage.attemptNo,
         errorCode: stage.errorCode,
         output: stage.state === "completed" ? stage.output : null,
+        ...(recovery ? { recovery } : {}),
         ...(rejectionDiagnostic ? { rejectionDiagnostic } : {}),
         upstreamChanged: stage.state === "completed" && kind !== "review" && changed,
         supersededBy: isEpisodeVersion && !currentKeys.has(stage.stageKey) && episodeNo !== null ? current[`episode:${String(episodeNo)}`] ?? null : null,
@@ -520,7 +523,7 @@ export class AutoCreationEngine {
     // User-revise brief must survive reject/unknown so resume stays on the multi-artifact path.
     const preservedUserBrief = userBrief ? encodeUserReviseDepends(userBrief) : null;
     if (exchange.outcome === "answered" && exchange.content !== null) {
-      const checked = validateAutoStageOutput(next.stageKey, exchange.content, run.input, context);
+      const checked = validateAutoStageOutputWithRecovery(next.stageKey, exchange.content, run.input, context);
       if (checked.ok) {
         const companionStages = checked.userReviseApply
           ? [
@@ -530,6 +533,7 @@ export class AutoCreationEngine {
           : undefined;
         patch = { state: "completed", errorCode: null, output: checked.output, outputHash: canonicalInputHash(checked.output),
           dependsOn: autoStageDependencies(next.stageKey, stages),
+          ...(checked.recovery ? { recovery: checked.recovery } : {}),
           ...(companionStages ? { companionStages } : {}),
           ...common };
         return this.deps.store.finishCall(this.workspaceId, call.id, this.executorId, patch, this.now().toISOString());
@@ -820,9 +824,12 @@ export class InMemoryAutoCreationStore implements AutoCreationStore {
     const stage = this.stage(call.runId, call.stageKey);
     const rejectionDiagnostic = isAutoResearchRankingRejection(call.stageKey, patch.state, patch.errorCode)
       ? readAutoResearchRejectionDiagnostic(patch.rejectionDiagnostic) : null;
+    const recovery = readAutoStageRecovery(call.stageKey, patch.state, patch.output, patch.recovery);
     delete stage.rejectionDiagnostic;
+    delete stage.recovery;
     Object.assign(stage, { state: patch.state, errorCode: patch.errorCode, output: structuredClone(patch.output),
       ...(rejectionDiagnostic ? { rejectionDiagnostic } : {}),
+      ...(recovery ? { recovery } : {}),
       outputHash: patch.outputHash, dependsOn: patch.dependsOn, updatedAt: nowIso });
     run.updatedAt = nowIso;
     return true;
@@ -968,6 +975,7 @@ export class InMemoryAutoCreationStore implements AutoCreationStore {
     this.resumes.push({ runId, key: request.resumeKey, requestHash: request.requestHash });
     for (const stage of redo) {
       delete stage.rejectionDiagnostic;
+      delete stage.recovery;
       Object.assign(stage, { state: "pending", updatedAt: nowIso });
     }
     Object.assign(run, { state: "running", errorCode: null, cancelRequestedAt: null, executorId: null, leaseUntil: null, updatedAt: nowIso });

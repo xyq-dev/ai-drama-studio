@@ -129,15 +129,18 @@ export const AUTO_CREATION_SELECTION_RULES = "ads.auto-creation.selection-rules.
  * v18: in single-episode research a paired episode count and running time can modify a story. Each value is
  * checked against the frozen work and each other number is still checked for evidence.
  * v19: lexicalized ordinals are ordinary words; a creative ordinal with no ranking context is unverified.
+ * v20: automatic creation may remove an unsupported viewing-time rationale in limited planning or compact short
+ * asset lists locally, then rerun the entire original validation before accepting the stage. No extra model calls.
  */
 export const AUTO_CREATION_CHECKS_V17 = "ads.auto-creation.checks.v17" as const;
-export const AUTO_CREATION_CHECKS_VERSION = "ads.auto-creation.checks.v19" as const;
+export const AUTO_CREATION_CHECKS_V20 = "ads.auto-creation.checks.v20" as const;
+export const AUTO_CREATION_CHECKS_VERSION = AUTO_CREATION_CHECKS_V20;
 /** Every checks version a stored run or review may carry. */
 export type AutoCreationChecksVersion = "ads.auto-creation.checks.v1" | "ads.auto-creation.checks.v2" | "ads.auto-creation.checks.v3"
   | "ads.auto-creation.checks.v4" | "ads.auto-creation.checks.v5" | "ads.auto-creation.checks.v6" | "ads.auto-creation.checks.v7"
   | "ads.auto-creation.checks.v8" | "ads.auto-creation.checks.v9" | "ads.auto-creation.checks.v10" | "ads.auto-creation.checks.v11"
   | "ads.auto-creation.checks.v12" | "ads.auto-creation.checks.v13" | "ads.auto-creation.checks.v14" | "ads.auto-creation.checks.v15"
-  | "ads.auto-creation.checks.v16" | typeof AUTO_CREATION_CHECKS_V17 | "ads.auto-creation.checks.v18" | typeof AUTO_CREATION_CHECKS_VERSION;
+  | "ads.auto-creation.checks.v16" | typeof AUTO_CREATION_CHECKS_V17 | "ads.auto-creation.checks.v18" | "ads.auto-creation.checks.v19" | typeof AUTO_CREATION_CHECKS_V20;
 /**
  * v4: the answer contract follows the run's saved research mode. limited: the model writes hypotheses, the audience as
  * text, content structures and opportunities only; the server assembles the rest (no facts, no observations, the
@@ -1188,6 +1191,47 @@ export type AutoCreationQuality = "pending" | "passed" | "needs_work";
 export type AutoCreationStorySave = "pending" | "saved" | "conflict";
 export type AutoCreationScriptSave = "pending" | "saved" | "conflict";
 
+/** Server-only provenance, never part of the model answer, dependency hashes or call ledger. */
+export type AutoStageRecovery =
+  | { kind: "research_planning" }
+  | { kind: "asset_needs_compacted"; sceneNos: number[] };
+
+/** Fixed display text for the run page and the downloadable record. No raw model rationale. */
+export function autoRecoveryNote(stageKey: string, recovery: AutoStageRecovery): { title: string; text: string } {
+  if (recovery.kind === "research_planning") {
+    return { title: "研究与受众分析", text: "已移除缺少依据的观看时长判断，按创意策划继续。" };
+  }
+  const round = autoStageRound(stageKey);
+  const episode = `第 ${String(autoStageEpisodeNo(stageKey))} 集`;
+  return {
+    title: round === null ? `${episode}剧本` : `第 ${String(round)} 轮修改 · ${episode}`,
+    text: `已整理第 ${recovery.sceneNos.join("、")} 场的素材需求，保留全部不同素材。`,
+  };
+}
+
+/** Only report a local correction that matches this completed stage and its persisted output. */
+export function readAutoStageRecovery(stageKey: string, state: AutoCreationStageState, output: AutoStageOutput | null,
+  value: unknown): AutoStageRecovery | null {
+  if (state !== "completed" || !output || !value || typeof value !== "object" || Array.isArray(value)
+    || !Object.hasOwn(value, "kind")) return null;
+  const { kind, sceneNos: raw } = value as Record<string, unknown>;
+  if (kind === "research_planning") {
+    return Object.keys(value).length === 1 && stageKey === "research" && output.schema === AUTO_CREATION_RESEARCH_SCHEMA
+      && output.serverRecord?.executedWith?.answerContract === "limited" && output.serverRecord.marketEvidence?.status === "unavailable"
+      ? { kind: "research_planning" } : null;
+  }
+  const episodeNo = autoStageEpisodeNo(stageKey);
+  if (kind !== "asset_needs_compacted" || Object.keys(value).length !== 2 || !Object.hasOwn(value, "sceneNos")
+    || !Array.isArray(raw) || !raw.length || raw.length > 10 || episodeNo === null
+    || output.schema !== AUTO_CREATION_EPISODE_SCHEMA || episodeNo !== output.episodeNo || !Array.isArray(output.scenes)) return null;
+  const sceneNos: number[] = [];
+  for (const n of raw) {
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 10 || output.scenes[n - 1]?.sceneNo !== n || sceneNos.includes(n)) return null;
+    sceneNos.push(n);
+  }
+  return { kind: "asset_needs_compacted", sceneNos };
+}
+
 export const AUTO_RESEARCH_REJECTION_EXCERPT_MAX_CHARS = 72;
 
 export interface AutoResearchRejectionDiagnostic {
@@ -1248,6 +1292,7 @@ export interface AutoStageRecord {
   dependsOn: Record<string, string> | null;
   /** Separately stored detail for the current rejected research attempt. */
   rejectionDiagnostic?: AutoResearchRejectionDiagnostic;
+  recovery?: AutoStageRecovery;
   scriptSave: AutoCreationScriptSave | null;
   scriptRevisionId: string | null;
   updatedAt: string;
@@ -1304,6 +1349,7 @@ export interface AutoCallFinish {
   companionStages?: ReadonlyArray<{ stageKey: string; output: AutoStageOutput; outputHash: string }>;
   /** Applied to the stage only, never the call ledger. */
   rejectionDiagnostic?: AutoResearchRejectionDiagnostic;
+  recovery?: AutoStageRecovery;
   providerRequestId: string | null;
   responseModel: string | null;
   usage: TitleWritingUsageView;
@@ -1481,6 +1527,7 @@ export interface AutoCreationStageView {
   output: AutoStageOutput | null;
   /** Available only on authorized reads of the current rejected research stage. */
   rejectionDiagnostic?: AutoResearchRejectionDiagnostic;
+  recovery?: AutoStageRecovery;
   /** The stage was built from an upstream version that a later revision replaced. */
   upstreamChanged: boolean;
   /** A later revision replaced this episode version; the current one is named. */

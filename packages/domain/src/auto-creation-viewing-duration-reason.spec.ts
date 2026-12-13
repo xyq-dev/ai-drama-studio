@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AUTO_CREATION_CHECKS_VERSION,
+  type AutoResearchLimitedCatalogAnswer,
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   AUTO_VIEWING_DURATION_REASONS,
@@ -16,7 +17,7 @@ import {
 } from "@ai-drama/contracts";
 import { OCEAN_ENGINE_ENTRY_URLS, collectSources } from "./auto-creation-sources";
 import { uncitedNumberReading, type AutoNumberFrame } from "./auto-creation-numbers";
-import { validateAutoStageOutput, type AutoCreationContext } from "./auto-creation";
+import { validateAutoStageOutput, validateAutoStageOutputWithRecovery, type AutoCreationContext } from "./auto-creation";
 import { seriesAutoInput, validateSeriesStageOutput, type SeriesContext } from "./series-writing";
 import { autoReferenceCatalogOf } from "./auto-creation-references";
 
@@ -173,5 +174,71 @@ describe("C. the whole research stage keeps the branch beside the five parts it 
       expect(pending).toMatchObject({ ok: true });
       expect((pending.output as { unverified: Array<{ field: string; rule: string }> }).unverified).toEqual([expect.objectContaining({ field: FIELD, rule: "duration_unconfirmed" })]);
     });
+  });
+});
+
+describe("checks v20: recover a limited rationale only after strict rejection", () => {
+  const run = { ...input(), episodeCount: 1 };
+  const limited = limitedContext(run);
+  const recover = (content: string) => validateAutoStageOutputWithRecovery("research", content, run, limited);
+  const fallback = "本项仅用于叙事设计，实际观众反馈待验证。";
+  const unverified = BRANCHES[5][1];
+  const sample = () => JSON.parse(answer("limited", unverified)) as AutoResearchLimitedCatalogAnswer;
+
+  it("drops only the unsupported rationale, validates the entire result and keeps missing evidence explicit", () => {
+    const data = sample();
+    const valid = { referenceId: null, application: { pattern: "交代风险", why: "线索推动故事。" } };
+    data.contentStructure.unshift(valid, valid);
+    const content = JSON.stringify(data);
+    expect(validateAutoStageOutput("research", content, run, limited)).toMatchObject({
+      ok: false, code: "unsourced_number", field: "contentStructure[2].application.why", reason: "not_pending",
+    });
+    const result = recover(content);
+    expect(result).toMatchObject({
+      ok: true, recovery: { kind: "research_planning" },
+      output: {
+        contentStructure: [{ application: valid.application }, { application: valid.application },
+          { application: { ...data.contentStructure[2]!.application, why: fallback } }],
+        serverRecord: { marketEvidence: { status: "unavailable" } },
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain(unverified);
+  });
+
+  it("fully rechecks each affected field, and a fresh validation of the result does not invent a record", () => {
+    const data = sample();
+    data.contentStructure.push(data.contentStructure[0]!);
+    const result = recover(JSON.stringify(data));
+    expect(result).toMatchObject({ ok: true, output: { contentStructure: [
+      { application: { why: fallback } }, { application: { why: fallback } },
+    ] } });
+    expect(recover(answer("limited", fallback))).toEqual(validateAutoStageOutput("research", answer("limited", fallback), run, limited));
+  });
+
+  it.each(BRANCHES.filter(([reason]) => reason !== "not_pending"))("does not replace %s", (_reason, why) => {
+    const content = answer("limited", why);
+    const refused = validateAutoStageOutput("research", content, run, limited);
+    expect(refused.ok).toBe(false);
+    expect(recover(content)).toEqual(refused);
+  });
+
+  it("rejects other claims, catalog mismatches, mixed quantities and malformed or oversized answers", () => {
+    const data = sample();
+    data.contentStructure.push({ referenceId: null, application: { pattern: "展示冲突", why: "观众留存率为80%。" } });
+    expect(recover(JSON.stringify(data))).toMatchObject({ ok: false, field: "contentStructure[1].application.why" });
+    data.contentStructure[1]!.referenceId = "R99";
+    expect(recover(JSON.stringify(data))).toMatchObject({ ok: false });
+    for (const content of [answer("limited", unverified + "本剧共三集。"), answer("limited", unverified + "调查发现，观众更喜欢反转。"),
+      JSON.stringify({ ...sample(), facts: [] }), "{", " ".repeat(60001)]) {
+      expect(recover(content)).toMatchObject({ ok: false });
+      expect(recover(content)).not.toHaveProperty("recovery");
+    }
+  });
+
+  it("does not apply this policy to old runs or sourced answers", () => {
+    const old: AutoCreationFrozenInput = { ...run, checksVersion: "ads.auto-creation.checks.v19" };
+    const legacy = validateAutoStageOutputWithRecovery("research", answer("limited", unverified), old, limitedContext(old));
+    const sourced = validateAutoStageOutputWithRecovery("research", answer("sourced", unverified), run, sourcedContext(run));
+    for (const result of [legacy, sourced]) expect(result).toMatchObject({ ok: false, reason: "not_pending" });
   });
 });
