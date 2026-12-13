@@ -106,6 +106,7 @@ export interface AdminWorkLog { id: string; at: string; actor: string; action: "
 
 interface SchemaFlags {
   owner: boolean;
+  premise: boolean;
   episodes: boolean;
   creators: boolean;
   scripts: boolean;
@@ -823,7 +824,8 @@ export class AdminOpsStore {
            WHEN c.ownership_kind = 'bootstrap_operator' THEN '平台管理员'
            ELSE c.username END`
       : "c.username";
-    const columns = `p.id::text AS id, p.title, p.premise, p.updated_at,
+    const premise = flags.premise ? "p.premise" : "NULL::text";
+    const columns = `p.id::text AS id, p.title, ${premise} AS premise, p.updated_at,
       ${flags.owner ? "p.owner_account_id::text" : "NULL::text"} AS owner_account_id,
       ${flags.owner && flags.creators ? ownerName : "NULL::text"} AS owner_username,
       ${flags.owner && flags.creators ? "c.status" : "NULL::text"} AS owner_status,
@@ -848,6 +850,7 @@ export class AdminOpsStore {
     const result = await client.query<SchemaFlags & QueryResultRow>(`
       SELECT
         EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'project' AND column_name = 'owner_account_id') AS owner,
+        EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'project' AND column_name = 'premise') AS premise,
         EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'project' AND column_name = 'episode_count') AS episodes,
         to_regclass('creator_account') IS NOT NULL AS creators,
         to_regclass('script_revision') IS NOT NULL AS scripts,
@@ -866,6 +869,7 @@ export class AdminOpsStore {
     const row = result.rows[0];
     return {
       owner: row?.owner === true,
+      premise: row?.premise === true,
       episodes: row?.episodes === true,
       creators: row?.creators === true,
       scripts: row?.scripts === true,

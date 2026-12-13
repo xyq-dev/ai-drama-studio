@@ -104,7 +104,12 @@ try {
     if (width >= 1024) {
       const layout = await page.locator('tbody tr').evaluateAll((rows) => rows.map((row) => {
         const cells = Array.from(row.querySelectorAll('td'));
-        const action = cells.at(-1), controls = Array.from(action.querySelectorAll('a, button')).map((control) => control.getBoundingClientRect());
+        const action = cells.at(-1), controls = Array.from(action.querySelectorAll('a, button')).flatMap((control) => {
+          const style = getComputedStyle(control);
+          const rect = control.getBoundingClientRect();
+          if (style.display === 'none' || style.visibility === 'hidden' || rect.width === 0 || rect.height === 0) return [];
+          return [rect];
+        });
         const bounds = action.getBoundingClientRect();
         return { height: row.getBoundingClientRect().height,
           sameLine: Math.max(...controls.map((rect) => rect.y)) - Math.min(...controls.map((rect) => rect.y)) <= 4,

@@ -28,6 +28,7 @@ import {
   vimaxPlanCandidateSchema,
   type VimaxCandidateCreate,
 } from "@ai-drama/contracts";
+import { BOOTSTRAP_OPERATOR_OWNER_ID, operatorPersonalUsername } from "@ai-drama/domain";
 import {
   TextChainService,
   VimaxCandidateStore,
@@ -104,6 +105,11 @@ beforeAll(async () => {
   await transaction(async (client) => { await client.query(sql); });
   expect(await store.storageReady()).toBe(true);
   await pool.query("INSERT INTO workspace (id,name) VALUES ($1,'ViMax HTTP synthetic acceptance')", [WORKSPACE]);
+  await pool.query(
+    `INSERT INTO creator_account (id, workspace_id, username, password_hash, status, ownership_kind)
+     VALUES ($1, $2, $3, 'operator-personal-not-a-password-hash', 'ACTIVE', 'bootstrap_operator')`,
+    [BOOTSTRAP_OPERATOR_OWNER_ID, WORKSPACE, operatorPersonalUsername(BOOTSTRAP_OPERATOR_OWNER_ID)],
+  );
   const raw = JSON.parse(await readFile(resolve(__dirname, "../../../../scripts/vimax-evaluation/fixtures/single-scene.json"), "utf8")) as Record<string, unknown>;
   fixture = { input: vimaxEvaluationInputSchema.parse(raw.input), candidate: vimaxPlanCandidateSchema.parse(raw.candidate),
     supplements: vimaxEvaluationSupplementsSchema.parse(raw.supplements) };
@@ -135,7 +141,10 @@ async function approveText(table: "story_revision" | "script_revision", projectI
 }
 /** New works for each case: no deletion, resets or truncation, including after a rejected write. */
 async function world(): Promise<World> {
-  const projectId = await scalar("INSERT INTO project (workspace_id,title) VALUES ($1,'Synthetic HTTP scene') RETURNING id", [WORKSPACE]);
+  const projectId = await scalar(
+    "INSERT INTO project (workspace_id,title,owner_account_id) VALUES ($1,'Synthetic HTTP scene',$2) RETURNING id",
+    [WORKSPACE, BOOTSTRAP_OPERATOR_OWNER_ID],
+  );
   const story = await chain.createStoryRevision({ workspaceId: WORKSPACE, projectId, content: { text: "Synthetic journey" }, createdBy: ACTOR, expectedVersion: 1 });
   await approveText("story_revision", projectId, story.revisionId, story.rowVersion);
   const episodeId = await scalar("SELECT id FROM episode WHERE project_id=$1 AND episode_no=1", [projectId]);
