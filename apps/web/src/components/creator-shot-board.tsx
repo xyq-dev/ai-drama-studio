@@ -53,6 +53,7 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [promptTab, setPromptTab] = useState<"scene" | "video">("scene");
   const [editorLine, setEditorLine] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [confirmLine, setConfirmLine] = useState<string | null>(null);
   const [speakerId, setSpeakerId] = useState("");
   const [catalogVoiceId, setCatalogVoiceId] = useState("");
@@ -76,7 +77,7 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
       if (alive) setError("分镜暂时没有载入。已保存的剧本不会因此被删除。");
     });
     return () => { alive = false; };
-  }, [initial, load, projectId]);
+  }, [initial, load, projectId, reloadKey]);
 
   const shots = board?.shots ?? [];
   const selected = shots.find((shot) => shot.shotRevisionId === selectedId) ?? shots[0] ?? null;
@@ -307,9 +308,11 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
                   <div className={styles.line} key={line.key} data-playing={playing ? "true" : "false"}>
                     <p><strong>{line.speakerName}</strong>{line.delivery ? `（${line.delivery}）` : ""} {line.text}</p>
                     <button className={styles.iconButton} type="button" disabled={!playable(line)} aria-pressed={playing} onClick={() => toggle(line)}>{label}</button>
-                    {line.status === "ready" || line.status === "stale" || line.status === "missing" ? (
+                    {line.status === "unassigned" ? (
+                      <button className={styles.textButton} type="button" onClick={() => { setEditorLine(line.key); setConfirmLine(null); }}>整理对白</button>
+                    ) : (
                       <button className={styles.textButton} type="button" onClick={() => { setConfirmLine(line.key); setEditorLine(null); }}>重新生成这一句</button>
-                    ) : null}
+                    )}
                   </div>
                 );
               })}
@@ -322,7 +325,7 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
               {editorLine ? (
                 renderVoiceEditor ? renderVoiceEditor(selected, selected.lines.find((line) => line.key === editorLine) ?? selected.lines[0]!) : (
                   <SpeechPanel projectId={projectId} shotRevisionId={selected.shotRevisionId} dialogue={selected.lines.map((line) => line.text).join("\n")}
-                    characters={speakers.map(([id, name]) => ({ id, name }))} />
+                    characters={speakers.map(([id, name]) => ({ id, name }))} onChanged={() => { stopAudio(); setReloadKey((value) => value + 1); }} />
                 )
               ) : null}
               <p>环境音效：{selected.ambience ?? "这一镜没有单独的环境音。"}</p>

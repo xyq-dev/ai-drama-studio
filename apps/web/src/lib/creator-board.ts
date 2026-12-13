@@ -95,7 +95,9 @@ export function startScope(lineKey: string, scope: "shot" | "episode"): Playback
 export function nextPlayable(lines: BoardLine[], state: Playback): string | null {
   if (state.scope === "line" || !state.lineKey) return null;
   const current = lines.find((line) => line.key === state.lineKey);
-  const pool = lines.filter((line) => playable(line) && (state.scope === "episode" || line.shotRevisionId === current?.shotRevisionId));
+  const pool = lines.filter((line) => playable(line) && (state.scope === "episode"
+    ? line.episodeId === current?.episodeId
+    : line.shotRevisionId === current?.shotRevisionId));
   const index = pool.findIndex((line) => line.key === state.lineKey);
   if (index < 0) return pool[0]?.key ?? null;
   return pool[index + 1]?.key ?? null;
@@ -104,7 +106,7 @@ export function nextPlayable(lines: BoardLine[], state: Playback): string | null
 export function matchLineAudio(
   line: { lineId: string; lineInputRevisionId: string },
   takes: Array<{ assetId: string; lineId: string; lineInputRevisionId: string; durationMs: number; selectable: boolean }>,
-  selected: Array<{ lineId: string; takeAssetId: string; lineInputRevisionId: string; usable?: boolean }>,
+  selected: Array<{ lineId: string; takeAssetId: string; lineInputRevisionId: string; usable?: boolean; durationMs?: number }>,
 ): Pick<BoardLine, "assetId" | "durationMs" | "status"> {
   const choice = selected.find((item) => item.lineId === line.lineId);
   if (!choice) return { assetId: null, durationMs: null, status: "missing" };
@@ -112,8 +114,10 @@ export function matchLineAudio(
     return { assetId: null, durationMs: null, status: "stale" };
   }
   const take = takes.find((item) => item.assetId === choice.takeAssetId && item.lineId === line.lineId && item.lineInputRevisionId === line.lineInputRevisionId);
-  if (!take?.selectable) return { assetId: null, durationMs: null, status: "missing" };
-  return { assetId: take.assetId, durationMs: take.durationMs, status: "ready" };
+  if (take?.selectable) return { assetId: take.assetId, durationMs: take.durationMs, status: "ready" };
+  // The selected take is listed apart from the candidate page. Play that asset instead of treating it as missing.
+  if (choice.takeAssetId) return { assetId: choice.takeAssetId, durationMs: choice.durationMs ?? null, status: "ready" };
+  return { assetId: null, durationMs: null, status: "missing" };
 }
 
 export function durationLabel(ms: number | null | undefined, hint: string | null | undefined): string {

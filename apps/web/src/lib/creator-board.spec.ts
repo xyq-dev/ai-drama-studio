@@ -60,6 +60,11 @@ describe("creator board voice matching", () => {
       ],
     );
     expect(audio).toEqual({ assetId: ASSET_A, durationMs: 2900, status: "ready" });
+    expect(matchLineAudio(
+      { lineId: LINE_A, lineInputRevisionId: INPUT_A },
+      [],
+      [{ lineId: LINE_A, takeAssetId: ASSET_A, lineInputRevisionId: INPUT_A, usable: true, durationMs: 2900 }],
+    )).toEqual({ assetId: ASSET_A, durationMs: 2900, status: "ready" });
   });
 
   it("marks audio stale when the selected take belongs to an older line revision", () => {
@@ -121,6 +126,7 @@ describe("creator board voice matching", () => {
       line("other", "shot-3", OTHER, "ready"),
     ];
     expect(nextPlayable(lines, { lineKey: LINE_A, paused: false, scope: "episode" })).toBe("next");
+    expect(nextPlayable(lines, { lineKey: "next", paused: false, scope: "episode" })).toBeNull();
     expect(nextPlayable(lines, { lineKey: LINE_A, paused: false, scope: "shot" })).toBeNull();
     expect(nextPlayable(lines, { lineKey: LINE_A, paused: false, scope: "line" })).toBeNull();
   });
