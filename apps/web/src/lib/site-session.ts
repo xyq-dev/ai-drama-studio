@@ -50,11 +50,12 @@ export function safeReturnTo(value: string | null | undefined): string {
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
-/** The API supplies the role; navigation never grants access to the read-only work review. */
-export function operatorWorkReviewUrl(target: string, role?: SiteSession["role"]): string | null {
-  if (role !== "operator" || !target.startsWith("/projects/")) return null;
-  const project = /^\/projects\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[/?#]|$)/i.exec(target);
-  return project ? `/admin/works/${project[1]}/review?from=creator` : "/admin/works";
+/**
+ * Project pages stay on the creator workbench for every signed-in role.
+ * An operator's own work is edited there; other creators' works are opened from 作品管理 and stay read-only on the server.
+ */
+export function operatorWorkReviewUrl(_target: string, _role?: SiteSession["role"]): string | null {
+  return null;
 }
 
 export function loginUrl(returnTo: string, reason?: LoginReason): string {

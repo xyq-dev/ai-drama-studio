@@ -22,6 +22,8 @@ export type CreatorAccessScope =
     username: string;
     /** Operator-only: list/get every work in the workspace. Never used for a normal creator 「我的作品」. */
     opsView: boolean;
+    /** Present for a staff operator. The bootstrap site operator has none. */
+    staffId?: string | null;
   };
 
 export function runWithCreatorAccess<T>(scope: CreatorAccessScope, work: () => T): T {
@@ -31,6 +33,7 @@ export function runWithCreatorAccess<T>(scope: CreatorAccessScope, work: () => T
       kind: "scoped",
       ownerAccountId: scope.role === "operator" && scope.opsView ? null : scope.accountId,
       actorId: scope.role === "operator" ? "server-owner" : `creator:${scope.accountId}`,
+      staffId: scope.role === "operator" ? scope.staffId ?? null : null,
     };
   return runWithStoreCreatorAccess(storeAccess, work);
 }

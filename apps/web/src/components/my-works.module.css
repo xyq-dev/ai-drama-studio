@@ -54,7 +54,7 @@
 .categoryColumn { width: 112px; }
 .stageColumn { width: 170px; }
 .dateColumn { width: 120px; }
-.actionColumn { width: 194px; }
+.actionColumn { width: 292px; }
 .workIdentity { display: flex; align-items: center; gap: 16px; min-width: 0; }
 .thumbnail { display: block; flex: 0 0 56px; width: 56px; height: 84px; overflow: hidden; border-radius: 8px; background: var(--studio-soft); color: var(--studio-muted); text-decoration: none; }
 .coverImage { display: block; width: 100%; height: 100%; object-fit: cover; }
@@ -83,7 +83,10 @@
 .statusLine[data-state=needs_attention] .stateText, .statusLine[data-state=source_updated] .stateText { background: var(--studio-error-bg); color: var(--studio-error); }
 .progressNote { margin: 6px 0 0; color: var(--studio-muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .dateCell { color: var(--studio-muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.actionLinks { display: flex; align-items: center; gap: 8px; }
+.actionLinks { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
+.more summary { min-height: 44px; cursor: pointer; }
+.more a { display: block; min-height: 44px; line-height: 44px; }
+.more:not([open]) > :not(summary) { display: none; }
 .continue { min-width: 100px; padding: 9px 12px; font-size: 13px; }
 .advanced { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; white-space: nowrap; color: var(--studio-muted); font-size: 13px; text-decoration: none; }
 .advanced:hover { color: var(--studio-accent-hover); text-decoration: underline; text-underline-offset: 3px; }
@@ -130,13 +133,14 @@
   .categoryColumn { width: 88px; }
   .stageColumn { width: 130px; }
   .dateColumn { width: 98px; }
-  .actionColumn { width: 174px; }
+  .actionColumn { width: 268px; }
   .table td, .table th { padding-left: 8px; padding-right: 8px; }
   .workIdentity { gap: 10px; }
   .workText h3 { font-size: 16px; }
   .continue { min-width: 96px; padding-left: 8px; padding-right: 8px; }
 }
 @media (max-width: 1023px) {
+  .actionLinks { flex-wrap: wrap; justify-content: flex-end; }
   .mobileSearch { margin-bottom: 16px; }
   .mobileSearch .search { width: 100%; }
   .listHeading h2 { display: none; }

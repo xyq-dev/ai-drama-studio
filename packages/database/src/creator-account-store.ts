@@ -80,10 +80,11 @@ export class CreatorAccountStore {
     const client = await this.pool.connect();
     try {
       if (!await this.tablesPresent(client)) return null;
+      const personal = await this.personalAnchorFilter(client);
       const result = await client.query<QueryResultRow>(
         `SELECT id, workspace_id, username, password_hash, status, created_at, updated_at
            FROM creator_account
-          WHERE workspace_id = $1 AND lower(username) = lower($2) AND status = 'ACTIVE'`,
+          WHERE workspace_id = $1 AND lower(username) = lower($2) AND status = 'ACTIVE' ${personal}`,
         [workspaceId, username],
       );
       const row = result.rows[0];
@@ -100,10 +101,11 @@ export class CreatorAccountStore {
     const client = await this.pool.connect();
     try {
       if (!await this.tablesPresent(client)) return [];
+      const personal = await this.personalAnchorFilter(client);
       const result = await client.query<QueryResultRow>(
         `SELECT id, workspace_id, username, status, created_at, updated_at
            FROM creator_account
-          WHERE workspace_id = $1 AND status IN ('ACTIVE', 'DISABLED')
+          WHERE workspace_id = $1 AND status IN ('ACTIVE', 'DISABLED') ${personal}
           ORDER BY created_at ASC, username ASC
           LIMIT $2`,
         [workspaceId, safeLimit],
@@ -189,6 +191,17 @@ export class CreatorAccountStore {
 
   private readySyncableUsername(username: string): boolean {
     return /^[A-Za-z0-9._-]{1,64}$/u.test(username);
+  }
+
+  /** Operator personal anchors share the table but are not creator logins. */
+  private async personalAnchorFilter(client: { query(sql: string, values?: unknown[]): Promise<{ rows: QueryResultRow[] }> }): Promise<string> {
+    const result = await client.query(
+      `SELECT EXISTS (
+         SELECT 1 FROM information_schema.columns
+          WHERE table_schema = current_schema() AND table_name = 'creator_account' AND column_name = 'ownership_kind'
+       ) AS present`,
+    );
+    return result.rows[0]?.present === true ? "AND ownership_kind = 'creator'" : "";
   }
 
   private async tablesPresent(client: { query(sql: string, values?: unknown[]): Promise<{ rows: QueryResultRow[] }> }): Promise<boolean> {

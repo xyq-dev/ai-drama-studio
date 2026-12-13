@@ -3,6 +3,8 @@ import { ADMIN_JOB_TYPES, episodeSourceClassSql, generationJobDemoSql, generatio
 import { Buffer } from "node:buffer";
 import type { QueryResultRow } from "pg";
 import { PersistenceError, type DatabasePool } from "./job-service";
+import { ensureOperatorPersonalAccount } from "./runtime-store";
+import { isOperatorPersonalOwnerId } from "@ai-drama/domain";
 
 import { adminWorkAuditReady, changeProjectTrash, activeWork } from "./script-workbench-trash";
 import type { PoolClient } from "pg";
@@ -17,6 +19,23 @@ export interface AdminPageQuery {
   type?: string;
   cursor?: string;
   limit?: number;
+}
+
+export interface WorkReadingEpisode {
+  no: number;
+  title: string;
+  reviewStatus: string | null;
+  revisionNo: number | null;
+  text: string;
+  source: "draft" | "generated" | "empty";
+}
+export interface WorkReading {
+  story: { text: string; reviewStatus: string; saved: boolean } | null;
+  episodes: WorkReadingEpisode[];
+  characters: Array<{ name: string; summary: string }>;
+  locations: Array<{ name: string; summary: string }>;
+  shots: Array<{ episodeNo: number; ordinal: number; description: string; prompt: string }>;
+  calls: Array<{ label: string; state: string; amount: string | null; currency: string | null }>;
 }
 
 export interface WorkSignalRow {
@@ -42,6 +61,9 @@ export interface WorkSignalRow {
   latestError: string | null;
   latestSource: "generation" | "writing" | null;
   productionStatus: string;
+  premise: string;
+  genre: string | null;
+  coverAssetId: string | null;
 }
 
 export interface AssetSignalRow {
@@ -84,6 +106,7 @@ export interface AdminWorkLog { id: string; at: string; actor: string; action: "
 
 interface SchemaFlags {
   owner: boolean;
+  premise: boolean;
   episodes: boolean;
   creators: boolean;
   scripts: boolean;
@@ -93,6 +116,12 @@ interface SchemaFlags {
   autoRuns: boolean;
   titleRuns: boolean;
   seriesRuns: boolean;
+  ownership: boolean;
+  library: boolean;
+  staff: boolean;
+  story: boolean;
+  characters: boolean;
+  locations: boolean;
 }
 
 interface Cursor {
@@ -176,7 +205,7 @@ export class AdminOpsStore {
         if (hasOwner) where.push("(c.status='LEGACY' OR c.username='legacy-owner' OR c.id IS NULL)");
       } else if (owner) where.push(flags.owner ? `p.owner_account_id = ${sql.add(owner)}::uuid` : "FALSE");
       if (status) where.push(`${shape.statusSql} = ${sql.add(status)}`);
-      const from = `FROM project p ${hasOwner ? "LEFT JOIN creator_account c ON c.id=p.owner_account_id AND c.workspace_id=p.workspace_id" : ""}
+      const from = `FROM project p ${ownerJoin(flags)}
         ${shape.join} WHERE ${where.join(" AND ")}`;
       const total = await client.query<{ n: number }>(`SELECT count(*)::int AS n ${from}`, sql.values());
       const after = cursor ? `AND (p.updated_at,p.id) < (${sql.add(cursor.at)}::timestamptz,${sql.add(cursor.id)}::uuid)` : "";
@@ -215,12 +244,197 @@ export class AdminOpsStore {
       const result = await client.query<QueryResultRow>(`
         SELECT ${shape.columns}
           FROM project p
-          ${flags.owner && flags.creators ? "LEFT JOIN creator_account c ON c.id = p.owner_account_id AND c.workspace_id = p.workspace_id" : ""}
+          ${ownerJoin(flags)}
           ${shape.join}
          WHERE p.workspace_id = $1::uuid AND p.id = $2::uuid AND p.status='ACTIVE' AND p.archived_at IS NULL`, [workspaceId, id]);
       const row = result.rows[0];
       return row ? mapWork(row) : null;
     });
+  }
+
+  async getWorkReading(workspaceId: string, id: string): Promise<WorkReading> {
+    if (!UUID.test(id)) throw new PersistenceError("VALIDATION_ERROR", "作品查询参数无效。");
+    return this.read(async (client) => {
+      const flags = await this.flags(client);
+      const empty: WorkReading = { story: null, episodes: [], characters: [], locations: [], shots: [], calls: [] };
+      if (flags.story) {
+        const story = await client.query<QueryResultRow>(
+          `SELECT content_json, review_status FROM story_revision
+            WHERE workspace_id = $1::uuid AND project_id = $2::uuid
+            ORDER BY revision_no DESC LIMIT 1`,
+          [workspaceId, id],
+        );
+        const row = story.rows[0];
+        if (row) {
+          empty.story = {
+            text: clip(jsonText(row.content_json)),
+            reviewStatus: String(row.review_status),
+            saved: true,
+          };
+        }
+      }
+      const episodeTable = flags.episodes
+        ? await client.query<{ present: boolean }>(`SELECT to_regclass('episode') IS NOT NULL AS present`)
+        : { rows: [{ present: false }] };
+      if (episodeTable.rows[0]?.present === true) {
+        const generated = flags.autoRuns
+          ? `LEFT JOIN LATERAL (
+               SELECT s.output_json, s.script_save, s.state
+                 FROM auto_creation_stage s
+                 JOIN auto_creation_run r ON r.id = s.run_id AND r.workspace_id = s.workspace_id
+                WHERE r.project_id = e.project_id AND r.workspace_id = e.workspace_id
+                  AND s.stage_key = 'episode:' || e.episode_no::text
+                ORDER BY r.updated_at DESC LIMIT 1
+             ) generated ON TRUE`
+          : "";
+        const scriptJoin = flags.scripts
+          ? "LEFT JOIN script_revision sr ON sr.id = e.current_script_revision_id AND sr.workspace_id = e.workspace_id"
+          : "";
+        const episodes = await client.query<QueryResultRow>(
+          `SELECT e.episode_no, e.title,
+                  ${flags.scripts ? "sr.revision_no, sr.review_status, sr.content_json" : "NULL::int AS revision_no, NULL::text AS review_status, NULL::jsonb AS content_json"},
+                  ${flags.autoRuns ? "generated.output_json, generated.script_save, generated.state" : "NULL::jsonb AS output_json, NULL::text AS script_save, NULL::text AS state"}
+             FROM episode e
+             ${scriptJoin}
+             ${generated}
+            WHERE e.workspace_id = $1::uuid AND e.project_id = $2::uuid
+            ORDER BY e.episode_no`,
+          [workspaceId, id],
+        );
+        empty.episodes = episodes.rows.map((row) => {
+          const draft = jsonText(row.content_json);
+          const generatedText = row.script_save === "saved" ? "" : generatedEpisodeText(row.output_json);
+          const text = draft || generatedText;
+          const source: WorkReadingEpisode["source"] = draft ? "draft" : generatedText ? "generated" : "empty";
+          return {
+            no: Number(row.episode_no),
+            title: String(row.title),
+            reviewStatus: row.review_status == null ? null : String(row.review_status),
+            revisionNo: row.revision_no == null ? null : Number(row.revision_no),
+            text: clip(text),
+            source,
+          };
+        });
+      }
+      if (flags.characters) {
+        const characters = await client.query<QueryResultRow>(
+          `SELECT ch.name, r.content_json
+             FROM character ch
+             LEFT JOIN character_revision r ON r.id = ch.current_revision_id AND r.workspace_id = ch.workspace_id
+            WHERE ch.workspace_id = $1::uuid AND ch.project_id = $2::uuid AND ch.archived_at IS NULL
+            ORDER BY ch.created_at, ch.name LIMIT 40`,
+          [workspaceId, id],
+        );
+        empty.characters = characters.rows.map((row) => ({ name: String(row.name), summary: clip(jsonText(row.content_json), 800) }));
+      }
+      if (flags.locations) {
+        const locations = await client.query<QueryResultRow>(
+          `SELECT loc.name, r.content_json
+             FROM location loc
+             LEFT JOIN location_revision r ON r.id = loc.current_revision_id AND r.workspace_id = loc.workspace_id
+            WHERE loc.workspace_id = $1::uuid AND loc.project_id = $2::uuid AND loc.archived_at IS NULL
+            ORDER BY loc.created_at, loc.name LIMIT 40`,
+          [workspaceId, id],
+        );
+        empty.locations = locations.rows.map((row) => ({ name: String(row.name), summary: clip(jsonText(row.content_json), 800) }));
+      }
+      if (flags.shots) {
+        const shots = await client.query<QueryResultRow>(
+          `SELECT e.episode_no, sr.ordinal, sr.action, sr.dialogue, sr.prompt_text
+             FROM episode e
+             JOIN scene sc ON sc.episode_id = e.id AND sc.workspace_id = e.workspace_id AND sc.archived_at IS NULL
+             JOIN shot sh ON sh.scene_id = sc.id AND sh.workspace_id = sc.workspace_id AND sh.archived_at IS NULL
+             JOIN LATERAL (
+               SELECT ordinal, action, dialogue, prompt_text FROM shot_revision
+                WHERE shot_id = sh.id AND workspace_id = sh.workspace_id
+                ORDER BY revision_no DESC LIMIT 1
+             ) sr ON TRUE
+            WHERE e.workspace_id = $1::uuid AND e.project_id = $2::uuid
+            ORDER BY e.episode_no, sr.ordinal LIMIT 80`,
+          [workspaceId, id],
+        );
+        empty.shots = shots.rows.map((row) => ({
+          episodeNo: Number(row.episode_no),
+          ordinal: Number(row.ordinal),
+          description: clip([row.action, row.dialogue].filter(Boolean).join("\n"), 800),
+          prompt: clip(row.prompt_text == null ? "" : String(row.prompt_text), 800),
+        }));
+      }
+      if (flags.autoRuns) {
+        const calls = await client.query<QueryResultRow>(
+          `SELECT c.stage_key, c.state FROM auto_creation_call c
+             JOIN auto_creation_run r ON r.id = c.run_id AND r.workspace_id = c.workspace_id
+            WHERE r.workspace_id = $1::uuid AND r.project_id = $2::uuid
+            ORDER BY c.stage_key, c.attempt_no DESC LIMIT 40`,
+          [workspaceId, id],
+        );
+        empty.calls.push(...calls.rows.map((row) => ({
+          label: String(row.stage_key),
+          state: String(row.state),
+          amount: null,
+          currency: null,
+        })));
+      }
+      const ledger = await client.query<{ present: boolean }>(`SELECT to_regclass('cost_ledger') IS NOT NULL AS present`);
+      if (ledger.rows[0]?.present === true) {
+        const costs = await client.query<QueryResultRow>(
+          `SELECT kind, amount_decimal::text AS amount, currency, model
+             FROM cost_ledger WHERE workspace_id = $1::uuid AND project_id = $2::uuid
+            ORDER BY occurred_at DESC LIMIT 20`,
+          [workspaceId, id],
+        );
+        empty.calls.push(...costs.rows.map((row) => ({
+          label: `${String(row.kind)} · ${String(row.model)}`,
+          state: "recorded",
+          amount: String(row.amount),
+          currency: String(row.currency),
+        })));
+      }
+      return empty;
+    });
+  }
+
+  /**
+   * Assigns one unclaimed historical work. Refuses anything that is not still on the legacy owner,
+   * and refuses a target that is not an active creator or the caller's own personal anchor.
+   */
+  async assignLegacyOwner(workspaceId: string, projectId: string, targetOwnerId: string, callerOwnerId: string): Promise<boolean> {
+    if (!UUID.test(projectId) || !UUID.test(targetOwnerId) || !UUID.test(callerOwnerId)) {
+      throw new PersistenceError("VALIDATION_ERROR", "作品归属参数无效。");
+    }
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      if (isOperatorPersonalOwnerId(targetOwnerId) && targetOwnerId === callerOwnerId) {
+        await ensureOperatorPersonalAccount(client, workspaceId, targetOwnerId);
+      }
+      const updated = await client.query(
+        `UPDATE project p
+            SET owner_account_id = $3::uuid, version = p.version + 1, updated_at = now()
+          WHERE p.id = $1::uuid AND p.workspace_id = $2::uuid AND p.archived_at IS NULL AND p.status = 'ACTIVE'
+            AND EXISTS (
+              SELECT 1 FROM creator_account cur
+               WHERE cur.id = p.owner_account_id AND cur.workspace_id = p.workspace_id
+                 AND (cur.status = 'LEGACY' OR cur.username = 'legacy-owner' OR cur.ownership_kind = 'legacy')
+            )
+            AND EXISTS (
+              SELECT 1 FROM creator_account next
+               WHERE next.id = $3::uuid AND next.workspace_id = p.workspace_id
+                 AND (
+                   (next.status = 'ACTIVE' AND next.ownership_kind = 'creator')
+                   OR next.id = $4::uuid
+                 )
+            )`,
+        [projectId, workspaceId, targetOwnerId, callerOwnerId],
+      );
+      await client.query("COMMIT");
+      return (updated.rowCount ?? 0) === 1;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async listTrashedWorks(workspaceId: string, input: AdminPageQuery = {}): Promise<{
@@ -252,7 +466,7 @@ export class AdminOpsStore {
       const page = listed.rows.slice(0, limit);
       const last = page.at(-1);
       return {
-        items: page.map((row) => ({ id: String(row.id), title: String(row.title), ownerName: String(row.owner_name ?? "历史作品"),
+        items: page.map((row) => ({ id: String(row.id), title: String(row.title), ownerName: String(row.owner_name ?? "归属待确认"),
           deletedAt: iso(row.archived_at), deletedBy: row.deleted_by, reason: row.reason, version: Number(row.version) })),
         total: num(total.rows[0]?.n),
         nextCursor: listed.rows.length > limit && last ? encodeCursor(String(last.sort_at), String(last.id)) : null,
@@ -604,10 +818,19 @@ export class AdminOpsStore {
       : flags.episodes
         ? `(SELECT max(e.episode_no) FROM episode e WHERE e.project_id = p.id AND e.workspace_id = p.workspace_id)`
         : "NULL::int";
-    const columns = `p.id::text AS id, p.title, p.updated_at,
+    const ownerName = flags.ownership
+      ? `CASE
+           WHEN c.ownership_kind = 'staff_personal' THEN COALESCE(${flags.staff ? "st.display_name" : "NULL"}, '管理员')
+           WHEN c.ownership_kind = 'bootstrap_operator' THEN '平台管理员'
+           ELSE c.username END`
+      : "c.username";
+    const premise = flags.premise ? "p.premise" : "NULL::text";
+    const columns = `p.id::text AS id, p.title, ${premise} AS premise, p.updated_at,
       ${flags.owner ? "p.owner_account_id::text" : "NULL::text"} AS owner_account_id,
-      ${flags.owner && flags.creators ? "c.username" : "NULL::text"} AS owner_username,
+      ${flags.owner && flags.creators ? ownerName : "NULL::text"} AS owner_username,
       ${flags.owner && flags.creators ? "c.status" : "NULL::text"} AS owner_status,
+      ${flags.library ? `(SELECT c2.name FROM project_library_assignment a JOIN project_library_category c2 ON c2.id = a.category_id AND c2.workspace_id = a.workspace_id WHERE a.project_id = p.id AND a.workspace_id = p.workspace_id LIMIT 1)` : "NULL::text"} AS genre,
+      ${flags.assets ? `(SELECT a.id::text FROM asset a WHERE a.project_id = p.id AND a.workspace_id = p.workspace_id AND a.kind = 'IMAGE' AND a.status = 'ACTIVE' AND a.review_status <> 'REJECTED' ORDER BY a.created_at DESC LIMIT 1)` : "NULL::text"} AS cover_asset_id,
       ${flags.episodes ? "p.episode_count" : "NULL::int"} AS episode_count,
       ${episode} AS episode_no,
       ${script}::int AS script_count,
@@ -627,6 +850,7 @@ export class AdminOpsStore {
     const result = await client.query<SchemaFlags & QueryResultRow>(`
       SELECT
         EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'project' AND column_name = 'owner_account_id') AS owner,
+        EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'project' AND column_name = 'premise') AS premise,
         EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'project' AND column_name = 'episode_count') AS episodes,
         to_regclass('creator_account') IS NOT NULL AS creators,
         to_regclass('script_revision') IS NOT NULL AS scripts,
@@ -635,10 +859,17 @@ export class AdminOpsStore {
         to_regclass('shot_revision') IS NOT NULL AND to_regclass('shot') IS NOT NULL AND to_regclass('episode') IS NOT NULL AS shots,
         to_regclass('auto_creation_run') IS NOT NULL AS "autoRuns",
         to_regclass('title_writing_run') IS NOT NULL AS "titleRuns",
-        to_regclass('series_writing_run') IS NOT NULL AS "seriesRuns"`);
+        to_regclass('series_writing_run') IS NOT NULL AS "seriesRuns",
+        EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'creator_account' AND column_name = 'ownership_kind') AS ownership,
+        to_regclass('project_library_category') IS NOT NULL AND to_regclass('project_library_assignment') IS NOT NULL AS library,
+        to_regclass('staff_account') IS NOT NULL AS staff,
+        to_regclass('story_revision') IS NOT NULL AS story,
+        to_regclass('character') IS NOT NULL AND to_regclass('character_revision') IS NOT NULL AS characters,
+        to_regclass('location') IS NOT NULL AND to_regclass('location_revision') IS NOT NULL AS locations`);
     const row = result.rows[0];
     return {
       owner: row?.owner === true,
+      premise: row?.premise === true,
       episodes: row?.episodes === true,
       creators: row?.creators === true,
       scripts: row?.scripts === true,
@@ -648,6 +879,12 @@ export class AdminOpsStore {
       autoRuns: row?.autoRuns === true,
       titleRuns: row?.titleRuns === true,
       seriesRuns: row?.seriesRuns === true,
+      ownership: row?.ownership === true,
+      library: row?.library === true,
+      staff: row?.staff === true,
+      story: row?.story === true,
+      characters: row?.characters === true,
+      locations: row?.locations === true,
     };
   }
 
@@ -667,6 +904,12 @@ export class AdminOpsStore {
   }
 }
 
+function ownerJoin(flags: SchemaFlags): string {
+  if (!flags.owner || !flags.creators) return "";
+  const staff = flags.ownership && flags.staff ? "LEFT JOIN staff_account st ON st.id = c.staff_id" : "";
+  return `LEFT JOIN creator_account c ON c.id = p.owner_account_id AND c.workspace_id = p.workspace_id ${staff}`;
+}
+
 function workSearch(pattern: string, hasOwner: boolean): string {
   return hasOwner ? `(p.title ILIKE ${pattern} OR c.username ILIKE ${pattern})` : `p.title ILIKE ${pattern}`;
 }
@@ -678,6 +921,80 @@ class Params {
     return `$${this.list.length}`;
   }
   values(): unknown[] { return this.list; }
+}
+
+const SCRIPT_TEXT_KEYS = new Set([
+  "text", "title", "summary", "premise", "logline", "outline", "conflict", "relationship",
+  "dialogue", "action", "emotion", "scene", "body", "script", "description", "identity", "appearance", "name",
+]);
+
+/** Reads an unsaved auto-episode output. Only the published scene fields are copied; ids and unknown keys stay out. */
+function generatedEpisodeText(value: unknown): string {
+  const parsed = typeof value === "string" ? parseJson(value) : value;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return jsonText(parsed);
+  const record = parsed as Record<string, unknown>;
+  if (!Array.isArray(record.scenes)) return jsonText(parsed);
+  const parts: string[] = [];
+  if (typeof record.title === "string" && record.title.trim()) parts.push(record.title.trim());
+  for (const scene of record.scenes) {
+    if (!scene || typeof scene !== "object" || Array.isArray(scene)) continue;
+    const item = scene as Record<string, unknown>;
+    const lines: string[] = [];
+    if (typeof item.sceneNo === "number") lines.push(`第${item.sceneNo}场`);
+    for (const key of ["timeOfDay", "action", "sound"] as const) {
+      const text = item[key];
+      if (typeof text === "string" && text.trim()) lines.push(text.trim());
+    }
+    if (Array.isArray(item.dialogue)) {
+      for (const turn of item.dialogue) {
+        if (!turn || typeof turn !== "object" || Array.isArray(turn)) continue;
+        const spoken = turn as Record<string, unknown>;
+        if (typeof spoken.line !== "string" || !spoken.line.trim()) continue;
+        const delivery = typeof spoken.delivery === "string" ? spoken.delivery.trim() : "";
+        lines.push(delivery ? `${spoken.line.trim()}（${delivery}）` : spoken.line.trim());
+      }
+    }
+    if (Array.isArray(item.shots)) {
+      for (const shot of item.shots) {
+        if (!shot || typeof shot !== "object" || Array.isArray(shot)) continue;
+        const description = (shot as Record<string, unknown>).description;
+        if (typeof description === "string" && description.trim()) lines.push(description.trim());
+      }
+    }
+    if (lines.length > 0) parts.push(lines.join("\n"));
+  }
+  if (Array.isArray(record.handoffFacts)) {
+    const facts = record.handoffFacts.filter((fact): fact is string => typeof fact === "string" && fact.trim().length > 0);
+    if (facts.length > 0) parts.push(facts.map((fact) => fact.trim()).join("\n"));
+  }
+  return parts.join("\n\n");
+}
+
+function parseJson(value: string): unknown {
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+function jsonText(value: unknown, depth = 0): string {
+  if (depth > 5 || value == null) return "";
+  if (typeof value === "string") return value.trim();
+  if (Array.isArray(value)) return value.map((item) => jsonText(item, depth + 1)).filter(Boolean).join("\n");
+  if (typeof value !== "object") return "";
+  const parts: string[] = [];
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (!SCRIPT_TEXT_KEYS.has(key)) continue;
+    const text = jsonText(item, depth + 1);
+    if (text) parts.push(text);
+  }
+  return parts.join("\n");
+}
+
+function clip(value: string, max = 12000): string {
+  const text = value.trim();
+  return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
 function mapWork(row: QueryResultRow): WorkSignalRow {
@@ -704,6 +1021,9 @@ function mapWork(row: QueryResultRow): WorkSignalRow {
     latestError: row.latest_error == null ? null : String(row.latest_error),
     latestSource: row.latest_source === "writing" || row.latest_source === "generation" ? row.latest_source : null,
     productionStatus: String(row.production_status),
+    premise: row.premise == null ? "" : String(row.premise),
+    genre: row.genre == null || row.genre === "" ? null : String(row.genre),
+    coverAssetId: row.cover_asset_id == null ? null : String(row.cover_asset_id),
   };
 }
 

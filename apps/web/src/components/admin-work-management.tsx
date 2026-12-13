@@ -12,6 +12,7 @@ interface WorkIdentity { id: string; title: string; ownerName: string }
 export interface WorkItem extends WorkIdentity {
   updatedAt: string; productionLabel: string; ownerLegacy: boolean;
   episodeProgress: string; recentTask: string; reviewHref: string;
+  genre?: string | null; episodeCount?: number | null; coverHref?: string | null; premise?: string;
 }
 export interface TrashedWork extends WorkIdentity {
   deletedAt: string; deletedBy: string | null; reason: string | null; version: number;
@@ -28,6 +29,14 @@ function ProductionBadge({ label }: { label: string }) {
   return <span className={styles.badge} data-status={label}>{label}</span>;
 }
 
+function WorkTitle({ row }: { row: ManagedWork }) {
+  const cover = "coverHref" in row ? row.coverHref : null;
+  return <span className={styles.workTitle}>
+    {cover ? <img className={styles.cover} src={cover} alt="" /> : <span className={styles.cover} data-placeholder="true" aria-hidden="true">{row.title.slice(0, 1) || "作"}</span>}
+    <span>{row.title}</span>
+  </span>;
+}
+
 export function worksCsv(works: WorkItem[]) {
   function field(value: string) {
     // Quoting alone does not stop spreadsheet programs from evaluating formulas.
@@ -36,8 +45,9 @@ export function worksCsv(works: WorkItem[]) {
     const safe = /^[=+@\-＝＋＠－]/u.test(leading) || /^[\t\n\r]/u.test(value) ? "'" + value : value;
     return '"' + safe.replaceAll('"', '""') + '"';
   }
-  return "\uFEFF" + [["作品名称", "创作者", "制作状态", "更新时间（北京时间）"],
-    ...works.map(work => [work.title, work.ownerName, work.productionLabel, formatShanghai(work.updatedAt, "full")])]
+  return "\uFEFF" + [["作品名称", "创作者", "制作状态", "更新时间（北京时间）", "题材", "总集数", "最近任务"],
+    ...works.map(work => [work.title, work.ownerName, work.productionLabel, formatShanghai(work.updatedAt, "full"),
+      work.genre || "未标注", work.episodeCount == null ? "" : String(work.episodeCount), work.recentTask || ""])]
     .map(row => row.map(field).join(",")).join("\r\n") + "\r\n";
 }
 
@@ -229,7 +239,7 @@ export function AdminWorkManagement({ wide, fetchImpl, onWork }: {
             <select aria-label="所属创作者" value={owner} onChange={e => { resetFilter(); setOwner(e.target.value); }}>
               <option value="all">全部创作者</option>
               {owners?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-              <option value="legacy">历史作品</option>
+              <option value="legacy">归属待确认</option>
             </select>
           </div>}
         </form>
@@ -244,20 +254,21 @@ export function AdminWorkManagement({ wide, fetchImpl, onWork }: {
         {page && !rows.length && <div className={styles.state}><h2>{q || owner !== "all" || status !== "all" ? "没有符合当前筛选的作品" : tab === "active" ? "还没有作品" : "回收站是空的"}</h2></div>}
         {rows.length > 0 && (wide ? <table className={styles.table} data-selectable={canManage} data-view={tab}>
           <thead><tr>{canManage && <th scope="col" title="全选当前页">{selectAll()}</th>}
-            <th scope="col">作品名称</th><th scope="col">所属创作者</th>
-            {tab === "active" ? <><th scope="col">制作状态</th><th scope="col">最近更新</th></> : <><th scope="col">移入时间</th><th scope="col">操作人</th><th scope="col">操作原因</th></>}
+            <th scope="col">作品</th><th scope="col">所属创作者</th>
+            {tab === "active" ? <><th scope="col">题材</th><th scope="col">总集数</th><th scope="col">制作阶段</th><th scope="col">最近任务</th><th scope="col">更新时间</th></> : <><th scope="col">移入时间</th><th scope="col">操作人</th><th scope="col">操作原因</th></>}
             <th scope="col">操作</th></tr></thead>
           <tbody>{rows.map(row => <tr key={row.id} data-selected={selected.has(row.id)}>
             {canManage && <td>{check(row)}</td>}
-            <td className={styles.title}>{row.title}</td><td>{row.ownerName}</td>
+            <td className={styles.title}><WorkTitle row={row} /></td><td>{row.ownerName}</td>
             {"deletedAt" in row ? <><td>{formatShanghai(row.deletedAt, "full")}</td><td>{row.deletedBy ?? "未记录"}</td><td>{row.reason ?? "未记录"}</td></>
-              : <><td><ProductionBadge label={row.productionLabel} /></td><td className={styles.date}>{formatShanghai(row.updatedAt, "full")}</td></>}
+              : <><td>{row.genre || "未标注"}</td><td>{row.episodeCount == null ? "—" : `${row.episodeCount} 集`}</td><td><ProductionBadge label={row.productionLabel} /></td><td>{row.recentTask || "尚无生成任务"}</td><td className={styles.date}>{formatShanghai(row.updatedAt, "full")}</td></>}
             <td>{actions(row)}</td></tr>)}</tbody>
         </table> : <>
           {canManage && <label className={styles.selectAll}>{selectAll()}全选当前页</label>}
           {rows.map(row => <article className={styles.card} key={row.id} data-selected={selected.has(row.id)}>
             <div className={styles.cardHead}>
-              <div><strong className={styles.title}>{row.title}</strong><small>创作者 · {row.ownerName}</small></div>
+              <div><WorkTitle row={row} /><small>创作者 · {row.ownerName}</small>
+                {"deletedAt" in row ? null : <small>{row.genre || "未标注"} · {row.episodeCount == null ? "集数未记录" : `${row.episodeCount} 集`} · {row.recentTask || "尚无生成任务"}</small>}</div>
               {canManage && check(row)}
             </div>
             {"deletedAt" in row ? <>

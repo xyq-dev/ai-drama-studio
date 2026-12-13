@@ -73,8 +73,16 @@ export class AdminDirectoryController {
   @Get("works/:id")
   work(@Headers() headers: RequestHeaders, @Param("id") id: string, @Res({ passthrough: true }) response: AdminResponse) {
     return this.send(response, () => {
-      const { directory } = this.operator(headers, "review_works");
-      return directory.workDetail(id);
+      const { directory, session } = this.operator(headers, "review_works");
+      return directory.workDetail(session, id, canManageWorks(session));
+    });
+  }
+
+  @Post("works/:id/ownership")
+  assignOwnership(@Headers() headers: RequestHeaders, @Param("id") id: string, @Body() body: unknown, @Res({ passthrough: true }) response: AdminResponse) {
+    return this.send(response, () => {
+      const { directory, session } = this.workWriter(headers);
+      return directory.assignOwnership(session, id, body, canManageWorks(session));
     });
   }
 

@@ -6,7 +6,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
  */
 export type StoreCreatorAccess =
   | { kind: "open" }
-  | { kind: "scoped"; ownerAccountId: string | null; actorId: string };
+  | { kind: "scoped"; ownerAccountId: string | null; actorId: string; staffId?: string | null };
 
 const storage = new AsyncLocalStorage<StoreCreatorAccess>();
 
@@ -25,6 +25,13 @@ export function storeActorId(): string {
   const access = storage.getStore();
   if (!access || access.kind === "open") return "server-owner";
   return access.actorId;
+}
+
+/** Staff id of the signed-in operator, when the request is creating or reading as that person. */
+export function storeOperatorStaffId(): string | null {
+  const access = storage.getStore();
+  if (!access || access.kind === "open") return null;
+  return access.staffId ?? null;
 }
 
 /** True once the phase-4 migration has added project.owner_account_id. */

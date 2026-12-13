@@ -86,6 +86,7 @@ export class SiteAuthMiddleware implements NestMiddleware {
         accountId: session.accountId,
         username: session.username,
         opsView,
+        staffId: session.role === "operator" ? session.staffId : null,
       };
       runWithCreatorAccess(scope, () => next());
     } catch (cause) {
