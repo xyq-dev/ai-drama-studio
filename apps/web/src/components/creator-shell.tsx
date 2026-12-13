@@ -10,11 +10,12 @@ const LINKS = [
   { href: "/studio", label: "我的作品", icon: "nav-icon" },
 ] as const;
 
-const MORE_LINKS = [
-  { href: "/preview", label: "界面示例", icon: "icon-panels-top-left" },
-  { href: "/status", label: "服务状态", icon: "icon-status" },
-  { href: "/settings", label: "设置", icon: "icon-settings" },
-] as const;
+const SECTION_LABELS: Record<string, string> = {
+  "/preview": "界面示例",
+  "/status": "服务状态",
+  "/help": "创作指南",
+  "/studio/trash": "回收站",
+};
 
 function NavIcon({ icon }: { icon: string }) {
   return <img src={`/design/tailadmin-v2/${icon}.svg`} width={20} height={20} alt="" />;
@@ -50,8 +51,8 @@ export function CreatorShell({ children, activePath, workspaceNavigation, header
   const drawerOpen = open && !wide;
   const sidebarHidden = wide ? collapsed : !open;
   const selectedPath = activePath === "/create" ? "/" : activePath;
-  const currentSection = [...LINKS, ...MORE_LINKS].find((link) => link.href === selectedPath)?.label
-    ?? (activePath === "/help" ? "创作指南" : activePath === "/studio/trash" ? "回收站" : null);
+  const currentSection = LINKS.find((link) => link.href === selectedPath)?.label
+    ?? (selectedPath ? SECTION_LABELS[selectedPath] : null);
   useModalKeyboard(drawerOpen, panel, () => setOpen(false));
 
   useEffect(() => {
@@ -96,22 +97,12 @@ export function CreatorShell({ children, activePath, workspaceNavigation, header
         </a>
         {link.href === "/studio" && workspaceNavigation}
       </li>)}
+      {drawerOpen && <li>
+        <a className={styles.navLink} href="/help" aria-current={activePath === "/help" ? "page" : undefined}>
+          <NavIcon icon="icon-clipboard-list" />创作指南
+        </a>
+      </li>}
     </ul>
-    <div className={styles.more}>
-      <span className={styles.navSection} aria-hidden="true">更多</span>
-      <ul>
-        {drawerOpen && <li>
-          <a className={styles.navLink} href="/help" aria-current={activePath === "/help" ? "page" : undefined}>
-            <NavIcon icon="icon-clipboard-list" />创作指南
-          </a>
-        </li>}
-        {MORE_LINKS.map((link) => <li key={link.href}>
-          <a className={styles.navLink} href={link.href} aria-current={activePath === link.href ? "page" : undefined}>
-            <NavIcon icon={link.icon} />{link.label}
-          </a>
-        </li>)}
-      </ul>
-    </div>
   </nav>;
 
   if (navigationMode === "top") return <div className={`creator-app ${styles.shell} ${styles.topShell}`} data-ui="hongguo" data-navigation="top">

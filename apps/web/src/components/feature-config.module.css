@@ -405,6 +405,51 @@
   background: #f1f4ff;
   border-color: #7e8ad8;
 }
+.autoStatus {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 12px;
+  align-items: center;
+  margin-top: 16px;
+  padding: 10px 24px;
+  border: 1px solid var(--admin-line, #dce2ea);
+  border-radius: 12px;
+  background: var(--admin-card, #fff);
+  color: var(--admin-text, #344054);
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.autoSummary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.autoSummary strong { font-size: 16px; color: var(--admin-ink, #101828); }
+.autoNote { color: var(--admin-muted, #53637b); }
+.autoCheck,
+.autoStatus summary {
+  min-height: 44px;
+  padding: 0;
+  cursor: pointer;
+  color: var(--admin-blue-ink, #3448bc);
+  font-weight: 600;
+}
+.autoCheck { background: transparent; border: 0; font-size: 14px; align-self: start; }
+.autoCheck:disabled { color: var(--admin-muted, #53637b); cursor: wait; }
+.autoStatus details { grid-column: 1 / -1; }
+.autoStatus summary { width: fit-content; line-height: 44px; }
+.autoStatus ul { padding-left: 20px; margin: 6px 0; }
+.autoStatus p { margin: 0; }
+@media (max-width: 700px) {
+  .autoStatus { padding: 10px 16px; }
+  .autoSummary { display: contents; }
+  .autoSummary strong { grid-row: 1; }
+  .autoCheck { grid-row: 1; grid-column: 2; }
+  .autoSummary span { grid-column: 1 / -1; justify-self: start; }
+  .autoNote:not(:empty) { margin: 6px 0; }
+}
 .bindings {
   margin-top: 16px;
   border-radius: 12px;
@@ -472,9 +517,6 @@
 .glyph[data-icon="storyboard"] {
   background: #e0f6f1;
 }
-.glyph[data-icon="video"] {
-  background: #fff2df;
-}
 .glyph[data-icon="voice"] {
   background: #f3eafd;
   color: #8551bb;
@@ -485,7 +527,7 @@
   overflow-wrap: anywhere;
 }
 .modelId {
-  font-family: ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
 }
 .status {
   font-size: 12px;
@@ -685,12 +727,6 @@
   }
   .purpose small {
     display: none;
-  }
-  .bindingRow[data-feature="video"] .channel {
-    display: none;
-  }
-  .bindingRow[data-feature="video"] .purpose small {
-    display: block;
   }
   .channel,
   .modelId {

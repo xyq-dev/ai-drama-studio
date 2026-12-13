@@ -26,22 +26,16 @@ const destinations = [
   ["/studio", "我的作品"],
 ] as const;
 
-const moreDestinations = [
-  ["/preview", "界面示例"],
-  ["/status", "服务状态"],
-  ["/settings", "设置"],
-] as const;
-
-it.each([...destinations, ["/create", "创作中心"] as const, ...moreDestinations])("keeps creator destinations and marks the current page at %s", (path, label) => {
+it.each([...destinations, ["/create", "创作中心"] as const])("keeps creator destinations and marks the current page at %s", (path, label) => {
   render(<CreatorShell activePath={path}><main>内容</main></CreatorShell>);
   const nav = screen.getByRole("navigation", { name: "主导航" });
   const links = within(nav).getAllByRole("link").map((link) => [link.getAttribute("href"), link.textContent]);
-  expect(links).toEqual([...destinations, ...moreDestinations]);
+  expect(links).toEqual(destinations);
   expect(within(nav).getByRole("link", { name: label }).getAttribute("aria-current")).toBe("page");
   expect(nav.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
   expect(document.querySelectorAll('[data-ui="hongguo"]')).toHaveLength(1);
   expect(screen.queryByText("开发预览")).toBeNull();
-  expect(within(nav).getByText("更多")).toBeTruthy();
+  expect(within(nav).queryByText("更多")).toBeNull();
 });
 
 it("uses the identical navigation and content frame for guided creation", () => {
@@ -78,13 +72,14 @@ it("uses one mobile navigation instance, traps focus and returns focus after cho
   const dialog = screen.getByRole("dialog", { name: "导航" });
   expect(within(dialog).getByRole("link", { name: "创作中心" }).getAttribute("href")).toBe("/");
   expect(within(dialog).getByRole("link", { name: "创作指南" }).getAttribute("href")).toBe("/help");
+  const nav = within(dialog).getByRole("navigation", { name: "主导航" });
+  expect(within(nav).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/", "/studio", "/help"]);
   expect(document.querySelectorAll("#category-entry")).toHaveLength(1);
   expect(screen.getAllByRole("navigation", { name: "主导航" })).toHaveLength(1);
   const close = within(dialog).getByRole("button", { name: "关闭菜单" });
   expect(document.activeElement).toBe(close);
   fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
-  // The 更多 group (界面示例 / 服务状态 / 设置) follows the category control, so it is the last focusable in the drawer.
-  expect(document.activeElement).toBe(within(dialog).getByRole("link", { name: "设置" }));
+  expect(document.activeElement).toBe(within(dialog).getByRole("link", { name: "创作指南" }));
   fireEvent.keyDown(window, { key: "Tab" });
   expect(document.activeElement).toBe(close);
   fireEvent.click(within(dialog).getByRole("button", { name: "悬疑推理" }));
@@ -142,7 +137,6 @@ it("gives production workspaces a full-width top navigation without exposing rem
   expect(screen.getByRole("navigation", { name: "制作导航" })).toBeTruthy();
   expect(screen.getByText("雨夜便利店")).toBeTruthy();
   expect(document.querySelector('[data-navigation="top"]')).toBeTruthy();
-  // Production workspaces use the top bar, not the sidebar, so the 更多 links stay out of this frame.
   expect(screen.queryByRole("link", { name: "界面示例" })).toBeNull();
 });
 

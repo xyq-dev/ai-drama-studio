@@ -17,7 +17,7 @@ import {
  * - storyboard × google: no image adapter.
  * - voice × openai: no speech adapter (reachable so the unconnected state is explicit).
  * Official voice stays MiniMax speech-2.8-hd. Bailian qwen3-tts-flash is only used when an operator enables it.
- * Video is not a feature key: the admin page shows an empty state and does not enable a vendor.
+ * Video has no configurable binding. The console only lists feature keys returned by the API.
  */
 export const FEATURE_KEYS = ["writing", "storyboard", "voice"] as const;
 export type FeatureKey = (typeof FEATURE_KEYS)[number];

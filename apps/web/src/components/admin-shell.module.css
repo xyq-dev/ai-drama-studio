@@ -95,19 +95,10 @@
   border-radius: 10px;
 }
 .navigation {
-  flex: 1 1 auto;
-  min-height: 0;
+  flex: 1 0 auto;
 }
-.navigation:has(.subnav) {
-  overflow-y: auto;
-}
-.navSection {
-  display: block;
-  margin: 8px 0 10px;
-  color: var(--admin-muted);
-  font-size: 12px;
-  line-height: 18px;
-  font-weight: 700;
+.navList[hidden] {
+  display: none;
 }
 .navList {
   display: flex;
@@ -153,13 +144,16 @@
   color: var(--admin-muted);
   font-weight: 500;
 }
-.navDivider {
-  height: 1px;
-  margin: 16px 5px 8px;
-  background: var(--admin-line);
+.more {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--admin-line);
 }
-.navLink,
-.plannedToggle {
+.more .navList {
+  margin-top: 4px;
+  padding-left: 14px;
+}
+.navLink {
   display: flex;
   align-items: center;
   gap: 14px;
@@ -179,8 +173,7 @@
   cursor: pointer;
   position: relative;
 }
-.navLink:hover,
-.plannedToggle:hover {
+.navLink:hover {
   background: var(--admin-soft);
 }
 .navLink[aria-current="page"] {
@@ -202,39 +195,13 @@
   margin-left: auto;
   transition: transform 0.15s ease;
 }
-.chevronOpen {
+.navLink[aria-expanded="true"] .chevron {
   transform: rotate(90deg);
 }
-.plannedItems {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 4px 0 10px;
-  padding: 0 0 0 8px;
-  list-style: none;
-}
-.plannedItem {
-  padding: 10px 12px;
-  border: 1px solid var(--admin-line);
-  border-radius: var(--admin-control-radius);
-  background: var(--admin-canvas);
-}
-.plannedItemHead {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 4px;
-}
-.plannedItemHead strong {
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--admin-ink);
-}
-.plannedItem p {
-  margin: 0;
-  color: var(--admin-muted);
-  font-size: 12px;
-  line-height: 18px;
+@media (prefers-reduced-motion: reduce) {
+  .chevron {
+    transition: none;
+  }
 }
 .adminFooter {
   margin-top: auto;
@@ -447,6 +414,8 @@
     padding: 0 7px;
   }
   .worksShell .navigation {
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
     padding-top: 20px;
   }
@@ -464,10 +433,6 @@
   }
   .worksShell .navLink[aria-current="page"] img {
     filter: brightness(0) saturate(100%) invert(36%) sepia(90%) saturate(3500%) hue-rotate(227deg);
-  }
-  .worksShell .navSection {
-    margin: 23px 0 7px 15px;
-    font-weight: 500;
   }
   .worksShell .adminFooter {
     flex: none;
@@ -558,14 +523,19 @@
     inset: 0 auto 0 0;
     width: min(306px, calc(100vw - 36px));
     height: 100dvh;
-    padding: 20px 18px 24px;
+    padding: 20px 18px calc(24px + env(safe-area-inset-bottom));
     /* Only the menu scrolls. The account block stays in normal flow below it. */
     overflow: hidden;
   }
   .drawer .navigation {
     flex: 1 1 auto;
     min-height: 0;
-    overflow: auto;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .drawer .subnavLink,
+  .drawer .footerLink {
+    min-height: 44px;
   }
   .drawer .adminFooter {
     position: static;

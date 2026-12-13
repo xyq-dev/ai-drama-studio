@@ -6,6 +6,7 @@ import {
   AI_MODELS_CATALOG_HREF,
   AI_MODELS_HOME_HREF,
   AI_MODEL_CHANNELS,
+  channelFeatures,
   isAiModelsPath,
   isFeatureConfigPath,
 } from "../lib/ai-model-vendors";
@@ -14,48 +15,72 @@ import { loginUrl, logout, readSession } from "../lib/site-session";
 import styles from "./admin-shell.module.css";
 
 type LiveLink = { href: string; label: string; icon: string };
-type NavGroup = { label: string; items: LiveLink[] };
 
-const NAV_GROUPS: NavGroup[] = [
-  {
-    label: "创作内容",
-    items: [
-      {
-        href: "/admin/works",
-        label: "作品管理",
-        icon: "/design/tailadmin-v2/icon-clapperboard.svg",
-      },
-      { href: "/admin/assets", label: "素材库", icon: "/design/tailadmin-v2/icon-images.svg" },
-    ],
-  },
-  {
-    label: "任务与用量",
-    items: [
-      { href: "/admin/jobs", label: "生成任务", icon: "/design/tailadmin-v2/icon-list-video.svg" },
-      { href: "/admin/usage", label: "调用记录", icon: "/design/tailadmin-v2/icon-chart.svg" },
-    ],
-  },
-  {
-    label: "系统管理",
-    items: [
-      {
-        href: "/admin/users",
-        label: "用户与权限",
-        icon: "/design/tailadmin-v2/icon-users-round.svg",
-      },
-      {
-        href: "/admin/membership",
-        label: "会员管理",
-        icon: "/design/tailadmin-v2/icon-users-round.svg",
-      },
-      {
-        href: "/admin/logs",
-        label: "操作日志",
-        icon: "/design/tailadmin-v2/icon-clipboard-list.svg",
-      },
-    ],
-  },
+const MAIN_LINKS: LiveLink[] = [
+  { href: "/admin/works", label: "作品管理", icon: "/design/tailadmin-v2/icon-clapperboard.svg" },
+  { href: "/admin/jobs", label: "生成任务", icon: "/design/tailadmin-v2/icon-list-video.svg" },
+  { href: "/admin/usage", label: "调用记录", icon: "/design/tailadmin-v2/icon-chart.svg" },
+  { href: "/admin/users", label: "用户与权限", icon: "/design/tailadmin-v2/icon-users-round.svg" },
+  { href: "/admin/membership", label: "会员管理", icon: "/design/tailadmin-v2/icon-users-round.svg" },
 ];
+
+const MORE_LINKS: LiveLink[] = [
+  { href: "/admin/assets", label: "素材库", icon: "/design/tailadmin-v2/icon-images.svg" },
+  { href: "/admin/logs", label: "操作日志", icon: "/design/tailadmin-v2/icon-clipboard-list.svg" },
+  { href: "/settings/storage", label: "对象存储", icon: "/design/tailadmin-v2/icon-settings.svg" },
+];
+
+function matchesPath(pathname: string, href: string) {
+  return pathname === href || pathname.startsWith(`${href}/`);
+}
+
+function MenuLink({ link, pathname }: { link: LiveLink; pathname: string }) {
+  return (
+    <li>
+      <a
+        className={styles.navLink}
+        href={link.href}
+        aria-current={matchesPath(pathname, link.href) ? "page" : undefined}
+      >
+        <img src={link.icon} width={20} height={20} alt="" />
+        {link.label}
+      </a>
+    </li>
+  );
+}
+
+function MoreManagement({ pathname, visible }: { pathname: string; visible: boolean }) {
+  const linksId = useId();
+  const links = useRef<HTMLUListElement>(null);
+  const [expanded, setExpanded] = useState(() =>
+    MORE_LINKS.some((item) => matchesPath(pathname, item.href)),
+  );
+
+  useEffect(() => {
+    if (!visible || !expanded || !links.current) return;
+    const current = links.current.querySelector<HTMLElement>('[aria-current="page"]');
+    (current ?? links.current).scrollIntoView?.({ block: "nearest" });
+  }, [visible, expanded]);
+
+  return (
+    <div className={styles.more}>
+      <button
+        type="button"
+        className={styles.navLink}
+        aria-controls={linksId}
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        <img src="/design/tailadmin-v2/icon-more.svg" width={20} height={20} alt="" />
+        更多管理
+        <img className={styles.chevron} src="/design/tailadmin-v2/icon-chevron-right.svg" width={16} height={16} alt="" />
+      </button>
+      <ul ref={links} id={linksId} className={styles.navList} hidden={!expanded}>
+        {MORE_LINKS.map((link) => <MenuLink key={link.href} link={link} pathname={pathname} />)}
+      </ul>
+    </div>
+  );
+}
 
 function crumbFor(pathname: string): string[] {
   if (isFeatureConfigPath(pathname)) return ["管理后台", "AI 大模型", "功能配置"];
@@ -235,7 +260,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
           </a>
           {vendorDetail && (
             <ul className={styles.subnav} aria-label="供应商">
-              {AI_MODEL_CHANNELS.map((vendor) => (
+              {AI_MODEL_CHANNELS.filter((vendor) => pathname === vendor.href || channelFeatures(vendor.id).length > 0).map((vendor) => (
                 <li key={vendor.id}>
                   <a
                     className={styles.subnavLink}
@@ -249,29 +274,9 @@ export function AdminShell({ children }: { children: ReactNode }) {
             </ul>
           )}
         </li>
+        {MAIN_LINKS.map((link) => <MenuLink key={link.href} link={link} pathname={pathname} />)}
       </ul>
-      {NAV_GROUPS.map((group) => (
-        <div key={group.label}>
-          <span className={styles.navSection}>{group.label}</span>
-          <ul className={styles.navList}>
-            {group.items.map((link) => {
-              const current = pathname === link.href || pathname.startsWith(`${link.href}/`);
-              return (
-                <li key={link.href}>
-                  <a
-                    className={styles.navLink}
-                    href={link.href}
-                    aria-current={current ? "page" : undefined}
-                  >
-                    <img src={link.icon} width={20} height={20} alt="" />
-                    {link.label}
-                  </a>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ))}
+      <MoreManagement key={pathname} pathname={pathname} visible={wide || drawerOpen} />
     </nav>
   );
 

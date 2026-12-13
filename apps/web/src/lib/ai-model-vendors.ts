@@ -1,3 +1,5 @@
+import { FEATURE_KEYS, featureCapability } from "@ai-drama/contracts";
+
 /** Vendor catalog shown under 后台「AI 大模型». Status must come from live project capability, not the Figma demo. */
 export const AI_MODEL_VENDOR_IDS = ["deepseek", "openai", "bailian", "anthropic"] as const;
 export type AiModelVendorId = (typeof AI_MODEL_VENDOR_IDS)[number];
@@ -57,6 +59,10 @@ export const MINIMAX_CHANNEL = {
 } as const;
 export const AI_MODEL_CHANNELS = [FF_CHANNEL, ...AI_MODEL_VENDORS, MINIMAX_CHANNEL] as const;
 export type AiModelChannel = (typeof AI_MODEL_CHANNELS)[number];
+
+export function channelFeatures(vendor: AiModelChannel["id"]) {
+  return FEATURE_KEYS.filter((feature) => featureCapability(feature, vendor)?.connected);
+}
 
 export const AI_MODELS_HOME_HREF = "/admin/features";
 export const AI_MODELS_CATALOG_HREF = "/admin/ai-models";

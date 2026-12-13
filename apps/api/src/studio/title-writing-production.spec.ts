@@ -1,10 +1,13 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  createPostgresPool, PostgresTitleWritingStore, RuntimeStore, type PostgresPool,
+  createPostgresPool, PostgresAutoCreationStore, PostgresTitleWritingStore, RuntimeStore, type PostgresPool,
 } from "@ai-drama/database";
 import { newScriptBreakdownRun, newTitleRun, type TitleRunBundle } from "@ai-drama/providers";
 import { hashPassword } from "../auth/password-hash";
+import { SiteAuth } from "../auth/site-auth";
+import { runWithCreatorAccess } from "../auth/creator-access";
 import { loadApiEnv } from "../config/env";
+import { AutoCreationController } from "./auto-creation.controller";
 import { StudioRuntime } from "./studio.runtime";
 
 vi.mock("@ai-drama/database", async (importOriginal) => {
@@ -109,6 +112,62 @@ describe("production title writing authorization through StudioRuntime.open", ()
     }
   });
 
+  it.each([
+    ["all prerequisites met", {}, []],
+    ["auto switch unset", { AUTO_CREATION_ENABLED: undefined }, ["auto_creation"]],
+    ["title switch off", { TITLE_WRITING_ENABLED: "false" }, ["title_writing"]],
+    ["production permission missing", { TITLE_WRITING_ALLOW_PRODUCTION: undefined }, ["production_permission"]],
+    ["site login invalid", { SITE_AUTH_PASSWORD_HASH: "invalid" }, ["site_login"]],
+    ["all missing", { TITLE_WRITING_ENABLED: "false", AUTO_CREATION_ENABLED: "false", TITLE_WRITING_ALLOW_PRODUCTION: "false", SITE_AUTH_ENABLED: "false" },
+      ["auto_creation", "title_writing", "production_permission", "site_login"]],
+    ["development does not require production permission or login",
+      { NODE_ENV: "development", TITLE_WRITING_ALLOW_PRODUCTION: "false", SITE_AUTH_ENABLED: "false" }, []],
+  ] as const)("diagnoses automatic creation gates independently: %s", async (_label, overrides, reasons) => {
+    vi.spyOn(PostgresAutoCreationStore.prototype, "storageReady").mockResolvedValue(true);
+    const runtime = await open({ AUTO_CREATION_ENABLED: "true", TITLE_WRITING_ALLOW_PRODUCTION: "true", ...overrides });
+    const service = runtime.autoCreation!;
+    const { body } = await service.options(false, { includeDisabledReasons: true });
+    if (reasons.length === 0) {
+      expect(body).toMatchObject({ enabled: true, code: "AUTO_CREATION_READY", defaultProvider: "openai" });
+      expect(body).not.toHaveProperty("disabledReasons");
+    } else {
+      expect(body).toMatchObject({ enabled: false, code: "AUTO_CREATION_DISABLED", disabledReasons: reasons });
+      expect((await service.options()).body).not.toHaveProperty("disabledReasons");
+      expect(await service.start(PROJECT, {}, TOKEN, { actorId: "owner", traceId: "test", idempotencyKey: "blocked" }))
+        .toMatchObject({ status: 404, body: { error: { code: "AUTO_CREATION_DISABLED" } } });
+    }
+  });
+
+  it("only exposes automatic creation diagnostics to a signed-in site operator", async () => {
+    vi.spyOn(PostgresAutoCreationStore.prototype, "storageReady").mockResolvedValue(true);
+    const runtime = await open({ TITLE_WRITING_ALLOW_PRODUCTION: "true" });
+    const origin = "https://drama.example.test";
+    const auth = new SiteAuth({ username: "admin", passwordHash, publicOrigin: origin }, {
+      creators: { findActiveByUsername: async (username) => ({ id: PROJECT, username, passwordHash }) },
+    });
+    const login = async (username: string) => {
+      const { cookies } = await auth.login({ origin, "content-type": "application/json" }, { username, password: "test-only-login-password" });
+      return { cookie: cookies.map((item) => item.split(";", 1)[0]).join("; ") };
+    };
+    const operator = await login("admin");
+    const creator = await login("writer");
+    const response = { status: vi.fn(), setHeader: vi.fn() };
+    const client = new AutoCreationController(runtime.autoCreation, { kind: "enabled", auth });
+    const body = await client.options(response, operator);
+    expect(body).toMatchObject({ code: "AUTO_CREATION_DISABLED", disabledReasons: ["auto_creation"] });
+    expect(response.setHeader).toHaveBeenCalledWith("Cache-Control", "private, no-store");
+    for (const value of [BASE.OPENAI_API_KEY, TOKEN, origin, passwordHash]) expect(JSON.stringify(body)).not.toContain(value);
+    for (const headers of [creator, {}, { "x-operator-token": TOKEN }, { cookie: auth.sessionCookie + "=forged" }]) {
+      expect(await client.options(response, headers)).not.toHaveProperty("disabledReasons");
+    }
+    const scoped = await runWithCreatorAccess({ kind: "scoped", role: "creator", accountId: PROJECT, username: "writer", opsView: false },
+      () => client.options(response, creator));
+    expect(scoped).toMatchObject({ viewerIsCreator: true, code: "AUTO_CREATION_DISABLED" });
+    expect(scoped).not.toHaveProperty("disabledReasons");
+    const openSite = new AutoCreationController(runtime.autoCreation, { kind: "disabled" });
+    expect(await openSite.options(response, operator)).not.toHaveProperty("disabledReasons");
+  });
+
   it("retains the operator gate on both start and resume after production authorization", async () => {
     const runtime = await open({ TITLE_WRITING_ALLOW_PRODUCTION: "true" });
     for (const token of [undefined, "wrong-operator-token"]) {
@@ -147,7 +206,7 @@ describe("production title writing authorization through StudioRuntime.open", ()
     expect(list).toHaveBeenCalledWith(WORKSPACE, expect.any(String), 5, ["title"]);
     expect(claim.mock.calls.map((args) => args[1])).toEqual([title.id]);
     expect(reserve).not.toHaveBeenCalled();
-    expect(await runtime.scriptBreakdown!.start(PROJECT, { episodeId: EPISODE }, TOKEN,
+    expect(await runtime.scriptBreakdown!.start(PROJECT, EPISODE, {}, TOKEN,
       { actorId: "owner", traceId: "test", idempotencyKey: "breakdown-start" }))
       .toMatchObject({ status: 404, body: { error: { code: "TITLE_WRITING_DISABLED" } } });
   });
