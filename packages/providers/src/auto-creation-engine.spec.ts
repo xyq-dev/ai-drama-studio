@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  AUTO_CREATION_CHECKS_VERSION,
   AUTO_CREATION_LEGACY_PROMPT_VERSION,
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
@@ -14,7 +15,7 @@ import {
   autoRevisionSchema,
   type AutoCreationConstraints,
   type AutoCreationFrozenInput,
-  type AutoDirections,
+  type AutoDirectionsOutput,
   type AutoOutline,
   type AutoResearch,
   type TitleWritingProviderKey,
@@ -31,6 +32,7 @@ import { chatCompletionsAnswer, messagesAnswer } from "./title-writing-fixtures"
 
 const WS = "11111111-1111-4111-8111-111111111111";
 const P1 = "22222222-2222-4222-8222-222222222222";
+const FROZEN_V19 = { promptVersion: "ads.auto-creation.prompt.v17", checksVersion: "ads.auto-creation.checks.v19" } as const;
 const START = Date.parse("2026-10-18T00:00:00Z");
 
 function providers(): Record<TitleWritingProviderKey, WritingProviderConfig> {
@@ -50,7 +52,7 @@ interface Setup {
   versions?: Pick<AutoCreationFrozenInput, "promptVersion" | "checksVersion">;
   maxCallsPerDay?: number;
   onMembershipSignal?: AutoCreationEngineDeps["onMembershipSignal"];
-  override?: Parameters<typeof autoFixtureTransport>[0]["override"];
+  override?: NonNullable<Parameters<typeof autoFixtureTransport>[0]>["override"];
   leaseMs?: number;
 }
 
@@ -325,7 +327,7 @@ describe("automatic creation engine", () => {
     expect(result).toMatchObject({ state: "completed", researchMode: "limited", callsUsed: 6, storySave: "saved" });
     expect(seen.map(({ stage }) => stage)).toEqual(["research", "directions", "bible", "outline", "episode:1", "review:1"]);
     expect(autoFixtureBlock(seen[1]!.user, "研究结论")).toMatchObject({ hypotheses });
-    const directions = result.stages.find(({ stageKey }) => stageKey === "directions")!.output as AutoDirections;
+    const directions = result.stages.find(({ stageKey }) => stageKey === "directions")!.output as AutoDirectionsOutput;
     for (const { evidenceIds } of directions.candidates) {
       expect(evidenceIds.every((id) => hypotheses.some((hypothesis) => hypothesis.id === id))).toBe(true);
     }
@@ -391,7 +393,7 @@ describe("automatic creation engine", () => {
     expect(seen[0]!.stage).toBe("research");
     const research = result.stages.find((stage) => stage.stageKey === "research")!.output as { hypotheses: Array<{ howToVerify: string }>; serverRecord: { executedWith: Record<string, string> } };
     expect(research.hypotheses[0]!.howToVerify).toBe("模型替身样例：计划制作三集样稿进行试读并收集反馈。");
-    expect(research.serverRecord.executedWith).toMatchObject({ checksVersion: "ads.auto-creation.checks.v19" });
+    expect(research.serverRecord.executedWith).toMatchObject({ checksVersion: AUTO_CREATION_CHECKS_VERSION });
   });
 
   it.each([
@@ -458,8 +460,8 @@ describe("automatic creation engine", () => {
     const research = result.stages.find((stage) => stage.stageKey === "research")!.output as AutoResearch;
     expect(research.contentStructure[0]!.application).toEqual({ pattern: "模型替身样例：用前两集建立主角与对手的冲突。", why: "模型替身样例：每两集推进一个阶段目标。" });
     expect(research.unverified).toEqual([]);
-    expect(research.serverRecord.executedWith).toMatchObject({ promptVersion: AUTO_CREATION_PROMPT_VERSION, checksVersion: "ads.auto-creation.checks.v19" });
-    const directions = result.stages.find((stage) => stage.stageKey === "directions")!.output as AutoDirections;
+    expect(research.serverRecord.executedWith).toMatchObject({ promptVersion: AUTO_CREATION_PROMPT_VERSION, checksVersion: AUTO_CREATION_CHECKS_VERSION });
+    const directions = result.stages.find((stage) => stage.stageKey === "directions")!.output as AutoDirectionsOutput;
     expect(directions.candidates[0]!.difficultyNote).toBe("模型替身样例：本剧每两集设置一个小高潮。");
     expect(directions.unverified).toEqual([]);
     expect(store.projects.get(P1)!.stories[0]).toMatchObject({ reviewStatus: "DRAFT" });
@@ -477,7 +479,7 @@ describe("automatic creation engine", () => {
     expect(seen[1]!.stage).toBe("directions");
     expect(seen[1]!.user).toContain("「两集」：程序无法确认集数描述的作用范围，未核实；");
     expect(seen[1]!.user).not.toContain("程序无法确认时长含义");
-    const directions = result.stages.find((stage) => stage.stageKey === "directions")!.output as AutoDirections;
+    const directions = result.stages.find((stage) => stage.stageKey === "directions")!.output as AutoDirectionsOutput;
     expect(directions.candidates[0]!.difficultyNote).toBe("模型替身样例：两集一个反转。");
     expect(directions.unverified).toEqual([{ ...notice, field: "candidates[0].difficultyNote" }]);
     const bundle = (await store.getRunById(WS, run.id))!;
@@ -514,7 +516,7 @@ describe("automatic creation engine", () => {
     const research = result.stages.find((stage) => stage.stageKey === "research")!.output as AutoResearch;
     expect(research.hypotheses[0]!.howToVerify).toBe("模型替身样例：计划在第一轮试读后比较角色人气。");
     expect(research.unverified).toEqual([]);
-    expect(research.serverRecord.executedWith).toMatchObject({ promptVersion: AUTO_CREATION_PROMPT_VERSION, checksVersion: "ads.auto-creation.checks.v19" });
+    expect(research.serverRecord.executedWith).toMatchObject({ promptVersion: AUTO_CREATION_PROMPT_VERSION, checksVersion: AUTO_CREATION_CHECKS_VERSION });
     expect(seen[1]!.stage).toBe("directions");
   });
 
@@ -550,9 +552,10 @@ describe("automatic creation engine", () => {
     expect(seen).toHaveLength(1);
   });
 
-  // Which check refused a viewing time (diagnostics only, checks v9 unchanged; synthetic texts, not a real refused answer).
+  // Only the unqualified rationale is recoverable in v20. Preserve its original rejection under frozen v19.
   it.each(AUTO_VIEWING_DURATION_REASONS)("viewing time %s in application.why: sent once, the branch kept in the code, no text or detail stored, nothing after it", async (reason) => {
-    const { store, run, engine, seen, view } = await setup({ episodeCount: 3, revisionRounds: 0, plan: { viewingDurationWhy: reason } });
+    const { store, run, engine, seen, view } = await setup({ episodeCount: 3, revisionRounds: 0, plan: { viewingDurationWhy: reason },
+      versions: reason === "not_pending" ? FROZEN_V19 : undefined });
     await engine.drive(run.id);
     const result = await view();
     const code = `unsourced_number@contentStructure[0].application.why:digits+market_statistic+viewing_duration+${reason}`;
@@ -578,14 +581,15 @@ describe("automatic creation engine", () => {
     const research = result.stages.find((stage) => stage.stageKey === "research")!.output as AutoResearch;
     expect(research.contentStructure[0]!.application.why).toBe("模型替身样例：前3秒让主角陷入危机，待验证观众是否因此想继续看。");
     expect(research.unverified).toEqual([]);
-    expect(research.serverRecord.executedWith).toMatchObject({ promptVersion: AUTO_CREATION_PROMPT_VERSION, checksVersion: "ads.auto-creation.checks.v19" });
+    expect(research.serverRecord.executedWith).toMatchObject({ promptVersion: AUTO_CREATION_PROMPT_VERSION, checksVersion: AUTO_CREATION_CHECKS_VERSION });
   });
 
   it.each([
     ["choice", "unsourced_number@contentStructure[0].application.why:digits+market_statistic+viewing_duration+not_pending", "决定是否继续看"],
     ["masked", "unsourced_number@contentStructure[0].application.why:percent+market_statistic+proportion", "七成观众"],
-  ] as const)("checks v14: %s is refused at research after one send; its code stored, nothing after it, its text kept nowhere, no retry or fallback", async (boundary, code, text) => {
-    const { store, run, engine, seen, view } = await setup({ episodeCount: 3, revisionRounds: 0, plan: { viewingDurationBoundary: boundary } });
+  ] as const)("rejects %s at research after one send, without saving the text or retrying", async (boundary, code, text) => {
+    const { store, run, engine, seen, view } = await setup({ episodeCount: 3, revisionRounds: 0, plan: { viewingDurationBoundary: boundary },
+      versions: boundary === "choice" ? FROZEN_V19 : undefined });
     await engine.drive(run.id);
     const result = await view();
     expect(result).toMatchObject({ state: "failed", errorCode: "unsourced_number", callsUsed: 1 });
@@ -599,6 +603,78 @@ describe("automatic creation engine", () => {
     await engine.drive(run.id);
     expect(seen).toHaveLength(1);
     expect((await view()).callsUsed).toBe(1);
+  });
+
+  it("checks v20: limited planning and the revised fourth scene recover locally, then the revised script passes its second review", async () => {
+    const assets = ["手写单", "长桌", "签字笔", "考勤屏", "手机"];
+    const { store, run, engine, seen, view } = await setup({ revisionRounds: 1, callBudget: 8,
+      plan: { unplacedQuantities: true, viewingDurationBoundary: "choice", review: { highIssueRounds: [1] }, revisionScene4Assets: assets } });
+    await engine.drive(run.id);
+    await engine.maintain();
+    const result = await view();
+    expect(result).toMatchObject({ state: "completed", quality: "passed", researchMode: "limited", callsUsed: 8, callCap: 8,
+      storySave: "saved", revisionRoundsUsed: 1, packageStatus: "ready", currentEpisodes: { "episode:1": "revise:1:episode:1" } });
+    expect(seen.map(({ stage }) => stage)).toEqual(["research", "directions", "bible", "outline", "episode:1", "review:1", "revise:1:episode:1", "review:2"]);
+    expect(result.calls.every((call) => call.state === "completed" && call.attemptNo === 1 && call.errorCode === null)).toBe(true);
+    const research = result.stages.find(({ stageKey }) => stageKey === "research")!.output as AutoResearch;
+    expect(research.serverRecord.executedWith).toMatchObject({ checksVersion: "ads.auto-creation.checks.v20", promptVersion: "ads.auto-creation.prompt.v17", answerContract: "limited" });
+    const safeWhy = "本项仅用于叙事设计，实际观众反馈待验证。";
+    expect(research.contentStructure[0]!.application.why).toBe("这是本作品的创作设计。");
+    expect(research.contentStructure[2]!.application).toEqual({ pattern: AUTO_FIXTURE_UNPLACED.puzzle, why: safeWhy });
+    expect(seen[1]!.user).toContain(safeWhy);
+    expect(result.stages.filter((stage) => stage.recovery).map(({ stageKey, recovery }) => [stageKey, recovery])).toEqual([
+      ["research", { kind: "research_planning" }], ["revise:1:episode:1", { kind: "asset_needs_compacted", sceneNos: [4] }],
+    ]);
+    const revision = result.stages.find(({ stageKey }) => stageKey === "revise:1:episode:1")!;
+    expect(revision.upstreamChanged).toBe(false);
+    const { changes, ...episode } = autoRevisionSchema(1).parse(revision.output);
+    expect(changes).toEqual([expect.objectContaining({ issueId: "R1" })]);
+    expect(episode.scenes[3]!.assetNeeds).toHaveLength(4);
+    expect(episode.scenes[3]!.assetNeeds.join("、")).toBe(assets.join("、"));
+    expect(autoFixtureBlock(seen.at(-1)!.user, "待审：episode:1")).toEqual(episode);
+    expect(JSON.stringify({ result, seen, runs: store.runs, stages: store.stages, calls: store.calls })).not.toContain("观众会在前10秒决定是否继续看");
+  });
+
+  it("checks v20: the same viewing time in the design itself cannot be replaced as a rationale", async () => {
+    const answer = {
+      schema: AUTO_CREATION_RESEARCH_ANSWER_SCHEMA, hypotheses: [],
+      audience: { primary: "喜欢温情故事的观众", viewingNeeds: ["看到人物作出选择"], emotionalAppeals: ["物归原主"] },
+      contentStructure: [{ referenceId: null, application: { pattern: "观众会在前10秒决定是否继续看。", why: "归还照片时揭开误会。" } }],
+      opportunities: ["用归还全家福的动作收束故事"],
+    };
+    const { run, engine, seen, view } = await setup({
+      override: (stage) => stage === "research" ? { status: 200, body: messagesAnswer(answer) } : undefined,
+    });
+    await engine.drive(run.id);
+    const result = await view();
+    expect(result).toMatchObject({ state: "failed", callsUsed: 1 });
+    expect(result.stages.find(({ stageKey }) => stageKey === "research")).toMatchObject({ state: "rejected", output: null,
+      errorCode: "unsourced_number@contentStructure[0].application.pattern:digits+market_statistic+viewing_duration+not_pending" });
+    expect(seen.map(({ stage }) => stage)).toEqual(["research"]);
+  });
+
+  it("checks v20: a second unsupported statistic still blocks research after a recoverable rationale", async () => {
+    const { store, run, engine, seen, view } = await setup({ plan: { statisticAfterUnplaced: true, viewingDurationBoundary: "choice" } });
+    await engine.drive(run.id);
+    const result = await view();
+    expect(result).toMatchObject({ state: "failed", errorCode: "unsourced_number", callsUsed: 1 });
+    expect(result.stages.find(({ stageKey }) => stageKey === "research")).toMatchObject({ state: "rejected", output: null,
+      errorCode: "unsourced_number@opportunities[1]:percent+market_statistic+proportion" });
+    expect(result.stages.some((stage) => stage.recovery)).toBe(false);
+    expect(seen.map(({ stage }) => stage)).toEqual(["research"]);
+    expect(JSON.stringify({ result, runs: store.runs, stages: store.stages, calls: store.calls })).not.toMatch(/七成观众|决定是否继续看/u);
+  });
+
+  it("checks v19: a frozen revision still rejects a fifth asset and keeps the original draft current", async () => {
+    const { run, engine, seen, view } = await setup({ versions: FROZEN_V19, revisionRounds: 1,
+      plan: { review: { highIssueRounds: [1] }, revisionScene4Assets: ["手写单", "长桌", "签字笔", "考勤屏", "手机"] } });
+    await engine.drive(run.id);
+    const result = await view();
+    expect(result).toMatchObject({ state: "partial", callsUsed: 7, errorCode: "invalid_output", currentEpisodes: { "episode:1": "episode:1" } });
+    expect(result.stages.find(({ stageKey }) => stageKey === "revise:1:episode:1")).toMatchObject({
+      state: "rejected", output: null, errorCode: "invalid_output@scenes[3].assetNeeds:too_big" });
+    expect(result.stages.some((stage) => stage.recovery)).toBe(false);
+    expect(seen.at(-1)!.stage).toBe("revise:1:episode:1");
   });
 
   it("research v2 on: a quoted method and this work's two reversals apart complete the budget-six run; later prompts name the two apart", async () => {
@@ -686,8 +762,7 @@ describe("automatic creation engine", () => {
     // The research prompt no longer asks the model for the settings or the gaps; the limited one names its five fields only.
     expect(seen[0]!.user).toContain("回答只包含 schema、hypotheses、audience、contentStructure、opportunities 五个字段");
     expect(seen[0]!.user).toContain("由服务端按冻结设定和资料快照记录");
-    const research = result.stages.find((stage) => stage.stageKey === "research")!.output as Record<string, unknown> & {
-      opportunities: string[]; contentStructure: Array<{ application: { pattern: string } }>; unverified: unknown[]; serverRecord: Record<string, unknown> };
+    const research = result.stages.find((stage) => stage.stageKey === "research")!.output as AutoResearch;
     // The model's text is kept word for word; the notices are the server's, apart from it.
     expect(research.opportunities).toContain(AUTO_FIXTURE_UNPLACED.money);
     expect(research.contentStructure.map((item) => item.application.pattern)).toContain(AUTO_FIXTURE_UNPLACED.puzzle);
@@ -698,7 +773,7 @@ describe("automatic creation engine", () => {
     expect(research).not.toHaveProperty("limitations");
     expect(research).not.toHaveProperty("appliedConstraints");
     expect(research.serverRecord).toMatchObject({ origin: "server_record",
-      executedWith: { promptVersion: AUTO_CREATION_PROMPT_VERSION, checksVersion: "ads.auto-creation.checks.v19", researchSchema: "ads.auto-creation.research.v4",
+      executedWith: { promptVersion: AUTO_CREATION_PROMPT_VERSION, checksVersion: AUTO_CREATION_CHECKS_VERSION, researchSchema: "ads.auto-creation.research.v4",
         answerContract: "limited" },
       marketEvidence: { origin: "source_snapshot", status: "unavailable" },
       settings: { origin: "user_setting", items: [{ key: "episodes", value: "共 1 集" }, { key: "seconds" }, { key: "maxCharacters", value: "最多 3 人" }] },
@@ -1526,7 +1601,7 @@ describe("automatic creation engine", () => {
     expect(await store.finishCall(WS, reopen.id, prior.executorId!, {
       state: "completed", errorCode: null, output: fixtureAutoEpisode(1), outputHash: "h".repeat(64),
       dependsOn: {}, providerRequestId: null, responseModel: null,
-      usage: { status: "known", inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      usage: { status: "present", inputTokens: 1, outputTokens: 1, totalTokens: 2 },
       companionStages: [
         { stageKey: "bible", output: bibleBefore as never, outputHash: "b".repeat(64) },
         { stageKey: "outline", output: outline, outputHash: "o".repeat(64) },

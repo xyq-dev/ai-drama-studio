@@ -750,6 +750,35 @@ describe("AI 自动创作 run page", () => {
     };
   }
 
+  it("shows only confirmed local processing and toggles it without posting another request", async () => {
+    const base = { ...run().stages[0]!, stageKey: "episode:1", kind: "episode" as const, output: fixtureAutoEpisode(1) };
+    const done = run({ stages: [
+      { ...base, recovery: { kind: "asset_needs_compacted", sceneNos: [1] } },
+      { ...base, stageKey: "episode:2", state: "rejected", output: null, recovery: { kind: "asset_needs_compacted", sceneNos: [2] } },
+      { ...base, stageKey: "episode:3", recovery: { kind: "research_planning" } },
+    ] });
+    const calls = server(options(), ({ url }) => url.endsWith("/auto-runs/latest") ? json({ run: done }) : json({}, 500));
+    render(<AutoCreationRun projectId={P1} />);
+    const summary = await screen.findByTestId("auto-recovery");
+    expect(summary.hasAttribute("open")).toBe(false);
+    expect(within(summary).getByText("已自动处理 1 项")).toBeTruthy();
+    expect(within(summary).getByText("处理这些问题未额外调用模型。")).toBeTruthy();
+    const button = summary.querySelector("summary")!;
+    fireEvent.click(button);
+    expect(summary.hasAttribute("open")).toBe(true);
+    expect(within(summary).getByText("已整理第 1 场的素材需求，保留全部不同素材。")).toBeTruthy();
+    fireEvent.click(button);
+    expect(summary.hasAttribute("open")).toBe(false);
+    expect(calls.every(({ method }) => method === "GET")).toBe(true);
+  });
+
+  it("omits the panel on an older run with no recovery metadata", async () => {
+    server(options(), ({ url }) => url.endsWith("/auto-runs/latest") ? json({ run: run() }) : json({}, 500));
+    render(<AutoCreationRun projectId={P1} />);
+    await screen.findByTestId("auto-status");
+    expect(screen.queryByTestId("auto-recovery")).toBeNull();
+  });
+
   it("places storyboard actions next to the written episodes but never quotes for a legacy writing-only run", async () => {
     const stages = [1, 2].map((episodeNo) => ({ stageKey: `episode:${episodeNo}`, kind: "episode" as const,
       state: "completed" as const, attemptNo: 1, errorCode: null, output: fixtureAutoEpisode(episodeNo), upstreamChanged: false,

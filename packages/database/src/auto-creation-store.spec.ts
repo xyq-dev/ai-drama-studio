@@ -1,7 +1,84 @@
+import {
+  AUTO_CREATION_EPISODE_SCHEMA,
+  AUTO_CREATION_RESEARCH_SCHEMA,
+  readAutoStageRecovery,
+  type AutoStageOutput,
+  type AutoStageRecovery,
+} from "@ai-drama/contracts";
 import type { PoolClient } from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { PostgresAutoCreationStore } from "./auto-creation-store";
 import { TextChainService } from "./text-chain";
+
+describe("Postgres automatic creation recovery", () => {
+  const research = { schema: AUTO_CREATION_RESEARCH_SCHEMA, serverRecord: {
+    executedWith: { answerContract: "limited" }, marketEvidence: { status: "unavailable" },
+  } } as AutoStageOutput;
+  const episode = { schema: AUTO_CREATION_EPISODE_SCHEMA, episodeNo: 1, scenes: [{ sceneNo: 1 }, { sceneNo: 2 }] } as AutoStageOutput;
+  const compact: AutoStageRecovery = { kind: "asset_needs_compacted", sceneNos: [1, 2] };
+  const cases: { stageKey: string; output: AutoStageOutput; recovery: AutoStageRecovery }[] = [
+    { stageKey: "research", output: research, recovery: { kind: "research_planning" } },
+    { stageKey: "episode:1", output: episode, recovery: compact },
+    { stageKey: "revise:1:episode:1", output: episode, recovery: compact },
+  ];
+
+  it.each(cases)("keeps $stageKey recovery outside the output, dependencies and call ledger", async ({ stageKey, output, recovery }) => {
+    const now = "2026-12-13T00:00:00.000Z";
+    const usage = { status: "unknown" as const, inputTokens: null, outputTokens: null, totalTokens: null };
+    const run = { id: "run", workspace_id: "ws", project_id: "project", executor_id: "executor", state: "running", updated_at: now, created_at: now };
+    const stage = { run_id: run.id, stage_key: stageKey, ordinal: 1, attempt_no: 1, state: "submitted", updated_at: now,
+      output_json: null as unknown, output_hash: null as unknown, depends_on_json: null as unknown };
+    const query = vi.fn(async (sql: string, args?: unknown[]) => {
+      if (sql.startsWith("SELECT run_id, stage_key FROM auto_creation_call")) return { rows: [stage] };
+      if (sql.startsWith("SELECT executor_id FROM auto_creation_run") || sql.includes("FROM auto_creation_run WHERE id = $1")) return { rows: [run] };
+      if (sql.startsWith("UPDATE auto_creation_stage SET state = $3")) {
+        stage.state = String(args?.[2]);
+        stage.output_json = JSON.parse(String(args?.[4]));
+        stage.output_hash = args?.[5];
+        stage.depends_on_json = JSON.parse(String(args?.[6]));
+      }
+      if (sql.includes("FROM auto_creation_stage WHERE run_id = $1")) return { rows: [stage] };
+      return { rows: [], rowCount: 1 };
+    });
+    const pool = { connect: async () => ({ query, release: () => undefined }) as unknown as PoolClient };
+    const store = new PostgresAutoCreationStore(pool, new TextChainService(pool));
+    const stageOf = async () => (await store.getRun("ws", "project", "run"))?.stages[0];
+    const dependsOn = { sources: "source-hash" };
+    expect(await store.finishCall("ws", "call", "executor", { state: "completed", errorCode: null, output, outputHash: "hash",
+      dependsOn, providerRequestId: null, responseModel: null, usage, recovery }, now)).toBe(true);
+    expect(stage.depends_on_json).toEqual({ ...dependsOn, __adsRecovery: recovery });
+    const stored = await stageOf();
+    expect(stored?.dependsOn).toEqual(dependsOn);
+    expect(stored?.output).toEqual(output);
+    expect(stored?.outputHash).toBe("hash");
+    expect(stored?.recovery).toEqual(recovery);
+    const callWrite = query.mock.calls.find(([sql]) => sql.startsWith("UPDATE auto_creation_call SET state = $3"));
+    expect(callWrite?.[1]).toEqual(["call", "executor", "completed", null, null, null, JSON.stringify(usage), now]);
+
+    for (const metadata of [dependsOn, { ...dependsOn, __adsRecovery: { ...recovery, raw: "untrusted" } }]) {
+      stage.depends_on_json = metadata;
+      const oldOrInvalid = await stageOf();
+      expect(oldOrInvalid).not.toHaveProperty("recovery");
+      expect(oldOrInvalid?.dependsOn).toEqual(dependsOn);
+    }
+  });
+
+  it("ignores mismatched stages, invalid scene lists and non-completed attempts", () => {
+    for (const sceneNos of [[], [0], [1, 1], [3], [1.5], ["1"]]) {
+      expect(readAutoStageRecovery("episode:1", "completed", episode, { ...compact, sceneNos })).toBeNull();
+    }
+    for (const stageKey of ["episode:2", "revise:1:episode:2", "research", "bible"]) {
+      expect(readAutoStageRecovery(stageKey, "completed", episode, compact)).toBeNull();
+    }
+    expect(readAutoStageRecovery("episode:1", "pending", episode, compact)).toBeNull();
+    expect(readAutoStageRecovery("research", "completed", episode, { kind: "research_planning" })).toBeNull();
+    expect(readAutoStageRecovery("research", "rejected", research, { kind: "research_planning" })).toBeNull();
+    const sourced = { schema: AUTO_CREATION_RESEARCH_SCHEMA, serverRecord: {
+      executedWith: { answerContract: "sourced" }, marketEvidence: { status: "available" },
+    } } as AutoStageOutput;
+    expect(readAutoStageRecovery("research", "completed", sourced, { kind: "research_planning" })).toBeNull();
+  });
+});
 
 describe("Postgres automatic creation research refusal", () => {
   it("writes only stage metadata, separates it from dependencies on read, and clears it when resetting the stage", async () => {

@@ -1,6 +1,11 @@
+import { repairAutoEpisodeAssetNeeds } from "./auto-creation-asset-repair";
 import {
   AUTO_CREATION_BIBLE_SCHEMA,
   AUTO_CREATION_CHECKS_V17,
+  AUTO_CREATION_CHECKS_V20,
+  autoRecoveryNote,
+  readAutoStageRecovery,
+  type AutoStageRecovery,
   AUTO_CREATION_DIRECTIONS_SCHEMA,
   AUTO_CREATION_EPISODE_SCHEMA,
   AUTO_CREATION_LEGACY_PROMPT_VERSION,
@@ -753,7 +758,7 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
  * category (the kind of token, or the schema issue) and, for a number, what it was taken for (semantic) and the
  * sub-rule. detail is for tests and may hold model text: it is never stored.
  */
-export type AutoValidation = { ok: true; output: AutoStageOutput;
+export type AutoValidation = { ok: true; output: AutoStageOutput; recovery?: AutoStageRecovery;
   /** Present when a user-initiated revise also returned outline / bible sync to apply to those stages. */
   userReviseApply?: { outline: AutoOutline; bible: AutoBible } }
   | { ok: false; code: string; detail?: string; field?: string; category?: string; semantic?: string; rule?: string;
@@ -1478,6 +1483,47 @@ export function validateAutoStageOutput(stageKey: string, content: string, input
   return { ok: false, code: "invalid_step" };
 }
 
+function recoverableRationaleIndex(result: AutoValidation): number | null {
+  if (result.ok || result.code !== "unsourced_number" || result.semantic !== "market_statistic"
+    || result.rule !== "viewing_duration" || result.reason !== "not_pending") return null;
+  const match = /^contentStructure\[(\d+)\]\.application\.why$/u.exec(result.field ?? "");
+  return match ? Number(match[1]) : null;
+}
+
+/** Only the automatic engine opts in. Never resend a response or accept any change without the full checks. */
+export function validateAutoStageOutputWithRecovery(stageKey: string, content: string, input: AutoCreationFrozenInput,
+  context: AutoCreationContext): AutoValidation {
+  const original = validateAutoStageOutput(stageKey, content, input, context);
+  if (original.ok || executedChecksVersion(input) !== AUTO_CREATION_CHECKS_V20) return original;
+  const kind = autoStageKind(stageKey);
+  if ((kind === "episode" || kind === "revise") && original.code === "invalid_output"
+    && original.category === "too_big" && /^scenes\[\d+\]\.assetNeeds$/u.test(original.field ?? "")) {
+    const { value, repairs } = repairAutoEpisodeAssetNeeds(parseJson(content));
+    if (!repairs.length) return original;
+    const checked = validateAutoStageOutput(stageKey, JSON.stringify(value), input, context);
+    return checked.ok ? { ...checked, recovery: { kind: "asset_needs_compacted", sceneNos: repairs.map((r) => r.sceneNo) } } : checked;
+  }
+
+  if (stageKey !== "research" || autoResearchModeOf(context.sources) !== "limited"
+    || recoverableRationaleIndex(original) === null) return original;
+  // At this point strict validation has already parsed the JSON and checked the catalog. The answer
+  // schema caps the loop. Replace only the rationale, never its reference, pattern, audience or facts.
+  const parsed = autoLimitedResearchSchemaFor(input.promptVersion).safeParse(parseJson(content));
+  if (!parsed.success) return original;
+  let checked: AutoValidation = original;
+  for (let i = 0; i < parsed.data.contentStructure.length; i += 1) {
+    const index = recoverableRationaleIndex(checked);
+    if (index === null) return checked;
+    const application = parsed.data.contentStructure[index]?.application;
+    if (!application || settledMarketClaim(application.why) || numberTokens(application.why).length !== 1
+      || hasAutoEpisodeTotalConflict(application.why, input.episodeCount)) return checked;
+    application.why = "本项仅用于叙事设计，实际观众反馈待验证。";
+    checked = validateAutoStageOutput(stageKey, JSON.stringify(parsed.data), input, context);
+    if (checked.ok) return { ...checked, recovery: { kind: "research_planning" } };
+  }
+  return checked;
+}
+
 /** The output hashes a stage is built from, recorded with its output (upstream-change detection). */
 export function autoStageDependencies(stageKey: string, stages: readonly AutoStageRecord[]): Record<string, string> {
   const context = autoContextFromStages(stages);
@@ -1661,14 +1707,23 @@ export const AUTO_RESEARCH_IDENTITY: Readonly<Record<string, string>> = {
   researchMode: "limited 表示 AI 创作策划、市场证据不可用（仍可能读取了方法资料或用户资料），不是实时市场验证；sourced 表示有可读取的市场资料",
 };
 
+function packageRecoveries(stages: readonly AutoStageRecord[]) {
+  return stages.flatMap((stage) => {
+    const recovery = readAutoStageRecovery(stage.stageKey, stage.state, stage.output, stage.recovery);
+    return recovery ? [{ stageKey: stage.stageKey, ...recovery }] : [];
+  });
+}
+
 /** The machine-readable package: every structured result with its sources, choices, checks and revisions. */
 export function autoPackageJson(meta: AutoPackageMeta, stages: readonly AutoStageRecord[]): Record<string, unknown> {
   const context = autoContextFromStages(stages);
+  const recoveries = packageRecoveries(stages);
   const revisions = stages.filter((stage) => autoStageKind(stage.stageKey) === "revise" && stage.state === "completed")
     .map((stage) => ({ stageKey: stage.stageKey, changes: (stage.output as AutoRevision).changes }));
   const episodes = [...context.episodes.entries()].sort(([a], [b]) => a - b).map(([, value]) => ({ version: value.stageKey, ...value.episode }));
   return {
     schema: "ads.auto-creation.package.v1",
+    ...(recoveries.length ? { recoveries } : {}),
     run: {
       runId: meta.runId, projectId: meta.projectId, state: meta.state, quality: meta.quality, storySave: meta.storySave,
       callsUsed: meta.callsUsed, callCap: meta.callCap, revisionRoundsUsed: meta.revisionRoundsUsed, generatedAt: meta.generatedAt,
@@ -1717,6 +1772,15 @@ export function autoPackageMarkdown(meta: AutoPackageMeta, stages: readonly Auto
     `- 人工审核：${scriptsPlacedAfterApproval(stages) ? "故事已由人工审核通过，分集剧本已写入作品草稿" : "本剧本包没有人工审核通过的记录"}；对外发布：需要人工审核后另行决定`,
     `- 模型：${meta.input.providerKey} · ${meta.input.model}；调用 ${String(meta.callsUsed)} / ${String(meta.callCap)} 次；修改轮次 ${String(meta.revisionRoundsUsed)}；费用：未知（以服务商账单为准）`,
     `- 版本：${meta.input.promptVersion}、${meta.input.selectionRules}、${meta.input.checksVersion}`, "");
+  const recoveries = packageRecoveries(stages);
+  if (recoveries.length) {
+    push("## 自动处理记录", "", "处理这些问题未额外调用模型。", "");
+    for (const recovery of recoveries) {
+      const note = autoRecoveryNote(recovery.stageKey, recovery);
+      push(`- ${note.title}：${note.text}`);
+    }
+    push("");
+  }
   if (context.sources) {
     push("## 研究资料与限制", "", `研究模式：${context.sources.researchMode === "limited" ? "AI 创作策划（市场证据不可用，不是实时市场验证）" : "有可读取的市场资料"}`, "");
     for (const source of context.sources.sources) {

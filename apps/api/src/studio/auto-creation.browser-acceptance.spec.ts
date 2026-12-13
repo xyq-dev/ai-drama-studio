@@ -514,6 +514,48 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     await page.setViewportSize(DESKTOP);
   }, 240_000);
 
+  it("B1: unsupported planning rationale and oversized scene 4 asset list recover in one run, including reload and downloads", async () => {
+    const assets = ["手写单", "长桌", "签字笔", "考勤屏", "手机"];
+    plan = { viewingDurationBoundary: "choice", review: { highIssueRounds: [1] }, revisionScene4Assets: assets };
+    const before = seen.length;
+    await page.setViewportSize(PHONE);
+    await page.goto(`${WEB}/create`, { waitUntil: "domcontentloaded" });
+    const start = page.getByTestId("auto-creation-start").getByRole("button", { name: "开始创作", exact: true });
+    await start.click();
+    await page.waitForURL(/\/projects\/[0-9a-f-]{36}\/auto$/, { timeout: 30_000 });
+    await expect.poll(() => headline().textContent(), { timeout: 90_000 }).toBe("剧本包已完成（机器检查通过，仍需人工审核）");
+    const panel = page.getByTestId("auto-recovery");
+    expect(await panel.locator("summary").textContent()).toContain("已自动处理 2 项");
+    expect(await panel.locator("dl").isVisible()).toBe(false);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await panel.locator("summary").click();
+    const notes = await panel.locator("dd").allTextContents();
+    expect(notes).toEqual(["已移除缺少依据的观看时长判断，按创意策划继续。", "已整理第 4 场的素材需求，保留全部不同素材。"]);
+    await viewports("03e-auto-recovery", panel.locator("dl"), panel.locator("summary"));
+
+    const downloadText = async (format: "md" | "json") => {
+      const [file] = await Promise.all([page.waitForEvent("download"), page.getByTestId(`auto-download-${format}`).click()]);
+      return readFile(await file.path(), "utf8");
+    };
+    const markdown = await downloadText("md");
+    for (const note of notes) expect(markdown).toContain(note);
+    const text = await downloadText("json");
+    expect(text + markdown).not.toContain("观众会在前10秒决定是否继续看");
+    const data = JSON.parse(text) as { recoveries: unknown[]; episodes: { scenes: { assetNeeds: string[] }[] }[] };
+    expect(data.recoveries).toEqual([
+      { stageKey: "research", kind: "research_planning" },
+      { stageKey: "revise:1:episode:1", kind: "asset_needs_compacted", sceneNos: [4] },
+    ]);
+    const packed = data.episodes[0]!.scenes[3]!.assetNeeds;
+    expect(packed).toHaveLength(4);
+    expect(packed.join("、")).toBe(assets.join("、"));
+    expect(seen.slice(before).map((call) => call.stage)).toEqual([
+      "research", "directions", "bible", "outline", "episode:1", "review:1", "revise:1:episode:1", "review:2",
+    ]);
+    (evidence.flows as Record<string, unknown>).B1 = { stubSends: seen.length - before, recoveries: data.recoveries };
+    plan = {};
+  }, 240_000);
+
   /** Starts from the card with no idea, no revision rounds and a budget of six; returns the new work. */
   async function startZeroRounds(): Promise<string> {
     await page.goto(`${WEB}/create`, { waitUntil: "domcontentloaded" });
