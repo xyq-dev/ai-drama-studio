@@ -1,6 +1,6 @@
 /**
  * Real Web + API + Worker + PostgreSQL + FFmpeg + Chrome acceptance for the beginner route (红果创作):
- * /create and /projects/[id]/create, steps 定故事 → 看剧本 → 定人物 → 试一段 → 出成片.
+ * /create#manual-start and /projects/[id]/create, steps 定故事 → 看剧本 → 定人物 → 试一段 → 出成片.
  *
  * Every key business action of the five steps is done by clicking the beginner pages. The advanced workbench is
  * opened once, only to check that an unsaved draft survives a beginner ↔ advanced switch; nothing is saved there.
@@ -442,10 +442,24 @@ async function main() {
 
     await stage("home-and-create", async () => {
       await page.goto(`${webOrigin}/`, { waitUntil: "domcontentloaded" });
-      await page.getByRole("heading", { name: "你的故事，从这里开始" }).waitFor();
+      await page.getByRole("heading", { level: 1, name: "AI 自动创作", exact: true }).waitFor();
+      await page.getByTestId("auto-creation-start").getByRole("button", { name: "开始创作", exact: true }).waitFor();
+      if (await page.locator("#series-start, #title-start, #script-import, #manual-start, #inspiration").count()) throw new Error("legacy forms on home");
+      await shot("00-home-1440");
+      await page.setViewportSize({ width: 2048, height: 1011 });
+      await assertLayout("home-2048");
+      const workspace = await page.locator("#main").boundingBox();
+      const form = await page.getByTestId("auto-creation-start").boundingBox();
+      if (!workspace || !form || form.width < workspace.width * 0.9) throw new Error("the automatic form leaves large gutters on wide screens");
+      await shot("00-home-2048");
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(`${webOrigin}/create#script-import`, { waitUntil: "domcontentloaded" });
+      await page.locator("details#script-import[open]").getByLabel("剧本正文").waitFor();
+      await page.goto(`${webOrigin}/create#manual-start`, { waitUntil: "domcontentloaded" });
+      await page.getByRole("heading", { name: "手动构思", exact: true }).waitFor();
       await page.getByRole("link", { name: "还没想法？选一个故事方向" }).click();
-      await page.waitForURL(`${webOrigin}/#inspiration`);
-      // The old 灵感中心 address lands on the inspiration section of the one creation page.
+      await page.waitForURL(`${webOrigin}/create#inspiration`);
+      // Bookmarks for 灵感中心 still open the manual form at its inspiration section.
       await page.goto(`${webOrigin}/categories`, { waitUntil: "domcontentloaded" });
       await page.waitForURL(`${webOrigin}/create?direction=1#inspiration`);
       const inspiration = page.locator("#inspiration");
@@ -455,7 +469,7 @@ async function main() {
       await inspiration.getByRole("button", { name: "移除方向" }).click();
       if ((await page.getByLabel("你想拍一个什么样的故事？").inputValue()) !== "") throw new Error("removing the direction left text behind");
       await page.evaluate(() => window.sessionStorage.clear());
-      await page.goto(`${webOrigin}/create`, { waitUntil: "domcontentloaded" });
+      await page.goto(`${webOrigin}/create#manual-start`, { waitUntil: "domcontentloaded" });
       await page.getByRole("button", { name: "示例 · 都市悬疑" }).click();
       if ((await api("GET", "/projects")).body.items.length !== 0) throw new Error("browsing or choosing a template created a project");
       await shot("01-create-1440");
@@ -484,7 +498,7 @@ async function main() {
       const projects = (await api("GET", "/projects")).body.items;
       if (projects.length !== 1 || projects[0].title !== "新手验收作品") throw new Error("create did not yield exactly one project");
       if (keys.length < 2 || new Set(keys).size !== 1) throw new Error(`retry changed the idempotency key: ${keys.join(",")}`);
-      browserDid("created the work on /create; a cut-off first POST was retried with the same key");
+      browserDid("created the work on /create#manual-start; a cut-off first POST was retried with the same key");
       return { projectId: world.projectId, posts: keys.length };
     });
 

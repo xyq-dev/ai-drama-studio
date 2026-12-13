@@ -155,6 +155,8 @@ try {
   assert.ok(csrf && !csrf.httpOnly && csrf.secure && csrf.sameSite === "Strict");
   evidence.checks.cookies = { session: "HttpOnly Secure SameSite=Lax Path=/", csrf: "readable Secure SameSite=Strict Path=/" };
 
+  await page.getByRole("heading", { level: 1, name: "AI 自动创作", exact: true }).waitFor();
+  await page.goto(`${SITE}/create#manual-start`);
   // A real write from the creation page: create a work (CSRF header, idempotency key, origin all real).
   const title = `统一登录验收 ${Date.now()}`;
   await page.getByLabel("你想拍一个什么样的故事？").fill("夜班便利店店员发现班次记录被人改过。");

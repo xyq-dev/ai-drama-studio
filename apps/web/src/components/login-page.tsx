@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { DEFAULT_AFTER_LOGIN, operatorWorkReviewUrl, readSession, safeReturnTo, type SiteSession } from "../lib/site-session";
+import { withCreationFragment } from "../lib/creation-entry";
 import styles from "./login-page.module.css";
 
 const REASONS: Record<string, string> = {
@@ -36,7 +37,8 @@ export function LoginPage() {
 
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
-    const target = safeReturnTo(query.get("returnTo"));
+    // A server redirect cannot see the bookmark fragment the browser carries over.
+    const target = withCreationFragment(safeReturnTo(query.get("returnTo")), window.location.hash);
     setReturnTo(target);
     setNotice(REASONS[query.get("reason") ?? ""] ?? "");
     // Already signed in (or login switched off): go straight on.

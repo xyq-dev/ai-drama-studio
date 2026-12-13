@@ -210,7 +210,9 @@ async function approveCurrentStory(projectId: string): Promise<string> {
 const completion = () => page.getByTestId("series-completion");
 
 async function createFromStart(title: string, episodes: number): Promise<string> {
-  await page.goto(`${WEB}/create`, { waitUntil: "domcontentloaded" });
+  // A same-fragment navigation does not reset a previously opened or frozen card.
+  if (page.url() === `${WEB}/create#series-start`) await page.reload({ waitUntil: "domcontentloaded" });
+  else await page.goto(`${WEB}/create#series-start`, { waitUntil: "domcontentloaded" });
   const card = page.getByTestId("series-start");
   await card.waitFor({ timeout: 30_000 });
   await card.getByTestId("series-start-open").click();
@@ -284,10 +286,12 @@ describe("series writing in a real browser (site login, built web, real API, iso
   it("S1: a 60-episode work from the start page; the plan and episodes 1–3 stop at 3/60 in 19 calls; refresh shows the same", async () => {
     plan = {};
     await login("/create");
+    await page.getByTestId("auto-creation-start").waitFor({ timeout: 30_000 });
+    expect(await page.getByTestId("series-start").count()).toBe(0);
+    await page.goto(`${WEB}/create#series-start`, { waitUntil: "domcontentloaded" });
     const card = page.getByTestId("series-start");
     await card.waitFor({ timeout: 30_000 });
-    // The other ways to start stay on the page.
-    await page.getByTestId("auto-creation-start").waitFor({ timeout: 30_000 });
+    expect(await page.getByTestId("auto-creation-start").count()).toBe(0);
     await card.getByTestId("series-start-open").click();
     await expect.poll(async () => await card.getByTestId("series-start-calls").textContent(), { timeout: 30_000 }).toContain("全部正文及检查 96 次");
     expect(await card.getByTestId("series-start-calls").textContent()).toContain("规划加前 3 集正文及该批审阅 19 次");
@@ -646,7 +650,7 @@ describe("round 8 in a real browser", () => {
   }, 120_000);
 
   it("S12: a create request restored after a reload shows every frozen constraint; the retry sends the stored body and key", async () => {
-    await page.goto(`${WEB}/create`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${WEB}/create#series-start`, { waitUntil: "domcontentloaded" });
     const key = randomUUID();
     const body = { title: "冻结约束样例", episodeCount: 12, episodeSeconds: 90, idea: "夜班便利店",
       constraints: { genre: "悬疑", audience: "通勤上班族", maxCharacters: 5, maxLocations: null, forbiddenThemes: ["僵尸", "穿越"], endingRequirement: "开放式结局" } };

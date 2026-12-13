@@ -65,7 +65,7 @@ let assign: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   assign = vi.fn();
-  Object.defineProperty(window, "location", { configurable: true, value: { ...window.location, assign, search: "" } });
+  Object.defineProperty(window, "location", { configurable: true, value: { ...window.location, assign, search: "", hash: "#title-start" } });
 });
 
 afterEach(() => {
@@ -114,8 +114,8 @@ describe("AI 一键创作 on the start page", () => {
     expect(posts[1]?.headers["Idempotency-Key"]).toBeTruthy();
     expect(JSON.stringify(posts.map((call) => call.body))).not.toContain(TOKEN);
     expect(posts[0]?.headers["X-Operator-Token"]).toBeUndefined();
-    // The manual path stays on the page.
-    expect(screen.getByLabelText("你想拍一个什么样的故事？")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "改为手动写想法" }).getAttribute("href")).toBe("#manual-start");
+    expect(screen.queryByLabelText("你想拍一个什么样的故事？")).toBeNull();
   });
 
   it("does nothing while typing and asks for the title, then the token, before any POST", async () => {

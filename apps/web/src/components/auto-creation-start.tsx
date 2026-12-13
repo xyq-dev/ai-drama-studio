@@ -9,7 +9,7 @@ import {
   autoCreationWorstCalls,
   type TitleWritingProviderKey,
 } from "@ai-drama/contracts";
-import { formatAutoCreationStartBillingNote } from "@ai-drama/domain/auto-creation-cost-display";
+import { formatAutoCreationBillingAmount, formatAutoCreationStartBillingNote } from "@ai-drama/domain/auto-creation-cost-display";
 import {
   AUTO_CREATION_DASHSCOPE_IMAGE_PROVIDER,
   AUTO_CREATION_MINIMAX_TTS_PROVIDER,
@@ -345,218 +345,234 @@ export function AutoCreationStart() {
 
   const research = options?.research;
   return (
-    <section className={`${styles.startCard} ${autoStyles.autoCard}`} aria-labelledby="auto-start-title" data-testid="auto-creation-start">
-      <h2 id="auto-start-title" className={styles.cardTitle}>AI 自动创作</h2>
-      <p className={styles.cardIntro}>
-        选一个题材或写下想法，AI 会完成故事、分集剧本和质量检查。
-      </p>
-      {pending && !busy ? (
-        <div className={styles.notice} role="status">
-          {!access.blocked && <p>上次的启动请求还没有确认结果。重试会原样重放，使用同一个请求标识，不会重复创建或收费。</p>}
-          <p className={styles.actions}>
-            {pending.projectId && access.reason ? <WritingStartReceipt key={pending.runKey} target={{ kind: "auto", projectId: pending.projectId }}
-              requestKey={pending.runKey} onRecovered={() => clearPending(pending)} /> : null}
-            {pending.projectId ? <a className={styles.secondary} href={`/projects/${pending.projectId}/auto`}>查看进度</a> : null}
-            <button className={styles.textLink} type="button" onClick={abandon}>放弃上次请求，重新填写</button>
-          </p>
-        </div>
-      ) : null}
-      <fieldset className={autoStyles.genres} disabled={locked}>
-        <legend className={styles.label}>选题材开始</legend>
-        <div className={autoStyles.genreCards}>
-          {GENRES.map((option) => (
-            <button className={autoStyles.genreCard} key={option} type="button"
-              aria-label={option} aria-pressed={shownGenre === option}
-              onClick={() => setGenre((current) => current.trim() === option ? "" : option)}>
-              <span>{option}</span>
-            </button>
-          ))}
-        </div>
-      </fieldset>
-      <div className={autoStyles.concept}>
-        <div>
-          <label className={styles.label} htmlFor="auto-work-title">作品名（可选）</label>
-          <input id="auto-work-title" className={styles.input} maxLength={LIMITS.title} value={pending?.title ?? title}
-            placeholder="给短剧起个名字" disabled={locked} onChange={(event) => setTitle(event.target.value)} />
-        </div>
-        <div>
-          <label className={styles.label} htmlFor="auto-idea">一句话想法（可不填）</label>
-          <input id="auto-idea" className={styles.input} maxLength={300} placeholder="不填则由 AI 根据资料自主策划" value={shown.idea}
-            disabled={locked} onChange={(event) => setIdea(event.target.value)} />
-        </div>
-      </div>
-      <div className={autoStyles.plan}>
-        <div>
-          <label className={styles.label} htmlFor="auto-episodes">集数</label>
-          <select id="auto-episodes" className={styles.input} value={shown.episodeCount} disabled={locked}
-            onChange={(event) => setSelectedEpisodeCount(Number(event.target.value))}>
-            {EPISODE_COUNTS.map((value) => <option key={value} value={value}>{value} 集</option>)}
-          </select>
-        </div>
-        <div>
-          <label className={styles.label} htmlFor="auto-seconds">每集时长</label>
-          <select id="auto-seconds" className={styles.input} value={shown.seconds} disabled={locked}
-            onChange={(event) => setSelectedSeconds(Number(event.target.value))}>
-            {SECONDS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </select>
-        </div>
-      </div>
-      <fieldset className={autoStyles.source} disabled={locked} data-testid="auto-storyboard-source">
-        <legend className={styles.label}>分镜来源</legend>
-        <label className={styles.check}>
-          <input type="radio" name="auto-storyboard-source" checked={shown.storyboardSource === "model"} disabled={locked}
-            onChange={() => setStoryboardSource("model")} />
-          用模型生成
-        </label>
-        <label className={styles.check}>
-          <input type="radio" name="auto-storyboard-source" checked={shown.storyboardSource === "upload"} disabled={locked}
-            onChange={() => {
-              setStoryboardSource("upload");
-              setAutoStoryboardAfterScripts(false);
-            }} />
-          自己上传图片
-        </label>
-      </fieldset>
-      {shown.storyboardSource === "model" ? (
-        <>
-          <fieldset className={autoStyles.providers} disabled={locked} data-testid="auto-storyboard-image-provider">
-            <legend className={styles.label}>生图模型</legend>
-            <label className={styles.check}>
-              <input type="radio" name="auto-storyboard-image-provider" checked={shown.storyboardImageProvider === "openai-media"}
-                disabled={locked} onChange={() => setStoryboardImageProvider("openai-media")} />
-              OpenAI gpt-image-2.5-sunburst
-            </label>
-            <p className={styles.helper} data-testid="auto-storyboard-openai-status">
-              {openaiImage
-                ? `${formatStoryboardImageProviderNote(openaiImage)}（单价栏：${formatImageUnitPrice(openaiImage.unitPrice)}）`
-                : "OpenAI 生图状态未返回。未接通时不能发起真实出图。单价栏：尚未计价。"}
+    <section id="auto-start" aria-labelledby="auto-start-title" data-testid="auto-creation-start">
+      <header className={autoStyles.intro}>
+        <h1 id="auto-start-title">AI 自动创作</h1>
+        <p>留空即可由 AI 选题、写分集剧本并检查质量。</p>
+      </header>
+      <div className={`${styles.startCard} ${autoStyles.autoCard}`}>
+        {pending && !busy ? (
+          <div className={styles.notice} role="status">
+            {!access.blocked && <p>上次的启动请求还没有确认结果。重试会原样重放，使用同一个请求标识，不会重复创建或收费。</p>}
+            <p className={styles.actions}>
+              {pending.projectId && access.reason ? <WritingStartReceipt key={pending.runKey} target={{ kind: "auto", projectId: pending.projectId }}
+                requestKey={pending.runKey} onRecovered={() => clearPending(pending)} /> : null}
+              {pending.projectId ? <a className={styles.secondary} href={`/projects/${pending.projectId}/auto`}>查看进度</a> : null}
+              <button className={styles.textLink} type="button" onClick={abandon}>放弃上次请求，重新填写</button>
             </p>
-            <label className={styles.check}>
-              <input type="radio" name="auto-storyboard-image-provider" checked={shown.storyboardImageProvider === "dashscope-media"}
-                disabled={locked} onChange={() => setStoryboardImageProvider("dashscope-media")} />
-              百炼 qwen-image-3.0
-            </label>
-            <p className={styles.helper} data-testid="auto-storyboard-dashscope-status">
-              {dashscopeImage
-                ? `${formatStoryboardImageProviderNote(dashscopeImage)}（单价栏：${formatImageUnitPrice(dashscopeImage.unitPrice)}）`
-                : "百炼生图状态未返回。未接通时不能发起真实出图。单价栏：尚未计价。"}
-            </p>
-          </fieldset>
-          <label className={styles.check}>
-            <input type="checkbox" checked={shown.autoStoryboardAfterScripts} disabled={locked}
-              onChange={(event) => setAutoStoryboardAfterScripts(event.target.checked)} />
-            剧本写完后，自动为每集生成分镜头
-          </label>
-          <p className={styles.helper}>默认只写故事和剧本。勾选后，等你审核故事、写入分集并备好镜头，再自动打开报价。确认费用后才出图；勾选本身不会跳过报价或直接出图。未接通所选模型时不能发起真实出图。</p>
-        </>
-      ) : (
-        <p className={styles.helper} data-testid="auto-storyboard-upload-note">{formatStoryboardUploadSourceNote()}</p>
-      )}
-      {options ? (
-        <details className={styles.more}>
-          <summary>查看生图、配音与成片服务状态</summary>
-          <p className={styles.helper} data-testid="auto-storyboard-image-status">
-            {shown.storyboardSource === "upload"
-              ? formatStoryboardUploadSourceNote()
-              : shown.storyboardImageProvider === "dashscope-media"
-                ? (dashscopeImage ? formatStoryboardImageProviderNote(dashscopeImage) : "百炼生图状态未返回。")
-                : (openaiImage ? formatStoryboardImageProviderNote(openaiImage) : "OpenAI 生图状态未返回。")}
-          </p>
-          <p className={styles.helper} data-testid="auto-voice-status">
-            {formatAutoOfficialVoiceConnectionNote(
-              options.media.realProviders.includes(AUTO_CREATION_MINIMAX_TTS_PROVIDER),
-              options.media.missing,
-            )}
-          </p>
-          <p className={styles.helper} data-testid="auto-finished-video-status">
-            {formatAutoOfficialVideoConnectionNote(
-              options.media.realProviders.includes(AUTO_CREATION_VIDEO_PROVIDER),
-              options.media.realProviders.includes(AUTO_CREATION_VIDEO_PROVIDER)
-                && !options.media.missing.some((item) => item.includes("成片合成") || item.includes("成片导出")),
-              options.media.missing,
-            )}
-          </p>
-        </details>
-      ) : null}
-      <details className={styles.more}>
-        <summary>高级设置（可不填，留空由 AI 决定；填写的内容是必须遵守的硬约束）</summary>
-        <div className={styles.moreGrid}>
-          <label className={styles.label} htmlFor="auto-genre">题材</label>
-          <input id="auto-genre" className={styles.input} maxLength={20} value={shown.genre} disabled={locked} onChange={(event) => setGenre(event.target.value)} />
-          <label className={styles.label} htmlFor="auto-audience">目标观众</label>
-          <input id="auto-audience" className={styles.input} maxLength={40} value={shown.audience} disabled={locked} onChange={(event) => setAudience(event.target.value)} />
-          <label className={styles.label} htmlFor="auto-characters">出场人物最多（人）</label>
-          <input id="auto-characters" className={styles.input} inputMode="numeric" value={shown.maxCharacters} disabled={locked} onChange={(event) => setMaxCharacters(event.target.value)} />
-          <label className={styles.label} htmlFor="auto-locations">地点最多（个）</label>
-          <input id="auto-locations" className={styles.input} inputMode="numeric" value={shown.maxLocations} disabled={locked} onChange={(event) => setMaxLocations(event.target.value)} />
-          <label className={styles.label} htmlFor="auto-forbidden">禁止的题材或元素（用逗号分隔）</label>
-          <input id="auto-forbidden" className={styles.input} maxLength={110} value={shown.forbidden} disabled={locked} onChange={(event) => setForbidden(event.target.value)} />
-          <label className={styles.label} htmlFor="auto-ending">结局要求</label>
-          <input id="auto-ending" className={styles.input} maxLength={100} value={shown.ending} disabled={locked} onChange={(event) => setEnding(event.target.value)} />
-          <label className={styles.label} htmlFor="auto-rounds">最多修改轮次</label>
-          <select id="auto-rounds" className={styles.input} value={shown.rounds} disabled={locked} onChange={(event) => setRounds(Number(event.target.value))}>
-            {[0, 1, 2].map((value) => <option key={value} value={value}>{value} 轮</option>)}
-          </select>
-          <label className={styles.label} htmlFor="auto-budget">调用预算（次，默认 {hardCap}）</label>
-          <input id="auto-budget" className={styles.input} inputMode="numeric" placeholder={String(hardCap)} value={shown.budget} disabled={locked} onChange={(event) => setBudget(event.target.value)} />
-          <label className={styles.label} htmlFor="auto-material-title">我的参考资料（剧本、字幕或笔记文字，可不填）</label>
-          <input id="auto-material-title" className={styles.input} maxLength={60} placeholder="资料名称" value={shown.materialTitle} disabled={locked} onChange={(event) => setMaterialTitle(event.target.value)} />
-          <textarea className={styles.input} aria-label="资料文字" rows={3} maxLength={6000} value={shown.materialText} disabled={locked} onChange={(event) => setMaterialText(event.target.value)} />
-          <label className={styles.check}>
-            <input type="checkbox" checked={shown.materialRights} disabled={locked} onChange={(event) => setMaterialRights(event.target.checked)} />
-            我拥有这份资料的使用权限。AI 只分析结构和需求，不复制台词、人物组合或具体情节。
-          </label>
-          {readyProviders.length > 1 || (strayProvider && readyProviders.length > 0) ? (
-            <>
-              <label className={styles.label} htmlFor="auto-provider">模型服务</label>
-              <select id="auto-provider" className={styles.input} value={shown.providerKey} disabled={locked}
-                onChange={(event) => { setProviderKey(event.target.value as TitleWritingProviderKey); setProviderExplicit(true); }}>
-                {strayProvider ? <option value={shown.providerKey} disabled>{options?.providers.find((item) => item.providerKey === shown.providerKey)?.label ?? shown.providerKey}{shown.providerKey ? "（暂不可用）" : "原请求未指定"}</option> : null}
-                {readyProviders.map((item) => <option key={item.providerKey} value={item.providerKey}>{item.label}</option>)}
-              </select>
-            </>
-          ) : null}
+          </div>
+        ) : null}
+        <fieldset className={autoStyles.genres} disabled={locked}>
+          <legend className={autoStyles.fieldTitle}>题材（可选）</legend>
+          <div className={autoStyles.genreCards}>
+            {GENRES.map((option) => (
+              <button className={autoStyles.genreCard} key={option} type="button"
+                aria-label={option} aria-pressed={shownGenre === option}
+                onClick={() => setGenre((current) => current.trim() === option ? "" : option)}>
+                <span>{option}</span>
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        <div className={autoStyles.plan}>
+          <div className={autoStyles.idea}>
+            <label className={autoStyles.fieldTitle} htmlFor="auto-idea">一句话想法（可不填）</label>
+            <input id="auto-idea" className={styles.input} maxLength={300} placeholder="例如，末班车开回了十年前。" value={shown.idea}
+              disabled={locked} onChange={(event) => setIdea(event.target.value)} />
+          </div>
+          <div>
+            <label className={autoStyles.fieldTitle} htmlFor="auto-episodes">集数</label>
+            <select id="auto-episodes" className={styles.input} value={shown.episodeCount} disabled={locked}
+              onChange={(event) => setSelectedEpisodeCount(Number(event.target.value))}>
+              {EPISODE_COUNTS.map((value) => <option key={value} value={value}>{value} 集</option>)}
+            </select>
+          </div>
+          <div>
+            <label className={autoStyles.fieldTitle} htmlFor="auto-seconds">每集时长</label>
+            <select id="auto-seconds" className={styles.input} value={shown.seconds} disabled={locked}
+              onChange={(event) => setSelectedSeconds(Number(event.target.value))}>
+              {SECONDS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+            </select>
+          </div>
         </div>
-      </details>
-
-      <section className={styles.config} aria-labelledby="auto-plan-title" data-testid="auto-plan">
-        <h3 id="auto-plan-title" className={styles.configTitle}>开始前请确认</h3>
-        {!loaded ? <p className={styles.helper} role="status">正在读取服务端配置…</p> : null}
-        {unavailable ? <p className={styles.warning} role="status">{unavailable}</p> : null}
-        {options && !unavailable ? (
-          <ul className={autoStyles.list}>
-            {shownGenre ? <li data-testid="auto-confirm-genre">题材：{shownGenre}</li> : null}
-            <li data-testid="auto-provider-target">模型：{providerText}（所有阶段使用同一个模型，不会自动改用其他服务）</li>
-            {providerChanged ? (
-              <li data-testid="auto-provider-changed">服务端当前配置已变化：原请求的模型服务或模型现在不可用。重试仍原样发送原请求，由服务端决定是否接受，不会改用其他服务或模型。</li>
+        <details className={autoStyles.settings}>
+          <summary>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+              <path d="M3 7h3m6 0h9M3 17h9m6 0h3" /><circle cx="9" cy="7" r="3" /><circle cx="15" cy="17" r="3" />
+            </svg>
+            高级设置
+          </summary>
+          <div className={autoStyles.settingsBody}>
+            <p className={styles.helper}>留空由 AI 决定。填写的创作要求将作为硬性限制。</p>
+            <label className={styles.label} htmlFor="auto-work-title">作品名（可选）</label>
+            <input id="auto-work-title" className={styles.input} maxLength={LIMITS.title} value={pending?.title ?? title}
+              placeholder="给短剧起个名字" disabled={locked} onChange={(event) => setTitle(event.target.value)} />
+            <label className={styles.label} htmlFor="auto-genre">题材</label>
+            <input id="auto-genre" className={styles.input} maxLength={20} value={shown.genre} disabled={locked} onChange={(event) => setGenre(event.target.value)} />
+            <label className={styles.label} htmlFor="auto-audience">目标观众</label>
+            <input id="auto-audience" className={styles.input} maxLength={40} value={shown.audience} disabled={locked} onChange={(event) => setAudience(event.target.value)} />
+            <label className={styles.label} htmlFor="auto-characters">出场人物最多（人）</label>
+            <input id="auto-characters" className={styles.input} inputMode="numeric" value={shown.maxCharacters} disabled={locked} onChange={(event) => setMaxCharacters(event.target.value)} />
+            <label className={styles.label} htmlFor="auto-locations">地点最多（个）</label>
+            <input id="auto-locations" className={styles.input} inputMode="numeric" value={shown.maxLocations} disabled={locked} onChange={(event) => setMaxLocations(event.target.value)} />
+            <label className={styles.label} htmlFor="auto-forbidden">禁止的题材或元素（用逗号分隔）</label>
+            <input id="auto-forbidden" className={styles.input} maxLength={110} value={shown.forbidden} disabled={locked} onChange={(event) => setForbidden(event.target.value)} />
+            <label className={styles.label} htmlFor="auto-ending">结局要求</label>
+            <input id="auto-ending" className={styles.input} maxLength={100} value={shown.ending} disabled={locked} onChange={(event) => setEnding(event.target.value)} />
+            <label className={styles.label} htmlFor="auto-rounds">最多修改轮次</label>
+            <select id="auto-rounds" className={styles.input} value={shown.rounds} disabled={locked} onChange={(event) => setRounds(Number(event.target.value))}>
+              {[0, 1, 2].map((value) => <option key={value} value={value}>{value} 轮</option>)}
+            </select>
+            <label className={styles.label} htmlFor="auto-budget">调用预算（次，默认 {hardCap}）</label>
+            <input id="auto-budget" className={styles.input} inputMode="numeric" placeholder={String(hardCap)} value={shown.budget} disabled={locked} onChange={(event) => setBudget(event.target.value)} />
+            <label className={styles.label} htmlFor="auto-material-title">我的参考资料（剧本、字幕或笔记文字，可不填）</label>
+            <input id="auto-material-title" className={styles.input} maxLength={60} placeholder="资料名称" value={shown.materialTitle} disabled={locked} onChange={(event) => setMaterialTitle(event.target.value)} />
+            <textarea className={styles.input} aria-label="资料文字" rows={3} maxLength={6000} value={shown.materialText} disabled={locked} onChange={(event) => setMaterialText(event.target.value)} />
+            <label className={styles.check}>
+              <input type="checkbox" checked={shown.materialRights} disabled={locked} onChange={(event) => setMaterialRights(event.target.checked)} />
+              我拥有这份资料的使用权限。AI 只分析结构和需求，不复制台词、人物组合或具体情节。
+            </label>
+            {readyProviders.length > 1 || (strayProvider && readyProviders.length > 0) ? (
+              <>
+                <label className={styles.label} htmlFor="auto-provider">模型服务</label>
+                <select id="auto-provider" className={styles.input} value={shown.providerKey} disabled={locked}
+                  onChange={(event) => { setProviderKey(event.target.value as TitleWritingProviderKey); setProviderExplicit(true); }}>
+                  {strayProvider ? <option value={shown.providerKey} disabled>{options?.providers.find((item) => item.providerKey === shown.providerKey)?.label ?? shown.providerKey}{shown.providerKey ? "（暂不可用）" : "原请求未指定"}</option> : null}
+                  {readyProviders.map((item) => <option key={item.providerKey} value={item.providerKey}>{item.label}</option>)}
+                </select>
+              </>
             ) : null}
-            <li data-testid="auto-calls">调用次数：正常 {normal} 次；含最多 {shown.rounds} 轮修改（每轮最多改 {autoCreationRevisionsPerRound(shown.episodeCount)} 集并复查）最坏 {worst} 次；
-              包括你确认的续跑重发（{AUTO_CREATION_RESEND_ALLOWANCE} 次）在内，本次预算上限 {budgetValue} 次，不会超出。</li>
-            <li data-testid="auto-billing-note">每次输出上限 {options.maxOutputTokensPerCall} tokens，输入不超过约 {options.maxPromptChars} 字。{formatAutoCreationStartBillingNote(options.billing)}。</li>
-            <li>管理员限额：最近 24 小时最多 {options.maxCallsPerDay} 次调用（与其他 AI 创作共用），同时最多 {options.maxActiveRuns} 个创作任务。</li>
-            <li data-testid="auto-research-mode">研究方式：内置资料快照 {research?.builtInSources} 条（其中可读的市场资料 {research?.readableMarketSources} 条）
-              {research?.fetchEnabled ? `，并读取公开页面（${research.allowedHosts.join("、")}）` : "；服务端未开启公开页面读取"}；没有视频画面分析能力，只分析文字。
-              {research?.expectedMode === "limited" ? "预计为「AI 创作策划」：市场证据不可用，受众待验证；方法资料和你的资料仍可作为方法引用，不是实时市场验证。最终以开始后服务端保存的资料快照为准。" : null}</li>
-            <li>每集时长是写作目标，不代表成片长度。完成后保存为「AI 自动生成草稿」，机器质量检查不等于人工审核，也不会自动发布。</li>
-            <li data-testid="auto-media-delivery">{formatAutoCreationMediaDeliveryNote(options.media)}</li>
-          </ul>
-        ) : null}
-        {budgetProblem ? <p className={styles.warning} role="status">{budgetProblem}</p> : null}
-        {constraintProblem ? <p className={styles.warning} role="status">{constraintProblem}</p> : null}
-        {needsToken && options && !unavailable ? (
-          <>
-            <label className={styles.label} htmlFor="auto-token">AI 自动创作的操作者令牌</label>
-            <input id="auto-token" className={styles.input} type="password" autoComplete="off" value={token} disabled={busy} onChange={(event) => setToken(event.target.value)} />
-          </>
-        ) : null}
-      </section>
-      <div className={styles.actions}>
-        <button className={styles.primary} type="button" disabled={busy || access.blocked || !loaded || (pending === null && unavailable !== null)} onClick={() => void start()}>
-          {busy ? "正在启动…" : pending && !access.blocked ? "重试上次请求" : shownGenre ? "开始 AI 创作" : "AI 自动创作"}
-        </button>
+            <h2 className={autoStyles.mediaTitle}>分镜设置</h2>
+            <fieldset className={autoStyles.source} disabled={locked} data-testid="auto-storyboard-source">
+              <legend className={styles.label}>分镜来源</legend>
+              <label className={styles.check}>
+                <input type="radio" name="auto-storyboard-source" checked={shown.storyboardSource === "model"} disabled={locked}
+                  onChange={() => setStoryboardSource("model")} />
+                用模型生成
+              </label>
+              <label className={styles.check}>
+                <input type="radio" name="auto-storyboard-source" checked={shown.storyboardSource === "upload"} disabled={locked}
+                  onChange={() => {
+                    setStoryboardSource("upload");
+                    setAutoStoryboardAfterScripts(false);
+                  }} />
+                自己上传图片
+              </label>
+            </fieldset>
+            {shown.storyboardSource === "model" ? (
+              <>
+                <fieldset className={autoStyles.providers} disabled={locked} data-testid="auto-storyboard-image-provider">
+                  <legend className={styles.label}>生图模型</legend>
+                  <label className={styles.check}>
+                    <input type="radio" name="auto-storyboard-image-provider" checked={shown.storyboardImageProvider === "openai-media"}
+                      disabled={locked} onChange={() => setStoryboardImageProvider("openai-media")} />
+                    OpenAI gpt-image-2.5-sunburst
+                  </label>
+                  <p className={styles.helper} data-testid="auto-storyboard-openai-status">
+                    {openaiImage
+                      ? `${formatStoryboardImageProviderNote(openaiImage)}（单价栏：${formatImageUnitPrice(openaiImage.unitPrice)}）`
+                      : "OpenAI 生图状态未返回。未接通时不能发起真实出图。单价栏：尚未计价。"}
+                  </p>
+                  <label className={styles.check}>
+                    <input type="radio" name="auto-storyboard-image-provider" checked={shown.storyboardImageProvider === "dashscope-media"}
+                      disabled={locked} onChange={() => setStoryboardImageProvider("dashscope-media")} />
+                    百炼 qwen-image-3.0
+                  </label>
+                  <p className={styles.helper} data-testid="auto-storyboard-dashscope-status">
+                    {dashscopeImage
+                      ? `${formatStoryboardImageProviderNote(dashscopeImage)}（单价栏：${formatImageUnitPrice(dashscopeImage.unitPrice)}）`
+                      : "百炼生图状态未返回。未接通时不能发起真实出图。单价栏：尚未计价。"}
+                  </p>
+                </fieldset>
+                <label className={styles.check}>
+                  <input type="checkbox" checked={shown.autoStoryboardAfterScripts} disabled={locked}
+                    onChange={(event) => setAutoStoryboardAfterScripts(event.target.checked)} />
+                  剧本写完后，自动为每集生成分镜头
+                </label>
+                <p className={styles.helper}>默认只写故事和剧本。勾选后，等你审核故事、写入分集并备好镜头，再自动打开报价。确认费用后才出图；勾选本身不会跳过报价或直接出图。未接通所选模型时不能发起真实出图。</p>
+              </>
+            ) : (
+              <p className={styles.helper} data-testid="auto-storyboard-upload-note">{formatStoryboardUploadSourceNote()}</p>
+            )}
+            {options ? (
+              <details className={autoStyles.serviceStatus}>
+                <summary>查看生图、配音与成片服务状态</summary>
+                <p className={styles.helper} data-testid="auto-storyboard-image-status">
+                  {shown.storyboardSource === "upload"
+                    ? formatStoryboardUploadSourceNote()
+                    : shown.storyboardImageProvider === "dashscope-media"
+                      ? (dashscopeImage ? formatStoryboardImageProviderNote(dashscopeImage) : "百炼生图状态未返回。")
+                      : (openaiImage ? formatStoryboardImageProviderNote(openaiImage) : "OpenAI 生图状态未返回。")}
+                </p>
+                <p className={styles.helper} data-testid="auto-voice-status">
+                  {formatAutoOfficialVoiceConnectionNote(
+                    options.media.realProviders.includes(AUTO_CREATION_MINIMAX_TTS_PROVIDER),
+                    options.media.missing,
+                  )}
+                </p>
+                <p className={styles.helper} data-testid="auto-finished-video-status">
+                  {formatAutoOfficialVideoConnectionNote(
+                    options.media.realProviders.includes(AUTO_CREATION_VIDEO_PROVIDER),
+                    options.media.realProviders.includes(AUTO_CREATION_VIDEO_PROVIDER)
+                      && !options.media.missing.some((item) => item.includes("成片合成") || item.includes("成片导出")),
+                    options.media.missing,
+                  )}
+                </p>
+              </details>
+            ) : null}
+          </div>
+        </details>
+
+        <div className={autoStyles.footer}>
+          <section className={autoStyles.review} aria-label="本次创作" data-testid="auto-plan">
+            {!loaded ? <p className={styles.helper} role="status">正在读取服务端配置…</p> : null}
+            {unavailable ? <p className={styles.warning} role="status">{unavailable}</p> : null}
+            {options && !unavailable ? (
+              <div className={autoStyles.usage}>
+                <p>预计调用 <strong>{normal}</strong> 次{!budgetProblem && <>，最多 <strong>{budgetValue}</strong> 次</>}。金额{formatAutoCreationBillingAmount(options.billing)}，以服务商账单为准。</p>
+                <details className={autoStyles.usageDetails}>
+                  <summary>查看用量明细</summary>
+                  <ul className={autoStyles.list}>
+                    {shownGenre ? <li data-testid="auto-confirm-genre">题材：{shownGenre}</li> : null}
+                    <li data-testid="auto-provider-target">模型：{providerText}（所有阶段使用同一个模型，不会自动改用其他服务）</li>
+                    <li data-testid="auto-calls">调用次数：正常 {normal} 次；含最多 {shown.rounds} 轮修改（每轮最多改 {autoCreationRevisionsPerRound(shown.episodeCount)} 集并复查）最坏 {worst} 次；
+                      包括你确认的续跑重发（{AUTO_CREATION_RESEND_ALLOWANCE} 次）在内，本次预算上限 {budgetValue} 次，不会超出。</li>
+                    <li data-testid="auto-billing-note">每次输出上限 {options.maxOutputTokensPerCall} tokens，输入不超过约 {options.maxPromptChars} 字。{formatAutoCreationStartBillingNote(options.billing)}。</li>
+                    <li>管理员限额：最近 24 小时最多 {options.maxCallsPerDay} 次调用（与其他 AI 创作共用），同时最多 {options.maxActiveRuns} 个创作任务。</li>
+                    <li data-testid="auto-research-mode">研究方式：内置资料快照 {research?.builtInSources} 条（其中可读的市场资料 {research?.readableMarketSources} 条）
+                      {research?.fetchEnabled ? `，并读取公开页面（${research.allowedHosts.join("、")}）` : "；服务端未开启公开页面读取"}；没有视频画面分析能力，只分析文字。
+                      {research?.expectedMode === "limited" ? "预计为「AI 创作策划」：市场证据不可用，受众待验证；方法资料和你的资料仍可作为方法引用，不是实时市场验证。最终以开始后服务端保存的资料快照为准。" : null}</li>
+                    <li>每集时长是写作目标，不代表成片长度。完成后保存为「AI 自动生成草稿」，机器质量检查不等于人工审核，也不会自动发布。</li>
+                    <li data-testid="auto-media-delivery">{formatAutoCreationMediaDeliveryNote(options.media)}</li>
+                  </ul>
+                </details>
+              </div>
+            ) : null}
+            {providerChanged ? (
+              <p data-testid="auto-provider-changed" role="status" className={styles.warning}>服务端当前配置已变化：原请求的模型服务或模型现在不可用。重试仍原样发送原请求，由服务端决定是否接受，不会改用其他服务或模型。</p>
+            ) : null}
+            {!frozen && target.kind === "blocked" && !unavailable ? <p role="status" className={styles.warning}>{target.reason}</p> : null}
+            {budgetProblem ? <p className={styles.warning} role="status">{budgetProblem}</p> : null}
+            {constraintProblem ? <p className={styles.warning} role="status">{constraintProblem}</p> : null}
+            {needsToken && options && !unavailable ? (
+              <>
+                <label className={styles.label} htmlFor="auto-token">AI 自动创作的操作者令牌</label>
+                <input id="auto-token" className={styles.input} type="password" autoComplete="off" value={token} disabled={busy} onChange={(event) => setToken(event.target.value)} />
+              </>
+            ) : null}
+          </section>
+          <div className={autoStyles.launch}>
+            <button className={`${styles.primary} ${autoStyles.start}`} type="button" disabled={busy || access.blocked || !loaded || (pending === null && unavailable !== null)} onClick={() => void start()}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+                <path d="m10 3 2.5 7.5L20 13l-7.5 2.5L10 23l-2.5-7.5L1 13l6.5-2.5L10 3ZM19 2v6m-3-3h6" />
+              </svg>
+              {busy ? "正在启动…" : pending && !access.blocked ? "重试上次请求" : "开始创作"}
+            </button>
+          </div>
+        </div>
+        {access.reason ? <p className={styles.warning} role="status">{access.reason}</p> : null}
+        {error ? <p className={styles.error} role="alert">{error}</p> : null}
       </div>
-      {access.reason ? <p className={styles.warning} role="status">{access.reason}</p> : null}
-      {error ? <p className={styles.error} role="alert">{error}</p> : null}
     </section>
   );
 }

@@ -94,14 +94,14 @@ describe("AI 自动创作 start card", () => {
       return json({ receipt: { projectId: P1, runId: RUN } });
     }));
     const first = render(<AutoCreationStart />);
-    const start = screen.getByRole("button", { name: "AI 自动创作" }) as HTMLButtonElement;
+    const start = screen.getByRole("button", { name: "开始创作" }) as HTMLButtonElement;
     await waitFor(() => expect(start.disabled).toBe(false));
     fireEvent.click(start);
     await screen.findByRole("alert");
     first.unmount();
     render(<AutoCreationStart />);
     const lookup = await screen.findByRole("button", { name: "查询上次请求" });
-    expect((screen.getByRole("button", { name: "AI 自动创作" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "开始创作" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(lookup);
     await waitFor(() => expect(assign).toHaveBeenCalledWith(`/projects/${P1}/auto?run=${RUN}`));
     expect(reads).toEqual([`/api/v1/projects/${P1}/auto-runs/start-receipt`]);
@@ -113,7 +113,7 @@ describe("AI 自动创作 start card", () => {
     render(<AutoCreationStart />);
     await screen.findByText("还没有开通会员，请联系管理员开通。");
     expect(screen.queryByLabelText(/操作者令牌/)).toBeNull();
-    const start = screen.getByRole("button", { name: "AI 自动创作" }) as HTMLButtonElement;
+    const start = screen.getByRole("button", { name: "开始创作" }) as HTMLButtonElement;
     expect(start.disabled).toBe(true);
     fireEvent.click(start);
     expect(screen.queryByRole("button", { name: "重试上次请求" })).toBeNull();
@@ -124,7 +124,7 @@ describe("AI 自动创作 start card", () => {
     let reads = 0;
     const calls = server(options({ viewerIsCreator: true }), () => json({ denial: ++reads === 1 ? null : "QUOTA_EXHAUSTED" }));
     render(<AutoCreationStart />);
-    const start = screen.getByRole("button", { name: "AI 自动创作" }) as HTMLButtonElement;
+    const start = screen.getByRole("button", { name: "开始创作" }) as HTMLButtonElement;
     await waitFor(() => expect(start.disabled).toBe(false));
     const idea = screen.getByLabelText(/一句话想法/) as HTMLInputElement;
     fireEvent.change(idea, { target: { value: "末班车上的合影" } });
@@ -140,7 +140,7 @@ describe("AI 自动创作 start card", () => {
     const calls = server(options({ viewerIsCreator: true }), call => call.method === "GET" ? json({ denial: null })
       : json({ error: { code: "QUOTA_EXHAUSTED", message: "编剧额度已用完" } }, 402));
     render(<AutoCreationStart />);
-    const start = screen.getByRole("button", { name: "AI 自动创作" }) as HTMLButtonElement;
+    const start = screen.getByRole("button", { name: "开始创作" }) as HTMLButtonElement;
     await waitFor(() => expect(start.disabled).toBe(false));
     fireEvent.click(start);
     await screen.findByText("编剧额度已用完，请联系管理员增加额度。");
@@ -157,7 +157,7 @@ describe("AI 自动创作 start card", () => {
       : call.url.endsWith("/projects") ? json({ id: P1 }, 201)
       : json({ error: { code: "QUOTA_EXHAUSTED", message: "编剧额度已用完" } }, 402));
     render(<AutoCreationStart />);
-    const start = screen.getByRole("button", { name: "AI 自动创作" }) as HTMLButtonElement;
+    const start = screen.getByRole("button", { name: "开始创作" }) as HTMLButtonElement;
     await waitFor(() => expect(start.disabled).toBe(false));
     fireEvent.click(start);
     await screen.findByText("编剧额度已用完，请联系管理员增加额度。");
@@ -174,7 +174,7 @@ describe("AI 自动创作 start card", () => {
     await screen.findByTestId("auto-provider-target");
     fireEvent.change(screen.getByLabelText("一句话想法（可不填）"), { target: { value: "作品标题必须是《最后一班车》。" } });
     fireEvent.change(screen.getByLabelText("作品名（可选）"), { target: { value: input } });
-    fireEvent.click(screen.getByRole("button", { name: "AI 自动创作" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始创作" }));
     await waitFor(() => expect(calls.find(c => c.method === "POST" && c.url === "/api/v1/projects")?.body).toMatchObject({ title: expected }));
   });
 
@@ -195,7 +195,7 @@ describe("AI 自动创作 start card", () => {
     expect(screen.getByTestId("auto-finished-video-status").textContent).toContain("还没有接通真实视频与成片");
     expect(screen.getByTestId("auto-media-delivery").textContent).not.toContain("配音、动态和成片不在本次任务内");
     if (checked) fireEvent.click(preference);
-    fireEvent.click(screen.getByRole("button", { name: "AI 自动创作" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始创作" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith(`/projects/${P1}/auto`));
     const writes = calls.filter(({ method }) => method === "POST");
     expect(writes.map(({ url }) => url)).toEqual(["/api/v1/projects", `/api/v1/projects/${P1}/auto-runs`]);
@@ -219,7 +219,7 @@ describe("AI 自动创作 start card", () => {
     expect(screen.queryByRole("checkbox", { name: "剧本写完后，自动为每集生成分镜头" })).toBeNull();
     expect(screen.getByTestId("auto-storyboard-upload-note").textContent).toContain("不报价");
     expect(screen.getByTestId("auto-storyboard-upload-note").textContent).toContain("不等于分镜审核通过");
-    fireEvent.click(screen.getByRole("button", { name: "AI 自动创作" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始创作" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith(`/projects/${P1}/auto`));
     const start = calls.find((call) => call.url.endsWith("/auto-runs"));
     expect(start?.body).toMatchObject({ storyboardSource: "upload", autoStoryboardAfterScripts: false });
@@ -303,6 +303,13 @@ describe("AI 自动创作 start card", () => {
     render(<AutoCreationStart />);
     await screen.findByTestId("auto-provider-target");
     expect(screen.getByTestId("auto-calls").textContent).toContain("正常 6 次");
+    const details = screen.getByText("查看用量明细").closest("details")!;
+    expect(details.open).toBe(false);
+    const summary = details.previousElementSibling!;
+    expect(summary.textContent).toContain("预计调用 6 次，最多 12 次");
+    expect(summary.textContent).toContain("金额尚未计价");
+    fireEvent.change(screen.getByLabelText("集数"), { target: { value: "2" } });
+    expect(summary.textContent).toContain("预计调用 7 次");
     const billing = screen.getByTestId("auto-billing-note").textContent!;
     expect(billing).toContain("本页不估算金额");
     expect(billing).toContain("金额尚未计价");
@@ -314,7 +321,7 @@ describe("AI 自动创作 start card", () => {
     const calls = server(options());
     render(<AutoCreationStart />);
     await screen.findByTestId("auto-provider-target");
-    const group = screen.getByRole("group", { name: "选题材开始" });
+    const group = screen.getByRole("group", { name: "题材（可选）" });
     expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual([
       "玄幻修仙", "都市情感", "豪门甜宠", "穿越重生", "悬疑推理", "年代家庭",
     ]);
@@ -332,7 +339,7 @@ describe("AI 自动创作 start card", () => {
     fireEvent.click(mystery);
     expect(advancedGenre.value).toBe("");
     expect(mystery.getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByRole("button", { name: "AI 自动创作" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "开始创作" })).toBeTruthy();
     expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
   });
 
@@ -358,7 +365,7 @@ describe("AI 自动创作 start card", () => {
     await screen.findByTestId("auto-provider-target");
     expect((screen.getByLabelText("集数") as HTMLSelectElement).value).toBe("6");
     expect((screen.getByLabelText("每集时长") as HTMLSelectElement).value).toBe("90");
-    fireEvent.click(screen.getByRole("button", { name: "开始 AI 创作" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始创作" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith(`/projects/${P1}/auto`));
     const posts = calls.filter((call) => call.method === "POST");
     expect(posts).toHaveLength(2);
@@ -394,7 +401,7 @@ describe("AI 自动创作 start card", () => {
       { providerKey: "anthropic", label: "Claude", ready: true, models: ["claude-opus-5-5"], defaultModel: "claude-opus-5-5", missing: [] },
     ] }));
     render(<AutoCreationStart />);
-    const button = await screen.findByRole("button", { name: "AI 自动创作" });
+    const button = await screen.findByRole("button", { name: "开始创作" });
     await waitFor(() => expect(screen.getByTestId("auto-provider-target").textContent).toContain("不会自动改用其他模型服务"));
     fireEvent.click(button);
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("默认模型服务暂不可用"));
@@ -404,7 +411,7 @@ describe("AI 自动创作 start card", () => {
   it("a budget below the normal calls is refused in the page with no request", async () => {
     const calls = server(options());
     render(<AutoCreationStart />);
-    const button = await screen.findByRole("button", { name: "AI 自动创作" });
+    const button = await screen.findByRole("button", { name: "开始创作" });
     await waitFor(() => expect(screen.getByTestId("auto-provider-target").textContent).toContain("DeepSeek"));
     fireEvent.change(screen.getByLabelText(/调用预算/), { target: { value: "5" } });
     fireEvent.click(button);
@@ -416,7 +423,7 @@ describe("AI 自动创作 start card", () => {
     "an invalid %s value %s is refused before anything is created", async (id, value, message) => {
       const calls = server(options());
       render(<AutoCreationStart />);
-      const button = await screen.findByRole("button", { name: "AI 自动创作" });
+      const button = await screen.findByRole("button", { name: "开始创作" });
       await waitFor(() => expect(screen.getByTestId("auto-provider-target").textContent).toContain("DeepSeek"));
       fireEvent.change(document.getElementById(id)!, { target: { value } });
       fireEvent.click(button);
@@ -427,7 +434,7 @@ describe("AI 自动创作 start card", () => {
   it("more than five forbidden themes are refused, never silently dropped", async () => {
     const calls = server(options());
     render(<AutoCreationStart />);
-    const button = await screen.findByRole("button", { name: "AI 自动创作" });
+    const button = await screen.findByRole("button", { name: "开始创作" });
     await waitFor(() => expect(screen.getByTestId("auto-provider-target").textContent).toContain("DeepSeek"));
     fireEvent.change(document.getElementById("auto-forbidden")!, { target: { value: "复仇,出轨,暴力,赌博,穿越,鬼怪" } });
     fireEvent.click(button);
@@ -442,7 +449,7 @@ describe("AI 自动创作 start card", () => {
     ] }), (call) => call.url === "/api/v1/projects" ? json({ id: P1 }, 201) : json({ run: { runId: RUN, projectId: P1, state: "running" } }, 201));
     vi.stubGlobal("location", { ...window.location, assign: vi.fn() });
     render(<AutoCreationStart />);
-    const button = await screen.findByRole("button", { name: "AI 自动创作" });
+    const button = await screen.findByRole("button", { name: "开始创作" });
     const select = await screen.findByLabelText("模型服务");
     fireEvent.change(select, { target: { value: "anthropic" } });
     await waitFor(() => expect(screen.getByTestId("auto-provider-target").textContent).toContain("Claude · claude-opus-5-5"));
@@ -458,7 +465,7 @@ describe("AI 自动创作 start card", () => {
     const assign = vi.fn();
     vi.stubGlobal("location", { ...window.location, assign });
     render(<AutoCreationStart />);
-    const button = await screen.findByRole("button", { name: "AI 自动创作" });
+    const button = await screen.findByRole("button", { name: "开始创作" });
     await waitFor(() => expect(screen.getByTestId("auto-provider-target").textContent).toContain("DeepSeek"));
     fireEvent.change(screen.getByLabelText("一句话想法（可不填）"), { target: { value: "骑手讨回工资" } });
     fireEvent.click(button);
@@ -591,7 +598,7 @@ describe("AI 自动创作 start card with a start whose result is not confirmed"
     render(<AutoCreationStart />);
     await waitFor(() => expect(screen.getByTestId("auto-calls").textContent).toContain("正常 11 次"));
     fireEvent.click(screen.getByRole("button", { name: "放弃上次请求，重新填写" }));
-    await screen.findByRole("button", { name: "AI 自动创作" });
+    await screen.findByRole("button", { name: "开始创作" });
     expect(window.sessionStorage.getItem("auto-creation:start")).toBeNull();
   });
 
@@ -619,7 +626,7 @@ describe("AI 自动创作 start card with a start whose result is not confirmed"
     render(<AutoCreationStart />);
     await waitFor(() => expect(screen.getByTestId("auto-calls").textContent).toContain("正常 11 次"));
     fireEvent.click(screen.getByRole("button", { name: "放弃上次请求，重新填写" }));
-    await screen.findByRole("button", { name: "AI 自动创作" });
+    await screen.findByRole("button", { name: "开始创作" });
     expect(screen.getByTestId("auto-calls").textContent).toContain("正常 6 次");
     expect(select("集数").disabled).toBe(false);
     fireEvent.change(select("集数"), { target: { value: "3" } });

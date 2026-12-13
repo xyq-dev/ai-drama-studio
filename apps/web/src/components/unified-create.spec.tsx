@@ -55,7 +55,7 @@ function use(name: string) {
 beforeEach(() => {
   calls = [];
   releaseCreate = null;
-  window.history.replaceState(null, "", "/create");
+  window.history.replaceState(null, "", "/create#manual-start");
 });
 
 afterEach(() => {
@@ -71,7 +71,7 @@ describe("one creation page with an inline inspiration section", () => {
   it("shows the form first and the directions on the same page, and browsing sends no create or generate request", async () => {
     serve();
     render(<BeginnerStart active="/create" />);
-    expect(screen.getByRole("heading", { level: 1, name: "你的故事，从这里开始" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "手动构思" })).toBeTruthy();
     expect(screen.getByText("有想法直接写，没想法也可以先选一个方向。")).toBeTruthy();
     expect(screen.getByRole("link", { name: "还没想法？选一个故事方向" }).getAttribute("href")).toBe("#inspiration");
     expect(screen.getByRole("heading", { name: "还没想法？选一个故事方向" })).toBeTruthy();
@@ -95,7 +95,8 @@ describe("one creation page with an inline inspiration section", () => {
 
     use(FIRST.name);
     expect(idea().value).toContain(premiseBlock(FIRST_DIRECTION));
-    await waitFor(() => expect(calls.some((call) => call.url.endsWith("/writing/title-runs/options"))).toBe(true));
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith("/projects"))).toBe(true));
+    expect(calls.some((call) => call.url.endsWith("/writing/title-runs/options"))).toBe(false);
     expect(writes()).toEqual([]);
   });
 
@@ -325,11 +326,14 @@ ${premiseBlock(SECOND_DIRECTION)}`);
   });
 
   it("keeps the manual path when AI writing is not enabled", async () => {
+    window.history.replaceState(null, "", "/create#title-start");
     serve({ aiCode: "TITLE_WRITING_DISABLED" });
     vi.spyOn(window.location, "assign").mockImplementation(() => undefined);
     render(<BeginnerStart active="/create" />);
     expect(await screen.findByText(/AI 一键创作没有在服务端开启/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "改为手动写想法" }).getAttribute("href")).toBe("#manual-start");
+    window.history.replaceState(null, "", "/create#manual-start");
+    fireEvent(window, new Event("hashchange"));
     use(FIRST.name);
     fireEvent.click(screen.getByRole("button", { name: "开始构思" }));
     fireEvent.change(screen.getByLabelText("作品名称"), { target: { value: "手动作品" } });
