@@ -15,6 +15,13 @@
   margin-top: 24px;
 }
 
+.intro { margin-bottom: 22px; }
+.intro h1 { color: var(--studio-text); font-size: 30px; line-height: 1.35; font-weight: 700; letter-spacing: -.025em; }
+.intro p { margin-top: 6px; color: var(--studio-muted); font-size: 15px; line-height: 1.7; }
+div.autoCard { padding: clamp(22px, 2vw, 32px); margin-bottom: 0; }
+.autoCard > [role="status"]:first-child { margin: 0 0 20px; }
+.fieldTitle { font-size: 16px; display: block; font-weight: 600; }
+
 .genres, .source, .providers {
   min-width: 0;
   margin: 0;
@@ -25,8 +32,8 @@
 .genreCards {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 10px;
+  gap: clamp(12px, 1vw, 20px);
+  margin-top: 12px;
 }
 
 .genreCard {
@@ -34,7 +41,7 @@
   display: grid;
   align-items: end;
   min-width: 0;
-  aspect-ratio: 1;
+  aspect-ratio: 1.13;
   overflow: hidden;
   border-radius: var(--studio-radius);
   background: var(--studio-text);
@@ -48,13 +55,16 @@
   content: "";
   position: absolute;
   z-index: -1;
-  inset: 0;
+  width: 100%;
+  aspect-ratio: 1;
+  top: 50%;
+  translate: 0 -47%;
   background: url("/design/genre-stills.webp") var(--poster-x, 0%) var(--poster-y, 0%) / 300% 200%;
 }
 .genreCard:nth-child(3n + 2) { --poster-x: 50%; }
 .genreCard:nth-child(3n) { --poster-x: 100%; }
 .genreCard:nth-child(n + 4) { --poster-y: 100%; }
-.genreCard span { padding: 32px 2px 11px; background: linear-gradient(transparent, rgb(16 12 9 / .85)); }
+.genreCard span { padding: 36px 2px 12px; background: linear-gradient(transparent, rgb(16 12 9 / .66) 62%, rgb(16 12 9 / .89)); }
 .genreCard[aria-pressed="true"] { box-shadow: 0 0 0 2px white, 0 0 0 4px var(--studio-accent); }
 .genreCard[aria-pressed="true"]::after {
   content: "✓";
@@ -75,12 +85,58 @@
   .genreCard:hover:not(:disabled)::before { transform: scale(1.04); }
 }
 
-.concept, .plan, .source, .providers {
+.plan, .source, .providers {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: 16px;
 }
-.concept { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+.plan {
+  grid-template-columns: minmax(0, 1fr) repeat(2, clamp(148px, 15%, 236px));
+  row-gap: 16px;
+  margin-top: 24px;
+}
+.idea input::placeholder { opacity: 1; }
+.settings { margin-top: 12px; }
+.settings > summary, .usageDetails > summary, .serviceStatus > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  min-height: 44px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--studio-muted);
+}
+.settings > summary { color: var(--studio-text); }
+.settings > summary:hover, .serviceStatus > summary:hover, .usageDetails > summary { color: var(--studio-accent-hover); }
+.settings > summary::after, .usageDetails > summary::after, .serviceStatus > summary::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  margin: -3px 4px 0 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg);
+}
+.autoCard details[open] > summary::after { transform: rotate(225deg); margin-top: 3px; }
+.settingsBody { max-width: 920px; padding: 0 0 20px; }
+.mediaTitle { margin-top: 26px; padding-top: 22px; border-top: 1px solid var(--studio-line); font-size: 17px; font-weight: 600; }
+.footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 20px;
+  margin-top: 12px;
+  padding-top: 22px;
+  border-top: 1px solid var(--studio-line);
+}
+.review { min-width: 0; align-self: center; overflow-wrap: anywhere; }
+.usage { display: flex; align-items: center; flex-wrap: wrap; column-gap: 18px; color: var(--studio-muted); font-size: 14px; }
+.usage strong { font-weight: 600; color: var(--studio-text); }
+.usageDetails[open] { width: 100%; }
+.usageDetails ul { max-width: 76ch; font-size: 14px; }
+.launch .start { display: flex; gap: 9px; min-height: 50px; min-width: 176px; width: 100%; font-size: 16px; }
 .source, .providers { margin-top: 20px; }
 .source legend, .providers legend { margin: 0; }
 .source label, .providers label { min-height: 44px; margin-top: 6px; }
@@ -96,20 +152,28 @@
 .autoCard input { accent-color: var(--studio-accent); }
 .providers label:nth-of-type(2) { grid-area: 1 / 2; }
 .providers p { overflow-wrap: anywhere; }
-@media (max-width: 1150px) {
+@media (max-width: 840px) {
   .genreCards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .genreCard { aspect-ratio: 1.6; }
-  .genreCard::before { height: auto; aspect-ratio: 1; top: -12%; }
+  .genreCard { aspect-ratio: 1.55; }
+  .plan { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .idea { grid-column: 1 / -1; }
 }
 @media (max-width: 640px) {
-  section.autoCard { padding: 18px 16px; }
-  .genreCards { gap: 10px; }
-  .genreCard { aspect-ratio: 1; font-size: 14px; }
-  .genreCard::before { top: 0; }
-  .genreCard span { padding-bottom: 8px; }
-  .concept, .providers { grid-template-columns: minmax(0, 1fr); }
+  .intro { margin: 0 2px 14px; }
+  .intro h1 { font-size: 24px; }
+  .intro p { font-size: 14px; }
+  div.autoCard { padding: 18px 16px; }
+  .genreCards { gap: 10px; margin-top: 9px; }
+  .genreCard { aspect-ratio: 1.32; font-size: 14px; }
+  .genreCard span { padding: 22px 2px 7px; }
+  .fieldTitle { font-size: 15px; }
+  .plan { margin-top: 18px; gap: 12px; }
+  .settings { margin-top: 6px; }
+  .footer { grid-template-columns: minmax(0, 1fr); margin-top: 6px; padding-top: 14px; gap: 4px; }
+  .usage { font-size: 13px; line-height: 1.65; }
+  .providers { grid-template-columns: minmax(0, 1fr); }
   .providers label:nth-of-type(2) { grid-area: auto; }
-  .source, .plan { column-gap: 10px; }
+  .source { column-gap: 10px; }
   .source label { padding-inline: 8px; font-size: 14px; }
 }
 

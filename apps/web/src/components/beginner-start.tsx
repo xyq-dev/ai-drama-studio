@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { TITLE_WRITING_DEFAULT_EPISODE_COUNT } from "@ai-drama/contracts";
+import { creationFragment } from "../lib/creation-entry";
 import { ApiError, StudioClient } from "../lib/studio-client";
 import { bindDirectionToProject, premiseBlock, readSelectedDirection, removeOwned, switchBlock, trackOwned, type OwnedBlock } from "../lib/creative-direction-link";
 import { CATEGORIES, DIRECTION_STORAGE_KEY, EMPTY_DIRECTION, type DirectionDraft } from "../lib/creative-taxonomy";
@@ -20,81 +21,43 @@ interface ProjectItem {
   title: string;
 }
 
-const START_METHODS = [
-  ["auto-start", "AI 自动创作", "自动"],
-  ["series-start", "系列编剧", "系列"],
-  ["title-start", "标题创作", "标题"],
-  ["script-import", "导入剧本", "导入"],
-  ["manual-start", "手动构思", "手写"],
-] as const;
-
-function revealMethod(id: string) {
-  const panel = document.getElementById(id);
-  if (panel instanceof HTMLDetailsElement) panel.open = true;
-  return panel;
+// Bookmarks can still open a legacy editor, but the homepage only mounts the automatic form.
+function creationEntry() {
+  const hash = creationFragment(window.location.hash);
+  if (hash) return hash;
+  if (new URLSearchParams(window.location.search).get("direction") === "1") return "#inspiration";
+  return "#auto-start";
 }
 
-function CreationNavigation() {
-  const [current, setCurrent] = useState<string>("auto-start");
-  const nav = useRef<HTMLElement>(null);
+function subscribeToEntry(update: () => void) {
+  window.addEventListener("hashchange", update);
+  window.addEventListener("popstate", update);
+  return () => {
+    window.removeEventListener("hashchange", update);
+    window.removeEventListener("popstate", update);
+  };
+}
 
+export function BeginnerStart({ active }: { active: "/create" | undefined }) {
+  // The fragment isn't sent to the server. Wait for it before requesting any model options.
+  const entry = useSyncExternalStore(subscribeToEntry, creationEntry, () => null);
   useEffect(() => {
-    const sections = START_METHODS.map(([id]) => document.getElementById(id));
-    const update = () => {
-      if (!sections[0]) return;
-      // Match scroll-margin-top, allowing fractional CSS pixel positions after a jump.
-      const top = Math.ceil(parseFloat(getComputedStyle(sections[0]).scrollMarginTop) || 86) + 1;
-      const active = sections.findLast(section => section && section.getBoundingClientRect().top <= top);
-      setCurrent(active?.id ?? "auto-start");
-    };
-    // On a deep link, loading model options above the target can move it after
-    // the browser's initial jump. Stop compensating as soon as the user interacts.
-    let layout: ResizeObserver | undefined;
-    const stop = () => layout?.disconnect();
-    const jump = () => {
-      stop();
-      const id = window.location.hash?.slice(1);
-      const index = START_METHODS.findIndex(([key]) => key === id);
-      if (index < 0) return;
-      const target = revealMethod(id);
-      if (!target) return;
-      const align = () => {
-        target.scrollIntoView({ block: "start" });
-        update();
-      };
-      align();
-      if (typeof ResizeObserver !== "undefined") {
-        layout = new ResizeObserver(align);
-        const header = nav.current?.closest("main")?.querySelector("header");
-        if (header) layout.observe(header);
-        sections.slice(0, index).forEach(section => { if (section) layout?.observe(section); });
-      }
-    };
-    const inputs = ["wheel", "touchstart", "pointerdown", "keydown"];
-    inputs.forEach(event => window.addEventListener(event, stop, { passive: true }));
-    jump();
-    update();
-    window.addEventListener("hashchange", jump);
-    window.addEventListener("scroll", update, { passive: true });
-    window.addEventListener("resize", update);
-    return () => {
-      stop();
-      inputs.forEach(event => window.removeEventListener(event, stop));
-      window.removeEventListener("hashchange", jump);
-      window.removeEventListener("scroll", update);
-      window.removeEventListener("resize", update);
-    };
-  }, []);
+    if (entry === "#inspiration" || entry === "#manual-start" || entry === "#idea") {
+      document.getElementById(entry.slice(1))?.scrollIntoView({ block: "start" });
+    }
+  }, [entry]);
 
   return (
-    <nav ref={nav} aria-label="创作方式" className={styles.creationNav}>
-      {START_METHODS.map(([id, name, short]) => (
-        <a key={id} href={`#${id}`} aria-current={current === id ? "location" : undefined}
-          aria-label={name} onClick={() => revealMethod(id)}>
-          <span>{name}</span><span>{short}</span>
-        </a>
-      ))}
-    </nav>
+    <BeginnerShell active={active ?? "/"}>
+      <main className={entry === "#auto-start" ? styles.autoPage : `${styles.page} ${styles.startPage}`}>
+        {!entry ? <p role="status">正在加载创作中心…</p>
+          : entry === "#series-start" ? <div id="series-start"><SeriesWritingStart /></div>
+          : entry === "#title-start" ? <div id="title-start"><TitleWritingStart /></div>
+          : entry === "#script-import" ? <ScriptImportStart />
+          : entry === "#auto-start" ? <AutoCreationStart />
+          : <ManualStart />}
+      </main>
+    </BeginnerShell>
   );
 }
 
@@ -114,12 +77,12 @@ function storeDirection(direction: DirectionDraft | null): void {
 }
 
 /**
- * "你的故事，从这里开始". Typing, choosing a template, or browsing and using a story direction never creates a
+ * Typing, choosing a template, or browsing and using a story direction never creates a
  * project: only "确认创建作品" posts the project plan with the draft's idempotency key, which survives a failed or
  * unsure reply. A direction is appended to the idea once; switching or removing it takes out only the exact block
  * this page added, and never guesses at text the user has edited.
  */
-export function BeginnerStart({ active }: { active: "/create" | undefined }) {
+function ManualStart() {
   const [idea, setIdea] = useState("");
   const [title, setTitle] = useState("");
   const [episodeCount, setEpisodeCount] = useState<number>(TITLE_WRITING_DEFAULT_EPISODE_COUNT);
@@ -329,120 +292,88 @@ export function BeginnerStart({ active }: { active: "/create" | undefined }) {
     : idea.includes(premiseBlock(direction)) ? "present" : "pending";
 
   return (
-    <BeginnerShell active={active ?? "/"}>
-      <main className={`${styles.page} ${styles.startPage}`}>
-        <header className={styles.headingRow}>
-          <div>
-            <h1 className={styles.heading}>你的故事，从这里开始</h1>
-            <p className={styles.intro}>有想法直接写，没想法也可以先选一个方向。</p>
-          </div>
-          {latest ? (
-            <a className={styles.continueLink} href={`/projects/${latest.id}/create`}>继续上次创作：{latest.title}<span aria-hidden="true">→</span></a>
-          ) : null}
-        </header>
-
-        <div className={styles.startLayout}>
-          <div className={styles.startContent}>
-            <CreationNavigation />
-            <div id="auto-start" tabIndex={-1}><AutoCreationStart /></div>
-            <div id="series-start" tabIndex={-1}><SeriesWritingStart /></div>
-            <div id="title-start" tabIndex={-1}><TitleWritingStart /></div>
-            <ScriptImportStart />
-            <section id="manual-start" className={styles.formCard} aria-label="写下想法">
-              <label id="idea-label" className={styles.fieldLabel} htmlFor="idea">你想拍一个什么样的故事？</label>
-              <textarea
-                ref={ideaRef}
-                id="idea"
-                className={styles.ideaInput}
-                rows={4}
-                maxLength={LIMITS.premise}
-                placeholder="例如：一个外卖员发现自己每天送餐的那户人家，其实是他失散多年的哥哥。"
-                value={idea}
-                aria-describedby={error ? "start-error scope-note" : "scope-note"}
-                disabled={creating}
-                onChange={(event) => editIdea(event.target.value)}
-              />
-              <p id="scope-note" className={styles.scopeNote}>{START_SCOPE_NOTE}</p>
-              <div className={styles.formActions}>
-                <button className={confirming ? styles.secondary : styles.primary} type="button" disabled={creating} onClick={startConfirm}>开始构思<span aria-hidden="true">→</span></button>
-                <a className={styles.textLink} href="#inspiration">还没想法？选一个故事方向</a>
-              </div>
-              <div className={styles.templateGroup}>
-                <p className={styles.helper}>示例模板（静态示例，点选只会填入输入框，不会创建作品）</p>
-                <ul className={styles.templateList}>
-                  {IDEA_TEMPLATES.map((template) => (
-                    <li key={template.id}>
-                      <button className={styles.templateButton} type="button"
-                        disabled={creating} onClick={() => editIdea(template.idea)}>
-                        示例 · {template.label}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-              {direction ? (
-                <p className={styles.directionChip}>
-                  已选方向：{CATEGORIES.find((item) => item.id === direction.categoryId)?.name}
-                  <a className={styles.textLink} href="#inspiration">查看、更换或移除</a>
-                </p>
-              ) : null}
-            </section>
-
-            <InspirationPicker selected={direction} state={directionState} frozen={creating} note={directionNote}
-              keepAndAppend={keepAndAppend} onUse={chooseDirection} onRemove={removeDirection} />
-
-            {confirming ? (
-              <section className={`${styles.formCard} ${styles.confirmCard}`} aria-labelledby="confirm-title">
-                <h2 id="confirm-title" ref={confirmHeading} tabIndex={-1} className={styles.confirmHeading}>确认创建作品</h2>
-                <p className="mt-1 text-[15px] text-[#5F5D66]">点「确认创建作品」后才会保存到服务器。之后在「定故事」一步把想法写成完整故事。</p>
-                <label className="mt-4 block font-medium" htmlFor="work-title">作品名称</label>
-                <input id="work-title" className={styles.titleInput} maxLength={LIMITS.title} value={title}
-                  aria-describedby="title-hint" disabled={creating} onChange={(event) => remember(event.target.value, idea)} />
-                <p id="title-hint" className="mt-1 text-sm text-[#5F5D66]">
-                  优先使用想法中《》里的作品名，也可以直接修改。
-                  <button className="ml-2 underline" type="button" disabled={creating} onClick={() => remember(suggestTitle(idea), idea)}>从想法提取作品名</button>
-                </p>
-                <label className="mt-4 block font-medium" htmlFor="work-episode-count">集数</label>
-                <select id="work-episode-count" className={styles.titleInput} value={episodeCount} disabled={creating}
-                  onChange={(event) => remember(title, idea, Number(event.target.value))}>
-                  {SHORT_EPISODE_COUNTS.map((count) => <option key={count} value={count}>{count} 集</option>)}
-                </select>
-                {episodeCount !== TITLE_WRITING_DEFAULT_EPISODE_COUNT ? <p className="mt-1 text-sm text-[#5F5D66]">每集目标时长约 1 分钟。</p> : null}
-                <p className="mt-3 font-medium">故事想法</p>
-                <p className={styles.premise}>{idea}</p>
-                <div className={styles.confirmActions}>
-                  <button className={styles.primary} type="button"
-                    disabled={creating || title.trim().length === 0} onClick={() => void create()}>
-                    {creating ? "正在创建…" : "确认创建作品"}
-                  </button>
-                  {creating ? <p className="mt-2 text-sm text-[#5F5D66]" role="status">正在创建，内容已锁定，完成前不能修改。</p> : null}
-                </div>
-              </section>
-            ) : null}
-            {error ? <p id="start-error" className={styles.notice} role="alert">{error}</p> : null}
-          </div>
-          <aside className={styles.journey} aria-label="创作流程说明">
-            <h2 className={styles.journeyHeading}>创作流程</h2>
-            <ol className={styles.journeySteps}>
-              {[
-                ["定故事", "保存故事，确认后再写分集剧本。"],
-                ["看剧本", "逐集修改对白，保存并提交审核。"],
-                ["定人物", "设定主要角色、关系和故事场地。"],
-                ["试一段", "用演示素材先做一个镜头。"],
-                ["出成片", "编排已通过的片段，合成并审核成片。"],
-              ].map(([step, description], index) => (
-                <li key={step} className={styles.journeyStep}>
-                  <span className={styles.journeyNumber} aria-hidden="true">{index + 1}</span>
-                  <div>
-                    <p className={styles.journeyTitle}>{step}</p>
-                    <p className={styles.journeyDescription}>{description}</p>
-                  </div>
-                </li>
-              ))}
-            </ol>
-          </aside>
+    <>
+      <header className={styles.headingRow}>
+        <div>
+          <h1 className={styles.heading}>手动构思</h1>
+          <p className={styles.intro}>有想法直接写，没想法也可以先选一个方向。</p>
         </div>
-      </main>
-    </BeginnerShell>
+        {latest ? (
+          <a className={styles.continueLink} href={`/projects/${latest.id}/create`}>继续上次创作：{latest.title}<span aria-hidden="true">→</span></a>
+        ) : null}
+      </header>
+      <section id="manual-start" className={styles.formCard} aria-label="写下想法">
+        <label id="idea-label" className={styles.fieldLabel} htmlFor="idea">你想拍一个什么样的故事？</label>
+        <textarea
+          ref={ideaRef}
+          id="idea"
+          className={styles.ideaInput}
+          rows={4}
+          maxLength={LIMITS.premise}
+          placeholder="例如：一个外卖员发现自己每天送餐的那户人家，其实是他失散多年的哥哥。"
+          value={idea}
+          aria-describedby={error ? "start-error scope-note" : "scope-note"}
+          disabled={creating}
+          onChange={(event) => editIdea(event.target.value)}
+        />
+        <p id="scope-note" className={styles.scopeNote}>{START_SCOPE_NOTE}</p>
+        <div className={styles.formActions}>
+          <button className={confirming ? styles.secondary : styles.primary} type="button" disabled={creating} onClick={startConfirm}>开始构思<span aria-hidden="true">→</span></button>
+          <a className={styles.textLink} href="#inspiration">还没想法？选一个故事方向</a>
+        </div>
+        <div className={styles.templateGroup}>
+          <p className={styles.helper}>示例模板（静态示例，点选只会填入输入框，不会创建作品）</p>
+          <ul className={styles.templateList}>
+            {IDEA_TEMPLATES.map((template) => (
+              <li key={template.id}>
+                <button className={styles.templateButton} type="button"
+                  disabled={creating} onClick={() => editIdea(template.idea)}>
+                  示例 · {template.label}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+        {direction ? (
+          <p className={styles.directionChip}>
+            已选方向：{CATEGORIES.find((item) => item.id === direction.categoryId)?.name}
+            <a className={styles.textLink} href="#inspiration">查看、更换或移除</a>
+          </p>
+        ) : null}
+      </section>
+
+      <InspirationPicker selected={direction} state={directionState} frozen={creating} note={directionNote}
+        keepAndAppend={keepAndAppend} onUse={chooseDirection} onRemove={removeDirection} />
+
+      {confirming ? (
+        <section className={`${styles.formCard} ${styles.confirmCard}`} aria-labelledby="confirm-title">
+          <h2 id="confirm-title" ref={confirmHeading} tabIndex={-1} className={styles.confirmHeading}>确认创建作品</h2>
+          <p className="mt-1 text-[15px] text-[#5F5D66]">点「确认创建作品」后才会保存到服务器。之后在「定故事」一步把想法写成完整故事。</p>
+          <label className="mt-4 block font-medium" htmlFor="work-title">作品名称</label>
+          <input id="work-title" className={styles.titleInput} maxLength={LIMITS.title} value={title}
+            aria-describedby="title-hint" disabled={creating} onChange={(event) => remember(event.target.value, idea)} />
+          <p id="title-hint" className="mt-1 text-sm text-[#5F5D66]">
+            优先使用想法中《》里的作品名，也可以直接修改。
+            <button className="ml-2 underline" type="button" disabled={creating} onClick={() => remember(suggestTitle(idea), idea)}>从想法提取作品名</button>
+          </p>
+          <label className="mt-4 block font-medium" htmlFor="work-episode-count">集数</label>
+          <select id="work-episode-count" className={styles.titleInput} value={episodeCount} disabled={creating}
+            onChange={(event) => remember(title, idea, Number(event.target.value))}>
+            {SHORT_EPISODE_COUNTS.map((count) => <option key={count} value={count}>{count} 集</option>)}
+          </select>
+          {episodeCount !== TITLE_WRITING_DEFAULT_EPISODE_COUNT ? <p className="mt-1 text-sm text-[#5F5D66]">每集目标时长约 1 分钟。</p> : null}
+          <p className="mt-3 font-medium">故事想法</p>
+          <p className={styles.premise}>{idea}</p>
+          <div className={styles.confirmActions}>
+            <button className={styles.primary} type="button"
+              disabled={creating || title.trim().length === 0} onClick={() => void create()}>
+              {creating ? "正在创建…" : "确认创建作品"}
+            </button>
+            {creating ? <p className="mt-2 text-sm text-[#5F5D66]" role="status">正在创建，内容已锁定，完成前不能修改。</p> : null}
+          </div>
+        </section>
+      ) : null}
+      {error ? <p id="start-error" className={styles.notice} role="alert">{error}</p> : null}
+    </>
   );
 }

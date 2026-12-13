@@ -181,9 +181,9 @@ export function normalizeAutoOptions(value: unknown): AutoCreationOptionsView | 
 }
 
 export function autoOptionsUnavailable(options: AutoCreationOptionsView | null): string | null {
-  if (!options) return "没能读取 AI 自动创作的服务端配置。可以稍后重试，或使用下面的其他创作方式。";
+  if (!options) return "没能读取 AI 自动创作的服务端配置。请稍后刷新重试。";
   if (options.code === "AUTO_CREATION_READY") return options.episodePlanReady ? null : "集数和时长设置还没有在服务器上就绪（数据库迁移尚未执行）。";
-  if (options.code === "AUTO_CREATION_DISABLED") return "AI 自动创作没有在服务端开启（需要 TITLE_WRITING_ENABLED 和 AUTO_CREATION_ENABLED）。原有创作方式不受影响。";
+  if (options.code === "AUTO_CREATION_DISABLED") return "AI 自动创作没有在服务端开启，请联系管理员开启。";
   if (options.code === "AUTO_CREATION_FORBIDDEN") return "服务端还没有可用的调用授权（未启用站点登录，也没有设置操作者令牌）。";
   if (options.code === "AUTO_CREATION_STORAGE_UNAVAILABLE") return "AI 自动创作的数据库迁移 20261019000100_auto_creation 尚未执行（需由服务器部署流程单独授权执行）。";
   if (options.code === "AUTO_CREATION_PROVIDER_UNCONFIGURED") return "还没有可用的模型服务（DeepSeek、Claude 或 OpenAI 都未配置完整）。";

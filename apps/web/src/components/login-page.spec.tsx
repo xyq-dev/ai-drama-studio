@@ -73,6 +73,20 @@ describe("site login page", () => {
     fireEvent.click(screen.getByRole("button", { name: "登录" }));
     await waitFor(() => expect(replace).toHaveBeenCalledWith(REVIEW));
   });
+  it.each([
+    ["/create", "#script-import", "/create#script-import"],
+    ["/", "#series-start", "/#series-start"],
+    ["/create?direction=1", "#inspiration", "/create?direction=1#inspiration"],
+    ["/create#title-start", "#manual-start", "/create#title-start"],
+    ["/studio", "#script-import", "/studio"],
+    ["/create", "#unknown", "/create"],
+    ["https://example.invalid", "#manual-start", "/studio"],
+  ])("restores only known creation bookmarks after login (%s, %s)", async (path, hash, expected) => {
+    server(() => Response.json({ authenticated: true, role: "creator" }));
+    open("?" + new URLSearchParams({ returnTo: path }) + hash);
+    submit();
+    await waitFor(() => expect(replace).toHaveBeenCalledWith(expected));
+  });
   it("goes to 我的作品 when opened directly, and never to another site", async () => {
     server(() => new Response("{}", { status: 200 }));
     open("?returnTo=https%3A%2F%2Fevil.example%2F");

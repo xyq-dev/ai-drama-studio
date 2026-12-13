@@ -1,3 +1,5 @@
+import { withCreationFragment } from "./creation-entry";
+
 /**
  * Browser side of the site login. The session itself is an HttpOnly cookie the page never sees; the page only echoes
  * the session's CSRF token (a readable cookie set by the API at login) on writes. No credentials are put in browser
@@ -62,7 +64,7 @@ export function loginUrl(returnTo: string, reason?: LoginReason): string {
 }
 
 function currentPath(): string {
-  return typeof window === "undefined" ? DEFAULT_AFTER_LOGIN : `${window.location.pathname}${window.location.search}`;
+  return typeof window === "undefined" ? DEFAULT_AFTER_LOGIN : withCreationFragment(`${window.location.pathname}${window.location.search}`, window.location.hash);
 }
 
 /** Sends the browser to the login page, keeping where it was. */

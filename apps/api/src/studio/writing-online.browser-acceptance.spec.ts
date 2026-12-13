@@ -419,7 +419,7 @@ describe("online writing in a real browser with the site login, real web and API
       const options = await operator.request.get(`${WEB}/api/v1/writing/title-runs/options`);
       expect(await options.json()).toMatchObject({ viewerIsCreator: false, defaultProvider: "deepseek", operatorTokenRequired: false });
       const start = await operator.newPage();
-      await start.goto(`${WEB}/create`);
+      await start.goto(`${WEB}/create#title-start`);
       const card = start.getByRole("region", { name: "AI 一键创作", exact: true });
       await card.getByText(/服务端已配置：OpenAI、Claude、DeepSeek。/).waitFor();
       await card.getByText("调用权限由你的登录账号确认，模型密钥只在服务端。", { exact: true }).waitFor();
@@ -438,6 +438,7 @@ describe("online writing in a real browser with the site login, real web and API
     await page.getByLabel("密码").fill(PASSWORD);
     await page.getByRole("button", { name: "登录", exact: true }).click();
     await page.waitForURL(`${WEB}/create`, { timeout: 30_000 });
+    await page.goto(`${WEB}/create#title-start`, { waitUntil: "domcontentloaded" });
     await page.getByText(/服务端已配置：OpenAI、Claude、DeepSeek。/).waitFor({ timeout: 30_000 });
     expect(await page.getByText(/千问/).count()).toBe(0);
     const titleCard = page.getByRole("region", { name: "AI 一键创作", exact: true });

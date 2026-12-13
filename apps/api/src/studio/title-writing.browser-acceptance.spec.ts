@@ -288,9 +288,9 @@ async function capture(name: string, ready: Locator, primary?: Locator): Promise
   await page.setViewportSize(DESKTOP);
 }
 
-/** Fills the start form on /create and starts; returns the work the page navigated to. */
+/** Fills the start form on /create#title-start and starts; returns the work the page navigated to. */
 async function startOnPage(title: string): Promise<string> {
-  await page.goto(`${WEB}/create`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${WEB}/create#title-start`, { waitUntil: "domcontentloaded" });
   await page.getByText("服务端已配置：Claude").waitFor({ timeout: 30_000 });
   await page.locator("#ai-title").fill(title);
   await page.locator("#ai-token").fill(OPERATOR_TOKEN);
@@ -441,7 +441,7 @@ describe("title writing in a real browser, real web and API, isolated PostgreSQL
     const gate = deferred();
     plans.set(MAIN_TITLE, (step, attempt) => step === "episode:1" && attempt === 1 ? { hold: gate.promise } : undefined);
 
-    await page.goto(`${WEB}/create`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${WEB}/create#title-start`, { waitUntil: "domcontentloaded" });
     await page.getByText("服务端已配置：Claude").waitFor({ timeout: 30_000 });
     await page.locator("#ai-title").fill(MAIN_TITLE);
     await page.locator("#ai-token").fill(OPERATOR_TOKEN);

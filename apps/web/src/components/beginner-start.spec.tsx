@@ -14,7 +14,7 @@ let assign: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   assign = vi.fn();
-  Object.defineProperty(window, "location", { configurable: true, value: { ...window.location, assign, search: "" } });
+  Object.defineProperty(window, "location", { configurable: true, value: { ...window.location, assign, search: "", hash: "#manual-start" } });
 });
 
 afterEach(() => {
@@ -26,22 +26,45 @@ afterEach(() => {
 });
 
 describe("beginner start page", () => {
-  it("links each method to its own form and reveals import without replacing a manual draft", () => {
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(json({ items: [], nextCursor: null }))));
-    render(<BeginnerStart active={undefined} />);
-    const nav = screen.getByRole("navigation", { name: "创作方式" });
-    const methods = Array.from(nav.querySelectorAll("a"));
-    expect(methods.map(link => link.getAttribute("href"))).toEqual([
-      "#auto-start", "#series-start", "#title-start", "#script-import", "#manual-start",
-    ]);
-    for (const method of methods) expect(document.querySelector(method.hash)).toBeTruthy();
-    const idea = screen.getByLabelText("你想拍一个什么样的故事？") as HTMLTextAreaElement;
-    fireEvent.change(idea, { target: { value: "末班车暗号" } });
-    fireEvent.click(screen.getByRole("link", { name: "导入剧本" }));
-    expect(document.querySelector("details#script-import[open]")).toBeTruthy();
-    expect(idea.value).toBe("末班车暗号");
+  it.each([undefined, "/create"] as const)("only mounts automatic creation on %s", async (active) => {
+    window.location.hash = "";
+    const request = vi.fn(() => Promise.resolve(json({ items: [], nextCursor: null })));
+    vi.stubGlobal("fetch", request);
+    render(<BeginnerStart active={active} />);
+    expect(screen.getByRole("heading", { level: 1, name: "AI 自动创作" })).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "创作方式" })).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "创作流程说明" })).toBeNull();
+    expect(document.querySelector("#series-start, #title-start, #script-import, #manual-start, #inspiration")).toBeNull();
+    expect(screen.getByText("高级设置").closest("details")?.open).toBe(false);
+    expect(screen.getByTestId("auto-storyboard-source").closest("details")?.open).toBe(false);
+    expect(await screen.findByText(/没能读取 AI 自动创作/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "开始创作" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(request.mock.calls.flat().join(" ")).not.toMatch(/title-runs|series-runs/);
   });
 
+  it("keeps a manual draft when opening a bookmarked import form and returning", () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(json({ items: [], nextCursor: null }))));
+    render(<BeginnerStart active="/create" />);
+    fireEvent.change(screen.getByLabelText("你想拍一个什么样的故事？"), { target: { value: "末班车暗号" } });
+    const navigate = (hash: string) => {
+      window.location.hash = hash;
+      fireEvent(window, new Event("hashchange"));
+    };
+    navigate("#script-import");
+    expect(document.querySelector("details#script-import[open]")).toBeTruthy();
+    expect(screen.queryByTestId("auto-creation-start")).toBeNull();
+    const script = screen.getByLabelText("剧本正文") as HTMLTextAreaElement;
+    fireEvent.change(script, { target: { value: "雨夜，车停在雾里。" } });
+    expect(fireEvent.click(screen.getByRole("link", { name: "跳到正文" }))).toBe(false);
+    expect(document.activeElement).toBe(document.getElementById("main"));
+    expect((screen.getByLabelText("剧本正文") as HTMLTextAreaElement).value).toBe("雨夜，车停在雾里。");
+    navigate("#manual-start");
+    const idea = screen.getByLabelText("你想拍一个什么样的故事？");
+    navigate("#inspiration");
+    navigate("#idea");
+    expect(screen.getByLabelText("你想拍一个什么样的故事？")).toBe(idea);
+    expect((screen.getByLabelText("你想拍一个什么样的故事？") as HTMLTextAreaElement).value).toBe("末班车暗号");
+  });
 
   it("creates a project from pasted script and opens the editor with exact draft text", async () => {
     const id = "11111111-1111-4111-8111-111111111111";
@@ -54,8 +77,9 @@ describe("beginner start page", () => {
       }
       return Promise.resolve(json({ items: [], nextCursor: null }));
     }));
+    window.location.hash = "#script-import";
     render(<BeginnerStart active="/create" />);
-    fireEvent.click(screen.getByText("从已有剧本开始"));
+    expect(screen.getByText("从已有剧本开始").closest("details")?.open).toBe(true);
     fireEvent.change(screen.getByLabelText("剧本标题"), { target: { value: "无名碑" } });
     fireEvent.change(screen.getByLabelText("剧本正文"), { target: { value: script } });
     expect(writes).toHaveLength(0);
@@ -71,7 +95,7 @@ describe("beginner start page", () => {
       return Promise.resolve(json({ items: [], nextCursor: null }));
     }));
     render(<BeginnerStart active="/create" />);
-    expect(screen.getByRole("heading", { name: "你的故事，从这里开始" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "手动构思" })).toBeTruthy();
     expect(screen.getByText("有想法直接写，没想法也可以先选一个方向。")).toBeTruthy();
     expect(screen.getByRole("link", { name: "还没想法？选一个故事方向" }).getAttribute("href")).toBe("#inspiration");
     expect(screen.getByText(/短篇作品可选 1–6 集，竖屏 9:16/)).toBeTruthy();

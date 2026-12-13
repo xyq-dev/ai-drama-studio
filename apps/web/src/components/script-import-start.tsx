@@ -70,7 +70,7 @@ export function ScriptImportStart() {
     }
   }
 
-  return <details id="script-import" className={styles.formCard}>
+  return <details open id="script-import" className={styles.formCard}>
     <summary className={styles.fieldLabel}>从已有剧本开始</summary>
     <form className="mt-4 grid gap-3" onSubmit={event => { event.preventDefault(); void create(); }}>
       <label className={styles.fieldLabel}>剧本标题

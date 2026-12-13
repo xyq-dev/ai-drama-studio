@@ -69,7 +69,7 @@ ${premiseBlock(DIRECTION)}` });
     window.history.replaceState(null, "", "/create");
     stubProjects([]);
     render(<BeginnerStart active="/create" />);
-    await screen.findByRole("heading", { name: "你的故事，从这里开始" });
+    await screen.findByRole("heading", { name: "AI 自动创作" });
     expect(screen.queryByRole("button", { name: "用这个方向" })).toBeNull();
   });
 });

@@ -128,7 +128,15 @@ export function CreatorShell({ children, activePath, workspaceNavigation, header
   </div>;
 
   return <div className={`creator-app ${styles.shell} ${collapsed ? styles.collapsed : ""}`} data-ui="hongguo">
-    <a className={styles.skip} href="#main">跳到正文</a>
+    <a className={styles.skip} href="#main" onClick={(event) => {
+      // On the creation page a fragment can identify the editor containing unsaved input.
+      if (selectedPath !== "/" || !window.location.hash) return;
+      const main = document.getElementById("main");
+      if (!main) return;
+      event.preventDefault();
+      main.focus({ preventScroll: true });
+      main.scrollIntoView({ block: "start" });
+    }}>跳到正文</a>
     {drawerOpen ? <div className={styles.backdrop} aria-hidden="true" onClick={() => setOpen(false)} /> : null}
     <aside ref={panel} id={sidebarId} className={`${styles.sidebar} ${drawerOpen ? styles.drawer : ""}`}
       hidden={sidebarHidden} role={drawerOpen ? "dialog" : undefined} aria-modal={drawerOpen ? true : undefined} aria-label={drawerOpen ? "导航" : undefined}>

@@ -240,6 +240,15 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     await page.waitForURL(`${WEB}/create`, { timeout: 30_000 });
     const card = page.getByTestId("auto-creation-start");
     await card.waitFor({ timeout: 30_000 });
+    await page.getByRole("heading", { level: 1, name: "AI 自动创作", exact: true }).waitFor();
+    expect(await page.getByRole("navigation", { name: "创作方式" }).count()).toBe(0);
+    expect(await page.locator("#series-start, #title-start, #script-import, #manual-start, #inspiration").count()).toBe(0);
+    expect(await page.getByRole("button", { name: "AI 一键创作" }).count()).toBe(0);
+    const usage = card.getByText("查看用量明细", { exact: true });
+    await usage.waitFor();
+    expect(await card.getByTestId("auto-calls").isVisible()).toBe(false);
+    await usage.click();
+    await card.getByTestId("auto-calls").waitFor();
     // The plan shown before the start: the real provider and model, call counts, research limits.
     await expect.poll(async () => await page.getByTestId("auto-provider-target").textContent(), { timeout: 30_000 }).toContain("DeepSeek · deepseek-flash");
     expect(await page.getByTestId("auto-calls").textContent()).toContain("正常 6 次");
@@ -247,9 +256,8 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     expect(await page.getByTestId("auto-research-mode").textContent()).toContain("AI 创作策划");
     expect(await page.locator("#auto-episodes").inputValue()).toBe("1");
     expect(await page.locator("#auto-seconds").inputValue()).toBe("60");
-    // The original title-driven entry is still on the page.
-    await page.getByRole("button", { name: "AI 一键创作" }).waitFor();
-    const startButton = card.getByRole("button", { name: "AI 自动创作" });
+    await usage.click();
+    const startButton = card.getByRole("button", { name: "开始创作", exact: true });
     await viewports("01-auto-start", card, startButton);
     const navigated = page.waitForURL(/\/projects\/[0-9a-f-]{36}\/auto$/, { timeout: 30_000 });
     await startButton.click();
@@ -402,20 +410,21 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     try {
       await page.goto(`${WEB}/create`, { waitUntil: "domcontentloaded" });
       const card = page.getByTestId("auto-creation-start");
-      const preset = card.getByRole("group", { name: "选题材开始" }).getByRole("button", { name: "玄幻修仙", exact: true });
+      const preset = card.getByRole("group", { name: "题材（可选）" }).getByRole("button", { name: "玄幻修仙", exact: true });
       await preset.click();
       expect(await preset.getAttribute("aria-pressed")).toBe("true");
       expect(await card.getByLabel("一句话想法（可不填）").inputValue()).toBe("");
       await card.getByLabel("集数", { exact: true }).selectOption("2");
       const confirmation = card.getByTestId("auto-plan");
-      await confirmation.getByRole("heading", { name: "开始前请确认" }).waitFor();
+      await confirmation.getByText("查看用量明细", { exact: true }).click();
+      await confirmation.getByTestId("auto-calls").waitFor();
       await expect.poll(async () => await confirmation.getByTestId("auto-confirm-genre").textContent()).toContain("玄幻修仙");
       expect(await confirmation.getByTestId("auto-calls").textContent()).toContain("正常 7 次");
       expect(writes).toEqual([]);
       expect(seen.length).toBe(sendsBefore);
 
       const opened = page.waitForURL(/\/projects\/[0-9a-f-]{36}\/auto$/, { timeout: 30_000 });
-      await card.getByRole("button", { name: "开始 AI 创作", exact: true }).click();
+      await card.getByRole("button", { name: "开始创作", exact: true }).click();
       await opened;
       const projectId = /\/projects\/([0-9a-f-]{36})\/auto$/.exec(page.url())![1]!;
       await expect.poll(async () => await headline().textContent(), { timeout: 90_000, interval: 300 }).toBe("剧本包已完成（机器检查通过，仍需人工审核）");
@@ -473,14 +482,15 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     await page.goto(`${WEB}/create`, { waitUntil: "domcontentloaded" });
     const card = page.getByTestId("auto-creation-start");
     await card.waitFor({ timeout: 30_000 });
+    await card.getByText("查看用量明细", { exact: true }).click();
     await expect.poll(async () => await page.getByTestId("auto-provider-target").textContent(), { timeout: 30_000 }).toContain("DeepSeek");
     await page.locator("#auto-idea").fill("一个外卖骑手在午夜前讨回被扣的工资");
-    await card.getByText("高级设置", { exact: false }).click();
+    await card.getByText("高级设置", { exact: true }).click();
     await page.locator("#auto-characters").fill("3");
     await page.locator("#auto-forbidden").fill("复仇");
     await page.locator("#auto-ending").fill("主角拿回工资");
     const navigated = page.waitForURL(/\/projects\/[0-9a-f-]{36}\/auto$/, { timeout: 30_000 });
-    await card.getByRole("button", { name: "AI 自动创作" }).click();
+    await card.getByRole("button", { name: "开始创作", exact: true }).click();
     await navigated;
     const projectId = /\/projects\/([0-9a-f-]{36})\/auto$/.exec(page.url())![1]!;
     await expect.poll(async () => await headline().textContent(), { timeout: 90_000, interval: 300 }).toBe("剧本包已完成（机器检查通过，仍需人工审核）");
@@ -509,13 +519,14 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     await page.goto(`${WEB}/create`, { waitUntil: "domcontentloaded" });
     const card = page.getByTestId("auto-creation-start");
     await card.waitFor({ timeout: 30_000 });
+    await card.getByText("查看用量明细", { exact: true }).click();
     await expect.poll(async () => await page.getByTestId("auto-provider-target").textContent(), { timeout: 30_000 }).toContain("DeepSeek");
-    await card.getByText("高级设置", { exact: false }).click();
+    await card.getByText("高级设置", { exact: true }).click();
     await page.locator("#auto-rounds").selectOption("0");
     await page.locator("#auto-budget").fill("6");
     expect(await page.getByTestId("auto-calls").textContent()).toContain("本次预算上限 6 次");
     const navigated = page.waitForURL(/\/projects\/[0-9a-f-]{36}\/auto$/, { timeout: 30_000 });
-    await card.getByRole("button", { name: "AI 自动创作" }).click();
+    await card.getByRole("button", { name: "开始创作", exact: true }).click();
     await navigated;
     return /\/projects\/([0-9a-f-]{36})\/auto$/.exec(page.url())![1]!;
   }
