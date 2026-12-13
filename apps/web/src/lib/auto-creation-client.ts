@@ -75,8 +75,8 @@ export class AutoCreationClient {
     return { status: response.status, body: parsed as T };
   }
 
-  async options(): Promise<AutoCreationOptionsView> {
-    return (await this.call<AutoCreationOptionsView>("/writing/auto-runs/options", { method: "GET", headers: { Accept: "application/json" } })).body;
+  async options(signal?: AbortSignal): Promise<AutoCreationOptionsView> {
+    return (await this.call<AutoCreationOptionsView>("/writing/auto-runs/options", { method: "GET", ...(signal ? { signal } : {}), cache: "no-store", headers: { Accept: "application/json" } })).body;
   }
 
   async start(projectId: string, body: AutoStartBody, options: { token: string; idempotencyKey: string }): Promise<AutoCreationRunView> {
@@ -171,7 +171,7 @@ export function normalizeAutoOptions(value: unknown): AutoCreationOptionsView | 
   if (typeof record.code !== "string" || !Array.isArray(record.providers) || typeof record.enabled !== "boolean" || !record.research) return null;
   const media = record.media && typeof record.media === "object" ? record.media as AutoCreationOptionsView["media"] : null;
   if (!media || !Array.isArray(media.realProviders) || typeof media.mockOnly !== "boolean" || !Array.isArray(media.missing)) {
-    return record as AutoCreationOptionsView;
+    return null;
   }
   // Older servers omit imageProviders — default to [] so the start page can still render.
   return {
@@ -181,12 +181,14 @@ export function normalizeAutoOptions(value: unknown): AutoCreationOptionsView | 
 }
 
 export function autoOptionsUnavailable(options: AutoCreationOptionsView | null): string | null {
-  if (!options) return "没能读取 AI 自动创作的服务端配置。请稍后刷新重试。";
-  if (options.code === "AUTO_CREATION_READY") return options.episodePlanReady ? null : "集数和时长设置还没有在服务器上就绪（数据库迁移尚未执行）。";
-  if (options.code === "AUTO_CREATION_DISABLED") return "AI 自动创作没有在服务端开启，请联系管理员开启。";
-  if (options.code === "AUTO_CREATION_FORBIDDEN") return "服务端还没有可用的调用授权（未启用站点登录，也没有设置操作者令牌）。";
-  if (options.code === "AUTO_CREATION_STORAGE_UNAVAILABLE") return "AI 自动创作的数据库迁移 20261019000100_auto_creation 尚未执行（需由服务器部署流程单独授权执行）。";
-  if (options.code === "AUTO_CREATION_PROVIDER_UNCONFIGURED") return "还没有可用的模型服务（DeepSeek、Claude 或 OpenAI 都未配置完整）。";
+  if (!options) return "没能读取 AI 自动创作配置，请重新检查。";
+  if (options.code === "AUTO_CREATION_READY" && options.enabled && options.storageReady) {
+    return options.episodePlanReady ? null : "集数和时长设置暂不可用，请联系管理员。";
+  }
+  if (options.code === "AUTO_CREATION_DISABLED") return "自动创作暂未开启，请联系管理员。";
+  if (options.code === "AUTO_CREATION_FORBIDDEN") return "自动创作尚未获得调用授权，请联系管理员。";
+  if (options.code === "AUTO_CREATION_STORAGE_UNAVAILABLE") return "自动创作存储暂不可用，请联系管理员。";
+  if (options.code === "AUTO_CREATION_PROVIDER_UNCONFIGURED") return "自动创作尚无可用的编剧模型，请联系管理员。";
   return "AI 自动创作暂不可用。";
 }
 

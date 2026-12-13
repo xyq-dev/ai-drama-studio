@@ -21,7 +21,7 @@ import {
   type PostgresPool,
 } from "@ai-drama/database";
 import { writingFeatureBinding } from "./feature-writing-binding";
-import { sampleVideoGenerationEnabled, realMediaAccessAllowed, storyboardProviderForVendor, filmMediaObjectSchema, type FilmProductionRun, type ComfyUiAdminCheck, type TitleRunKind } from "@ai-drama/contracts";
+import { sampleVideoGenerationEnabled, realMediaAccessAllowed, storyboardProviderForVendor, filmMediaObjectSchema, type AutoCreationOptionsView, type FilmProductionRun, type ComfyUiAdminCheck, type TitleRunKind } from "@ai-drama/contracts";
 import {
   AutoCreationEngine, SeriesWritingEngine, TitleWritingEngine, WritingCandidateExecutor, DefaultFilmProductionExecutor, createFetchTransport, createResearchFetcher, titleWritingProviderConfigs,
 } from "@ai-drama/providers";
@@ -400,6 +400,12 @@ export class StudioRuntime implements OnModuleDestroy {
     // AI automatic creation needs title writing to be active and its own switch. Public pages are read only when
     // AUTO_CREATION_RESEARCH_FETCH=true, and only from the allowed hosts (official Ocean Engine hosts by default).
     const autoCreationEnabled = titleWritingEnabled && env.AUTO_CREATION_ENABLED;
+    // Explain each missing prerequisite separately without changing the authorization decision.
+    const disabledReasons: NonNullable<AutoCreationOptionsView["disabledReasons"]> = [];
+    if (!env.AUTO_CREATION_ENABLED) disabledReasons.push("auto_creation");
+    if (!env.TITLE_WRITING_ENABLED) disabledReasons.push("title_writing");
+    if (!nonProduction && !env.TITLE_WRITING_ALLOW_PRODUCTION) disabledReasons.push("production_permission");
+    if (!nonProduction && !siteLoginValid) disabledReasons.push("site_login");
     const autoStore = new PostgresAutoCreationStore(pool, textChain);
     const allowedHosts = env.AUTO_CREATION_RESEARCH_HOSTS ? env.AUTO_CREATION_RESEARCH_HOSTS.split(",") : [...AUTO_CREATION_DEFAULT_ALLOWED_HOSTS];
     const autoEngine = new AutoCreationEngine({
@@ -416,6 +422,7 @@ export class StudioRuntime implements OnModuleDestroy {
       workspaceId,
       creatorMembership: membership,
       enabled: autoCreationEnabled,
+      disabledReasons,
       operatorToken: env.TITLE_WRITING_OPERATOR_TOKEN ?? null,
       siteOperator: siteLoginValid,
       defaultProvider,

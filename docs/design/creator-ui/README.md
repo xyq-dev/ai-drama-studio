@@ -2,6 +2,8 @@
 
 [可编辑主画布](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d/Hongguo?node-id=150-1533) · [组件与题材插图](https://www.figma.com/design/Bh40hsPnp1r9GDqB0KEB1d/Hongguo?node-id=150-1534) · [桌面演示](https://www.figma.com/proto/Bh40hsPnp1r9GDqB0KEB1d/Hongguo?page-id=120-503&node-id=155-1704&starting-point-node-id=155-1704&scaling=scale-down) · [手机演示](https://www.figma.com/proto/Bh40hsPnp1r9GDqB0KEB1d/Hongguo?page-id=120-503&node-id=155-1871&starting-point-node-id=155-1871&scaling=scale-down)
 
+[首页自动创作状态与本轮桌面、手机截图](../admin-simplify/README.md#首页自动创作)
+
 创作中心负责开始新作品。「我的作品」负责找回、编辑和管理已有作品。两个入口在桌面侧栏并列，手机从左上角菜单切换。要直接进入已经确认过的故事与单集工作台，在作品列表点「高级编辑」。登录后的默认落点仍按站内返回地址和原有规则决定。
 
 本页所有画面均为演示，采用隔离数据库里的测试作品、测试账号和模型替身。图中价格、连接状态、余额和审核状态均不代表线上配置。没有向供应商提交素材或发起付费任务。

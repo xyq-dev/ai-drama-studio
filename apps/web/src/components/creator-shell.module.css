@@ -19,7 +19,6 @@
 .navLink img { flex: 0 0 20px; }
 .navLink:hover { background: var(--studio-soft); }
 .navLink[aria-current=page] { background: var(--studio-selected); color: var(--studio-accent-hover); font-weight: 600; }
-.more { margin-top: 16px; padding-top: 20px; border-top: 1px solid var(--studio-line); }
 .page { grid-column: 2; grid-row: 1; min-width: 0; }
 .topbar { display: flex; min-height: 72px; align-items: center; justify-content: space-between; gap: 20px; padding: 12px 24px; border-bottom: 1px solid var(--studio-line); background: var(--studio-card); }
 .headerMain { display: flex; align-items: center; min-width: 0; gap: 20px; }

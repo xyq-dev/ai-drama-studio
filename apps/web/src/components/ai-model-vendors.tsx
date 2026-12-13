@@ -3,9 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
-  FEATURE_KEYS,
   FEATURE_LABELS,
-  featureCapability,
   BAILIAN_PLAN_KEY_MESSAGE,
   isBailianPlanKey,
   isBailianWorkspaceId,
@@ -22,6 +20,7 @@ import {
   type AiModelChannel,
   SAVED_SECRET_MASK,
   aiModelVendor,
+  channelFeatures,
   type AiModelVendorDef,
   type AiModelVendorId,
 } from "../lib/ai-model-vendors";
@@ -93,7 +92,7 @@ function ChannelPage({ title, children }: { title?: string; children: ReactNode 
 }
 
 function supportedFeatures(vendor: AiModelChannel["id"]) {
-  const features = FEATURE_KEYS.filter((feature) => featureCapability(feature, vendor)?.connected);
+  const features = channelFeatures(vendor);
   return features.length
     ? features.map((feature) => FEATURE_LABELS[feature]).join("、")
     : "未接入功能绑定";
@@ -229,6 +228,8 @@ function DirectKeyRows({ client }: { client: Client }) {
     <>
       {AI_MODEL_VENDORS.map((item) => {
         const view = views?.find(({ vendor }) => vendor === item.id) ?? null;
+        // Never hide saved credentials, a legacy model or a failed read.
+        if (view && !view.keyConfigured && !view.model && !channelFeatures(item.id).length) return null;
         return (
           <ChannelRow
             key={item.id}

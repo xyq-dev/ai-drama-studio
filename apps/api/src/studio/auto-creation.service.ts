@@ -61,6 +61,7 @@ export interface AutoCreationDependencies {
   workspaceId: string;
   /** Title writing is active (its switch and production authorization) and AUTO_CREATION_ENABLED is true. */
   enabled: boolean;
+  disabledReasons?: AutoCreationOptionsView["disabledReasons"];
   operatorToken: string | null;
   siteOperator?: boolean;
   defaultProvider: TitleWritingProviderKey | null;
@@ -162,7 +163,7 @@ export class AutoCreationService {
     setImmediate(() => { void work().catch(() => undefined); });
   }
 
-  async options(viewerIsCreator = false): Promise<AutoCreationResult> {
+  async options(viewerIsCreator = false, { includeDisabledReasons = false } = {}): Promise<AutoCreationResult> {
     const storageReady = await this.deps.store.storageReady();
     const providers = TITLE_WRITING_PROVIDER_KEYS.map((providerKey) => {
       const config = this.deps.providers[providerKey];
@@ -187,6 +188,8 @@ export class AutoCreationService {
     const body: AutoCreationOptionsView = {
       enabled: this.deps.enabled,
       code,
+      ...(code === "AUTO_CREATION_DISABLED" && !viewerIsCreator && includeDisabledReasons && this.deps.disabledReasons?.length
+        ? { disabledReasons: [...this.deps.disabledReasons] } : {}),
       storageReady,
       operatorTokenRequired: this.deps.siteOperator !== true,
       viewerIsCreator,

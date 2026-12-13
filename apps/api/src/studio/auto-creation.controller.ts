@@ -30,8 +30,10 @@ export class AutoCreationController {
   ) {}
 
   @Get("writing/auto-runs/options")
-  options(@Res({ passthrough: true }) response: StatusResponse) {
-    return this.send(response, (service) => service.options(isCreatorRequest()));
+  options(@Res({ passthrough: true }) response: StatusResponse, @Headers() headers: RequestHeaders) {
+    return this.send(response, (service) => service.options(isCreatorRequest(), {
+      includeDisabledReasons: this.hasSignedInReader(headers, { operatorOnly: true }),
+    }));
   }
 
   @Post("projects/:projectId/auto-runs")
@@ -55,13 +57,13 @@ export class AutoCreationController {
 
   @Get("projects/:projectId/auto-runs/latest")
   latest(@Param("projectId", UUID_PARAM_PIPE) projectId: string, @Res({ passthrough: true }) response: StatusResponse, @Headers() headers: RequestHeaders) {
-    return this.send(response, (service) => service.latest(projectId, this.canReadRejectionDiagnostic(headers)));
+    return this.send(response, (service) => service.latest(projectId, this.hasSignedInReader(headers)));
   }
 
   @Get("projects/:projectId/auto-runs/:runId")
   get(@Param("projectId", UUID_PARAM_PIPE) projectId: string, @Param("runId", UUID_PARAM_PIPE) runId: string,
     @Res({ passthrough: true }) response: StatusResponse, @Headers() headers: RequestHeaders) {
-    return this.send(response, (service) => service.get(projectId, runId, this.canReadRejectionDiagnostic(headers)));
+    return this.send(response, (service) => service.get(projectId, runId, this.hasSignedInReader(headers)));
   }
 
   @Get("projects/:projectId/auto-runs/:runId/package")
@@ -110,10 +112,11 @@ export class AutoCreationController {
     return this.send(response, (service) => service.placeScripts(projectId, runId, body, { actorId: storeActorId(), traceId: createTraceId(traceHeader) }));
   }
 
-  private canReadRejectionDiagnostic(headers: RequestHeaders): boolean {
+  private hasSignedInReader(headers: RequestHeaders, { operatorOnly = false } = {}): boolean {
     if (this.site?.kind !== "enabled") return false;
     try {
-      return this.site.auth.peek(headers).authenticated;
+      const session = this.site.auth.peek(headers);
+      return session.authenticated && (!operatorOnly || session.role === "operator");
     } catch {
       return false;
     }

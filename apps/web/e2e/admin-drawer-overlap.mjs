@@ -17,7 +17,8 @@ const entry = `import React from 'react';import{createRoot}from'react-dom/client
 const navigationStub = resolve(import.meta.dirname, "admin-drawer-navigation-stub.mjs");
 const evidence = { kind: "chromium-admin-shell-drawer-overlap", externalRequests: 0, checks: [], errors: [] };
 
-const NAV_LINKS = ["AI 大模型", "作品管理", "素材库", "生成任务", "调用记录", "用户与权限", "会员管理", "操作日志"];
+const NAV_LINKS = ["AI 大模型", "作品管理", "生成任务", "调用记录", "用户与权限", "会员管理"];
+const MORE_LINKS = ["素材库", "操作日志", "对象存储"];
 
 function intersects(a, b) {
   return a.x < b.right - 0.5 && a.right > b.x + 0.5 && a.y < b.bottom - 0.5 && a.bottom > b.y + 0.5;
@@ -38,7 +39,7 @@ const server = await createServer({
   configFile: false,
   root: web,
   resolve: { alias: [{ find: /^next\/navigation$/, replacement: navigationStub }] },
-  optimizeDeps: { include: ["react", "react-dom/client"], exclude: ["next", "next/navigation"] },
+  optimizeDeps: { include: ["react", "react-dom/client", "@ai-drama/contracts"], exclude: ["next", "next/navigation"] },
   server: { host: "127.0.0.1", port: 3866, strictPort: true },
   plugins: [react(), {
     name: "admin-drawer-fixture",
@@ -125,7 +126,12 @@ try {
     assert.ok(contains(await box(dialog), accountBox), `${label}: account block is clipped by the drawer`);
 
     const visible = [];
-    for (const name of NAV_LINKS) {
+    const more = nav.getByRole("button", { name: "更多管理" });
+    assert.equal(await more.getAttribute("aria-expanded"), "false");
+    assert.deepEqual(await nav.getByRole("link").allTextContents(), NAV_LINKS);
+    await more.click();
+    assert.equal(await more.getAttribute("aria-expanded"), "true");
+    for (const name of [...NAV_LINKS, ...MORE_LINKS]) {
       const locator = nav.getByRole("link", { name, exact: true });
       assert.equal(await locator.count(), 1, `${label}: missing nav item ${name}`);
       await locator.evaluate((el) => el.scrollIntoView({ block: "nearest", inline: "nearest" }));

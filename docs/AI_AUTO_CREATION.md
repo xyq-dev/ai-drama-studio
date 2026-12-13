@@ -495,9 +495,17 @@ contentStructure: [{ reference: { sourceId, quote } | null, application: { patte
 | POST | `/api/v1/projects/:projectId/shot-revisions/:shotRevisionId/real-media/quote` | 既有报价入口，`{capability: "image.generate", autoStoryboardRunId}` 限定本次短剧任务，之后仍走原单次授权与提交接口 |
 | GET | `.../:runId/package?format=markdown\|json` | 成品剧本包下载（人读 / 机读） |
 
-页面：创作入口 `/create` 顶部「AI 自动创作」卡片（原「AI 一键创作」和手动入口保留）；运行页 `/projects/:projectId/auto`。
+首页 `/` 和 `/create` 默认使用「AI 自动创作」。任务运行页为 `/projects/:projectId/auto`。
 
 ## 9. 配置
+
+### 首页提示「自动创作暂未开启」时
+
+1. 登录管理员账户，打开 [AI 大模型 → 功能配置](design/admin-simplify/README.md#首页自动创作)。顶部和首页均读取 `GET /api/v1/writing/auto-runs/options`。仅已登录的管理员在关闭状态下可收到可选的 `disabledReasons`。旧 API 没有此字段时逐项检查。下方「编剧」的启用状态只代表一键创作绑定。
+2. 核对 API 实际环境。自动创作与编剧开关分别为 `AUTO_CREATION_ENABLED=true`、`TITLE_WRITING_ENABLED=true`。生产环境还需要有效的站点登录和已批准的 `TITLE_WRITING_ALLOW_PRODUCTION=true`，后者只从进程环境读取，项目的 `.env` 对该项无效。对应原因码为 `auto_creation`、`title_writing`、`site_login` 和 `production_permission`。
+3. 调整开关前确认调用授权、默认服务与额度，排查可能恢复执行的旧任务。记录原配置和版本，将获准的设置持久化到 API 服务环境并重启 API。单独更新 Web 不会开启自动创作。无需为本次诊断更新数据库。
+4. 用有效登录会话重新检查。确认 `code=AUTO_CREATION_READY`、`enabled`、`storageReady`、`episodePlanReady` 均为真、`operatorTokenRequired=false`，且 `providers` 中与 `defaultProvider` 对应的项具有 `ready=true` 和非空 `defaultModel`。如仍缺项，分别排查登录、存储、集数时长和默认编剧模型，勿自动切换供应商。不要回传密钥或令牌。
+5. 使用有可用额度的创作者账号复查。首页的「重新检查」保留当前输入，不会提交任务。实际调用和计费需单独验证。如发布异常，恢复原配置及版本并复查健康状态。
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |

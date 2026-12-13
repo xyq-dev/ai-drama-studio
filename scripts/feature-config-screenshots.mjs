@@ -169,6 +169,16 @@ async function capture(browser, shot) {
       await route.fulfill({ contentType: "application/json", body: JSON.stringify(shot.session ?? operator) });
       return;
     }
+    if (url.endsWith("/writing/auto-runs/options")) {
+      await route.fulfill({ json: {
+        enabled: false, code: "AUTO_CREATION_DISABLED", disabledReasons: ["auto_creation"],
+        storageReady: true, episodePlanReady: true, operatorTokenRequired: false,
+        defaultProvider: "deepseek", providers: [{ providerKey: "deepseek", label: "DeepSeek", ready: true,
+          defaultModel: "deepseek-flash", models: ["deepseek-flash"], missing: [] }],
+        research: {}, media: { realProviders: [], mockOnly: true, missing: [], imageProviders: [] },
+      } });
+      return;
+    }
     if (url.includes("/admin/models/ff-api")) {
       await route.fulfill({ json: { baseUrl: "https://api.playhubs.cn/v1", revision: 0, keyConfigured: false, status: "not_synced", message: null, syncedAt: null, models: [] } });
       return;
@@ -234,8 +244,8 @@ async function main() {
     { name: "mobile-no-permission.png", path: "/admin/features", width: 390, height: 844, session: creator },
     { name: "desktop-loading.png", path: "/admin/features", width: 1440, height: 900, heading: "正在加载配置", hang: true },
     { name: "mobile-loading.png", path: "/admin/features", width: 390, height: 844, heading: "正在加载配置", hang: true },
-    { name: "desktop-unconnected.png", path: "/admin/features", width: 1440, height: 900, heading: "AI 大模型", ready: "暂未开放" },
-    { name: "mobile-unconnected.png", path: "/admin/features", width: 390, height: 844, heading: "AI 大模型", ready: "暂未开放" },
+    { name: "desktop-unconnected.png", path: "/admin/features", width: 1440, height: 900, heading: "AI 大模型", ready: "未开启" },
+    { name: "mobile-unconnected.png", path: "/admin/features", width: 390, height: 844, heading: "AI 大模型", ready: "未开启" },
     { name: "desktop-usage.png", path: "/admin/usage", width: 1440, height: 900, heading: "本集调用" },
     { name: "mobile-usage.png", path: "/admin/usage", width: 390, height: 844, heading: "本集调用" },
     { name: "desktop-task-detail.png", path: "/admin/usage", width: 1440, height: 900, heading: "本集调用", action: async (page) => { await page.getByRole("button", { name: /分镜生图/ }).click(); await page.getByRole("dialog", { name: "任务详情" }).waitFor(); } },

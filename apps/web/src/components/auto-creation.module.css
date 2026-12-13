@@ -131,6 +131,21 @@ div.autoCard { padding: clamp(22px, 2vw, 32px); margin-bottom: 0; }
   padding-top: 22px;
   border-top: 1px solid var(--studio-line);
 }
+.issue { display: flex; flex-wrap: wrap; gap: 0 16px; align-items: center; color: var(--studio-warning); font-size: 14px; }
+.issue a, .issue button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-weight: 600;
+  color: var(--studio-accent-hover);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
 .review { min-width: 0; align-self: center; overflow-wrap: anywhere; }
 .usage { display: flex; align-items: center; flex-wrap: wrap; column-gap: 18px; color: var(--studio-muted); font-size: 14px; }
 .usage strong { font-weight: 600; color: var(--studio-text); }

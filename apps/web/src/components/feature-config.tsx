@@ -11,6 +11,7 @@ import {
   type FeatureSlotView,
   type FeatureVendor,
 } from "@ai-drama/contracts";
+import { AutoCreationStatus } from "./auto-creation-status";
 import { AiModelsHeader } from "./ai-models-header";
 import { AdminFrame, AdminGateView, useOperatorGate } from "./admin-access";
 import { SAVED_SECRET_MASK } from "../lib/ai-model-vendors";
@@ -24,18 +25,14 @@ import {
 } from "../lib/feature-config-client";
 import styles from "./feature-config.module.css";
 
-const FEATURES = ["writing", "storyboard", "video", "voice"] as const;
-type PageFeature = (typeof FEATURES)[number];
-const PAGE_LABEL: Record<PageFeature, string> = {
+const PAGE_LABEL: Record<FeatureKey, string> = {
   writing: "编剧",
   storyboard: "生图",
-  video: "视频",
   voice: "配音",
 };
-const DESCRIPTIONS: Record<PageFeature, string> = {
+const DESCRIPTIONS: Record<FeatureKey, string> = {
   writing: "AI 一键创作",
   storyboard: "分镜首帧",
-  video: "镜头视频",
   voice: "角色对白",
 };
 
@@ -383,6 +380,7 @@ export function FeatureConfig() {
     return (
       <AdminFrame>
         <AiModelsHeader current="features" />
+        <AutoCreationStatus />
         <AdminGateView
           gate="failed"
           onRetry={() => {
@@ -405,6 +403,7 @@ export function FeatureConfig() {
   return (
     <AdminFrame>
       <AiModelsHeader current="features" />
+      <AutoCreationStatus />
       <FeatureBindings view={view} selected={feature} onEdit={beginConfigure} />
       {editing && card ? (
         <div className={`${styles.modal} ${styles.drawerBackdrop}`} hidden={Boolean(dialog)}>
@@ -564,7 +563,7 @@ function channelLabel(vendor: string, label: string) {
   return label;
 }
 
-function FeatureGlyph({ feature }: { feature: PageFeature }) {
+function FeatureGlyph({ feature }: { feature: FeatureKey }) {
   return (
     <span className={styles.glyph} data-icon={feature} aria-hidden="true">
       {feature === "voice" ? (
@@ -581,17 +580,13 @@ function FeatureGlyph({ feature }: { feature: PageFeature }) {
           <path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4" />
         </svg>
       ) : (
-        <Icon
-          size={21}
-          name={{ writing: "script-manual", storyboard: "images", video: "clapperboard" }[feature]}
-        />
+        <Icon size={21} name={{ writing: "script-manual", storyboard: "images" }[feature]} />
       )}
     </span>
   );
 }
 
-function channelSummary(card: FeatureCardView | undefined) {
-  if (!card) return "—";
+function channelSummary(card: FeatureCardView) {
   if (card.live) return channelLabel(card.live.vendor, card.live.vendorLabel);
   const channels = card.slots
     .filter((entry) => entry.connected)
@@ -619,19 +614,18 @@ function FeatureBindings({
             </span>
           ))}
         </div>
-        {FEATURES.map((feature) => {
+        {FEATURE_KEYS.map((feature) => {
           const card = view.features.find((entry) => entry.feature === feature);
-          const live = card?.live;
-          const pending = !!card && !!pendingDraft(card);
-          const status = !card
-            ? "暂未开放"
-            : live?.modelUnavailable
-              ? "当前列表不可用"
-              : live
-                ? "已启用"
-                : pending
-                  ? "有草稿"
-                  : "待配置";
+          if (!card) return null;
+          const live = card.live;
+          const pending = !!pendingDraft(card);
+          const status = live?.modelUnavailable
+            ? "当前列表不可用"
+            : live
+              ? "已启用"
+              : pending
+                ? "有草稿"
+                : "待配置";
           return (
             <div
               key={feature}
@@ -676,18 +670,14 @@ function FeatureBindings({
                 {live && pending && <small>有草稿</small>}
               </span>
               <div role="cell" className={styles.configure}>
-                {card && feature !== "video" ? (
-                  <button
-                    type="button"
-                    aria-label={`配置${PAGE_LABEL[feature]}`}
-                    onClick={() => onEdit(feature)}
-                  >
-                    配置
-                    <Icon name="chevron-right" size={13} />
-                  </button>
-                ) : (
-                  "—"
-                )}
+                <button
+                  type="button"
+                  aria-label={`配置${PAGE_LABEL[feature]}`}
+                  onClick={() => onEdit(feature)}
+                >
+                  配置
+                  <Icon name="chevron-right" size={13} />
+                </button>
               </div>
             </div>
           );

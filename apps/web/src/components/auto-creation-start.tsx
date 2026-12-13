@@ -30,10 +30,9 @@ import { TitleWritingError, TitleWritingUnconfirmedError, isEntityId, providerTa
 import {
   AutoCreationClient,
   autoOptionsUnavailable,
-  normalizeAutoOptions,
-  type AutoCreationOptionsView,
   type AutoStartBody,
 } from "../lib/auto-creation-client";
+import { useAutoCreationOptions } from "../lib/use-auto-creation-options";
 import { WritingStartReceipt } from "./writing-start-receipt";
 import { useCreatorWritingAccess } from "../lib/creator-writing-access";
 import styles from "./title-writing.module.css";
@@ -158,9 +157,9 @@ function startError(caught: unknown, projectCreated: boolean): string {
 
 /** The optional genre and idea share a request with the size, budget and model shown before starting. */
 export function AutoCreationStart() {
-  const [options, setOptions] = useState<AutoCreationOptionsView | null>(null);
+  const { options, loading, recheck } = useAutoCreationOptions();
   const access = useCreatorWritingAccess(options?.viewerIsCreator === true);
-  const [loaded, setLoaded] = useState(false);
+  const loaded = !loading;
   const [idea, setIdea] = useState("");
   const [title, setTitle] = useState("");
   const [selectedEpisodeCount, setSelectedEpisodeCount] = useState<number | null>(null);
@@ -179,8 +178,8 @@ export function AutoCreationStart() {
   const [materialTitle, setMaterialTitle] = useState("");
   const [materialText, setMaterialText] = useState("");
   const [materialRights, setMaterialRights] = useState(false);
-  const [providerKey, setProviderKey] = useState("");
-  const [providerExplicit, setProviderExplicit] = useState(false);
+  const [selectedProvider, setSelectedProvider] = useState<TitleWritingProviderKey | null>(null);
+  const providerKey = selectedProvider ?? options?.defaultProvider ?? "";
   const [token, setToken] = useState("");
   const [pending, setPending] = useState<PendingAutoStart | null>(null);
   const [busy, setBusy] = useState(false);
@@ -188,24 +187,20 @@ export function AutoCreationStart() {
   const operation = useRef<object | null>(null);
 
   useEffect(() => {
-    let alive = true;
     setPending(readPending());
-    void auto.options().then((value) => {
-      if (!alive) return;
-      const normalized = normalizeAutoOptions(value);
-      setOptions(normalized);
-      if (normalized?.defaultProvider) setProviderKey(normalized.defaultProvider);
-    }).catch(() => { if (alive) setOptions(null); }).finally(() => { if (alive) setLoaded(true); });
-    return () => { alive = false; operation.current = null; };
+    return () => { operation.current = null; };
   }, []);
 
-  const unavailable = loaded ? autoOptionsUnavailable(options) : null;
-  const target = options ? providerTarget(options.providers, providerKey, providerExplicit) : { kind: "none" as const };
+  const canInspect = options?.code === "AUTO_CREATION_DISABLED" && !options.viewerIsCreator
+    && Array.isArray(options.disabledReasons) && options.disabledReasons.length > 0;
+  const target = options ? providerTarget(options.providers, providerKey, selectedProvider !== null) : { kind: "none" as const };
+  const unavailable = loaded ? autoOptionsUnavailable(options) ?? (target.kind === "none" && !pending
+    ? "模型服务列表已变化，请在高级设置中重新选择模型服务。" : null) : null;
   const chosen = target.kind === "ready" ? target.option : null;
   const readyProviders = options?.providers.filter((item) => item.ready) ?? [];
   const needsToken = tokenRequired(options);
   const episodeCount = selectedEpisodeCount ?? options?.episodePlan?.defaultEpisodes ?? 1;
-  const seconds = selectedSeconds ?? options?.episodePlan.defaultSeconds ?? 60;
+  const seconds = selectedSeconds ?? options?.episodePlan?.defaultSeconds ?? 60;
   // While a start is pending, the card shows the request a retry replays; loaded options and defaults never change it.
   const frozen = pending?.request ?? null;
   const shown: ShownSettings = frozen ? frozenSettings(frozen) : {
@@ -243,7 +238,7 @@ export function AutoCreationStart() {
     ? frozen.providerKey ? `${frozenProvider?.label ?? frozen.providerKey} · ${frozen.model ?? ""}` : "原请求没有指定模型服务"
     : chosen ? `${chosen.label} · ${chosen.defaultModel ?? ""}` : target.kind === "blocked" ? target.reason : "未选择";
   // The provider select shows the request's own provider even when it is no longer among the ready ones.
-  const strayProvider = frozen ? !readyProviders.some((item) => item.providerKey === shown.providerKey) : target.kind === "blocked";
+  const strayProvider = frozen ? !readyProviders.some((item) => item.providerKey === shown.providerKey) : target.kind !== "ready";
   const locked = busy || pending !== null;
 
   async function send(draft: PendingAutoStart, fresh = false) {
@@ -297,11 +292,11 @@ export function AutoCreationStart() {
 
   async function start() {
     if (operation.current || !loaded || access.blocked) return;
+    if (unavailable && !pending?.projectId) return;
     if (pending) {
       await send(pending);
       return;
     }
-    if (unavailable) return setError(unavailable);
     if (target.kind === "blocked") return setError(target.reason);
     if (budgetProblem) return setError(budgetProblem);
     if (constraintProblem) return setError(constraintProblem);
@@ -436,7 +431,7 @@ export function AutoCreationStart() {
               <>
                 <label className={styles.label} htmlFor="auto-provider">模型服务</label>
                 <select id="auto-provider" className={styles.input} value={shown.providerKey} disabled={locked}
-                  onChange={(event) => { setProviderKey(event.target.value as TitleWritingProviderKey); setProviderExplicit(true); }}>
+                  onChange={(event) => setSelectedProvider(event.target.value as TitleWritingProviderKey)}>
                   {strayProvider ? <option value={shown.providerKey} disabled>{options?.providers.find((item) => item.providerKey === shown.providerKey)?.label ?? shown.providerKey}{shown.providerKey ? "（暂不可用）" : "原请求未指定"}</option> : null}
                   {readyProviders.map((item) => <option key={item.providerKey} value={item.providerKey}>{item.label}</option>)}
                 </select>
@@ -526,8 +521,14 @@ export function AutoCreationStart() {
         <div className={autoStyles.footer}>
           <section className={autoStyles.review} aria-label="本次创作" data-testid="auto-plan">
             {!loaded ? <p className={styles.helper} role="status">正在读取服务端配置…</p> : null}
-            {unavailable ? <p className={styles.warning} role="status">{unavailable}</p> : null}
-            {options && !unavailable ? (
+            {unavailable ? (
+              <div className={autoStyles.issue}>
+                <span role="status">{canInspect ? "首页自动创作暂未开启。" : unavailable}</span>
+                {canInspect && <a href="/admin/features#auto-creation" target="_blank" rel="noopener noreferrer">查看后台配置 ↗</a>}
+                <button type="button" disabled={busy} onClick={recheck}>重新检查</button>
+              </div>
+            ) : null}
+            {loaded && options && !unavailable ? (
               <div className={autoStyles.usage}>
                 <p>预计调用 <strong>{normal}</strong> 次{!budgetProblem && <>，最多 <strong>{budgetValue}</strong> 次</>}。金额{formatAutoCreationBillingAmount(options.billing)}，以服务商账单为准。</p>
                 <details className={autoStyles.usageDetails}>
@@ -551,10 +552,10 @@ export function AutoCreationStart() {
             {providerChanged ? (
               <p data-testid="auto-provider-changed" role="status" className={styles.warning}>服务端当前配置已变化：原请求的模型服务或模型现在不可用。重试仍原样发送原请求，由服务端决定是否接受，不会改用其他服务或模型。</p>
             ) : null}
-            {!frozen && target.kind === "blocked" && !unavailable ? <p role="status" className={styles.warning}>{target.reason}</p> : null}
+            {loaded && !frozen && target.kind === "blocked" && !unavailable ? <p role="status" className={styles.warning}>{target.reason}</p> : null}
             {budgetProblem ? <p className={styles.warning} role="status">{budgetProblem}</p> : null}
             {constraintProblem ? <p className={styles.warning} role="status">{constraintProblem}</p> : null}
-            {needsToken && options && !unavailable ? (
+            {loaded && needsToken && options && !unavailable ? (
               <>
                 <label className={styles.label} htmlFor="auto-token">AI 自动创作的操作者令牌</label>
                 <input id="auto-token" className={styles.input} type="password" autoComplete="off" value={token} disabled={busy} onChange={(event) => setToken(event.target.value)} />
@@ -562,7 +563,7 @@ export function AutoCreationStart() {
             ) : null}
           </section>
           <div className={autoStyles.launch}>
-            <button className={`${styles.primary} ${autoStyles.start}`} type="button" disabled={busy || access.blocked || !loaded || (pending === null && unavailable !== null)} onClick={() => void start()}>
+            <button className={`${styles.primary} ${autoStyles.start}`} type="button" disabled={busy || access.blocked || !loaded || (!pending?.projectId && unavailable !== null)} onClick={() => void start()}>
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
                 <path d="m10 3 2.5 7.5L20 13l-7.5 2.5L10 23l-2.5-7.5L1 13l6.5-2.5L10 3ZM19 2v6m-3-3h6" />
               </svg>

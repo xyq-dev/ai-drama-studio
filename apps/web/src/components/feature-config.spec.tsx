@@ -165,6 +165,7 @@ it("shows the no-permission state to a creator and does not request configuratio
   expect(screen.queryByLabelText("API Key")).toBeNull();
   expect(screen.queryByText("••••••••")).toBeNull();
   expect(calls.some((call) => call.url.includes("/admin/features"))).toBe(false);
+  expect(calls.some((call) => call.url.endsWith("/auto-runs/options"))).toBe(false);
 });
 
 it("offers only connected channels, requires a deliberate choice, and keeps video closed", async () => {
@@ -188,9 +189,9 @@ it("offers only connected channels, requires a deliberate choice, and keeps vide
     }),
   ).toBeTruthy();
   fireEvent.click(editor.getByRole("button", { name: "关闭" }));
-  const row = within(screen.getByRole("row", { name: /镜头视频/ }));
-  expect(row.getByText("暂未开放")).toBeTruthy();
-  expect(row.queryByRole("button")).toBeNull();
+  expect(screen.queryByRole("row", { name: /镜头视频/ })).toBeNull();
+  expect(screen.queryByText("暂未开放")).toBeNull();
+  expect(screen.getAllByRole("rowheader")).toHaveLength(FEATURE_KEYS.length);
 });
 
 it("selects live writing when the feature query is absent", async () => {

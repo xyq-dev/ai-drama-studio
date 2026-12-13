@@ -1572,6 +1572,8 @@ export interface AutoCreationRunView {
 export interface AutoCreationOptionsView {
   enabled: boolean;
   code: string;
+  /** Only returned to a signed-in site operator while automatic creation is disabled. */
+  disabledReasons?: Array<"auto_creation" | "title_writing" | "production_permission" | "site_login">;
   storageReady: boolean;
   operatorTokenRequired: boolean;
   /** Authenticated creator requests require writing quota before creating a work. */

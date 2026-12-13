@@ -63,8 +63,17 @@ it("loads local channel settings and shows the saved model even before a key is 
   expect(tabs.getByRole("link", { name: "功能配置" }).getAttribute("href")).toBe("/admin/features");
   const list = within(screen.getByRole("region", {name: "渠道与密钥"}));
   expect(list.getAllByRole("link").map(link => link.getAttribute("href"))).toEqual(
-    ["ff-api", "deepseek", "openai", "bailian", "anthropic", "minimax"].map(id => "/admin/ai-models/" + id));
+    ["ff-api", "deepseek", "openai", "bailian", "minimax"].map(id => "/admin/ai-models/" + id));
   expect(fetch.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["GET", "GET", "GET", "GET"]);
+});
+
+it.each([{ keyConfigured: true }, { model: "saved-legacy-model" }])("retains the unbound channel when it has settings %j", async saved => {
+  install(url => url.endsWith("/vendors")
+    ? Response.json([view("anthropic", saved)])
+    : Response.json({ revision: 0, keyConfigured: false, models: [] }));
+  render(<AiModelCatalog />);
+  await screen.findByText("未接入功能绑定");
+  expect(screen.getByRole("link", { name: /Anthropic/ }).getAttribute("href")).toBe("/admin/ai-models/anthropic");
 });
 
 it("can save only a secret without picking any default or changing a feature", async () => {

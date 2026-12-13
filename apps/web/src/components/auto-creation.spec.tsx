@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AutoCreationOptionsView, AutoCreationRunView } from "@ai-drama/contracts";
 import { fixtureAutoBible, fixtureAutoEpisode, fixtureAutoOutline } from "@ai-drama/providers/title-writing-fixtures";
+import { AutoCreationStatus } from "./auto-creation-status";
 import { AutoCreationStart } from "./auto-creation-start";
 import { AutoCreationRun } from "./auto-creation-run";
 import { AutoRunEntry } from "./auto-run-entry";
@@ -70,6 +71,96 @@ beforeEach(() => window.sessionStorage.clear());
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe("automatic creation preflight", () => {
+  it("keeps the creator's work when an operator enables the server and never auto-submits", async () => {
+    const current = options({ enabled: false, code: "AUTO_CREATION_DISABLED", viewerIsCreator: true });
+    const calls = server(current, () => json({ denial: null }));
+    render(<AutoCreationStart />);
+    const recheck = await screen.findByRole("button", { name: "重新检查" });
+    const start = screen.getByRole("button", { name: "开始创作" }) as HTMLButtonElement;
+    const idea = screen.getByLabelText(/一句话想法/) as HTMLInputElement;
+    fireEvent.change(idea, { target: { value: "末班车失约" } });
+    fireEvent.click(screen.getByRole("button", { name: "悬疑推理" }));
+    fireEvent.change(screen.getByLabelText("集数"), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("模型服务"), { target: { value: "anthropic" } });
+    expect(screen.queryByRole("link", { name: /查看后台配置/ })).toBeNull();
+    expect(start.disabled).toBe(true);
+    fireEvent.click(start);
+    Object.assign(current, { enabled: true, code: "AUTO_CREATION_READY" });
+    fireEvent.click(recheck);
+    await waitFor(() => expect(start.disabled).toBe(false));
+    expect(idea.value).toBe("末班车失约");
+    expect((screen.getByLabelText("集数") as HTMLSelectElement).value).toBe("2");
+    expect(screen.getByTestId("auto-confirm-genre").textContent).toContain("悬疑推理");
+    expect(screen.getByTestId("auto-provider-target").textContent).toContain("Claude");
+    expect(calls.filter(call => call.url.endsWith("/auto-runs/options"))).toHaveLength(2);
+    expect(calls.every(call => call.method === "GET")).toBe(true);
+  });
+
+  it("requires a new choice when the selected provider disappears during recheck", async () => {
+    const current = options({ enabled: false, code: "AUTO_CREATION_DISABLED" });
+    const calls = server(current);
+    render(<AutoCreationStart />);
+    const recheck = await screen.findByRole("button", { name: "重新检查" });
+    fireEvent.change(screen.getByLabelText("模型服务"), { target: { value: "anthropic" } });
+    Object.assign(current, options({ providers: current.providers.slice(0, 1) }));
+    fireEvent.click(recheck);
+    await screen.findByText(/模型服务列表已变化/);
+    const start = screen.getByRole("button", { name: "开始创作" }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("模型服务"), { target: { value: "deepseek" } });
+    expect(start.disabled).toBe(false);
+    expect(calls.every(call => call.method === "GET")).toBe(true);
+  });
+
+  it("opens the operator diagnosis separately, never shows process flags in the creator form", async () => {
+    server(options({ enabled: false, code: "AUTO_CREATION_DISABLED", disabledReasons: ["auto_creation"] }));
+    render(<AutoCreationStart />);
+    const link = await screen.findByRole("link", { name: /查看后台配置/ });
+    expect(link.getAttribute("href")).toBe("/admin/features#auto-creation");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(document.body.textContent).not.toContain("AUTO_CREATION_ENABLED");
+  });
+
+  it("shows only the missing switches and rechecks the actual default without writing", async () => {
+    const current = options({ enabled: false, code: "AUTO_CREATION_DISABLED", disabledReasons: ["auto_creation", "production_permission"] });
+    const calls = server(current);
+    render(<AutoCreationStatus />);
+    await screen.findByText("未开启");
+    fireEvent.click(screen.getByText("查看开启方法"));
+    expect(screen.getByText("AUTO_CREATION_ENABLED=true")).toBeTruthy();
+    expect(screen.getByText(/TITLE_WRITING_ALLOW_PRODUCTION=true/)).toBeTruthy();
+    expect(screen.queryByText(/TITLE_WRITING_ENABLED/)).toBeNull();
+    Object.assign(current, { enabled: true, code: "AUTO_CREATION_READY" });
+    fireEvent.click(screen.getByRole("button", { name: "重新检查" }));
+    await screen.findByText("配置就绪");
+    expect(screen.getByText("DeepSeek · deepseek-flash")).toBeTruthy();
+    expect(screen.queryByText("查看开启方法")).toBeNull();
+    expect(calls.map(call => call.method)).toEqual(["GET", "GET"]);
+  });
+
+  it.each([
+    { storageReady: false }, { episodePlanReady: false }, { operatorTokenRequired: true },
+    { providers: options().providers.slice(1) }, { code: "AUTO_CREATION_DISABLED", enabled: false },
+  ])("does not report ready for missing requirements or an older API %j", async patch => {
+    server(options(patch));
+    render(<AutoCreationStatus />);
+    await screen.findByText(/^(待处理|未开启)$/);
+    expect(screen.queryByText("配置就绪")).toBeNull();
+    expect(screen.queryByText("查看开启方法")).toBeNull();
+  });
+
+  it("can recover a failed options read without reloading or starting a new project", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(json({}, 503)).mockResolvedValueOnce(json(options()));
+    vi.stubGlobal("fetch", fetch);
+    render(<AutoCreationStart />);
+    fireEvent.click(await screen.findByRole("button", { name: "重新检查" }));
+    await screen.findByTestId("auto-provider-target");
+    expect(fetch.mock.calls.map(([url, init]) => [url, init.method, init.cache])).toEqual(
+      Array(2).fill(["/api/v1/writing/auto-runs/options", "GET", "no-store"]));
+  });
 });
 
 describe("AI 自动创作 start card", () => {
