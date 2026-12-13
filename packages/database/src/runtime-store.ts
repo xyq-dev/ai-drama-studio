@@ -1001,19 +1001,23 @@ export async function ensureOperatorPersonalAccount(client: PoolClient, workspac
   }
   const kind = ownerId.toLowerCase() === BOOTSTRAP_OPERATOR_OWNER_ID ? "bootstrap_operator" : "staff_personal";
   const username = operatorPersonalUsername(ownerId);
+  // Two creates with different idempotency keys can both observe the missing row. ON CONFLICT
+  // makes the second insert a no-op instead of rolling back the project.
   if (staffColumn.rows[0]?.present === true) {
     await client.query(
       `INSERT INTO creator_account (id, workspace_id, username, password_hash, status, ownership_kind, staff_id)
        SELECT $1::uuid, $2::uuid, $3, 'operator-personal-not-a-password-hash', 'ACTIVE', $4,
               CASE WHEN $5::uuid IS NULL THEN NULL ELSE (SELECT id FROM staff_account WHERE id = $5::uuid) END
-        WHERE NOT EXISTS (SELECT 1 FROM creator_account WHERE id = $1::uuid)`,
+        WHERE NOT EXISTS (SELECT 1 FROM creator_account WHERE id = $1::uuid)
+       ON CONFLICT DO NOTHING`,
       [ownerId, workspaceId, username, kind, linkedStaff],
     );
   } else {
     await client.query(
       `INSERT INTO creator_account (id, workspace_id, username, password_hash, status, ownership_kind)
        SELECT $1::uuid, $2::uuid, $3, 'operator-personal-not-a-password-hash', 'ACTIVE', $4
-        WHERE NOT EXISTS (SELECT 1 FROM creator_account WHERE id = $1::uuid)`,
+        WHERE NOT EXISTS (SELECT 1 FROM creator_account WHERE id = $1::uuid)
+       ON CONFLICT DO NOTHING`,
       [ownerId, workspaceId, username, kind],
     );
   }

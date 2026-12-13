@@ -302,7 +302,7 @@ export class AdminOpsStore {
         );
         empty.episodes = episodes.rows.map((row) => {
           const draft = jsonText(row.content_json);
-          const generatedText = row.script_save === "saved" ? "" : jsonText(row.output_json);
+          const generatedText = row.script_save === "saved" ? "" : generatedEpisodeText(row.output_json);
           const text = draft || generatedText;
           const source: WorkReadingEpisode["source"] = draft ? "draft" : generatedText ? "generated" : "empty";
           return {
@@ -341,7 +341,8 @@ export class AdminOpsStore {
         const shots = await client.query<QueryResultRow>(
           `SELECT e.episode_no, sr.ordinal, sr.action, sr.dialogue, sr.prompt_text
              FROM episode e
-             JOIN shot sh ON sh.episode_id = e.id AND sh.workspace_id = e.workspace_id
+             JOIN scene sc ON sc.episode_id = e.id AND sc.workspace_id = e.workspace_id AND sc.archived_at IS NULL
+             JOIN shot sh ON sh.scene_id = sc.id AND sh.workspace_id = sc.workspace_id AND sh.archived_at IS NULL
              JOIN LATERAL (
                SELECT ordinal, action, dialogue, prompt_text FROM shot_revision
                 WHERE shot_id = sh.id AND workspace_id = sh.workspace_id
@@ -922,6 +923,56 @@ const SCRIPT_TEXT_KEYS = new Set([
   "text", "title", "summary", "premise", "logline", "outline", "conflict", "relationship",
   "dialogue", "action", "emotion", "scene", "body", "script", "description", "identity", "appearance", "name",
 ]);
+
+/** Reads an unsaved auto-episode output. Only the published scene fields are copied; ids and unknown keys stay out. */
+function generatedEpisodeText(value: unknown): string {
+  const parsed = typeof value === "string" ? parseJson(value) : value;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return jsonText(parsed);
+  const record = parsed as Record<string, unknown>;
+  if (!Array.isArray(record.scenes)) return jsonText(parsed);
+  const parts: string[] = [];
+  if (typeof record.title === "string" && record.title.trim()) parts.push(record.title.trim());
+  for (const scene of record.scenes) {
+    if (!scene || typeof scene !== "object" || Array.isArray(scene)) continue;
+    const item = scene as Record<string, unknown>;
+    const lines: string[] = [];
+    if (typeof item.sceneNo === "number") lines.push(`第${item.sceneNo}场`);
+    for (const key of ["timeOfDay", "action", "sound"] as const) {
+      const text = item[key];
+      if (typeof text === "string" && text.trim()) lines.push(text.trim());
+    }
+    if (Array.isArray(item.dialogue)) {
+      for (const turn of item.dialogue) {
+        if (!turn || typeof turn !== "object" || Array.isArray(turn)) continue;
+        const spoken = turn as Record<string, unknown>;
+        if (typeof spoken.line !== "string" || !spoken.line.trim()) continue;
+        const delivery = typeof spoken.delivery === "string" ? spoken.delivery.trim() : "";
+        lines.push(delivery ? `${spoken.line.trim()}（${delivery}）` : spoken.line.trim());
+      }
+    }
+    if (Array.isArray(item.shots)) {
+      for (const shot of item.shots) {
+        if (!shot || typeof shot !== "object" || Array.isArray(shot)) continue;
+        const description = (shot as Record<string, unknown>).description;
+        if (typeof description === "string" && description.trim()) lines.push(description.trim());
+      }
+    }
+    if (lines.length > 0) parts.push(lines.join("\n"));
+  }
+  if (Array.isArray(record.handoffFacts)) {
+    const facts = record.handoffFacts.filter((fact): fact is string => typeof fact === "string" && fact.trim().length > 0);
+    if (facts.length > 0) parts.push(facts.map((fact) => fact.trim()).join("\n"));
+  }
+  return parts.join("\n\n");
+}
+
+function parseJson(value: string): unknown {
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return null;
+  }
+}
 
 function jsonText(value: unknown, depth = 0): string {
   if (depth > 5 || value == null) return "";

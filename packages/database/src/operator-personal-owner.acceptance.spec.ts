@@ -126,6 +126,143 @@ describe("operator personal owner migration", () => {
     expect(reading.story?.text).not.toContain("hidden");
   });
 
+  it("keeps a second concurrent personal anchor insert from failing", async () => {
+    const ownerId = staffPersonalOwnerId("race-admin");
+    const first = await pool.connect();
+    const second = await pool.connect();
+    try {
+      const secondPid = Number((await second.query("SELECT pg_backend_pid() AS pid")).rows[0].pid);
+      await first.query("BEGIN");
+      await ensureOperatorPersonalAccount(first, workspaceId, ownerId);
+      const pending = ensureOperatorPersonalAccount(second, workspaceId, ownerId);
+      const deadline = Date.now() + 5000;
+      let waiting = false;
+      while (Date.now() < deadline) {
+        const lock = await root.query(
+          "SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event = 'transactionid'",
+          [secondPid],
+        );
+        if ((lock.rowCount ?? 0) > 0) {
+          waiting = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(waiting).toBe(true);
+      await first.query("COMMIT");
+      await pending;
+    } finally {
+      await first.query("ROLLBACK").catch(() => undefined);
+      await second.query("ROLLBACK").catch(() => undefined);
+      first.release();
+      second.release();
+    }
+    const rows = await pool.query("SELECT ownership_kind FROM creator_account WHERE id = $1", [ownerId]);
+    expect(rows.rows).toEqual([{ ownership_kind: "staff_personal" }]);
+    expect(String((await pool.query("SELECT owner_account_id FROM project WHERE id = $1", [legacyProject])).rows[0].owner_account_id)).toBe(PERSONAL);
+  });
+
+  it("reads generated scene dialogue and skips archived shots", async () => {
+    const hash = "b".repeat(64);
+    const storyId = String((await pool.query(
+      "SELECT id FROM story_revision WHERE project_id = $1",
+      [legacyProject],
+    )).rows[0].id);
+    const episodeId = String((await pool.query(
+      "INSERT INTO episode (workspace_id, project_id, episode_no, title) VALUES ($1, $2, 1, '门口') RETURNING id",
+      [workspaceId, legacyProject],
+    )).rows[0].id);
+    const output = {
+      title: "门口",
+      scenes: [{
+        sceneNo: 1,
+        action: "推开门",
+        dialogue: [{ characterId: "C1", line: "你改了记录", delivery: "低声" }],
+        shots: [{ shotNo: 1, description: "门缝里的灯" }],
+      }],
+      handoffFacts: ["店员发现记录被改"],
+      apiKey: "sk-live-secret",
+    };
+    const runId = randomUUID();
+    await pool.query(
+      `INSERT INTO auto_creation_run
+        (id, workspace_id, project_id, actor_id, idempotency_key, input_hash, input_json, provider_key, model, state, call_cap, created_at, updated_at)
+       VALUES ($1, $2, $3, 'server', 'owner-reading', $4, '{}'::jsonb, 'deepseek', 'fixture', 'completed', 1, now(), now())`,
+      [runId, workspaceId, legacyProject, hash],
+    );
+    await pool.query(
+      `INSERT INTO auto_creation_stage
+        (run_id, workspace_id, stage_key, ordinal, state, output_json, output_hash, script_save, updated_at)
+       VALUES ($1, $2, 'episode:1', 1, 'completed', $3::jsonb, $4, 'pending', now())`,
+      [runId, workspaceId, JSON.stringify(output), hash],
+    );
+    const scriptId = String((await pool.query(
+      `INSERT INTO script_revision
+        (workspace_id, project_id, episode_id, revision_no, source_story_revision_id, content_json, content_hash, created_by)
+       VALUES ($1, $2, $3, 1, $4, '{"text":"草稿不会盖住生成结果"}'::jsonb, $5, 'fixture') RETURNING id`,
+      [workspaceId, legacyProject, episodeId, storyId, hash],
+    )).rows[0].id);
+    const activeScene = String((await pool.query(
+      "INSERT INTO scene (workspace_id, project_id, episode_id) VALUES ($1, $2, $3) RETURNING id",
+      [workspaceId, legacyProject, episodeId],
+    )).rows[0].id);
+    const activeSceneRevision = String((await pool.query(
+      `INSERT INTO scene_revision
+        (workspace_id, project_id, episode_id, scene_id, revision_no, source_script_revision_id, ordinal, heading, summary, content_hash, created_by)
+       VALUES ($1, $2, $3, $4, 1, $5, 1, '门口', '现行场次', $6, 'fixture') RETURNING id`,
+      [workspaceId, legacyProject, episodeId, activeScene, scriptId, hash],
+    )).rows[0].id);
+    await pool.query("UPDATE scene SET current_revision_id = $2 WHERE id = $1", [activeScene, activeSceneRevision]);
+    const activeShot = String((await pool.query(
+      "INSERT INTO shot (workspace_id, project_id, episode_id, scene_id) VALUES ($1, $2, $3, $4) RETURNING id",
+      [workspaceId, legacyProject, episodeId, activeScene],
+    )).rows[0].id);
+    await pool.query(
+      `INSERT INTO shot_revision
+        (workspace_id, project_id, scene_id, shot_id, revision_no, source_scene_revision_id, ordinal, shot_type, camera, action, prompt_text, content_hash, created_by)
+       VALUES ($1, $2, $3, $4, 1, $5, 1, '中景', '固定', '门口站着', '灯', $6, 'fixture')`,
+      [workspaceId, legacyProject, activeScene, activeShot, activeSceneRevision, hash],
+    );
+    const archivedShot = String((await pool.query(
+      "INSERT INTO shot (workspace_id, project_id, episode_id, scene_id, archived_at) VALUES ($1, $2, $3, $4, now()) RETURNING id",
+      [workspaceId, legacyProject, episodeId, activeScene],
+    )).rows[0].id);
+    await pool.query(
+      `INSERT INTO shot_revision
+        (workspace_id, project_id, scene_id, shot_id, revision_no, source_scene_revision_id, ordinal, shot_type, camera, action, prompt_text, content_hash, created_by)
+       VALUES ($1, $2, $3, $4, 1, $5, 2, '远景', '固定', '已删除的镜头', '旧', $6, 'fixture')`,
+      [workspaceId, legacyProject, activeScene, archivedShot, activeSceneRevision, hash],
+    );
+    const archivedScene = String((await pool.query(
+      "INSERT INTO scene (workspace_id, project_id, episode_id, archived_at) VALUES ($1, $2, $3, now()) RETURNING id",
+      [workspaceId, legacyProject, episodeId],
+    )).rows[0].id);
+    const archivedSceneRevision = String((await pool.query(
+      `INSERT INTO scene_revision
+        (workspace_id, project_id, episode_id, scene_id, revision_no, source_script_revision_id, ordinal, heading, summary, content_hash, created_by)
+       VALUES ($1, $2, $3, $4, 1, $5, 2, '旧场', '已替换', $6, 'fixture') RETURNING id`,
+      [workspaceId, legacyProject, episodeId, archivedScene, scriptId, hash],
+    )).rows[0].id);
+    const replacedShot = String((await pool.query(
+      "INSERT INTO shot (workspace_id, project_id, episode_id, scene_id) VALUES ($1, $2, $3, $4) RETURNING id",
+      [workspaceId, legacyProject, episodeId, archivedScene],
+    )).rows[0].id);
+    await pool.query(
+      `INSERT INTO shot_revision
+        (workspace_id, project_id, scene_id, shot_id, revision_no, source_scene_revision_id, ordinal, shot_type, camera, action, prompt_text, content_hash, created_by)
+       VALUES ($1, $2, $3, $4, 1, $5, 1, '近景', '固定', '已替换的场次', '旧', $6, 'fixture')`,
+      [workspaceId, legacyProject, archivedScene, replacedShot, archivedSceneRevision, hash],
+    );
+    const reading = await new AdminOpsStore(pool).getWorkReading(workspaceId, legacyProject);
+    const episode = reading.episodes.find((item) => item.no === 1);
+    expect(episode?.source).toBe("generated");
+    expect(episode?.text).toContain("推开门");
+    expect(episode?.text).toContain("你改了记录");
+    expect(episode?.text).toContain("门缝里的灯");
+    expect(episode?.text).not.toContain("sk-live-secret");
+    expect(reading.shots.map((shot) => shot.description)).toEqual(["门口站着"]);
+  });
+
   it("can drop the new columns without touching project rows, then keep them", async () => {
     const client = await pool.connect();
     try {
