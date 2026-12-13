@@ -115,7 +115,7 @@
 .selects select:first-child { width: 130px; }
 .selects select:last-child { width: 144px; }
 .table {
-  --work-columns: minmax(0, 1.45fr) minmax(0, .92fr) minmax(0, .77fr) minmax(0, 1fr);
+  --work-columns: minmax(148px, 1.5fr) minmax(96px, .85fr) minmax(72px, .6fr) minmax(64px, .45fr) minmax(84px, .7fr) minmax(108px, .85fr) minmax(132px, .9fr);
   display: block;
   width: 100%;
   border-collapse: collapse;
@@ -320,4 +320,11 @@
   .count::after, .bulk svg, .danger::before { display: none; }
   .bulk .outline { padding-inline: 8px; }
   .bulk .linkButton { padding-inline: 3px; }
+}
+.workTitle { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.workTitle > span:last-child { overflow-wrap: anywhere; }
+.cover {
+  display: grid; place-items: center; flex: none; width: 36px; height: 48px; overflow: hidden;
+  border-radius: 6px; background: var(--admin-blue-soft, #eef2ff); color: var(--admin-blue-ink, #3448bc);
+  object-fit: cover; font-weight: 700;
 }

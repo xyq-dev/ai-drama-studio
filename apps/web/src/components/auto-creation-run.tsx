@@ -278,6 +278,9 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
             <li data-testid="auto-video-status">{formatAutoCreationVideoStatusNote(mediaOptions)}</li>
           </ul>
           <p className={styles.helper} data-testid="auto-publish-gate">{formatUnreviewedDraftNotPublishableNote()}</p>
+          {run.stages.some((stage) => stage.kind === "episode" && stage.state === "completed" && stage.scriptSave !== "saved" && stage.output) ? (
+            <p className={styles.helper} data-testid="auto-generated-not-drafted">任务已经生成分集正文，但还没有写入作品分集草稿。下面是这次任务的真实结果，不会因此再发起一次生成。</p>
+          ) : null}
           {runError ? <p className={run.state === "completed" ? styles.warning : styles.error} role="status">{runError}</p> : null}
           {run.openIssues.length > 0 ? (
             <ul className={autoStyles.list} data-testid="auto-open-issues">

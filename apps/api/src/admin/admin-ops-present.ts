@@ -123,7 +123,7 @@ export function ownerPresentation(input: { username: string | null; status: stri
   loginable: boolean;
 } {
   if (!input.username || input.status === "LEGACY" || input.username === "legacy-owner") {
-    return { name: "历史作品", legacy: true, loginable: false };
+    return { name: "归属待确认", legacy: true, loginable: false };
   }
   return { name: input.username, legacy: false, loginable: input.status === "ACTIVE" };
 }

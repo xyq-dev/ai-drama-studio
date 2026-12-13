@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { hashPassword } from "../auth/password-hash";
 import { SiteAuth } from "../auth/site-auth";
-import { LEGACY_OWNER_ACCOUNT_ID } from "@ai-drama/domain";
+import { LEGACY_OWNER_ACCOUNT_ID, staffPersonalOwnerId } from "@ai-drama/domain";
 import { currentTotp } from "../auth/totp";
 import { MemoryStaffRepository } from "./staff-repository";
 import { StaffAccessError, StaffAccessService, assertStaffPermission } from "./staff-access.service";
@@ -59,7 +59,9 @@ describe("staff administration", () => {
   it("invites an operator, lets them review, and rejects model-key and quota changes", async () => {
     const { auth, staff, audits } = await setup();
     const owner = await login(auth, "owner", "operator-pass");
-    expect(owner.session.accountId).toBe(LEGACY_OWNER_ACCOUNT_ID);
+    expect(owner.session.staffId).toBeTruthy();
+    expect(owner.session.accountId).toBe(staffPersonalOwnerId(owner.session.staffId!));
+    expect(owner.session.accountId).not.toBe(LEGACY_OWNER_ACCOUNT_ID);
     const roles = await staff.list();
     const ops = roles.roles.find((role) => role.code === "ops_admin");
     if (!ops) throw new Error("missing ops role");

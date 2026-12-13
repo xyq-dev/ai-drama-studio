@@ -1,7 +1,15 @@
 import { createHash } from "node:crypto";
-import { LEGACY_OWNER_ACCOUNT_ID, presentStoredAttempt, type PresentedAttempt } from "@ai-drama/domain";
+import {
+  BOOTSTRAP_OPERATOR_OWNER_ID,
+  LEGACY_OWNER_ACCOUNT_ID,
+  isOperatorPersonalOwnerId,
+  operatorPersonalUsername,
+  presentStoredAttempt,
+  staffPersonalOwnerId,
+  type PresentedAttempt,
+} from "@ai-drama/domain";
 import type { PoolClient, QueryResultRow } from "pg";
-import { projectOwnerColumnReady, storeOwnerAccountFilter } from "./creator-access-context";
+import { projectOwnerColumnReady, storeOperatorStaffId, storeOwnerAccountFilter } from "./creator-access-context";
 import type { DatabasePool } from "./job-service";
 import { canRequestComfyUiCancellation, isComfyUiMediaJob, PersistenceError } from "./job-service";
 import { EpisodePlanStore, LEGACY_EPISODE_PLAN, episodePlanReadyIn, type ProjectEpisodePlan } from "./episode-plan";
@@ -913,6 +921,9 @@ export async function insertProject(
   // Operator SITE_AUTH stamps the well-known legacy owner. Workspaces provisioned after the migration
   // (or acceptance DBs) may not have that row yet; ensure it before the FK insert. Creator stamps are
   // already real ACTIVE rows. Auth-disabled creates omit owner and rely on the DB trigger.
+  if (hasOwnerColumn && owner && isOperatorPersonalOwnerId(owner)) {
+    await ensureOperatorPersonalAccount(client, input.workspaceId, owner);
+  }
   if (hasOwnerColumn && owner === LEGACY_OWNER_ACCOUNT_ID) {
     await client.query(
       `INSERT INTO creator_account (id, workspace_id, username, password_hash, status)
@@ -956,6 +967,56 @@ export async function insertProject(
 
 async function projectOwnerColumnReadyIn(client: PoolClient): Promise<boolean> {
   return projectOwnerColumnReady(client);
+}
+
+/**
+ * Creates the operator's personal creator_account anchor if this database has the ownership column.
+ * Does not retarget existing projects. A missing column refuses the create instead of writing a login-able row.
+ */
+export async function ensureOperatorPersonalAccount(client: PoolClient, workspaceId: string, ownerId: string): Promise<void> {
+  const ready = await client.query<{ present: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'creator_account' AND column_name = 'ownership_kind'
+     ) AS present`,
+  );
+  if (ready.rows[0]?.present !== true) {
+    throw new PersistenceError("OWNER_ACCOUNT_UNAVAILABLE", "管理员个人作品归属尚未迁移，没有创建作品");
+  }
+  const staffColumn = await client.query<{ present: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'creator_account' AND column_name = 'staff_id'
+     ) AS present`,
+  );
+  const staffTable = await client.query<{ present: boolean }>(`SELECT to_regclass('staff_account') IS NOT NULL AS present`);
+  let linkedStaff: string | null = null;
+  const staffId = storeOperatorStaffId();
+  if (staffId && staffColumn.rows[0]?.present === true && staffTable.rows[0]?.present === true) {
+    try {
+      if (staffPersonalOwnerId(staffId) === ownerId.toLowerCase()) linkedStaff = staffId;
+    } catch {
+      linkedStaff = null;
+    }
+  }
+  const kind = ownerId.toLowerCase() === BOOTSTRAP_OPERATOR_OWNER_ID ? "bootstrap_operator" : "staff_personal";
+  const username = operatorPersonalUsername(ownerId);
+  if (staffColumn.rows[0]?.present === true) {
+    await client.query(
+      `INSERT INTO creator_account (id, workspace_id, username, password_hash, status, ownership_kind, staff_id)
+       SELECT $1::uuid, $2::uuid, $3, 'operator-personal-not-a-password-hash', 'ACTIVE', $4,
+              CASE WHEN $5::uuid IS NULL THEN NULL ELSE (SELECT id FROM staff_account WHERE id = $5::uuid) END
+        WHERE NOT EXISTS (SELECT 1 FROM creator_account WHERE id = $1::uuid)`,
+      [ownerId, workspaceId, username, kind, linkedStaff],
+    );
+  } else {
+    await client.query(
+      `INSERT INTO creator_account (id, workspace_id, username, password_hash, status, ownership_kind)
+       SELECT $1::uuid, $2::uuid, $3, 'operator-personal-not-a-password-hash', 'ACTIVE', $4
+        WHERE NOT EXISTS (SELECT 1 FROM creator_account WHERE id = $1::uuid)`,
+      [ownerId, workspaceId, username, kind],
+    );
+  }
 }
 
 function mapLease(row: QueryResultRow): ExpiredLeaseRow {

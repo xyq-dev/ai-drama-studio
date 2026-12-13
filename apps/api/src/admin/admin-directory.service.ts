@@ -4,8 +4,10 @@ import {
   type AssetSignalRow,
   type CreatorAccountStore,
   type JobSignalRow,
+  type WorkReading,
   type WorkSignalRow,
 } from "@ai-drama/database";
+import { LEGACY_OWNER_ACCOUNT_ID } from "@ai-drama/domain";
 import { z } from "zod";
 import type { StudioContext } from "../studio/studio.service";
 import { runWithCreatorAccess } from "../auth/creator-access";
@@ -107,7 +109,7 @@ export class AdminDirectoryService {
       nextCursor: page.nextCursor,
       owners: [
         ...page.owners.map((owner) => ({ id: owner.id, name: owner.username, legacy: false })),
-        ...(legacy ? [{ id: "legacy", name: "历史作品", legacy: true }] : []),
+        ...(legacy ? [{ id: "legacy", name: "归属待确认", legacy: true }] : []),
       ],
     };
   }
@@ -160,10 +162,60 @@ export class AdminDirectoryService {
     return { items: results };
   }
 
-  async workDetail(id: string) {
+  async workDetail(session: DirectorySession, id: string, canAssignOwnership: boolean) {
     const row = await this.deps.store.getWork(this.deps.workspaceId, id);
     if (!row) throw new AdminDirectoryError(404, "NOT_FOUND", RETRY_MESSAGES.NOT_FOUND!);
-    return this.work(row);
+    const reading = await this.deps.store.getWorkReading(this.deps.workspaceId, id);
+    const summary = this.work(row);
+    const pending = summary.ownerLegacy;
+    const own = !pending && row.ownerAccountId === session.accountId;
+    return {
+      ...summary,
+      premise: row.premise,
+      genre: row.genre,
+      episodeCount: row.episodeCount,
+      coverHref: row.coverAssetId ? `/api/v1/admin/assets/${row.coverAssetId}/content` : null,
+      access: pending ? "pending" as const : own ? "own" as const : "readonly" as const,
+      continueHref: own ? `/projects/${row.id}` : null,
+      canAssignOwnership: canAssignOwnership && pending,
+      viewerAccountId: session.accountId,
+      story: reading.story,
+      episodes: reading.episodes,
+      characters: reading.characters,
+      locations: reading.locations,
+      shots: reading.shots,
+      calls: reading.calls.map((call) => ({
+        ...call,
+        amountLabel: call.amount && call.currency ? `${call.amount} ${call.currency}` : "尚未计价",
+      })),
+      progress: progressFrom(row, reading),
+    };
+  }
+
+  async assignOwnership(session: DirectorySession, id: string, body: unknown, canAssignOwnership: boolean) {
+    if (!canAssignOwnership) throw new AdminDirectoryError(403, "OWNERSHIP_FORBIDDEN", "没有登记作品归属的权限。");
+    const parsed = z.object({
+      confirmed: z.literal(true),
+      ownerAccountId: z.string().uuid(),
+    }).strict().safeParse(body);
+    if (!parsed.success) throw new AdminDirectoryError(400, "OWNERSHIP_UNCONFIRMED", "还没有确认，没有改作品归属。");
+    if (parsed.data.ownerAccountId === LEGACY_OWNER_ACCOUNT_ID) {
+      throw new AdminDirectoryError(400, "OWNERSHIP_INVALID", "不能把作品改回未确认的历史归属。");
+    }
+    const changed = await this.deps.store.assignLegacyOwner(
+      this.deps.workspaceId, id, parsed.data.ownerAccountId, session.accountId,
+    );
+    if (!changed) {
+      throw new AdminDirectoryError(409, "OWNERSHIP_UNCHANGED", "这部作品不是归属待确认，或目标账号不能接收。没有改动其他作品。");
+    }
+    await noteOperation({
+      action: "登记作品归属",
+      target: id,
+      result: "success",
+      source: "管理后台 /admin/works",
+      detail: "只登记这一部归属待确认的作品。没有批量认领。",
+    });
+    return this.workDetail(session, id, true);
   }
 
   async assets(query: { q?: string; type?: string; project?: string; cursor?: string; limit?: number }) {
@@ -384,6 +436,10 @@ export class AdminDirectoryService {
       productionStatus: status,
       productionLabel: PRODUCTION_LABEL[status],
       episodeProgress: episodeProgress({ episodeCount: row.episodeCount, episodeNo: row.episodeNo, status }),
+      episodeCount: row.episodeCount,
+      genre: row.genre,
+      premise: row.premise,
+      coverHref: row.coverAssetId ? `/api/v1/admin/assets/${row.coverAssetId}/content` : null,
       recentTask: recentTaskLabel({
         type: row.latestType,
         demo: row.latestDemo,
@@ -432,4 +488,29 @@ export class AdminDirectoryService {
       source: row.source,
     };
   }
+}
+
+function reviewLabel(status: string): string {
+  if (status === "APPROVED") return "已通过";
+  if (status === "IN_REVIEW") return "审核中";
+  if (status === "REJECTED") return "已退回";
+  if (status === "DRAFT") return "草稿";
+  return status;
+}
+
+function progressFrom(row: WorkSignalRow, reading: WorkReading) {
+  const drafted = reading.episodes.some((episode) => episode.source === "draft");
+  const generated = reading.episodes.some((episode) => episode.source === "generated");
+  const approved = reading.story?.reviewStatus === "APPROVED"
+    || reading.episodes.some((episode) => episode.reviewStatus === "APPROVED");
+  return [
+    { key: "story", label: "故事", state: reading.story ? `已有正文 · ${reviewLabel(reading.story.reviewStatus)}` : "尚未写入故事正文" },
+    { key: "script", label: "编剧", state: drafted ? "已有分集草稿" : generated ? "已生成，尚未写入分集草稿" : row.scriptCount > 0 ? "已有剧本修订" : "尚未写入分集草稿" },
+    { key: "review", label: "审核", state: approved ? "已有审核通过的版本" : "尚未审核通过" },
+    { key: "cast", label: "人物", state: reading.characters.length > 0 ? `${reading.characters.length} 个角色` : "尚未建立角色" },
+    { key: "board", label: "分镜", state: reading.shots.length > 0 ? `${reading.shots.length} 个镜头` : row.imageCount > 0 ? `${row.imageCount} 张图片` : "尚未生成分镜" },
+    { key: "voice", label: "配音", state: row.audioCount > 0 ? `${row.audioCount} 条音频` : row.openVoiceJobs > 0 ? "有配音任务进行中" : "尚未生成配音" },
+    { key: "video", label: "视频", state: row.videoCount > 0 ? `${row.videoCount} 条视频` : row.openVideoJobs > 0 ? "有视频任务进行中" : "尚未生成视频" },
+    { key: "finish", label: "成片", state: row.episodeCount && row.completedEpisodeCount === row.episodeCount ? "各集已有成片" : row.completedEpisodeCount > 0 ? `已完成 ${row.completedEpisodeCount} 集` : "尚未成片" },
+  ];
 }

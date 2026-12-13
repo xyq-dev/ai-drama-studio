@@ -76,7 +76,7 @@ describe("operator directory labels", () => {
 
   it("keeps legacy works out of the login-able creator list", () => {
     expect(ownerPresentation({ username: "legacy-owner", status: "LEGACY" })).toEqual({
-      name: "历史作品", legacy: true, loginable: false,
+      name: "归属待确认", legacy: true, loginable: false,
     });
     expect(ownerPresentation({ username: null, status: null }).loginable).toBe(false);
     expect(ownerPresentation({ username: "linxia", status: "ACTIVE" })).toEqual({

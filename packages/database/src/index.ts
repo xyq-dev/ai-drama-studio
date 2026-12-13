@@ -18,6 +18,7 @@ export {
   ADMIN_WORK_ACTIONS_MIGRATION,
   FILM_PRODUCTION_MIGRATION,
   FILM_MEDIA_UPLOAD_MIGRATION,
+  OPERATOR_PERSONAL_OWNER_MIGRATION,
   runMigrations,
   type MigrationClient,
   type MigrationOptions,
@@ -219,13 +220,14 @@ export * from "./real-media-store";
 export * from "./voice-compose-store";
 export * from "./project-library";
 export type { AdminJobType } from "./admin-production";
-export { AdminOpsStore, type AdminPageQuery, type AdminTrashedWork, type AdminWorkLog, type WorkSignalRow, type AssetSignalRow, type JobSignalRow, type OwnerFacetRow } from "./admin-ops-store";
+export { AdminOpsStore, type AdminPageQuery, type AdminTrashedWork, type AdminWorkLog, type WorkSignalRow, type WorkReading, type AssetSignalRow, type JobSignalRow, type OwnerFacetRow } from "./admin-ops-store";
 export * from "./storage-settings-store";
 export * from "./upload-session-store";
 export {
   runWithStoreCreatorAccess,
   storeOwnerAccountFilter,
   storeActorId,
+  storeOperatorStaffId,
   projectOwnerColumnReady,
   ownedProjectBind,
   type StoreCreatorAccess,

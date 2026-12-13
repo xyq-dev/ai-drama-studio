@@ -1,6 +1,7 @@
 "use client";
 
 import { storedTitleWritingProviderLabel, type ProjectLibraryScript } from "@ai-drama/contracts";
+import { formatShanghai } from "../lib/admin-directory-date";
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, StudioClient } from "../lib/studio-client";
 import { loadProjectFacts } from "../lib/beginner-facts";
@@ -67,8 +68,7 @@ function ScriptSource({ script }: { script: ProjectLibraryScript | undefined }) 
   </div>;
 }
 function updatedDate(value: string) {
-  const date = new Date(value);
-  return Number.isNaN(date.valueOf()) ? "时间未知" : date.toLocaleDateString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "Asia/Shanghai" });
+  return formatShanghai(value, "full");
 }
 
 type Progress =
@@ -469,10 +469,6 @@ export function MyWorks() {
                       <h3><a href={scriptHref ?? `${projectPath}/create`} title={title}>{title}</a></h3>
                       <ScriptSource script={item.script} />
                       <p className={styles.workMeta} title={workMeta}>{workMeta}{item.episodeCount ? ` · ${item.episodeCount} 集` : ""}</p>
-                      <div className={styles.workLinks}>
-                        {!scriptHref ? <a className={styles.scriptLink} href={`${projectPath}/script`}>剧本工作台</a> : null}
-                        <a className={styles.scriptLink} href={`${projectPath}/film`}>自动制作</a>
-                      </div>
                     </div>
                   </div></td>
                   <td className={styles.categoryCell} data-label="分类"><span className={styles.categoryBadge}>{item.categoryName ?? "未分类"}</span></td>
@@ -489,9 +485,15 @@ export function MyWorks() {
                   </div></td>
                   <td className={styles.dateCell} data-label="更新于"><time dateTime={item.updatedAt} title={item.updatedAt}>{updatedDate(item.updatedAt)}</time></td>
                   <td className={styles.actions}><div className={styles.actionLinks}>
-                    {scriptHref ? <a className={styles.continue} href={scriptHref}>查看剧本</a>
-                      : <a className={styles.continue} href={`${projectPath}/create`}>继续创作<span aria-hidden="true">→</span></a>}
-                    <a className={styles.advanced} href={projectPath}>高级编辑</a>
+                    <a className={styles.continue} href={scriptHref ?? `${projectPath}/create`}>继续创作<span aria-hidden="true">→</span></a>
+                    <a className={styles.advanced} href={scriptHref ?? `${projectPath}/script?view=episodes`}>查看剧本</a>
+                    <a className={styles.advanced} href={item.script?.destination === "auto" ? `${projectPath}/auto` : `${projectPath}/create`}>查看进度</a>
+                    <details className={styles.more}>
+                      <summary>更多操作</summary>
+                      <a href={projectPath}>高级编辑</a>
+                      <a href={`${projectPath}/script`}>剧本工作台</a>
+                      <a href={`${projectPath}/film`}>自动制作</a>
+                    </details>
                   </div></td>
                 </tr>;
               })}</tbody>

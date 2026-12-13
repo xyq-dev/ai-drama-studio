@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { LEGACY_OWNER_ACCOUNT_ID, STAFF_PERMISSIONS, type CreatorAccountRole, type StaffPermission } from "@ai-drama/domain";
+import { BOOTSTRAP_OPERATOR_OWNER_ID, STAFF_PERMISSIONS, staffPersonalOwnerId, type CreatorAccountRole, type StaffPermission } from "@ai-drama/domain";
 import { parsePasswordHash, verifyPassword, type ParsedPasswordHash } from "./password-hash";
 
 /**
@@ -262,7 +262,7 @@ export class SiteAuth {
       if (!creatorHash) await verifyPassword(password, this.hash);
       throw new SiteAuthError(401, "AUTH_LOGIN_FAILED");
     }
-    return this.issueSession(headers, now, { role: "operator", accountId: LEGACY_OWNER_ACCOUNT_ID, username: sessionUsername, staffId });
+    return this.issueSession(headers, now, { role: "operator", accountId: operatorPersonalOwnerId(staffId), username: sessionUsername, staffId });
   }
 
   async completeTotp(headers: RequestHeaders, body: unknown): Promise<{ session: SiteSessionView; cookies: string[] }> {
@@ -289,7 +289,7 @@ export class SiteAuth {
     this.staffLive.set(account.id, { status: "active", permissions: account.permissions });
     await this.staff.recordLogin(account.id);
     const issued = this.issueSession(headers, this.now(), {
-      role: "operator", accountId: LEGACY_OWNER_ACCOUNT_ID, username: account.username, staffId: account.id,
+      role: "operator", accountId: operatorPersonalOwnerId(account.id), username: account.username, staffId: account.id,
     });
     return { session: issued.session, cookies: issued.cookies };
   }
@@ -482,6 +482,11 @@ export class SiteAuth {
   registrationEnabled(): boolean {
     return this.publicRegistrationEnabled;
   }
+}
+
+/** Each operator gets a personal owner id. The shared legacy id stays for works whose creator cannot be proven. */
+function operatorPersonalOwnerId(staffId: string | null): string {
+  return staffId ? staffPersonalOwnerId(staffId) : BOOTSTRAP_OPERATOR_OWNER_ID;
 }
 
 /** What the API does about login, decided once at startup from the process environment. */

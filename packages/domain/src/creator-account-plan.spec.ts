@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  BOOTSTRAP_OPERATOR_OWNER_ID,
+  LEGACY_OWNER_ACCOUNT_ID,
+  isOperatorPersonalOwnerId,
+  staffPersonalOwnerId,
   creatorCrossAccountAccessStatus,
   formatCreatorLedgerAmount,
   formatCreatorLedgerRecord,
@@ -10,6 +14,22 @@ import {
   mayPostCreatorLedgerEntry,
   unconfirmedCreatorBillingIsBilledFailure,
 } from "./creator-account-plan";
+
+describe("operator personal ownership", () => {
+  it("keeps two administrators and the legacy bucket on different owner ids", () => {
+    const a = staffPersonalOwnerId("11111111-1111-4111-8111-111111111111");
+    const b = staffPersonalOwnerId("22222222-2222-4222-8222-222222222222");
+    expect(a).not.toBe(b);
+    expect(a).not.toBe(LEGACY_OWNER_ACCOUNT_ID);
+    expect(b).not.toBe(BOOTSTRAP_OPERATOR_OWNER_ID);
+    expect(isOperatorPersonalOwnerId(a)).toBe(true);
+    expect(isOperatorPersonalOwnerId(LEGACY_OWNER_ACCOUNT_ID)).toBe(false);
+    expect(isOperatorPersonalOwnerId(BOOTSTRAP_OPERATOR_OWNER_ID)).toBe(true);
+    expect(staffPersonalOwnerId("11111111-1111-4111-8111-111111111111")).toBe(a);
+    expect(staffPersonalOwnerId("staff")).not.toBe(staffPersonalOwnerId("owner"));
+    expect(() => staffPersonalOwnerId("")).toThrow("STAFF_ID_INVALID");
+  });
+});
 
 describe("creator-account-plan (phase 4)", () => {
   it("shows 尚未计价 when unit price or remaining quota is unpriced", () => {

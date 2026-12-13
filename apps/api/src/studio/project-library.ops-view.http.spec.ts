@@ -2,7 +2,7 @@ import "reflect-metadata";
 import { type INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { LEGACY_OWNER_ACCOUNT_ID } from "@ai-drama/domain";
+import { LEGACY_OWNER_ACCOUNT_ID, staffPersonalOwnerId } from "@ai-drama/domain";
 import { storeOwnerAccountFilter, type ProjectLibraryPage } from "@ai-drama/database";
 import type { ApiEnv } from "../config/env";
 import { SafeExceptionFilter } from "../http/safe-exception.filter";
@@ -136,7 +136,7 @@ describe("library projects ops view (DEF-01)", () => {
     const response = await fetch(`${base}/library/projects`, { headers: { cookie } });
     expect(response.status).toBe(200);
     const body = await response.json() as { items: Array<{ id: string }> };
-    expect(body.items.map((item) => item.id)).toEqual([LEGACY_PROJECT]);
+    expect(body.items.map((item) => item.id)).toEqual([]);
   });
 
   it("creator + view=ops still cannot see others' works", async () => {
@@ -167,12 +167,12 @@ describe("library projects ops view (DEF-01)", () => {
     const cookie = await login("staff", PASSWORD);
     const get = (path: string) => fetch(base + path, { headers: { cookie } });
     expect(await (await get("/account/ops-access")).json()).toMatchObject({ opsViewAvailable: false });
-    expect((await (await get("/library/projects?view=ops")).json()).items).toHaveLength(1);
+    expect((await (await get("/library/projects?view=ops")).json()).items).toHaveLength(0);
     auth.syncStaff(staffId, { status: "active", permissions: ["review_works", "manage_works"] });
     expect(await (await get("/account/ops-access")).json()).toMatchObject({ opsViewAvailable: true });
     expect((await (await get("/library/projects?view=ops")).json()).items).toHaveLength(3);
     const path = "/projects/" + LEGACY_PROJECT + "/script-workbench";
-    expect(await (await get(path + "?view=ops")).json()).toEqual({ owner: LEGACY_OWNER_ACCOUNT_ID });
+    expect(await (await get(path + "?view=ops")).json()).toEqual({ owner: staffPersonalOwnerId(staffId) });
     expect((await get("/script-workbench/trash?view=ops")).status).toBe(403);
     expect((await get(path + "/deletion-preview")).status).toBe(403);
     const write = (route: string, sessionCookie: string) => fetch(base + route, {

@@ -668,7 +668,7 @@ function WorkDrawer({ item, onClose }: { item: WorkItem; onClose: () => void }) 
     <DrawerFrame title={item.title} label="作品详情" onClose={onClose}>
       <Pill label={item.productionLabel} />
       <dl className={styles.meta}>
-        <div><dt>所属创作者</dt><dd>{item.ownerLegacy ? "历史作品" : item.ownerName}</dd></div>
+        <div><dt>所属创作者</dt><dd>{item.ownerLegacy ? "归属待确认" : item.ownerName}</dd></div>
         <div><dt>更新时间</dt><dd>{formatShanghai(item.updatedAt, "full")}</dd></div>
         <div><dt>分集进度</dt><dd>{item.episodeProgress}</dd></div>
         <div><dt>最近任务</dt><dd>{item.recentTask}</dd></div>

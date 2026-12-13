@@ -3,6 +3,7 @@ import { Controller, Get, Module, type INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
+  BOOTSTRAP_OPERATOR_OWNER_ID,
   LEGACY_OWNER_ACCOUNT_ID,
   mayPostCreatorLedgerEntry,
 } from "@ai-drama/domain";
@@ -63,7 +64,7 @@ describe("creator isolation access scope (phase 4)", () => {
     return auth;
   }
 
-  it("operator login still works and binds legacy ownership for 我的作品 filter", async () => {
+  it("operator login binds a personal owner and leaves the shared legacy id unused", async () => {
     await start();
     const login = await fetch(`${base}/auth/login`, {
       method: "POST",
@@ -73,12 +74,13 @@ describe("creator isolation access scope (phase 4)", () => {
     expect(login.status).toBe(200);
     const session = await login.json() as { role: string; accountId: string; publicRegistrationEnabled: boolean };
     expect(session.role).toBe("operator");
-    expect(session.accountId).toBe(LEGACY_OWNER_ACCOUNT_ID);
+    expect(session.accountId).toBe(BOOTSTRAP_OPERATOR_OWNER_ID);
+    expect(session.accountId).not.toBe(LEGACY_OWNER_ACCOUNT_ID);
     expect(session.publicRegistrationEnabled).toBe(false);
     const cookie = login.headers.getSetCookie().find((item) => item.startsWith("__Host-ads_session="))!.split(";", 1)[0]!;
     const probe = await fetch(`${base}/probe/mine`, { headers: { cookie } });
     expect(probe.status).toBe(200);
-    expect(await probe.json()).toEqual({ ownerFilter: LEGACY_OWNER_ACCOUNT_ID, legacy: LEGACY_OWNER_ACCOUNT_ID });
+    expect(await probe.json()).toEqual({ ownerFilter: BOOTSTRAP_OPERATOR_OWNER_ID, legacy: LEGACY_OWNER_ACCOUNT_ID });
     // Operator ops view clears the ALS owner filter (acceptance fixtures use this across multi-workspace DBs).
     const ops = await fetch(`${base}/probe/mine?view=ops`, { headers: { cookie } });
     expect(ops.status).toBe(200);

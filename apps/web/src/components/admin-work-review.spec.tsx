@@ -44,14 +44,16 @@ it("shows the unavailable gate instead of an empty heading", async () => {
 });
 
 
-it("shows the redirect notice only after an authorized read of the work", async () => {
+it("shows the work itself when an old creator link opens the admin page", async () => {
   const id = "11111111-1111-4111-8111-111111111111";
   const fetchImpl = vi.fn(async (path: string, _init?: RequestInit) => path.endsWith("/auth/session")
     ? json({ enabled: true, authenticated: true, role: "operator" })
-    : json({ id, title: "归还全家福", productionLabel: "制作中" }));
+    : json({ id, title: "归还全家福", productionLabel: "制作中", updatedAt: "2026-12-13T06:42:00.000Z", ownerName: "林安", ownerLegacy: false, access: "readonly" }));
   render(<AdminWorkReview id={id} fromCreator fetchImpl={fetchImpl} />);
-  expect((await screen.findByRole("status")).textContent).toBe("这是创作者的作品，已转到作品管理");
-  expect(screen.getByText("归还全家福")).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "归还全家福" })).toBeTruthy();
+  expect(screen.getByText("只读查看")).toBeTruthy();
+  expect(screen.queryByText("这是创作者的作品，已转到作品管理")).toBeNull();
+  expect(screen.getByText("2026-12-13 14:42")).toBeTruthy();
   expect(fetchImpl.mock.calls.map(([url, init]) => [url, init?.method ?? "GET"])).toEqual([
     ["/api/v1/auth/session", "GET"], [`/api/v1/admin/works/${id}`, "GET"],
   ]);

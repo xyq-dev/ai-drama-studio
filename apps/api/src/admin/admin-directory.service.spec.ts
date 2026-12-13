@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { PersistenceError, type AdminOpsStore, type JobSignalRow } from "@ai-drama/database";
+import { PersistenceError, type AdminOpsStore, type JobSignalRow, type WorkReading, type WorkSignalRow } from "@ai-drama/database";
+import { LEGACY_OWNER_ACCOUNT_ID } from "@ai-drama/domain";
 import { AdminDirectoryService } from "./admin-directory.service";
 
 const WORKSPACE = "11111111-1111-4111-8111-111111111111";
@@ -212,4 +213,87 @@ it("reads the authoritative work log without the optional file journal", async (
   expect(log).toMatchObject({ id: row.id, actor: row.actor, action: "作品移入回收站", detail: row.reason });
   expect(await directory.logs({ actor: row.actor, q: "回收站" }, true)).toMatchObject({ storage: "ready", items: [log] });
   expect(await directory.logs({ actor: "另一个人" }, true)).toMatchObject({ items: [] });
+});
+
+const OWN = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const WORK_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+function signal(overrides: Partial<WorkSignalRow> = {}): WorkSignalRow {
+  return {
+    id: WORK_ID, title: "归还全家福", updatedAt: "2026-12-13T06:42:00.000Z",
+    ownerAccountId: OWN, ownerUsername: "linxia", ownerStatus: "ACTIVE",
+    episodeCount: 1, episodeNo: 1, scriptCount: 0, imageCount: 0, audioCount: 0, videoCount: 0,
+    openImageJobs: 0, openVoiceJobs: 0, openVideoJobs: 0, completedEpisodeCount: 0,
+    latestType: null, latestDemo: false, latestState: null, latestError: null, latestSource: null,
+    productionStatus: "draft", premise: "一场误会", genre: "家庭", coverAssetId: null,
+    ...overrides,
+  };
+}
+
+function reading(overrides: Partial<WorkReading> = {}): WorkReading {
+  return {
+    story: { text: "正文", reviewStatus: "DRAFT", saved: true },
+    episodes: [], characters: [], locations: [], shots: [],
+    calls: [{ label: "episode:1", state: "completed", amount: null, currency: null }],
+    ...overrides,
+  };
+}
+
+function ownershipDirectory(assign = vi.fn(async () => false)) {
+  const store = {
+    assignLegacyOwner: assign,
+    getWork: vi.fn(async () => signal()),
+    getWorkReading: vi.fn(async () => reading()),
+  } as unknown as AdminOpsStore;
+  return {
+    assign,
+    directory: new AdminDirectoryService({
+      store, creators: null, workspaceId: WORKSPACE, logs: null, retry: vi.fn(), readContent: vi.fn(),
+    }),
+  };
+}
+
+it("registers one confirmed historical work and leaves other owners alone", async () => {
+  const denied = ownershipDirectory();
+  const session = { username: "admin", accountId: OWN };
+  await expect(denied.directory.assignOwnership(session, WORK_ID, { confirmed: true, ownerAccountId: OWN }, false))
+    .rejects.toMatchObject({ status: 403 });
+  await expect(denied.directory.assignOwnership(session, WORK_ID, { ownerAccountId: OWN }, true))
+    .rejects.toMatchObject({ code: "OWNERSHIP_UNCONFIRMED" });
+  await expect(denied.directory.assignOwnership(session, WORK_ID, { confirmed: true, ownerAccountId: LEGACY_OWNER_ACCOUNT_ID }, true))
+    .rejects.toMatchObject({ code: "OWNERSHIP_INVALID" });
+  await expect(denied.directory.assignOwnership(session, WORK_ID, { confirmed: true, ownerAccountId: OWN }, true))
+    .rejects.toMatchObject({ status: 409 });
+  expect(denied.assign).toHaveBeenCalledTimes(1);
+  expect(denied.assign).toHaveBeenCalledWith(WORKSPACE, WORK_ID, OWN, OWN);
+
+  const accepted = ownershipDirectory(vi.fn(async () => true));
+  const detail = await accepted.directory.assignOwnership(session, WORK_ID, { confirmed: true, ownerAccountId: OWN }, true);
+  expect(detail).toMatchObject({
+    access: "own",
+    continueHref: `/projects/${WORK_ID}`,
+    calls: [{ amountLabel: "尚未计价" }],
+  });
+  expect(JSON.stringify(detail)).not.toContain("sk-");
+});
+
+it("prices only a recorded amount and keeps another creator read-only", async () => {
+  const store = {
+    getWork: vi.fn(async () => signal({ ownerAccountId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", ownerUsername: "other" })),
+    getWorkReading: vi.fn(async () => reading({
+      story: { text: "可见正文", reviewStatus: "DRAFT", saved: true },
+      calls: [
+        { label: "writing", state: "completed", amount: null, currency: null },
+        { label: "image · mock", state: "recorded", amount: "1.5", currency: "CNY" },
+      ],
+    })),
+  } as unknown as AdminOpsStore;
+  const directory = new AdminDirectoryService({
+    store, creators: null, workspaceId: WORKSPACE, logs: null, retry: vi.fn(), readContent: vi.fn(),
+  });
+  const detail = await directory.workDetail({ username: "admin", accountId: OWN }, WORK_ID, true);
+  expect(detail.access).toBe("readonly");
+  expect(detail.continueHref).toBeNull();
+  expect(detail.story?.text).toBe("可见正文");
+  expect(detail.calls.map((call) => call.amountLabel)).toEqual(["尚未计价", "1.5 CNY"]);
 });
