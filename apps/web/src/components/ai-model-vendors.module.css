@@ -26,7 +26,7 @@
   background: #fff;
 }
 .table {
-  margin-top: 24px;
+  margin-top: 16px;
   border-radius: 14px;
   overflow: hidden;
 }
@@ -96,7 +96,6 @@
   background: #fff4d6;
   color: #87530a;
 }
-.intro a,
 .back {
   color: #3448bc;
   text-decoration: none;
@@ -307,8 +306,7 @@
 .vendorCell a span {
   color: #53637b;
 }
-.vendorCell a:hover,
-.intro a:hover {
+.vendorCell a:hover {
   color: #3448bc;
   text-decoration: underline;
 }
@@ -362,6 +360,10 @@
   color: #bb3439;
 }
 .rowAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
   width: 90px;
   padding: 8px 12px;
   min-height: 38px;
@@ -374,6 +376,7 @@
   cursor: pointer;
   background: #fff;
 }
+a.rowAction:hover,
 .rowAction:enabled:hover {
   background: #f5f7fb;
 }

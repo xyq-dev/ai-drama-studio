@@ -57,7 +57,7 @@ afterEach(() => {
   document.cookie = "ads_csrf=; Max-Age=0; Path=/";
 });
 
-it("shows the four formal groups and Hongguo admin branding", async () => {
+it("keeps one AI 大模型 entry for model settings and features in the admin navigation", async () => {
   render(
     <AdminShell>
       <main>正文</main>
@@ -69,8 +69,7 @@ it("shows the four formal groups and Hongguo admin branding", async () => {
       .getAllByRole("link")
       .map((link) => [link.getAttribute("href"), link.textContent]),
   ).toEqual([
-    ["/admin/ai-models", "AI 大模型"],
-    ["/admin/features", "功能配置"],
+    ["/admin/features", "AI 大模型"],
     ["/admin/works", "作品管理"],
     ["/admin/assets", "素材库"],
     ["/admin/jobs", "生成任务"],
@@ -79,12 +78,10 @@ it("shows the four formal groups and Hongguo admin branding", async () => {
     ["/admin/membership", "会员管理"],
     ["/admin/logs", "操作日志"],
   ]);
-  expect(within(nav).getByRole("link", { name: "功能配置" }).getAttribute("aria-current")).toBe(
+  expect(within(nav).getByRole("link", { name: "AI 大模型" }).getAttribute("aria-current")).toBe(
     "page",
   );
-  expect(
-    within(nav).getByRole("link", { name: "AI 大模型" }).getAttribute("aria-current"),
-  ).toBeNull();
+  expect(within(nav).queryByRole("link", { name: "功能配置" })).toBeNull();
   expect(within(nav).queryByRole("link", { name: "OpenAI" })).toBeNull();
   expect(within(nav).queryByText("模型与 API")).toBeNull();
   expect(within(nav).getByText("创作内容")).toBeTruthy();
@@ -105,8 +102,9 @@ it("shows the four formal groups and Hongguo admin branding", async () => {
   expect(screen.getByRole("button", { name: "退出" })).toBeTruthy();
   const crumb = screen.getByRole("navigation", { name: "面包屑" });
   expect(crumb.textContent).toContain("管理后台");
+  expect(crumb.textContent).toContain("AI 大模型");
   expect(crumb.textContent).toContain("功能配置");
-  expect(crumb.textContent).toContain("模型与密钥");
+  expect(crumb.textContent).not.toContain("模型与密钥");
   expect(crumb.textContent).not.toContain("模型与 API");
   expect(crumb.textContent).not.toContain("运维");
 });
@@ -126,6 +124,8 @@ it("uses the works breadcrumb instead of the old ops label", async () => {
   expect(
     within(screen.getByRole("navigation", { name: "管理菜单" })).queryByText("规划中"),
   ).toBeNull();
+  expect(document.querySelectorAll('a[href="/studio"]')).toHaveLength(1);
+  expect(screen.getAllByText("退出")).toHaveLength(1);
   const toggle = screen.getByRole("button", { name: "账户" });
   const menu = document.getElementById(toggle.getAttribute("popovertarget")!);
   expect(menu?.getAttribute("popover")).toBe("auto");
@@ -140,13 +140,13 @@ it("opens a mobile drawer below 1024px with 44px touch targets and closes after 
       <main>正文</main>
     </AdminShell>,
   );
-  const opener = await screen.findByRole("button", { name: "打开功能配置目录" });
+  const opener = await screen.findByRole("button", { name: "打开AI 大模型目录" });
   expect(screen.queryByRole("navigation", { name: "管理菜单" })).toBeNull();
   fireEvent.click(opener);
   const dialog = screen.getByRole("dialog", { name: "管理导航" });
   expect(within(dialog).getByText("红果")).toBeTruthy();
   expect(within(dialog).getByText("运营管理后台")).toBeTruthy();
-  expect(within(dialog).getByRole("link", { name: "功能配置" })).toBeTruthy();
+  expect(within(dialog).getByRole("link", { name: "AI 大模型" })).toBeTruthy();
   const close = within(dialog).getByRole("button", { name: "关闭菜单" });
   expect(getComputedStyle(close).minHeight === "44px" || close.className.length > 0).toBe(true);
   fireEvent.click(within(dialog).getByRole("link", { name: "调用记录" }));
@@ -160,12 +160,12 @@ it("keeps the selected item after the short mobile drawer closes", async () => {
       <main>正文</main>
     </AdminShell>,
   );
-  fireEvent.click(await screen.findByRole("button", { name: "打开功能配置目录" }));
+  fireEvent.click(await screen.findByRole("button", { name: "打开AI 大模型目录" }));
   const dialog = screen.getByRole("dialog", { name: "管理导航" });
-  expect(within(dialog).getByRole("link", { name: "功能配置" }).getAttribute("aria-current")).toBe(
+  expect(within(dialog).getByRole("link", { name: "AI 大模型" }).getAttribute("aria-current")).toBe(
     "page",
   );
-  fireEvent.click(within(dialog).getByRole("link", { name: "功能配置" }));
+  fireEvent.click(within(dialog).getByRole("link", { name: "AI 大模型" }));
   expect(screen.queryByRole("dialog", { name: "管理导航" })).toBeNull();
   expect(screen.getByText("红果运营后台")).toBeTruthy();
 });
@@ -225,7 +225,7 @@ it("keeps the operator shell for an operator and hides it while the session is l
   expect(await screen.findByText("平台管理员")).toBeTruthy();
   expect(screen.getByRole("navigation", { name: "管理菜单" })).toBeTruthy();
   expect(screen.getByText("正文")).toBeTruthy();
-  expect(screen.getByRole("link", { name: "功能配置" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "AI 大模型" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "调用记录" })).toBeTruthy();
 });
 
@@ -352,7 +352,7 @@ it("does not navigate away when the logout receipt is lost", async () => {
   expect(screen.getByText("正文")).toBeTruthy();
 });
 
-it("highlights AI 大模型, expands the vendor submenu, and uses the catalog breadcrumb", async () => {
+it("lists vendors once on the catalog page and keeps its breadcrumb", async () => {
   navState.pathname = "/admin/ai-models";
   ({ AdminShell } = await import("./admin-shell"));
   render(
@@ -364,18 +364,9 @@ it("highlights AI 大模型, expands the vendor submenu, and uses the catalog br
   expect(within(nav).getByRole("link", { name: "AI 大模型" }).getAttribute("aria-current")).toBe(
     "page",
   );
-  expect(
-    within(nav).getByRole("link", { name: "功能配置" }).getAttribute("aria-current"),
-  ).toBeNull();
-  expect(within(nav).getByRole("link", { name: "OpenAI" }).getAttribute("href")).toBe(
-    "/admin/ai-models/openai",
-  );
-  expect(within(nav).getByRole("link", { name: "DeepSeek" })).toBeTruthy();
-  expect(within(nav).getByRole("link", { name: "阿里云百炼" })).toBeTruthy();
-  expect(within(nav).getByRole("link", { name: "FF API" }).getAttribute("href")).toBe("/admin/ai-models/ff-api");
-  expect(within(nav).getByRole("link", { name: "MiniMax" }).getAttribute("href")).toBe("/admin/ai-models/minimax");
+  expect(within(nav).queryByRole("link", { name: "功能配置" })).toBeNull();
+  expect(within(nav).queryByRole("list", { name: "供应商" })).toBeNull();
   expect(screen.queryByText("运营示例")).toBeNull();
-  expect(within(nav).getByRole("link", { name: "Anthropic (Claude)" })).toBeTruthy();
   const crumb = screen.getByRole("navigation", { name: "面包屑" });
   expect(crumb.textContent).toContain("管理后台");
   expect(crumb.textContent).toContain("AI 大模型");
@@ -398,9 +389,7 @@ it("keeps the OpenAI settings breadcrumb and selected vendor on the AI 大模型
   expect(within(nav).getByRole("link", { name: "OpenAI" }).getAttribute("aria-current")).toBe(
     "page",
   );
-  expect(
-    within(nav).getByRole("link", { name: "功能配置" }).getAttribute("aria-current"),
-  ).toBeNull();
+  expect(within(nav).queryByRole("link", { name: "功能配置" })).toBeNull();
   const crumb = screen.getByRole("navigation", { name: "面包屑" });
   expect(crumb.textContent).toContain("管理后台");
   expect(crumb.textContent).toContain("AI 大模型");
@@ -408,23 +397,21 @@ it("keeps the OpenAI settings breadcrumb and selected vendor on the AI 大模型
   expect(crumb.textContent).not.toContain("渠道与密钥");
 });
 
-it("shows the current category on a narrow feature-config header and does not expand vendors in that menu", async () => {
+it("keeps the mobile directory button short and selects the unified AI menu", async () => {
   viewport(false);
   render(
     <AdminShell>
       <main>正文</main>
     </AdminShell>,
   );
-  const opener = await screen.findByRole("button", { name: "打开功能配置目录" });
-  expect(opener.textContent).toContain("功能配置");
+  const opener = await screen.findByRole("button", { name: "打开AI 大模型目录" });
+  expect(opener.textContent).toBe("目录");
   fireEvent.click(opener);
   const dialog = screen.getByRole("dialog", { name: "管理导航" });
-  expect(within(dialog).getByRole("link", { name: "功能配置" }).getAttribute("aria-current")).toBe(
+  expect(within(dialog).getByRole("link", { name: "AI 大模型" }).getAttribute("aria-current")).toBe(
     "page",
   );
-  expect(
-    within(dialog).getByRole("link", { name: "AI 大模型" }).getAttribute("aria-current"),
-  ).toBeNull();
+  expect(within(dialog).queryByRole("link", { name: "功能配置" })).toBeNull();
   expect(within(dialog).queryByRole("link", { name: "OpenAI" })).toBeNull();
   expect(within(dialog).getByRole("button", { name: "关闭菜单" }).textContent).toContain("关闭");
 });

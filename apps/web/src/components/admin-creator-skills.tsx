@@ -52,7 +52,7 @@ export function AdminCreatorSkills({ client, onUpdated }: {
   return (
     <section className={styles.editor} aria-label="创作助手技能">
       <div className={styles.editorHead}>
-        <h2><button type="button" className={styles.secondary} aria-expanded={expanded} aria-controls="creator-skill-settings"
+        <h2><button type="button" className={styles.skillToggle} aria-expanded={expanded} aria-controls="creator-skill-settings"
           onClick={() => {
             setExpanded(!expanded);
             if (!expanded && !settings) void load();

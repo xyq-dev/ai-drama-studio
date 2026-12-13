@@ -11,7 +11,7 @@ interface StaffRow {
   id: string; username: string; displayName: string; status: "pending" | "active" | "disabled";
   statusLabel: string; roleId: string; roleName: string; lastLoginAt: string | null;
 }
-type StaffSection = "accounts" | "roles" | "security" | "logs";
+type StaffSection = "accounts" | "roles" | "security";
 interface SessionRow { publicId: string; createdAt: string; lastSeenAt: string }
 
 const fetchJson = withSession(globalThis.fetch.bind(globalThis));
@@ -43,6 +43,7 @@ function AuthenticationFields({ secondFactor, codeLabel = "动态码或恢复码
 }
 
 export function AdminStaffPanel() {
+  const [inviting, setInviting] = useState(false);
   const [section, setSection] = useState<StaffSection>("accounts");
   const [staff, setStaff] = useState<StaffRow[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
@@ -63,7 +64,6 @@ export function AdminStaffPanel() {
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [sessionStaffId, setSessionStaffId] = useState("");
   const [totp, setTotp] = useState<{ secret: string; uri: string; codes?: string[] } | null>(null);
-  const [logs, setLogs] = useState<Array<{ id: string; at: string; actor: string; action: string; target: string; result: string }>>([]);
 
   useModalKeyboard(!!(selected || statusTarget), dialog, closeDialog);
   function closeDialog() {
@@ -106,6 +106,7 @@ export function AdminStaffPanel() {
     setTotp(null);
     setSessions([]);
     setError("");
+    setInviting(false);
     setSection(next);
   }
   const authenticatorAction = requiresSecondFactor ? "更换验证器" : "开启验证器";
@@ -118,11 +119,28 @@ export function AdminStaffPanel() {
     await load();
   }
   function statusButton(row: StaffRow, className: string | undefined) {
-    if (row.status === "pending") return null;
     return <button type="button" className={className} disabled={submitting} onClick={() => {
       if (row.roleId === superRoleId) { setError(""); setStatusTarget(row); }
       else submit(() => updateStatus(row));
     }}>{statusAction(row)}</button>;
+  }
+
+  function accountActions(row: StaffRow, className: string | undefined) {
+    const invitation = `/api/v1/admin/staff/${row.id}`;
+    return <>
+      <button type="button" className={className} onClick={() => { setError(""); setSelected(row); }}>编辑</button>
+      {row.status === "pending" ? <>
+        <button type="button" className={className} disabled={submitting} onClick={() => submit(async () => {
+          await api(invitation + "/revoke-invite", { method: "POST" });
+          setInviteUrl("");
+          await load();
+        })}>撤销邀请</button>
+        <button type="button" className={className} disabled={submitting} onClick={() => submit(async () => {
+          const body = await api(invitation + "/resend-invite", { method: "POST" }) as { inviteUrl: string };
+          setInviteUrl(body.inviteUrl);
+        })}>重新邀请</button>
+      </> : statusButton(row, className)}
+    </>;
   }
 
   const visible = staff.filter((row) => {
@@ -137,6 +155,7 @@ export function AdminStaffPanel() {
     setError("");
     setInviteUrl("");
     const body = await post("/api/v1/admin/staff/invites", { username, displayName, roleId, ...credentials }) as { inviteUrl: string };
+    setInviting(false);
     setInviteUrl(body.inviteUrl);
     setNotice("邀请已生成。链接 24 小时内有效，只能使用一次。把链接发给对方，由对方设置密码。");
     setUsername("");
@@ -150,23 +169,19 @@ export function AdminStaffPanel() {
   }
 
   return <section className={styles.page}>
-    <div className={styles.intro}>
-      <div>
-        <h1>管理员</h1>
-        <p>邀请同事、按岗位授权，并查看谁做了哪一次操作。</p>
-      </div>
-    </div>
-    <div className={styles.filters} role="tablist" aria-label="管理员分区">
-      <button type="button" className={section === "accounts" ? styles.primary : styles.secondary} onClick={() => changeSection("accounts")}>账号管理</button>
-      <button type="button" className={section === "roles" ? styles.primary : styles.secondary} onClick={() => changeSection("roles")}>角色与权限</button>
-      <button type="button" className={section === "security" ? styles.primary : styles.secondary} onClick={() => changeSection("security")}>登录与安全</button>
-      <button type="button" className={section === "logs" ? styles.primary : styles.secondary} onClick={() => { changeSection("logs"); void api("/api/v1/admin/logs").then((body) => setLogs((body as { items?: typeof logs }).items ?? [])).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "没有读到日志。")); }}>管理日志</button>
+    <div className={styles.filters} role="group" aria-label="管理员分区">
+      <button type="button" aria-pressed={section === "accounts"} className={section === "accounts" ? styles.primary : styles.secondary} onClick={() => changeSection("accounts")}>账号管理</button>
+      <button type="button" aria-pressed={section === "roles"} className={section === "roles" ? styles.primary : styles.secondary} onClick={() => changeSection("roles")}>角色与权限</button>
+      <button type="button" aria-pressed={section === "security"} className={section === "security" ? styles.primary : styles.secondary} onClick={() => changeSection("security")}>登录与安全</button>
     </div>
     {error && !selected && !statusTarget ? <p className={styles.error} role="alert">{error}</p> : null}
     {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
-    {section === "accounts" ? <div className={styles.panel}>
-      <div className={styles.toolbar}>
-        <label className={styles.search}>搜索<input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="账号或显示名" /></label>
+    {section === "accounts" ? <>
+      <div className={styles.staffToolbar}>
+        <label className={styles.search}>
+          <img src="/design/tailadmin-v2/icon-search.svg" width={18} height={18} alt="" />
+          <input aria-label="搜索管理员" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索账号或显示名" />
+        </label>
         <select className={styles.select} value={roleFilter} onChange={(event) => setRoleFilter(event.target.value)} aria-label="按角色筛选">
           <option value="">全部角色</option>
           {roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
@@ -177,46 +192,56 @@ export function AdminStaffPanel() {
           <option value="active">已启用</option>
           <option value="disabled">已停用</option>
         </select>
+        <button
+          type="button"
+          className={inviting ? styles.secondary : styles.primary}
+          aria-expanded={inviting}
+          disabled={submitting}
+          onClick={() => setInviting(!inviting)}
+        >
+          {inviting ? "收起邀请" : "邀请管理员"}
+        </button>
       </div>
-      <form className={styles.field} onSubmit={(event) => { event.preventDefault(); const credentials = authentication(event.currentTarget); submit(() => invite(credentials)); }}>
-        <span>邀请管理员</span>
-        <input aria-label="账号" value={username} onChange={(event) => setUsername(event.target.value)} placeholder="账号" />
-        <input aria-label="显示名" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="显示名" />
-        <select aria-label="岗位" value={roleId} onChange={(event) => setRoleId(event.target.value)}>
-          {roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
-        </select>
-        {roleId === superRoleId && <AuthenticationFields secondFactor={requiresSecondFactor} />}
-        <button className={styles.primary} type="submit" disabled={submitting}>生成邀请链接</button>
-      </form>
-      {inviteUrl ? <p>邀请链接 <button type="button" className={styles.linkish} onClick={() => void copyLink()}>复制到微信或飞书</button><br /><code>{inviteUrl}</code></p> : null}
-      <table className={styles.table}>
-        <thead><tr><th>账号</th><th>岗位</th><th>状态</th><th>最近登录</th><th></th></tr></thead>
-        <tbody>
-          {visible.map((row) => <tr key={row.id}>
-            <td>{row.displayName}<br /><small>{row.username}</small></td>
-            <td>{row.roleName}</td>
-            <td>{row.statusLabel}</td>
-            <td>{row.lastLoginAt ? new Date(row.lastLoginAt).toLocaleString("zh-CN") : "尚未登录"}</td>
-            <td>
-              <button type="button" className={styles.linkish} onClick={() => { setError(""); setSelected(row); }}>编辑</button>
-              {row.status === "pending" ? <button type="button" className={styles.linkish} onClick={() => void api(`/api/v1/admin/staff/${row.id}/revoke-invite`, { method: "POST" }).then(load)}>撤销邀请</button> : null}
-              {row.status === "pending" ? <button type="button" className={styles.linkish} onClick={() => void api(`/api/v1/admin/staff/${row.id}/resend-invite`, { method: "POST" }).then((body) => setInviteUrl((body as { inviteUrl: string }).inviteUrl))}>重新邀请</button> : null}
-              {statusButton(row, styles.linkish)}
-            </td>
-          </tr>)}
-        </tbody>
-      </table>
-      <div className={styles.cards}>
-        {visible.map((row) => <article key={row.id} className={styles.card}>
-          <strong>{row.displayName}</strong>
-          <span>{row.username}</span>
-          <span>{row.roleName}</span>
-          <span>{row.statusLabel}</span>
-          <span>{row.lastLoginAt ? new Date(row.lastLoginAt).toLocaleString("zh-CN") : "尚未登录"}</span>
-          <button type="button" className={styles.secondary} onClick={() => { setError(""); setSelected(row); }}>编辑</button>
-          {row.status === "pending" ? <button type="button" className={styles.secondary} onClick={() => void api(`/api/v1/admin/staff/${row.id}/revoke-invite`, { method: "POST" }).then(load)}>撤销邀请</button> : null}
-          {statusButton(row, styles.secondary)}
-        </article>)}
+      {inviting && (
+        <form className={styles.inviteForm} aria-label="邀请管理员" onSubmit={(event) => {
+          event.preventDefault();
+          const credentials = authentication(event.currentTarget);
+          submit(() => invite(credentials));
+        }}>
+          <label className={styles.field}>账号<input value={username} onChange={(event) => setUsername(event.target.value)} /></label>
+          <label className={styles.field}>显示名<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} /></label>
+          <label className={styles.field}>岗位
+            <select className={styles.select} value={roleId} onChange={(event) => setRoleId(event.target.value)}>
+              {roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
+            </select>
+          </label>
+          {roleId === superRoleId && <AuthenticationFields secondFactor={requiresSecondFactor} />}
+          <button className={styles.primary} type="submit" disabled={submitting}>生成邀请链接</button>
+        </form>
+      )}
+      {inviteUrl ? <p className={styles.inviteLink}>邀请链接 <button type="button" className={styles.linkish} onClick={() => void copyLink()}>复制到微信或飞书</button><br /><code>{inviteUrl}</code></p> : null}
+      <div className={styles.staffList}>
+        <table className={styles.table}>
+          <thead><tr><th>账号</th><th>岗位</th><th>状态</th><th>最近登录</th><th>操作</th></tr></thead>
+          <tbody>
+            {visible.map((row) => <tr key={row.id}>
+              <td>{row.displayName}<br /><small>{row.username}</small></td>
+              <td>{row.roleName}</td>
+              <td>{row.statusLabel}</td>
+              <td>{row.lastLoginAt ? new Date(row.lastLoginAt).toLocaleString("zh-CN") : "尚未登录"}</td>
+              <td>{accountActions(row, styles.linkish)}</td>
+            </tr>)}
+          </tbody>
+        </table>
+        <div className={styles.cards}>
+          {visible.map((row) => <article key={row.id} className={styles.card}>
+            <div className={styles.cardHead}><strong>{row.displayName}</strong><span>{row.statusLabel}</span></div>
+            <small><span>{row.username}</span> · {row.roleName}</small>
+            <small>{row.lastLoginAt ? "最近登录 · " + new Date(row.lastLoginAt).toLocaleString("zh-CN") : "尚未登录"}</small>
+            <div className={styles.filters}>{accountActions(row, styles.secondary)}</div>
+          </article>)}
+        </div>
+        {visible.length === 0 && <p className={styles.footnote}>没有符合条件的管理员。</p>}
       </div>
       {(selected || statusTarget) && <>
         <div className={styles.backdrop} onClick={closeDialog} />
@@ -245,7 +270,7 @@ export function AdminStaffPanel() {
           </div>
         </form>
       </>}
-    </div> : null}
+    </> : null}
     {section === "roles" ? <RoleEditor roles={roles} onSaved={() => void load()} onError={setError} /> : null}
     {section === "security" ? <div className={styles.panel}>
       <h2>登录与安全</h2>
@@ -288,14 +313,6 @@ export function AdminStaffPanel() {
         await post(`/api/v1/admin/staff/${sessionStaffId}/sessions/${session.publicId}/revoke`, {});
         setSessions(current => current.filter(item => item.publicId !== session.publicId));
       })}>撤销</button></li>)}</ul>
-    </div> : null}
-    {section === "logs" ? <div className={styles.panel}>
-      <h2>管理日志</h2>
-      <p>记录真实操作者、对象、动作和时间。密码、邀请链接、恢复码和完整密钥不会写入日志。</p>
-      <table className={styles.table}><thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>对象</th><th>结果</th></tr></thead>
-        <tbody>{logs.map((row) => <tr key={row.id}><td>{row.at}</td><td>{row.actor}</td><td>{row.action}</td><td>{row.target}</td><td>{row.result === "success" ? "成功" : "失败"}</td></tr>)}</tbody>
-      </table>
-      <div className={styles.cards}>{logs.map((row) => <article key={row.id} className={styles.card}><strong>{row.action}</strong><span>{row.actor}</span><span>{row.target}</span><span>{row.result === "success" ? "成功" : "失败"}</span><span>{row.at}</span></article>)}</div>
     </div> : null}
   </section>;
 }

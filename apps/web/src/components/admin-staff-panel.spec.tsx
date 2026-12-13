@@ -41,6 +41,8 @@ afterEach(() => { cleanup(); request.mockReset(); });
 
 it("asks for the operator's factors only for a super invitation and clears credentials after use", async () => {
   await setup();
+  expect(screen.queryByRole("form", { name: "邀请管理员" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "邀请管理员" }));
   const form = screen.getByRole("button", { name: "生成邀请链接" }).closest("form")!;
   expect(within(form).queryByLabelText("当前密码")).toBeNull();
   fireEvent.change(within(form).getByLabelText("岗位"), { target: { value: "super" } });
@@ -141,4 +143,24 @@ it("ignores a late session list after switching accounts and revokes only the di
   await waitFor(() => expect(screen.queryByRole("button", { name: "撤销" })).toBeNull());
   expect(payload(base + "/third/sessions/current/revoke")).toEqual({});
   expect(payload(base + "/third/sessions/stale/revoke")).toBeUndefined();
+});
+
+it("keeps account, permissions and security here without duplicating the audit log", async () => {
+  await setup();
+  const nav = within(screen.getByRole("group", { name: "管理员分区" }));
+  expect(nav.getAllByRole("button").map(button => button.textContent)).toEqual([
+    "账号管理", "角色与权限", "登录与安全",
+  ]);
+  expect(request.mock.calls.some(([url]) => url.includes("/admin/logs"))).toBe(false);
+});
+
+it("offers the same invitation actions in the table and mobile cards", async () => {
+  await setup(false, path => path === base ? Promise.resolve(response({
+    staff: [{ ...staff[0], status: "pending", statusLabel: "待激活" }], roles,
+    requiresSecondFactor: false, currentStaffId: null,
+  })) : undefined);
+  for (const name of ["编辑", "撤销邀请", "重新邀请"]) {
+    expect(screen.getAllByRole("button", { name })).toHaveLength(2);
+  }
+  expect(screen.queryByRole("button", { name: "停用" })).toBeNull();
 });

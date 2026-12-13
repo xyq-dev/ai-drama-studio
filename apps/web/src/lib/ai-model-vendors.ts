@@ -58,6 +58,7 @@ export const MINIMAX_CHANNEL = {
 export const AI_MODEL_CHANNELS = [FF_CHANNEL, ...AI_MODEL_VENDORS, MINIMAX_CHANNEL] as const;
 export type AiModelChannel = (typeof AI_MODEL_CHANNELS)[number];
 
+export const AI_MODELS_HOME_HREF = "/admin/features";
 export const AI_MODELS_CATALOG_HREF = "/admin/ai-models";
 
 export function isAiModelVendorId(value: string | undefined): value is AiModelVendorId {
@@ -75,7 +76,7 @@ export function isAiModelsPath(pathname: string): boolean {
 export function isFeatureConfigPath(pathname: string): boolean {
   return (
     pathname === "/admin" ||
-    pathname.startsWith("/admin/features") ||
+    pathname.startsWith(AI_MODELS_HOME_HREF) ||
     pathname.startsWith("/admin/models") ||
     pathname.startsWith("/admin/media-keys")
   );

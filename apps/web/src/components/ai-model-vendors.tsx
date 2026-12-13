@@ -27,6 +27,7 @@ import {
 } from "../lib/ai-model-vendors";
 import { createAdminModelsClient, AdminApiError } from "../lib/admin-models-client";
 import { useModalKeyboard } from "../lib/modal-keyboard";
+import { AiModelsHeader } from "./ai-models-header";
 import { FfApiConnectionCard, ffStatus, useChannelView } from "./ff-api-connection";
 import { ChannelSecretEditor } from "./channel-key-ui";
 import { ModelSelect } from "./model-select";
@@ -62,34 +63,26 @@ function SavedModel({ view }: { view: AdminVendorView }) {
 
 export function AiModelCatalog() {
   return (
-    <ChannelPage title="渠道与密钥" catalog>
+    <ChannelPage>
       <ChannelKeysPanel />
     </ChannelPage>
   );
 }
 
-function ChannelPage({
-  title,
-  catalog,
-  children,
-}: {
-  title: string;
-  catalog?: boolean;
-  children: ReactNode;
-}) {
+function ChannelPage({ title, children }: { title?: string; children: ReactNode }) {
   const { gate, reload } = useOperatorGate();
   return (
     <AdminFrame>
-      {!catalog && <BackLink />}
-      <header className={styles.intro}>
-        <h1>{title}</h1>
-        {catalog && (
-          <p>
-            每个渠道只需保存一次密钥，再到<a href="/admin/features?feature=writing">模型与密钥</a>
-            分配给创作功能。
-          </p>
-        )}
-      </header>
+      {title ? (
+        <>
+          <BackLink />
+          <header className={styles.intro}>
+            <h1>{title}</h1>
+          </header>
+        </>
+      ) : (
+        <AiModelsHeader current="channels" />
+      )}
       {gate === "ready" ? (
         children
       ) : (
@@ -123,7 +116,7 @@ function ChannelRow({
   tone?: string;
   failed: boolean;
   onReload: () => void;
-  onManage: () => void;
+  onManage?: () => void;
   model?: AdminVendorView;
   current?: boolean;
 }) {
@@ -141,7 +134,7 @@ function ChannelRow({
           {item.mark}
         </span>
         <div>
-          {current ? (
+          {current || (!onManage && !failed) ? (
             <strong>{item.label}</strong>
           ) : (
             <a href={item.href}>
@@ -169,51 +162,35 @@ function ChannelRow({
           {badge}
         </span>
       </div>
-      <button
-        className={styles.rowAction}
-        type="button"
-        disabled={!failed && !view}
-        onClick={failed ? onReload : onManage}
-      >
-        {failed ? "重新读取" : view?.keyConfigured ? "管理密钥" : "添加密钥"}
-      </button>
+      {!onManage && !failed ? (
+        <a className={styles.rowAction} href={item.href} aria-label={item.label + " 接入设置"}>
+          接入设置
+        </a>
+      ) : (
+        <button
+          className={styles.rowAction}
+          type="button"
+          disabled={!failed && !view}
+          onClick={failed ? onReload : onManage}
+        >
+          {failed ? "重新读取" : view?.keyConfigured ? "管理密钥" : "添加密钥"}
+        </button>
+      )}
     </li>
   );
 }
 
 function FfKeyRow({ client }: { client: Client }) {
-  const { view, setView, failed, reload } = useChannelView(client.ffApi);
-  const [editing, setEditing] = useState(false);
+  const { view, failed, reload } = useChannelView(client.ffApi);
   return (
-    <>
-      <ChannelRow
-        item={FF_CHANNEL}
-        view={view}
-        failed={failed}
-        onReload={reload}
-        status={view ? ffStatus(view) : undefined}
-        tone={view?.status}
-        onManage={() => setEditing(true)}
-      />
-      {editing && view && (
-        <ChannelSecretEditor
-          name="FF API"
-          configured={view.keyConfigured}
-          baseUrl={view.baseUrl}
-          onClose={() => setEditing(false)}
-          onReload={reload}
-          onSave={async (apiKey) => {
-            setView(
-              await client.saveFfApi({
-                expectedRevision: view.revision,
-                secretAction: "replace",
-                apiKey,
-              }),
-            );
-          }}
-        />
-      )}
-    </>
+    <ChannelRow
+      item={FF_CHANNEL}
+      view={view}
+      failed={failed}
+      onReload={reload}
+      status={view ? ffStatus(view) : undefined}
+      tone={view?.status}
+    />
   );
 }
 

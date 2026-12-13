@@ -60,7 +60,7 @@
 }
 .editor {
   margin-top: 16px;
-  padding: 20px 24px 24px;
+  padding: 8px 20px;
 }
 .editorHead,
 .recordHeadLine,
@@ -72,9 +72,31 @@
   align-items: center;
   gap: 8px;
 }
-.editorHead {
+.editorHead h2 { width: 100%; }
+.skillToggle {
+  display: flex;
   justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  padding: 0;
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+  cursor: pointer;
 }
+.skillToggle::after {
+  content: "";
+  margin-right: 6px;
+  width: 8px;
+  height: 8px;
+  border: solid var(--admin-muted, #53637b);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.skillToggle[aria-expanded="true"]::after { transform: rotate(225deg); }
 .secondary,
 .primary {
   padding: 0 16px;
@@ -331,43 +353,41 @@
   color: var(--admin-muted, #53637b);
 }
 
-.bindingIntro,
-.bindingHead {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+.modelTabs {
+  display: flex;
+  gap: 16px;
+  margin-top: 12px;
+  border-bottom: 1px solid var(--admin-line, #dce2ea);
+}
+.modelTabs a {
+  display: inline-flex;
   align-items: center;
-  gap: 6px 12px;
+  justify-content: center;
+  padding: 0 12px;
+  min-height: 44px;
+  border-bottom: 2px solid transparent;
+  color: var(--admin-muted, #475467);
+  font-size: 15px;
+  text-decoration: none;
 }
-.bindingIntro {
-  margin-bottom: 24px;
+.modelTabs a:hover,
+.modelTabs a[aria-current="page"] {
+  color: #3349bb;
 }
-.bindingIntro h1 {
-  font-size: 32px;
-  line-height: 1.25;
-  font-weight: 700;
-  margin: 0;
+.modelTabs a[aria-current="page"] {
+  border-color: #465fff;
+  font-weight: 600;
 }
-.bindingIntro p,
-.bindingHead p {
-  grid-column: 1;
-  margin: 0;
-  color: #53637b;
-  font-size: 14px;
+.modelTabs a:focus-visible {
+  outline: 2px solid #465fff;
+  outline-offset: -2px;
 }
-.manageLink,
-.bindingHead > span {
-  grid-area: 1 / 2 / 3;
-}
-.manageLink,
 .configure button,
-.bindingHead > span,
-.ffNote,
-.billing a {
+.ffNote {
   display: inline-flex;
   align-items: center;
   gap: 7px;
 }
-.manageLink,
 .configure button,
 .close {
   min-height: 42px;
@@ -381,33 +401,16 @@
   cursor: pointer;
   text-decoration: none;
 }
-.manageLink:hover,
 .configure button:hover {
   background: #f1f4ff;
   border-color: #7e8ad8;
 }
 .bindings {
-  margin-top: 24px;
+  margin-top: 16px;
   border-radius: 12px;
   overflow: hidden;
   background: #fff;
   border: 1px solid var(--admin-line, #dce2ea);
-}
-.bindingHead {
-  padding: 20px 24px;
-}
-.bindingHead h2 {
-  margin: 0;
-  font-size: 20px;
-  line-height: 1.3;
-  font-weight: 700;
-}
-.bindingHead p {
-  font-size: 13px;
-}
-.bindingHead > span {
-  font-size: 12px;
-  color: #53647b;
 }
 .bindingColumns,
 .bindingRow {
@@ -520,39 +523,6 @@
   padding: 4px 8px;
   font-size: 13px;
   min-height: 36px;
-}
-.billing {
-  background: #edf1fb;
-  border: 1px solid #d8e0f5;
-  border-radius: 11px;
-  display: flex;
-  gap: 16px;
-  align-items: center;
-  margin-top: 20px;
-  padding: 15px 20px;
-}
-.billing p {
-  color: #445374;
-  font-size: 13px;
-  margin: 2px 0 0;
-}
-.billing strong {
-  font-size: 14px;
-}
-.billing > span {
-  background: #dee6fb;
-  border-radius: 9px;
-  width: 36px;
-  height: 36px;
-  display: grid;
-  place-items: center;
-  flex: none;
-}
-.billing a {
-  flex: none;
-  margin-left: auto;
-  font-size: 13px;
-  color: #3349bb;
 }
 .drawerBackdrop {
   padding: 0;
@@ -681,34 +651,11 @@
   overflow-wrap: anywhere;
 }
 @media (max-width: 700px) {
-  .bindingIntro h1 {
-    font-size: 26px;
-  }
-  .bindingIntro {
-    margin-bottom: 16px;
-  }
-  .bindingIntro p,
-  .bindingHead p {
-    grid-column: 1 / -1;
-    font-size: 12px;
-  }
-  .manageLink,
-  .bindingHead > span {
-    grid-area: 1 / 2;
-  }
-  .manageLink {
-    font-size: 12px;
-    padding: 6px 10px;
-  }
-  .bindings {
-    margin-top: 18px;
-  }
-  .bindingHead {
-    padding: 16px;
-    border-bottom: 1px solid #e5e9f0;
-  }
-  .bindingHead h2 {
-    font-size: 18px;
+  .modelTabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+    margin-top: 8px;
   }
   .bindingColumns {
     position: absolute;
@@ -766,18 +713,5 @@
   }
   .configure button {
     min-height: 44px;
-  }
-  .billing {
-    padding: 11px 14px;
-    gap: 10px;
-    margin-top: 14px;
-  }
-  .billing p,
-  .billing a {
-    font-size: 12px;
-  }
-  .billing > span {
-    width: 30px;
-    height: 30px;
   }
 }

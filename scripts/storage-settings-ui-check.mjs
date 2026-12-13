@@ -54,7 +54,7 @@ const server = await createServer({
   }] });
 let browser;
 try {
-  await mkdir(output, { recursive: true }); await server.listen(); browser = await chromium.launch({ headless: true });
+  await mkdir(output, { recursive: true }); await server.listen(); browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE });
   for (const width of [1440, 390]) {
     view = initial(); writes.length = 0; unavailable = false;
     const context = await browser.newContext({ viewport: { width, height: 1000 } });
@@ -84,7 +84,7 @@ try {
       await page.getByRole("button", { name: "目录" }).click();
       const dialog = page.getByRole("dialog", { name: "管理导航" });
       await dialog.waitFor();
-      assert.equal(await dialog.getByRole("link", { name: "功能配置", exact: true }).getAttribute("href"), "/admin/features");
+      assert.equal(await dialog.getByRole("link", { name: "AI 大模型", exact: true }).getAttribute("href"), "/admin/features");
       assert.equal(await dialog.getByRole("link", { name: "调用记录", exact: true }).getAttribute("href"), "/admin/usage");
       assert.equal(await dialog.getByRole("link", { name: "文本模型", exact: true }).count(), 0);
       assert.equal(await dialog.getByRole("link", { name: "媒体密钥", exact: true }).count(), 0);

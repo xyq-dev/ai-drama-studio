@@ -11,9 +11,9 @@ import {
   type FeatureSlotView,
   type FeatureVendor,
 } from "@ai-drama/contracts";
+import { AiModelsHeader } from "./ai-models-header";
 import { AdminFrame, AdminGateView, useOperatorGate } from "./admin-access";
 import { SAVED_SECRET_MASK } from "../lib/ai-model-vendors";
-import { FfApiConnectionCard } from "./ff-api-connection";
 import { AdminCreatorSkills } from "./admin-creator-skills";
 import { ModelSelect } from "./model-select";
 import { useModalKeyboard } from "../lib/modal-keyboard";
@@ -41,23 +41,6 @@ const DESCRIPTIONS: Record<PageFeature, string> = {
 
 function Icon({ name, size = 16 }: { name: string; size?: number }) {
   return <img src={`/design/tailadmin-v2/icon-${name}.svg`} width={size} height={size} alt="" />;
-}
-
-function ConfigIntro({ manage = false }: { manage?: boolean }) {
-  return (
-    <header className={styles.bindingIntro}>
-      <h1>模型与密钥</h1>
-      {manage && (
-        <>
-          <p>每个渠道只需保存一次密钥，各创作功能独立选择模型。</p>
-          <a className={styles.manageLink} href="/admin/ai-models">
-            <Icon name="key-round" />
-            管理渠道
-          </a>
-        </>
-      )}
-    </header>
-  );
 }
 
 function readSelection(): {
@@ -197,7 +180,13 @@ export function FeatureConfig() {
     setFailed(false);
     setView(null);
     void refresh();
+    // A trip to channel settings can invalidate an earlier verification.
+    const onRestore = (event: PageTransitionEvent) => {
+      if (event.persisted) void refresh();
+    };
+    window.addEventListener("pageshow", onRestore);
     return () => {
+      window.removeEventListener("pageshow", onRestore);
       viewEpoch.current++;
     };
   }, [refresh, gate]);
@@ -277,7 +266,7 @@ export function FeatureConfig() {
     replaceSelection(feature, priorVendor.current);
   }
 
-  function beginConfigure(target: FeatureKey, ffModel?: string) {
+  function beginConfigure(target: FeatureKey) {
     const row = view?.features.find((entry) => entry.feature === target);
     if (!row) return;
     selectionVersion.current++;
@@ -286,11 +275,11 @@ export function FeatureConfig() {
       (entry) => entry.connected && entry.vendor === priorVendor.current,
     );
     const current = row.slots.find((entry) => entry.connected && entry.vendor === row.live?.vendor);
-    const next = ffModel ? "ff-api" : ((preferred ?? pendingDraft(row) ?? current)?.vendor ?? null);
+    const next = (preferred ?? pendingDraft(row) ?? current)?.vendor ?? null;
     setChosen(target);
     setVendor(next);
     setRebind(false);
-    setEditedModel(ffModel ?? null);
+    setEditedModel(null);
     setEditing(true);
     setError(null);
     replaceSelection(target, next);
@@ -385,7 +374,7 @@ export function FeatureConfig() {
   if (gate !== "ready") {
     return (
       <AdminFrame>
-        <ConfigIntro />
+        <AiModelsHeader current="features" />
         <AdminGateView gate={gate} onRetry={gate === "failed" ? reload : undefined} />
       </AdminFrame>
     );
@@ -393,7 +382,7 @@ export function FeatureConfig() {
   if (failed) {
     return (
       <AdminFrame>
-        <ConfigIntro />
+        <AiModelsHeader current="features" />
         <AdminGateView
           gate="failed"
           onRetry={() => {
@@ -407,7 +396,7 @@ export function FeatureConfig() {
   if (!view || !card) {
     return (
       <AdminFrame>
-        <ConfigIntro />
+        <AiModelsHeader current="features" />
         <AdminGateView gate="loading" />
       </AdminFrame>
     );
@@ -415,25 +404,8 @@ export function FeatureConfig() {
 
   return (
     <AdminFrame>
-      <ConfigIntro manage />
-      <FfApiConnectionCard
-        onChanged={refresh}
-        onChooseModel={(id) => beginConfigure("writing", id)}
-      />
+      <AiModelsHeader current="features" />
       <FeatureBindings view={view} selected={feature} onEdit={beginConfigure} />
-      <aside className={styles.billing}>
-        <span>
-          <Icon name="chart" size={18} />
-        </span>
-        <div>
-          <strong>计费与额度</strong>
-          <p>FF API 按模型计费，红果按会员额度计次。</p>
-        </div>
-        <a href="/admin/usage">
-          调用记录
-          <Icon name="chevron-right" size={12} />
-        </a>
-      </aside>
       {editing && card ? (
         <div className={`${styles.modal} ${styles.drawerBackdrop}`} hidden={Boolean(dialog)}>
           <div
@@ -639,14 +611,6 @@ function FeatureBindings({
 }) {
   return (
     <section className={styles.bindings} aria-label="功能绑定">
-      <header className={styles.bindingHead}>
-        <h2>功能绑定</h2>
-        <p>先验证草稿，再启用新模型。已提交的任务沿用原配置。</p>
-        <span>
-          <Icon name="panels-top-left" size={15} />
-          {FEATURES.length} 项功能
-        </span>
-      </header>
       <div role="table" aria-label="功能绑定">
         <div className={styles.bindingColumns} role="row">
           {["创作功能", "接入渠道", "生效模型", "配置状态", "操作"].map((name) => (
@@ -765,7 +729,7 @@ function Editor({
     <section className={styles.bindingSheet} aria-label={`${PAGE_LABEL[card.feature]}草稿`}>
       <header className={styles.sheetHead}>
         <div>
-          <small>功能配置 / 模型与密钥</small>
+          <small>功能配置</small>
           <h2>{PAGE_LABEL[card.feature]}配置</h2>
         </div>
         <button type="button" className={styles.close} onClick={onClose} aria-label="关闭面板">
@@ -832,6 +796,7 @@ function Editor({
             )}
           </p>
         )}
+        {isFF && <p className={styles.hint}>FF API 按模型计费，红果按会员额度计次。</p>}
         {slot &&
           (isFF && hasKey ? (
             <p className={styles.ffNote}>

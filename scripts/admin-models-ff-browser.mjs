@@ -50,13 +50,26 @@ export async function checkFfBindings(page, output, evidence) {
     evidence.screenshots.push({ file, ...page.viewportSize() });
   };
   page.setDefaultTimeout(8000);
+  const tabs = page.getByRole("navigation", { name: "模型管理" });
+  const openFf = async () => {
+    await button("配置编剧").waitFor();
+    assert.equal(await page.getByRole("region", { name: "FF API 接入" }).count(), 0);
+    assert.equal(await button("同步模型").count(), 0);
+    await tabs.getByRole("link", { name: "渠道与密钥", exact: true }).click();
+    await tabs.locator('a[aria-current="page"][href="/admin/ai-models"]').waitFor();
+    await page.locator('[data-channel="ff-api"]').getByRole("link", { name: "FF API 接入设置" }).click();
+    await page.getByRole("region", { name: "FF API 接入" }).waitFor();
+  };
   const original = await live();
-  await button("接入设置").click();
+  await openFf();
+  await button("添加密钥").click();
   assert.equal(await page.getByLabel("服务地址").inputValue(), "https://api.playhubs.cn/v1");
   await page.getByLabel("API Key",{exact:true}).fill(key);
   await button("保存密钥").click();
   await page.getByRole("dialog").waitFor({state:"hidden"});
   await expectCalls(0,0);
+  await button("管理密钥").waitFor();
+  await shot("desktop-settings");
   await button("同步模型").click();
   await button("查看模型目录").click();
   await page.getByRole("searchbox").fill(models[0]);
@@ -84,11 +97,14 @@ export async function checkFfBindings(page, output, evidence) {
   await page.reload();
   assert.equal((await live()).vendor,"ff-api");
   assert.equal((await live()).model,models[0]);
-  await button("查看模型目录").waitFor();
+  await page.locator('[data-feature="writing"]').getByText(models[0],{exact:true}).waitFor();
   await shot("desktop");
   const start = page.url();
   await page.setViewportSize({width:390,height:844});
   await shot("mobile");
+  await openFf();
+  await button("管理密钥").waitFor();
+  await shot("mobile-settings");
   await button("查看模型目录").click();
   await page.getByRole("searchbox").fill(models[1]);
   await button("用于编剧").click();
@@ -96,7 +112,7 @@ export async function checkFfBindings(page, output, evidence) {
   await shot("mobile-edit");
   // Navigate away without saving. Read-only browsing cannot change the live selection.
   await page.goto(start);
-  await page.getByRole("link",{name:"管理渠道",exact:true}).click();
+  await page.getByRole("link",{name:"渠道与密钥",exact:true}).click();
   const mini = page.locator('[data-channel="minimax"]');
   await mini.getByRole("button",{name:"添加密钥"}).click();
   await page.getByLabel("API Key",{exact:true}).fill("fixture-not-a-voice-key");
@@ -105,7 +121,8 @@ export async function checkFfBindings(page, output, evidence) {
   await shot("mobile-channels");
   await page.setViewportSize({width:1440,height:1000});
   await shot("desktop-channels");
-  await page.goto(new URL("/admin/features?feature=writing",start).href);
+  await tabs.getByRole("link", { name: "功能配置", exact: true }).click();
+  await tabs.locator('a[aria-current="page"][href="/admin/features"]').waitFor();
   assert.equal((await live()).model,models[0]);
   await expectCalls(1,1);
   await button("配置配音").click();

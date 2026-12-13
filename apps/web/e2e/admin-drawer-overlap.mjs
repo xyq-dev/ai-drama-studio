@@ -17,7 +17,7 @@ const entry = `import React from 'react';import{createRoot}from'react-dom/client
 const navigationStub = resolve(import.meta.dirname, "admin-drawer-navigation-stub.mjs");
 const evidence = { kind: "chromium-admin-shell-drawer-overlap", externalRequests: 0, checks: [], errors: [] };
 
-const NAV_LINKS = ["AI 大模型", "功能配置", "作品管理", "素材库", "生成任务", "调用记录", "用户与权限", "操作日志"];
+const NAV_LINKS = ["AI 大模型", "作品管理", "素材库", "生成任务", "调用记录", "用户与权限", "会员管理", "操作日志"];
 
 function intersects(a, b) {
   return a.x < b.right - 0.5 && a.right > b.x + 0.5 && a.y < b.bottom - 0.5 && a.bottom > b.y + 0.5;
@@ -105,7 +105,7 @@ try {
     });
     await page.goto("http://127.0.0.1:3866/");
     // The stub path is /admin/features, so the mobile opener is named for that category (admin-shell nav contract).
-    const opener = page.getByRole("button", { name: "打开功能配置目录", exact: true });
+    const opener = page.getByRole("button", { name: "打开AI 大模型目录", exact: true });
     assert.equal(await opener.getAttribute("aria-expanded"), "false", "mobile drawer opener should start collapsed");
     await opener.click();
     const dialog = page.getByRole("dialog", { name: "管理导航" });
@@ -114,6 +114,7 @@ try {
     const account = dialog.locator("div").filter({ hasText: "平台管理员" }).filter({ hasText: "已登录" }).filter({ hasText: "返回创作中心" }).filter({ hasText: "退出" });
     assert.equal(await account.count(), 1, "account block should be the single footer");
     assert.equal(await nav.getByText("规划中的栏目", { exact: true }).count(), 0);
+    assert.equal(await nav.getByRole("link", { name: "功能配置" }).count(), 0);
     const creationRow = nav.getByRole("link", { name: "作品管理", exact: true });
     await page.screenshot({ path: resolve(output, `drawer-${viewport.width}x${viewport.height}.png`) });
 

@@ -20,6 +20,7 @@ import { createRoot } from "react-dom/client";
 import "/src/app/globals.css";
 import { AdminShell } from "/src/components/admin-shell.tsx";
 import { AdminDirectory } from "/src/components/admin-directory.tsx";
+import { AdminUsersScreen } from "/src/components/admin-users-screen.tsx";
 
 const params = new URLSearchParams(location.search);
 const kind = params.get("kind") || "works";
@@ -48,7 +49,6 @@ const jobs = [
   { id: "j6", code: "JOB-2142", typeLabel: "分镜生图", subject: "城南旧事·番外 / 第 1 集", updatedAt: "2026-11-21T10:22:00.000Z", status: "queued", statusLabel: "排队中", action: "view" },
 ];
 const users = [
-  { id: "operator", displayName: "平台管理员", username: "admin", role: "operator", roleLabel: "平台管理员", status: "ACTIVE", statusLabel: "已启用", activityAt: null, activitySource: "unknown", mutable: false },
   { id: "u1", displayName: "linxia", username: "linxia", role: "creator", roleLabel: "创作者", status: "ACTIVE", statusLabel: "已启用", activityAt: "2026-11-21T10:18:24.000Z", activitySource: "updated_at", mutable: true },
   { id: "u2", displayName: "aze", username: "aze", role: "creator", roleLabel: "创作者", status: "ACTIVE", statusLabel: "已启用", activityAt: "2026-11-20T13:00:00.000Z", activitySource: "updated_at", mutable: true },
   { id: "u3", displayName: "zhouyu", username: "zhouyu", role: "creator", roleLabel: "创作者", status: "DISABLED", statusLabel: "已停用", activityAt: "2026-11-12T01:18:00.000Z", activitySource: "updated_at", mutable: true },
@@ -75,7 +75,8 @@ globalThis.fetch = async (input) => {
   const items = lists[kind] || [];
   return json({ items, total: items.length, owners: [{ id: "u1", name: "linxia" }], projects: [{ id: "p1", title: "雨夜来信" }], actors: ["平台管理员"], storage: "ready" });
 };
-createRoot(document.getElementById("root")).render(React.createElement(AdminShell, null, React.createElement(AdminDirectory, { kind })));
+const content = kind === "users" ? React.createElement(AdminUsersScreen) : React.createElement(AdminDirectory, { kind });
+createRoot(document.getElementById("root")).render(React.createElement(AdminShell, null, content));
 `;
 
 const server = await createServer({

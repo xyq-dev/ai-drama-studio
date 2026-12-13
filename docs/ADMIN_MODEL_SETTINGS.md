@@ -1,5 +1,7 @@
 # 管理员模型配置
 
+> 下文保留早期界面记录。现统一进入「AI 大模型」，在「功能配置」和「渠道与密钥」之间切换，详见[后台入口与操作对照](design/admin-simplify/README.md)。
+
 入口：`/admin/models`（`/admin` 跳转）。这是独立的管理员入口，不加入创作者导航。
 支持文本创作的 DeepSeek、Claude（Anthropic 官方 API）与 OpenAI 三家：密钥、固定官方端点、模型白名单、默认供应商、每日调用次数和同时运行数。
 千问已退役：后台没有它的入口，也不能设为默认供应商；历史任务仍按真实供应商显示。DeepSeek 于 2026-10-17 重新接入；2026-11-23 起官方 API Key 在「AI 大模型 → DeepSeek」填写，保存密钥不会切换当前编剧供应商，需在「功能配置 → 编剧」选择模型并检测、启用。旧版配置中的 DeepSeek Key 不会恢复，环境变量 `DEEPSEEK_*` 不读取。详见 [`OPENAI_CLAUDE_WRITING.md`](OPENAI_CLAUDE_WRITING.md) 与 [`DEEPSEEK_WRITING.md`](DEEPSEEK_WRITING.md)。

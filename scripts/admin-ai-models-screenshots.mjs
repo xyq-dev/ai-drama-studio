@@ -48,7 +48,7 @@ async function assertClean(page, name) {
 }
 
 async function setWritingKey(page, vendor, fixtureKey, modelId) {
-  await gotoReady(page, "/admin/ai-models", "渠道与密钥");
+  await gotoReady(page, "/admin/ai-models", "AI 大模型");
   await page.locator(`[data-channel="${vendor}"]`).getByRole("button", { name: /添加密钥|管理密钥/ }).click();
   const editor = page.getByRole("dialog");
   const replace = editor.getByRole("button", { name: "更换" });
@@ -57,7 +57,7 @@ async function setWritingKey(page, vendor, fixtureKey, modelId) {
   if (vendor === "bailian") await editor.getByLabel("业务空间 ID").fill("llm-isolated");
   await editor.getByRole("button", { name: "保存密钥" }).click();
   await editor.waitFor({ state: "detached" });
-  await gotoReady(page, "/admin/features?feature=writing", "模型与密钥");
+  await gotoReady(page, "/admin/features?feature=writing", "AI 大模型");
   await page.getByRole("button", { name: "配置编剧" }).click();
   await chooseWritingModel(page, vendor, modelId);
   const rebind = page.getByRole("checkbox", { name: /使用渠道最新密钥/ });
@@ -158,7 +158,7 @@ async function signIn(page) {
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await page.waitForURL((url) => url.pathname !== "/login");
   await page.goto(`${origin}/admin/ai-models`);
-  await page.getByRole("heading", { name: "渠道与密钥", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "AI 大模型", exact: true }).waitFor();
 }
 
 async function gotoReady(page, path, heading) {
@@ -181,7 +181,7 @@ async function openMenu(page, category) {
 }
 
 async function walkDesktop(page) {
-  await gotoReady(page, "/admin/ai-models", "渠道与密钥");
+  await gotoReady(page, "/admin/ai-models", "AI 大模型");
   await shot(page, "desktop-vendor-catalog-empty");
   assert.equal(
     await page.getByText("演示", { exact: true }).count(),
@@ -212,14 +212,14 @@ async function walkDesktop(page) {
   assert.equal(await page.getByText("检测通过", { exact: true }).count(), 0);
   await shot(page, "desktop-openai-model-list-read");
 
-  await gotoReady(page, "/admin/ai-models", "渠道与密钥");
+  await gotoReady(page, "/admin/ai-models", "AI 大模型");
   await page
     .getByText("密钥已保存 · 连接待测试")
     .waitFor({ state: "detached" })
     .catch(() => {});
   await shot(page, "desktop-vendor-catalog-openai-saved");
 
-  await gotoReady(page, "/admin/features?feature=writing", "模型与密钥");
+  await gotoReady(page, "/admin/features?feature=writing", "AI 大模型");
   await page.getByRole("button", { name: "配置编剧" }).waitFor();
   assert.equal(await page.getByRole("region", { name: "配置变更" }).count(), 0);
   await shot(page, "desktop-writing-current-empty");
@@ -311,7 +311,7 @@ async function walkDesktop(page) {
 
 async function walkMobile(page) {
   // Vendor path after OpenAI already saved in the desktop walk (same vault).
-  await gotoReady(page, "/admin/ai-models", "渠道与密钥");
+  await gotoReady(page, "/admin/ai-models", "AI 大模型");
   await shot(page, "mobile-vendor-catalog");
   await openMenu(page, "AI 大模型");
   await shot(page, "mobile-ai-models-menu");
@@ -322,14 +322,14 @@ async function walkMobile(page) {
   await page.getByText("密钥已保存 · 连接待测试").first().waitFor();
   await shot(page, "mobile-openai-settings");
 
-  await gotoReady(page, "/admin/features?feature=writing", "模型与密钥");
+  await gotoReady(page, "/admin/features?feature=writing", "AI 大模型");
   // After desktop walk, writing is enabled on Bailian and leftover test receipts are cleared.
   await page
     .locator('[data-feature="writing"]')
     .getByText("已启用", { exact: true })
     .waitFor();
   await shot(page, "mobile-writing-enabled");
-  await openMenu(page, "功能配置");
+  await openMenu(page, "AI 大模型");
   await shot(page, "mobile-feature-config-menu");
   await page.getByRole("button", { name: "关闭菜单" }).click();
 }
@@ -367,7 +367,7 @@ try {
   await walkMobile(mobilePage);
 
   // Mobile writing states. Each primary action is scrolled into view, hit-tested, and clicked.
-  await gotoReady(mobilePage, "/admin/features?feature=writing", "模型与密钥");
+  await gotoReady(mobilePage, "/admin/features?feature=writing", "AI 大模型");
   await setWritingKey(mobilePage, "deepseek", KEYS.deepseekFail, "deepseek-flash");
   await mobilePage.getByRole("button", { name: "保存草稿", exact: true }).click();
   await mobilePage.getByText("草稿已保存 · 待验证").waitFor();

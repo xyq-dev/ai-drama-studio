@@ -65,13 +65,13 @@ async function capture(page, name) {
 async function signIn(page) {
   await page.getByLabel("密码", { exact: true }).fill(password);
   await page.getByRole("button", { name: "登录", exact: true }).click();
-  await page.getByRole("heading", { name: "模型与密钥", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "AI 大模型", exact: true }).waitFor();
 }
 async function signOut(page) {
   const logout = page.getByRole("button", { name: "退出", exact: true });
   // On narrow viewports the admin footer lives in the drawer; open it before signing out.
   if (!(await logout.isVisible())) {
-    await page.getByRole("button", { name: "打开功能配置目录" }).click();
+    await page.getByRole("button", { name: "打开AI 大模型目录" }).click();
     await page.getByRole("dialog", { name: "管理导航" }).waitFor();
   }
   await logout.click();
@@ -123,7 +123,11 @@ try {
   assert.equal(new URL(page.url()).searchParams.get("feature"), "writing");
   assert.equal(await page.getByRole("button", { name: "保存设置", exact: true }).count(), 0, "the retired text-model form is not a second configuration UI");
   assert.equal(await page.getByRole("link", { name: "文本模型", exact: true }).count(), 0);
-  assert.equal(await page.getByRole("link", { name: "功能配置", exact: true }).first().getAttribute("href"), "/admin/features");
+  const sidebar = page.getByRole("navigation", { name: "管理菜单" });
+  assert.equal(await sidebar.getByRole("link", { name: "AI 大模型", exact: true }).getAttribute("href"), "/admin/features");
+  assert.equal(await sidebar.getByRole("link", { name: "功能配置" }).count(), 0);
+  const tabs = page.getByRole("navigation", { name: "模型管理" });
+  assert.equal(await tabs.getByRole("link", { name: "功能配置" }).getAttribute("aria-current"), "page");
   await capture(page, "desktop-models-empty");
   const cookies = await context.cookies();
   const session = cookies.find((cookie) => cookie.name === "ads_session");
@@ -142,7 +146,7 @@ try {
   await capture(page, "desktop-model-picker");
   await capture(page, "desktop-models-saved");
   await page.reload();
-  await page.getByRole("heading", { name: "模型与密钥", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "AI 大模型", exact: true }).waitFor();
   assert.equal((await readView(page)).savedRevision, 0);
   const storage = await page.evaluate(() => ({ local: Object.values(localStorage), session: Object.values(sessionStorage), cookie: document.cookie }));
   assert.equal(leaked.some((secret) => JSON.stringify(storage).includes(secret)), false);
@@ -158,12 +162,13 @@ try {
   await signIn(page);
   assert.equal((await readView(page)).savedRevision, 0);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("heading", { name: "模型与密钥", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "AI 大模型", exact: true }).waitFor();
   await capture(page, "mobile-models-saved");
-  await page.getByRole("button", { name: "打开功能配置目录" }).click();
+  await page.getByRole("button", { name: "打开AI 大模型目录" }).click();
   const drawer = page.getByRole("dialog", { name: "管理导航" });
   await drawer.waitFor();
-  assert.equal(await drawer.getByRole("link", { name: "功能配置", exact: true }).getAttribute("href"), "/admin/features");
+  assert.equal(await drawer.getByRole("link", { name: "AI 大模型", exact: true }).getAttribute("href"), "/admin/features");
+  assert.equal(await drawer.getByRole("link", { name: "功能配置" }).count(), 0);
   assert.equal(await drawer.getByRole("link", { name: "调用记录", exact: true }).getAttribute("href"), "/admin/usage");
   assert.equal(await drawer.getByRole("link", { name: "文本模型", exact: true }).count(), 0);
   await capture(page, "mobile-openai");
