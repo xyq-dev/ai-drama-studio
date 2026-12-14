@@ -3,10 +3,10 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useModalKeyboard } from "../lib/modal-keyboard";
 import { withSession } from "../lib/site-session";
-import type { ManagedWork } from "./admin-work-management";
+import type { ManagedWork, TrashedWork } from "./admin-work-management";
 import styles from "./admin-directory.module.css";
 
-export type WorkOperation = { mode: "trash" | "restore"; works: ManagedWork[] };
+export type WorkOperation = { mode: "trash" | "restore"; works: (Pick<ManagedWork, "id" | "title" | "ownerName"> | TrashedWork)[] };
 export type WorkResult = { summary: string; details: { id: string; title: string; message: string }[] };
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 type Checked = { id: string; eligible: boolean; version: number | null; message: string | null; title?: string; ownerName?: string };
@@ -23,6 +23,7 @@ export function AdminWorkActionDialog({ operation, fetchImpl, onClose }: {
   const trash = operation.mode === "trash";
   const [checks, setChecks] = useState<Checked[] | null>(null);
   const [previewError, setPreviewError] = useState("");
+  const [denied, setDenied] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [reason, setReason] = useState("");
   const [reasonError, setReasonError] = useState("");
@@ -46,6 +47,12 @@ export function AdminWorkActionDialog({ operation, fetchImpl, onClose }: {
         const res = await withSession(fetchImpl)("/api/v1/admin/works/trash-preview", {
           ...jsonPost({ ids: operation.works.map(row => row.id) }), signal: controller.signal,
         });
+        if (controller.signal.aborted) return;
+        if (res.status === 403) {
+          setDenied(true);
+          setPreviewError("无法核对作品，请刷新页面并确认回收站管理权限。");
+          return;
+        }
         const body = await res.json() as { items?: Checked[]; error?: { message?: string } };
         if (controller.signal.aborted) return;
         if (!res.ok || !Array.isArray(body.items)) {
@@ -123,7 +130,7 @@ export function AdminWorkActionDialog({ operation, fetchImpl, onClose }: {
       </div>
       <p>{trash ? "移入后，创作者将无法打开这些作品。恢复后可继续创作。" : "恢复后，原创作者可在「我的作品」继续编辑。"}</p>
       {previewError ? <div role="alert" className={styles.workState}>{previewError}
-        <button type="button" className={styles.secondary} onClick={() => { setPreviewError(""); setAttempt(n => n + 1); }}>重新核对</button>
+        {!denied && <button type="button" className={styles.secondary} onClick={() => { setPreviewError(""); setAttempt(n => n + 1); }}>重新核对</button>}
       </div> : waiting ? <p role="status">正在核对所选作品…</p> : <>
         <section className={styles.workCheck}><h3>{trash ? "可移入" : "可恢复"} · {available.length} 部</h3>
           <ul>{available.map(item => <li key={item.id}><span>{item.title}</span><span>{item.ownerName}</span></li>)}</ul>
@@ -134,13 +141,13 @@ export function AdminWorkActionDialog({ operation, fetchImpl, onClose }: {
       </>}
       {trash && <label className={styles.field}><span>操作原因</span>
         <textarea ref={field} value={reason} maxLength={300} aria-invalid={Boolean(reasonError)} aria-describedby={reasonError ? fieldError : undefined}
-          disabled={saving} onChange={e => { setReason(e.target.value); if (e.target.value.trim()) setReasonError(""); }} />
+          disabled={saving || denied} onChange={e => { setReason(e.target.value); if (e.target.value.trim()) setReasonError(""); }} />
       </label>}
       {reasonError && <p id={fieldError} className={styles.workInvalid} role="alert">{reasonError}</p>}
       <div className={styles.dialogActions}>
         <button ref={cancel} type="button" className={styles.secondary} disabled={saving} onClick={close}>取消</button>
         <button type="submit" className={trash ? styles.danger : styles.primary} disabled={waiting || saving || !available.length}>
-          {saving ? "正在处理…" : waiting ? "等待核对" : `确认${trash ? "移入" : "恢复"} ${available.length} 部`}
+          {saving ? "正在处理…" : previewError ? "无法移入" : waiting ? "等待核对" : `确认${trash ? "移入" : "恢复"} ${available.length} 部`}
         </button>
       </div>
     </form>

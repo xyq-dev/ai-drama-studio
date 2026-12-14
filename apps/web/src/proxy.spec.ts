@@ -113,3 +113,31 @@ describe("page proxy", () => {
     }
   });
 });
+
+describe("studio trash routing uses the authenticated session", () => {
+  const permissions = ["review_works", "manage_works"];
+  const staff = { authenticated: true, role: "operator", staffId: "staff-1", permissions };
+  it.each([
+    [{ enabled: false }, "personal"],
+    [{ authenticated: true, role: "creator", staffId: null, permissions }, "personal"],
+    [{ ...staff, staffId: null }, "personal"],
+    [staff, "admin"],
+    [{ ...staff, permissions: ["review_works"] }, "denied"],
+    [{ ...staff, permissions: ["manage_works"] }, "denied"],
+    [{ ...staff, permissions: "review_works,manage_works" }, "denied"],
+    [{ ...staff, staffId: "" }, "denied"],
+    [{ ...staff, staffId: undefined }, "denied"],
+  ] as const)("routes %j to %s and overwrites any caller hint", async (body, access) => {
+    vi.stubGlobal("fetch", vi.fn(async () => json(body)));
+    const headers = { "x-studio-trash-access": access === "admin" ? "personal" : "admin" };
+    const response = await proxy(new NextRequest("https://drama.example.test/studio", { headers }));
+    expect(response.headers.get("x-middleware-request-x-studio-trash-access")).toBe(access);
+    expect(response.headers.get("x-studio-trash-access")).toBeNull();
+    const bin = await proxy(new NextRequest("https://drama.example.test/studio/trash", { headers }));
+    if (access === "personal") expect(bin.headers.get("x-middleware-next")).toBe("1");
+    else {
+      expect(bin.headers.get("location")).toBe("https://drama.example.test" + (access === "admin" ? "/admin/works?tab=trash" : "/studio"));
+      expect(bin.headers.get("cache-control")).toBe("private, no-store");
+    }
+  });
+});

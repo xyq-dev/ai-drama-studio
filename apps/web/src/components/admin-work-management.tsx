@@ -72,6 +72,7 @@ export function AdminWorkManagement({ wide, fetchImpl, onWork }: {
   const [history, setHistory] = useState<string[]>([]);
   const [epoch, setEpoch] = useState(0);
   const [canManage, setCanManage] = useState(false);
+  const initialViewChecked = useRef(false);
   const [owners, setOwners] = useState<Page["owners"]>([]);
   const [loaded, setLoaded] = useState<{ key: string; page: Page } | null>(null);
   const [failed, setFailed] = useState("");
@@ -114,6 +115,14 @@ export function AdminWorkManagement({ wide, fetchImpl, onWork }: {
         if (tab === "active") {
           setCanManage(body.canManageWorks === true);
           setOwners(body.owners ?? []);
+          // Resolve the deep link once, only after the server confirms management access.
+          if (!initialViewChecked.current) {
+            initialViewChecked.current = true;
+            if (new URLSearchParams(window.location.search).get("tab") === "trash") {
+              if (body.canManageWorks === true) setTab("trash");
+              else setReport({ summary: "回收站暂不可用，请确认管理权限和审计服务状态。", details: [] });
+            }
+          }
         }
         setFailed("");
         setLoaded({ key, page: body });
@@ -137,6 +146,10 @@ export function AdminWorkManagement({ wide, fetchImpl, onWork }: {
   }
   function switchTab(next: Tab) {
     if (next === tab) return;
+    const url = new URL(window.location.href);
+    if (next === "trash") url.searchParams.set("tab", "trash");
+    else url.searchParams.delete("tab");
+    window.history.replaceState(window.history.state, "", url);
     resetFilter();
     setQ(""); setStatus("all"); setOwner("all"); setTab(next);
   }

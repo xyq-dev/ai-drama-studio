@@ -11,7 +11,7 @@ function response(body: unknown) { return new Response(JSON.stringify(body), { h
 const page = (items = [work, another], nextCursor: string | null = null) =>
   response({ canManageWorks: true, items, total: 2, nextCursor, owners: [] });
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); window.history.replaceState(null, "", "/"); vi.unstubAllGlobals(); });
 
 it.each([true, false])("keeps reviewing available without recycling or exporting controls (wide=%s)", async wide => {
   const onWork = vi.fn();
@@ -127,4 +127,26 @@ it("exports only the chosen data with UTF-8 BOM, CSV quotes and neutralized form
   expect(csv).toContain(`"' ＠test"`);
   expect(csv).toContain('"2026-11-23 14:00"');
   expect(csv).not.toContain("review");
+});
+
+it.each([true, false])("checks server readiness before opening the linked trash tab (ready=%s)", async ready => {
+  window.history.replaceState(null, "", "/admin/works?tab=trash");
+  const paths: string[] = [];
+  const fetchImpl = async (url: string) => {
+    paths.push(url);
+    return response({ items: [], total: 0, canManageWorks: ready });
+  };
+  render(<AdminWorkManagement wide fetchImpl={fetchImpl} onWork={vi.fn()} />);
+  if (ready) {
+    expect(await screen.findByText("回收站是空的")).toBeTruthy();
+    expect(paths).toEqual([base, base + "/trash"]);
+    fireEvent.click(screen.getByRole("button", { name: "全部作品" }));
+    expect(await screen.findByText("还没有作品")).toBeTruthy();
+    expect(window.location.search).toBe("");
+    expect(paths).toEqual([base, base + "/trash", base]);
+  } else {
+    expect(await screen.findByText(/回收站暂不可用/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "回收站" })).toBeNull();
+    expect(paths).toEqual([base]);
+  }
 });

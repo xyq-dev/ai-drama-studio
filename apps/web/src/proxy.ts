@@ -1,5 +1,7 @@
+import { sessionAllowsStaffPermission } from "@ai-drama/domain/staff-access";
 import { NextResponse, type NextRequest } from "next/server";
 import { resolveApiUpstream } from "./lib/api-upstream";
+import { ADMIN_TRASH_URL, TRASH_ACCESS_HEADER, type ProjectTrashAccess } from "./lib/project-trash-access";
 import { loginUrl, operatorWorkReviewUrl, type LoginReason } from "./lib/site-session";
 
 /**
@@ -20,6 +22,7 @@ export type PageSession = {
   role?: PageRole;
   /** False when the API reports site login is switched off (legacy open mode). */
   siteLoginEnabled: boolean;
+  trashAccess?: ProjectTrashAccess;
 };
 
 const SESSION_COOKIES = ["__Host-ads_session", "ads_session"];
@@ -35,6 +38,25 @@ export function isStorageSettingsPath(pathname: string): boolean {
 /** Operator console HTML. Creators are sent to /studio before the admin shell is rendered. */
 export function isAdminPath(pathname: string): boolean {
   return pathname === ADMIN_PREFIX || pathname.startsWith(`${ADMIN_PREFIX}/`);
+}
+
+// Only a routing hint for the UI. The API rechecks permissions, audit readiness and versions.
+type SessionResponse = {
+  enabled?: unknown; authenticated?: unknown; role?: unknown; staffId?: unknown; permissions?: unknown;
+};
+
+function projectTrashAccess(session: SessionResponse): ProjectTrashAccess {
+  if (session.enabled === false) return "personal";
+  if (session.authenticated !== true) return "denied";
+  const { role, staffId, permissions } = session;
+  if (role === "creator" && staffId == null) return "personal";
+  if (role !== "operator") return "denied";
+  // The legacy environment operator has no staff binding and retains the personal bin.
+  if (staffId === null) return "personal";
+  if (typeof staffId !== "string" || !staffId.trim() || !Array.isArray(permissions)) return "denied";
+  const staff = { role, staffId, permissions } as const;
+  return sessionAllowsStaffPermission({ ...staff, required: "review_works" })
+    && sessionAllowsStaffPermission({ ...staff, required: "manage_works" }) ? "admin" : "denied";
 }
 
 export async function pageSession(cookie: string | null, fetchImpl: typeof fetch = fetch): Promise<PageSession> {
@@ -54,16 +76,12 @@ export async function pageSession(cookie: string | null, fetchImpl: typeof fetch
   }
   if (response.status !== 200) return { access: "unavailable", siteLoginEnabled: true };
   try {
-    const body = await response.json() as {
-      enabled?: unknown;
-      authenticated?: unknown;
-      role?: unknown;
-    };
+    const body = await response.json() as SessionResponse;
     // Login switched off on the API: the site keeps its earlier behaviour (protected in front of the app, if at all).
-    if (body.enabled === false) return { access: "allowed", siteLoginEnabled: false };
+    if (body.enabled === false) return { access: "allowed", siteLoginEnabled: false, trashAccess: "personal" };
     if (body.authenticated !== true) return { access: "signed-out", siteLoginEnabled: true };
     const role = body.role === "operator" || body.role === "creator" ? body.role : undefined;
-    return { access: "allowed", siteLoginEnabled: true, role };
+    return { access: "allowed", siteLoginEnabled: true, role, trashAccess: projectTrashAccess(body) };
   } catch {
     return { access: "unavailable", siteLoginEnabled: true };
   }
@@ -85,6 +103,9 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   }
   const pathname = request.nextUrl.pathname;
   let destination = operatorWorkReviewUrl(pathname, session.role);
+  if (pathname === "/studio/trash" && session.trashAccess !== "personal") {
+    destination = session.trashAccess === "admin" ? ADMIN_TRASH_URL : "/studio";
+  }
   // Creators never receive the admin shell or the storage settings form.
   if (session.siteLoginEnabled && (isAdminPath(pathname) || isStorageSettingsPath(pathname)) && session.role !== "operator") {
     destination = "/studio";
@@ -93,6 +114,12 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
     const response = NextResponse.redirect(new URL(destination, request.nextUrl.origin), 307);
     response.headers.set("Cache-Control", "private, no-store");
     return response;
+  }
+  if (pathname === "/studio") {
+    // Replace any browser-supplied hint with the result of the existing server session check.
+    const headers = new Headers(request.headers);
+    headers.set(TRASH_ACCESS_HEADER, session.trashAccess ?? "denied");
+    return NextResponse.next({ request: { headers } });
   }
   return NextResponse.next();
 }

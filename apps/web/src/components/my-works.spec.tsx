@@ -188,3 +188,86 @@ it("selects only displayed rows, keeps appended rows unselected, and clears sele
   await waitFor(() => expect(screen.getByText("已选 0 部")).toBeTruthy());
   expect((screen.getByRole("button", { name: "移入回收站" }) as HTMLButtonElement).disabled).toBe(true);
 });
+
+describe("管理员在我的作品管理回收站", () => {
+  const works = Array.from({ length: 6 }, (_, i) => project({ id: "work-" + i, title: "测试作品" + i }));
+  const preview = "/api/v1/admin/works/trash-preview";
+  const trash = "/api/v1/admin/works/trash";
+  const selectAll = async () => {
+    await screen.findByRole("heading", { name: works[0]!.title });
+    fireEvent.click(screen.getByRole("checkbox", { name: "全选已显示作品" }));
+    return screen.getByRole<HTMLButtonElement>("button", { name: "移入回收站" });
+  };
+
+  it("previews six once, requires a reason, confirms eligible versions only and refreshes after a mixed receipt", async () => {
+    const calls: { url: string; body: unknown; csrf: string | null }[] = [];
+    let loads = 0;
+    const csrf = "a".repeat(43);
+    document.cookie = "ads_csrf=" + csrf + "; Path=/";
+    const checks = works.map(({ id }, i) => ({ id, eligible: i !== 5, version: i + 4, message: i === 5 ? "任务运行中" : null }));
+    const items = works.map((work, i) => i === 1 ? { ...work, script: { title: "灯火归途" } } : work);
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      if (url.startsWith("/api/v1/library/projects")) return json(page({ items: ++loads === 1 ? items : items.slice(4) }));
+      calls.push({ url, body: JSON.parse(String(init.body)), csrf: new Headers(init.headers).get("X-CSRF-Token") });
+      if (url === preview) return json({ items: checks });
+      if (url === trash) return json({ items: works.slice(0, 4).map(({ id }) => ({ id, status: "succeeded" })) });
+      return json({}, 403);
+    }));
+    try {
+      render(<MyWorks trashAccess="admin" />);
+      expect(screen.getByRole("link", { name: "回收站" }).getAttribute("href")).toBe("/admin/works?tab=trash");
+      fireEvent.click(await selectAll());
+      const modal = within(await screen.findByRole("dialog"));
+      const confirm = await modal.findByRole("button", { name: "确认移入 5 部" });
+      expect(modal.getByText("灯火归途")).toBeTruthy();
+      expect(modal.getByText("任务运行中")).toBeTruthy();
+      fireEvent.click(confirm);
+      expect(modal.getByText("请填写操作原因。")).toBeTruthy();
+      expect(calls).toEqual([{ url: preview, body: { ids: works.map(row => row.id) }, csrf }]);
+      fireEvent.change(modal.getByLabelText("操作原因"), { target: { value: " 清理测试作品 " } });
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      expect(await screen.findByText(/已移入回收站 4 部，跳过 1 部，结果待核对 1 部/)).toBeTruthy();
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toEqual({ url: trash, csrf, body: { reason: "清理测试作品", confirmed: true,
+        items: checks.slice(0, 5).map(({ id, version }) => ({ id, version })) } });
+      await waitFor(() => expect(screen.queryByRole("heading", { name: works[0]!.title })).toBeNull());
+      expect(loads).toBe(2);
+      expect(screen.getByText("已选 0 部")).toBeTruthy();
+      expect(screen.getByText(/《测试作品4》：结果未确认/)).toBeTruthy();
+    } finally {
+      document.cookie = "ads_csrf=; Max-Age=0; Path=/";
+    }
+  });
+
+  it("does not fall back to the creator API when a single-work administrator preview is refused", async () => {
+    const paths: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.startsWith("/api/v1/library/projects")) return json(page({ items: works.slice(0, 1) }));
+      paths.push(url);
+      return new Response(null, { status: 403 });
+    }));
+    render(<MyWorks trashAccess="admin" />);
+    const trigger = await selectAll();
+    fireEvent.click(trigger);
+    expect(await screen.findByText(/请刷新页面并确认回收站管理权限/)).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "无法移入" }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(paths).toEqual([preview]);
+    expect(screen.getByText("已选 1 部")).toBeTruthy();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it.each(["admin", "denied"] as const)("blocks oversized or unauthorized previews without blocking categories (%s)", async access => {
+    const items = access === "admin" ? Array.from({ length: 51 }, (_, i) => project({ id: String(i), title: "测试作品" + i })) : works;
+    const fetch = vi.fn(async () => json(page({ items })));
+    vi.stubGlobal("fetch", fetch);
+    render(<MyWorks trashAccess={access} />);
+    const trigger = await selectAll();
+    expect(trigger.disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "归类所选作品" }).disabled).toBe(false);
+    expect(screen.getByText(access === "admin" ? /每次最多移入 50 部/ : /当前账号不能移入回收站/)).toBeTruthy();
+    if (access === "denied") expect(screen.queryByRole("link", { name: "回收站" })).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
