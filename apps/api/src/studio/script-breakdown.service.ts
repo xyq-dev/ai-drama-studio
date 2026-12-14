@@ -129,7 +129,9 @@ export class ScriptBreakdownService {
   }
 
   private async storageReady(): Promise<boolean> {
-    return await this.deps.store.storageReady() && await this.deps.store.breakdownStorageReady();
+    if (!await this.deps.store.storageReady() || !await this.deps.store.breakdownStorageReady()) return false;
+    if (!this.deps.store.videoPromptStorageReady) return true;
+    return this.deps.store.videoPromptStorageReady();
   }
 
   /**
@@ -185,6 +187,9 @@ export class ScriptBreakdownService {
     if (!platformCreationAllowed(this.deps, token)) return failure(403, "TITLE_WRITING_FORBIDDEN");
     if (!await this.deps.store.storageReady()) return failure(503, "TITLE_WRITING_STORAGE_UNAVAILABLE");
     if (!await this.deps.store.breakdownStorageReady()) return failure(503, "SCRIPT_BREAKDOWN_STORAGE_UNAVAILABLE");
+    if (this.deps.store.videoPromptStorageReady && !await this.deps.store.videoPromptStorageReady()) {
+      return failure(503, "SCRIPT_BREAKDOWN_STORAGE_UNAVAILABLE");
+    }
     return null;
   }
 

@@ -71,6 +71,13 @@ import { openCreatorHold, requireWritingForNewProject } from "../membership/crea
 /** Title writing recovery pass. Only expired leases are fenced, so a live run is never touched. */
 const TITLE_WRITING_MAINTENANCE_MS = 15_000;
 
+function mediaSlotFor(feature: string, vendor: string) {
+  if (feature === "storyboard" && vendor === "bailian") return "DASHSCOPE_MEDIA_API_KEY" as const;
+  if (feature === "storyboard" && vendor === "openai") return "OPENAI_MEDIA_API_KEY" as const;
+  if (feature === "voice" && vendor === "minimax") return "MINIMAX_API_KEY" as const;
+  return null;
+}
+
 @Injectable()
 export class StudioRuntime implements OnModuleDestroy {
   readonly store: RuntimeStore;
@@ -290,12 +297,34 @@ export class StudioRuntime implements OnModuleDestroy {
               const settings = adminModels?.runtimeSettings();
               return settings && vendor === "openai" ? settings.providers.openai.models : null;
             },
+            classifyEnabledMediaKey: async ({ feature, vendor, secret }) => {
+              if (!adminMediaKeys) return "skipped";
+              const slot = mediaSlotFor(feature, vendor);
+              if (!slot) return "skipped";
+              return adminMediaKeys.classifyFeatureKey(slot, secret);
+            },
+            publishEnabledMediaKey: async ({ feature, vendor, secret }) => {
+              if (!adminMediaKeys) return "skipped";
+              const slot = mediaSlotFor(feature, vendor);
+              if (!slot) return "skipped";
+              return adminMediaKeys.publishFromFeature(slot, secret);
+            },
           },
         });
       } catch (error) {
         await closePostgresPool(pool);
         throw error;
       }
+    }
+    if (featureConfig && adminMediaKeys) {
+      try {
+        for (const feature of ["storyboard", "voice"] as const) {
+          const binding = await featureConfig.readBinding(feature);
+          if (binding?.source !== "enabled") continue;
+          const slot = mediaSlotFor(feature, binding.vendor);
+          if (slot) await adminMediaKeys.publishFromFeature(slot, binding.secret);
+        }
+      } catch { /* A media vault that cannot be read must not stop writing. */ }
     }
     const managed = adminModels?.runtimeSettings();
     const titleProviders = managed ? managedProviderConfigs(managed) : titleWritingProviderConfigs(env);
@@ -416,6 +445,7 @@ export class StudioRuntime implements OnModuleDestroy {
       providers: titleProviders,
       transport: createFetchTransport(),
       maxCallsPerDay,
+      ...writingBinding.engine,
       ...(env.AUTO_CREATION_RESEARCH_FETCH ? { fetchPages: createResearchFetcher({ allowedHosts }), defaultResearchUrls: [...OCEAN_ENGINE_ENTRY_URLS] } : {}),
     });
     // Shared with RealMediaService so a storyboard quote uses the same profile as its availability probe.
@@ -439,6 +469,7 @@ export class StudioRuntime implements OnModuleDestroy {
       maxActiveRuns,
       research: { fetchEnabled: env.AUTO_CREATION_RESEARCH_FETCH, allowedHosts },
       ...(configurationPending ? { configurationPending } : {}),
+      ...writingBinding.service,
       mediaImageProbe: storyboard.mediaImageProbe,
       mediaVoiceProbe: () => creatorSpeech.probe(),
       mediaVideoProbe: async () => {

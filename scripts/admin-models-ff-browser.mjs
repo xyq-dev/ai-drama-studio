@@ -133,7 +133,8 @@ export async function checkFfBindings(page, output, evidence) {
   await page.getByRole("option",{name:/speech-2.8-hd/}).click();
   await button("保存草稿").click();
   await button("验证草稿").waitFor();
-  assert(await button("验证草稿").isDisabled());
+  // MiniMax voice drafts can be verified. Saving the draft must not send a probe by itself.
+  assert.equal(await button("验证草稿").isDisabled(), false);
   await button("关闭").last().click();
   await expectCalls(1,1);
   await page.goto(start);

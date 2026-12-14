@@ -12,6 +12,7 @@ import {
 import {
   breakdownDialogueText,
   breakdownShotPromptText,
+  breakdownShotVideoPrompt,
   buildScriptBreakdownPrompt,
   lineInScript,
   normalizeForMatch,
@@ -318,6 +319,14 @@ describe("stored shot text", () => {
     expect(breakdownShotPromptText(output().scenes[0]!, shot)).toBe("便利店（夜）；近景；前景是林夏紧攥的手");
     expect(breakdownShotPromptText(output().scenes[0]!, { ...shot, firstFrame: undefined }))
       .toBe("便利店（夜）；近景；固定机位；林夏后退半步");
+    const video = breakdownShotVideoPrompt(output().scenes[0]!, shot);
+    const still = breakdownShotPromptText(output().scenes[0]!, shot);
+    expect(video).not.toBe(still);
+    expect(video).toContain("以本镜剧情图为第一帧");
+    expect(video).toContain("林夏后退半步");
+    expect(video).toContain("这不是我");
+    expect(video).not.toContain("前景是林夏紧攥的手");
+    expect(breakdownShotVideoPrompt(output().scenes[0]!, { ...shot, camera: "", action: "", dialogue: [] })).toBe("");
   });
 
   it("keeps the legacy editor's { text } shape and refuses arbitrary structures carrying text", () => {

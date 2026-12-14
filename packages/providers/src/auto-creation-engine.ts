@@ -151,6 +151,7 @@ export function newAutoRun(options: {
   callBudget: number;
   providerKey: TitleWritingStoredProviderKey;
   model: string;
+  writingCredential?: "feature";
   authorization: AutoCreationAuthorization;
   now: Date;
   /**
@@ -182,6 +183,7 @@ export function newAutoRun(options: {
     maxOutputTokens: TEXT_WRITING_MAX_OUTPUT_TOKENS,
     providerKey: options.providerKey,
     model: options.model,
+    ...(options.writingCredential === "feature" ? { writingCredential: "feature" as const } : {}),
     ...frozenProviderAdapter(options.providerKey),
     authorization: options.authorization,
   };
@@ -363,6 +365,8 @@ export interface AutoCreationEngineDeps {
   /** The public URLs a run with researchFetch reads besides its own reference URLs (the official entries). */
   defaultResearchUrls?: readonly string[];
   adapters?: Readonly<Record<TitleWritingProviderKey, WritingAdapter>>;
+  /** The enabled writing credential for this run. Absent or mismatched: the process provider is used, never a different model. */
+  featureCredential?: (run: { id: string; providerKey: string; model: string }) => Promise<{ apiKey: string; url: string; models: readonly string[] } | null>;
   clock?: () => Date;
   executorId?: string;
   leaseMs?: number;
@@ -449,8 +453,15 @@ export class AutoCreationEngine {
     }
     if (isLegacyDeepseekRun(run.input)) return this.finish(runId, "needs_attention", "legacy_provider_run");
     // Never another provider or model: the run's own, frozen ones, or nothing.
-    const provider = providerConfigFor(this.deps.providers, run.input.providerKey);
-    const adapter = provider ? (this.deps.adapters ?? WRITING_ADAPTERS)[provider.providerKey] : undefined;
+    const listed = providerConfigFor(this.deps.providers, run.input.providerKey);
+    const adapter = listed ? (this.deps.adapters ?? WRITING_ADAPTERS)[listed.providerKey] : undefined;
+    const feature = adapter ? await this.deps.featureCredential?.({ id: run.id, providerKey: run.input.providerKey, model: run.input.model }) ?? null : null;
+    if (run.input.writingCredential === "feature" && (!feature || !feature.models.includes(run.input.model))) {
+      return this.finish(runId, "needs_attention", "provider_unconfigured");
+    }
+    const provider = feature && adapter && feature.models.includes(run.input.model)
+      ? { providerKey: adapter.providerKey, ok: true as const, url: feature.url, apiKey: feature.apiKey, models: [...feature.models], missing: [] as string[], workspaceId: null }
+      : listed;
     if (!provider || !adapter || !provider.ok || !provider.models.includes(run.input.model)) {
       return this.finish(runId, "needs_attention", "provider_unconfigured");
     }

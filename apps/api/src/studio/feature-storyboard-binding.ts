@@ -6,11 +6,13 @@ import type { FeatureConfigService } from "../admin/feature-config.service";
 
 /**
  * Use the same live media credential, model and provider enablement for the creator's
- * options and quotes. A feature credential is a constraint, never a key for the worker.
+ * options and quotes. The enabled secret fills a missing process key. A different key is never replaced.
  */
 export function storyboardImageBinding(
   features: Pick<FeatureConfigService, "readBinding"> | null,
-  runtime: Pick<ServerRealMediaRuntime, "configurationForImageProvider" | "mediaEnvironment" | "enabled">,
+  runtime: Pick<ServerRealMediaRuntime, "configurationForImageProvider" | "mediaEnvironment" | "enabled"> & {
+    installMatchingMediaKey?: (provider: "dashscope-media" | "openai-media", secret: string) => boolean;
+  },
   store: Pick<RealMediaStore, "configurationStillEnabled" | "storageReady">,
 ) {
   async function readLock() {
@@ -27,6 +29,9 @@ export function storyboardImageBinding(
     client?: Parameters<RealMediaStore["configurationStillEnabled"]>[1],
   ) {
     if (lock && lock.provider !== provider) return null;
+    if (lock && lock.provider === provider && !lock.binding.modelUnavailable) {
+      runtime.installMatchingMediaKey?.(provider, lock.binding.secret);
+    }
     const configuration = await runtime.configurationForImageProvider(provider);
     if (!configuration || configuration.providerKey !== provider) return null;
     if (lock) {

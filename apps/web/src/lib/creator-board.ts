@@ -149,7 +149,8 @@ export function scriptExport(title: string, shots: BoardShot[]): string {
     shot.sceneDescription,
     shot.action,
     ...shot.lines.map((line) => `${line.speakerName}：${line.text}`),
-    shot.scenePrompt,
+    shot.scenePrompt ? `场景提示词：${shot.scenePrompt}` : "",
+    shot.videoPrompt ? `视频提示词：${shot.videoPrompt}` : "视频提示词：待生成",
   ].filter((line) => line.trim().length > 0).join("\n"));
   return [title, ...body].join("\n\n");
 }
@@ -251,6 +252,7 @@ interface StoryboardSource {
   durationHint: string | null;
   plannedDurationMs: number | null;
   promptText: string;
+  videoPrompt?: string | null;
   sourceScene: string;
   location: string | null;
   characters: Array<{ id: string; name: string }>;
@@ -327,7 +329,8 @@ export function assembleShot(
       status: "unassigned",
     });
   }
-  const prompt = view?.promptText?.trim() ?? "";
+  const scenePrompt = view?.promptText?.trim() ?? "";
+  const videoPrompt = view?.videoPrompt?.trim() ?? "";
   return {
     shotRevisionId,
     shotId: source.shotId ?? source.entityId,
@@ -342,8 +345,8 @@ export function assembleShot(
     sceneDescription: sceneDescription || "场景还没有写入",
     durationLabel: durationLabel(view?.plannedDurationMs, view?.durationHint),
     ambience: null,
-    scenePrompt: prompt,
-    videoPrompt: prompt,
+    scenePrompt,
+    videoPrompt,
     characters,
     characterOptions: view?.characters ?? [],
     location: view?.location ?? null,

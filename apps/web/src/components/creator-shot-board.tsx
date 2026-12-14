@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CreatorShell } from "./creator-shell";
 import { SpeechPanel } from "./speech-panel";
 import { loadCreatorBoard } from "../lib/creator-board-load";
+import { StudioClient } from "../lib/studio-client";
 import { useModalKeyboard } from "../lib/modal-keyboard";
 import {
   assetContentUrl,
@@ -86,6 +87,7 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   const [selectedId, setSelectedId] = useState(initial?.shots[0]?.shotRevisionId ?? "");
   const [playback, setPlayback] = useState<Playback>(idlePlayback);
   const [notice, setNotice] = useState<string | null>(null);
+  const [fillingPrompt, setFillingPrompt] = useState(false);
   const [scriptOpen, setScriptOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
@@ -123,6 +125,25 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
 
   const shots = board?.shots ?? [];
   const selected = shots.find((shot) => shot.shotRevisionId === selectedId) ?? shots[0] ?? null;
+
+  async function fillVideoPrompt() {
+    if (!selected?.shotId || fillingPrompt) return;
+    setFillingPrompt(true);
+    setNotice(null);
+    try {
+      await new StudioClient().write({
+        path: `/projects/${projectId}/shots/${selected.shotId}/video-prompt`,
+        idempotencyKey: crypto.randomUUID(),
+        body: {},
+      });
+      setReloadKey((value) => value + 1);
+      setNotice("视频提示词已补齐");
+    } catch {
+      setNotice("这一镜还补不出单独的视频提示词。请先写好运镜、动作或对白。");
+    } finally {
+      setFillingPrompt(false);
+    }
+  }
   const lines = useMemo(() => shots.flatMap((shot) => shot.lines), [shots]);
   const episodeVoices = selected ? voices[selected.episodeId] ?? NO_VOICES : NO_VOICES;
   const episodeLines = useMemo(() => lines.filter((line) => line.episodeId === selected?.episodeId), [lines, selected?.episodeId]);
@@ -315,7 +336,7 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
         {board && !selected ? (
           <section className={styles.empty} role="status">
             <h2>还没有分镜</h2>
-            <p>先在创作进度中完成剧本和分镜，再来设置角色配音。</p>
+            <p>下一步：故事还是草稿时，先人工审核故事；审核通过后写入分集；分集写好后再生成分镜。已完成的剧本还在。</p>
             <a className={styles.primary} href={`/projects/${projectId}/auto`}>查看创作进度</a>
           </section>
         ) : null}
@@ -413,7 +434,12 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
                 <div className={styles.promptHead}><h3>视频提示词</h3><span className={styles.status}>供外部视频工具使用</span>
                   <button className={styles.secondary} type="button" disabled={!selected.videoPrompt} onClick={() => void copy(selected.videoPrompt, "视频提示词已复制")}>复制视频提示词</button>
                 </div>
-                <pre>{selected.videoPrompt || "提示词还没有写入"}</pre>
+                <pre>{selected.videoPrompt || "这一镜还没有单独的视频提示词，待生成。"}</pre>
+                {selected.videoPrompt ? null : (
+                  <button className={styles.secondary} type="button" disabled={fillingPrompt} onClick={() => void fillVideoPrompt()}>
+                    {fillingPrompt ? "正在补齐…" : "补齐视频提示词"}
+                  </button>
+                )}
                 <p className={styles.muted}>这一页不会发起视频生成，也不会因此扣费。</p>
               </div>
             </section>

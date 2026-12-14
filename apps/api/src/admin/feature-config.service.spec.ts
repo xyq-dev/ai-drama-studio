@@ -79,6 +79,31 @@ async function enable(service: FeatureConfigService, feature: FeatureKey, vendor
 }
 
 describe("feature configuration", () => {
+  it("does not publish a media key when enable is rejected for a stale revision", async () => {
+    const published: string[] = [];
+    const { service } = await open({
+      policy: {
+        publishEnabledMediaKey: async ({ secret }) => {
+          published.push(secret);
+          return "applied";
+        },
+      },
+    });
+    let view = await service.view();
+    view = await service.saveDraft("storyboard", {
+      expectedRevision: view.revision, vendor: "openai", model: "gpt-image-2.5-sunburst", secretAction: "replace", apiKey: KEYS.image,
+    });
+    const tested = await service.testDraft("storyboard", { expectedRevision: view.revision, vendor: "openai", confirmCost: true });
+    const token = slot(tested.view, "storyboard", "openai").testToken;
+    expect(token).toBeTruthy();
+    await expect(service.enable("storyboard", { expectedRevision: tested.view.revision + 9, vendor: "openai", testToken: token! }))
+      .rejects.toMatchObject({ code: "ADMIN_CONFIG_CONFLICT" });
+    expect(published).toEqual([]);
+    const live = await service.enable("storyboard", { expectedRevision: tested.view.revision, vendor: "openai", testToken: token! });
+    expect(published).toEqual([KEYS.image]);
+    expect(card(live, "storyboard").live?.model).toBe("gpt-image-2.5-sunburst");
+  });
+
   it("loads legacy defaults and refuses a stale operator switch", async () => {
     const { service, vault, usage } = await open();
     const current = await service.skills();

@@ -157,10 +157,24 @@ function startError(caught: unknown, projectCreated: boolean): string {
 
 type ImageOption = AutoCreationOptionsView["media"]["imageProviders"][number];
 
+function creatorFacing(text: string): string {
+  return text
+    .replace(/DASHSCOPE_TTS_API_KEY/g, "百炼配音密钥")
+    .replace(/DASHSCOPE_MEDIA_API_KEY/g, "百炼生图密钥")
+    .replace(/DASHSCOPE_TTS_WORKSPACE_ID/g, "百炼语音空间")
+    .replace(/MINIMAX_API_KEY/g, "配音密钥")
+    .replace(/OPENAI_MEDIA_API_KEY/g, "OpenAI 生图密钥")
+    .replace(/OPENAI_API_KEY/g, "写作密钥")
+    .replace(/ELEVENLABS_[A-Z0-9_]+/g, "另一套语音配置")
+    .replace(/REAL_MEDIA_[A-Z0-9_]+/g, "媒体服务配置")
+    .replace(/\b[A-Z][A-Z0-9_]{3,}\b/g, "配置项");
+}
+
 function imagePriceNote(image: ImageOption | undefined) {
   if (!image) return "未返回生图状态";
   const price = formatImageUnitPrice(image.unitPrice);
-  return [image.connected ? "已接通" : "暂未接通", price === "尚未计价" ? price : `${price} ${image.currency ?? ""} / 张`].join(" · ");
+  const gap = image.connected ? "" : creatorFacing(image.missing[0] ?? "后台还没有启用这个生图渠道的密钥或单价");
+  return [image.connected ? "已接通" : `暂未接通：${gap}`, price === "尚未计价" ? price : `${price} ${image.currency ?? ""} / 张`].join(" · ");
 }
 
 function MediaSummary({ image, voice, writing }: { image: string; voice: string; writing: string }) {
@@ -341,8 +355,7 @@ export function AutoCreationStart() {
       return;
     }
     if (target.kind === "blocked") return setError(target.reason);
-    if (budgetProblem) return setError(budgetProblem);
-    if (constraintProblem) return setError(constraintProblem);
+    if (budgetProblem || constraintProblem) return;
     if (needsToken && token.trim().length === 0) return setError("请先填写操作者令牌。");
     if (materialText.trim().length > 0 && !materialRights) return setError("请确认你拥有这份资料的使用权限，或清空资料。");
     const framed = ideaWithFrame(idea, frame);
@@ -476,7 +489,7 @@ export function AutoCreationStart() {
               {[0, 1, 2].map((value) => <option key={value} value={value}>{value} 轮</option>)}
             </select>
             <label className={styles.label} htmlFor="auto-budget">调用预算（次，默认 {hardCap}）</label>
-            <input id="auto-budget" className={styles.input} inputMode="numeric" placeholder={String(hardCap)} value={shown.budget} disabled={locked} onChange={(event) => setBudget(event.target.value)} />
+            <input id="auto-budget" className={styles.input} inputMode="numeric" placeholder={String(hardCap)} value={shown.budget} disabled={locked} onChange={(event) => { setBudget(event.target.value); setError(null); }} />
             <label className={styles.label} htmlFor="auto-material-title">我的参考资料（剧本、字幕或笔记文字，可不填）</label>
             <input id="auto-material-title" className={styles.input} maxLength={60} placeholder="资料名称" value={shown.materialTitle} disabled={locked} onChange={(event) => setMaterialTitle(event.target.value)} />
             <textarea className={styles.input} aria-label="资料文字" rows={3} maxLength={6000} value={shown.materialText} disabled={locked} onChange={(event) => setMaterialText(event.target.value)} />
@@ -540,10 +553,12 @@ export function AutoCreationStart() {
                 <summary>查看生图、配音与成片服务状态</summary>
                 <p className={styles.helper} data-testid="auto-storyboard-image-status">
                   {shown.storyboardSource === "upload" ? "分镜图片由你上传。" : imageReady
-                    ? "生图已接通，确认费用后才生成。" : "生图暂未接通，仍可写剧本或自行上传图片。"}
+                    ? "生图已接通，确认费用后才生成。"
+                    : `生图暂未接通。${creatorFacing(options.media.missing.find((item) => item.includes("生图")) ?? "后台还没有启用生图模型、密钥或单价。")}仍可写剧本或自行上传图片。`}
                 </p>
                 <p className={styles.helper} data-testid="auto-voice-status">
-                  {voiceReady ? "正式配音已接通，选好音色并确认费用后才生成。" : "还没有接通正式配音，仍可查看对白。"}
+                  {voiceReady ? "正式配音已接通，选好音色并确认费用后才生成。"
+                    : `还没有接通正式配音。${creatorFacing(options.media.missing.find((item) => item.includes("配音") || item.includes("语音")) ?? "后台还没有启用配音模型和密钥。")}仍可查看对白。`}
                   {media?.voiceProvider?.vendor === "bailian" ? " 当前服务为阿里云百炼。" : ""}
                 </p>
                 <p className={styles.helper} data-testid="auto-finished-video-status">
@@ -587,7 +602,7 @@ export function AutoCreationStart() {
                       {research?.fetchEnabled ? `，并读取公开页面（${research.allowedHosts.join("、")}）` : "；服务端未开启公开页面读取"}；没有视频画面分析能力，只分析文字。
                       {research?.expectedMode === "limited" ? "预计为「AI 创作策划」：市场证据不可用，受众待验证；方法资料和你的资料仍可作为方法引用，不是实时市场验证。最终以开始后服务端保存的资料快照为准。" : null}</li>
                     <li>每集时长是写作目标，不代表成片长度。完成后保存为「AI 自动生成草稿」，机器质量检查不等于人工审核，也不会自动发布。</li>
-                    <li data-testid="auto-media-delivery">{formatAutoCreationMediaDeliveryNote(options.media)}</li>
+                    <li data-testid="auto-media-delivery">{creatorFacing(formatAutoCreationMediaDeliveryNote(options.media))}</li>
                   </ul>
                 </details>
               </div>

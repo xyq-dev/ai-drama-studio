@@ -384,6 +384,13 @@ export class StudioService {
       }));
   }
 
+  async fillShotVideoPrompt(projectId: string, shotId: string, context: StudioContext) {
+    await this.store.getProject(this.workspaceId, projectId);
+    const identity = { shotId };
+    return this.jobs.runIdempotent(this.scope(context, "POST", `/projects/${projectId}/shots/${shotId}/video-prompt`, identity), 200,
+      () => this.textChain.fillShotVideoPrompt(this.workspaceId, projectId, shotId));
+  }
+
   async listSceneRevisions(projectId: string, episodeId: string, sceneId: string) {
     await this.store.getProject(this.workspaceId, projectId);
     return this.textChain.listSceneRevisions(this.workspaceId, projectId, episodeId, sceneId);

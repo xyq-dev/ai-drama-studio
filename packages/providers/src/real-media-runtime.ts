@@ -231,6 +231,25 @@ export class ServerRealMediaRuntime {
       else this.#credentials.delete(key);
     }
   }
+  /**
+   * Fill a missing image key from the enabled storyboard config.
+   * A different key already in this process is left untouched.
+   */
+  installMatchingMediaKey(provider: "dashscope-media" | "openai-media", secret: string): boolean {
+    if (secret.length < 8 || secret.length > 512 || /\s/.test(secret)) return false;
+    if (provider === "dashscope-media" && secret.trim().startsWith("sk-sp-")) return false;
+    const slot = provider === "dashscope-media" ? "DASHSCOPE_MEDIA_API_KEY" : "OPENAI_MEDIA_API_KEY";
+    const current = this.#environment[slot];
+    if (current && current !== secret) return false;
+    if (!current) {
+      this.#environment[slot] = secret;
+      const version = provider === "dashscope-media"
+        ? this.#environment.DASHSCOPE_MEDIA_CREDENTIAL_VERSION ?? "v1"
+        : this.#environment.OPENAI_MEDIA_CREDENTIAL_VERSION ?? "v1";
+      this.#credentials.set(`${provider}:${version}`, secret);
+    }
+    return true;
+  }
   /** Process-private snapshot of current media env (includes hot-reloaded keys). Never return over HTTP. */
   mediaEnvironment(): RealMediaEnvironment { return { ...this.#environment }; }
   comfyUiConfiguration(): RealMediaConfiguration | null {

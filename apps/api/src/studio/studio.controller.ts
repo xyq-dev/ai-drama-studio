@@ -216,6 +216,17 @@ export class StudioController {
     ));
   }
 
+  @Post("projects/:projectId/shots/:shotId/video-prompt")
+  fillShotVideoPrompt(
+    @Param("projectId", UUID_PARAM_PIPE) projectId: string,
+    @Param("shotId", UUID_PARAM_PIPE) shotId: string,
+    @Res({ passthrough: true }) response: StatusResponse,
+    @Headers("idempotency-key") key?: string,
+    @Headers("x-trace-id") trace?: string,
+  ) {
+    return this.send(response, this.studio.fillShotVideoPrompt(projectId, shotId, this.context(key, trace)));
+  }
+
   @Post("projects/:projectId/episodes/:episodeId/scenes/:sceneId/shots/:shotId/revisions")
   reviseShot(
     @Param("projectId", UUID_PARAM_PIPE) projectId: string,

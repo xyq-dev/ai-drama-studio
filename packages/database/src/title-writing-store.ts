@@ -39,7 +39,7 @@ import {
   type TitleStepRecord,
   type TitleWritingStore,
 } from "@ai-drama/contracts";
-import { breakdownDialogueText, breakdownShotPromptText, formatTitleEpisode, shotsOfScene } from "@ai-drama/domain";
+import { breakdownDialogueText, breakdownShotPromptText, breakdownShotVideoPrompt, formatTitleEpisode, shotsOfScene } from "@ai-drama/domain";
 import { projectEpisodePlanIn } from "./episode-plan";
 import { FF_API_WRITING_MIGRATION, WRITING_PROVIDER_MIGRATION } from "./migrations";
 import { PersistenceError, type DatabasePool } from "./job-service";
@@ -877,6 +877,16 @@ export class PostgresTitleWritingStore implements TitleWritingStore {
     }
   }
 
+  /** The video-prompt table is newer than script breakdown. A missing table must not start a paid breakdown. */
+  async videoPromptStorageReady(): Promise<boolean> {
+    try {
+      const result = await this.query("SELECT to_regclass('shot_video_prompt') IS NOT NULL AS present", []);
+      return result.rows[0]?.present === true;
+    } catch {
+      return false;
+    }
+  }
+
   async findRunByKey(workspaceId: string, actorId: string, idempotencyKey: string): Promise<TitleRunBundle | null> {
     const result = await this.query(
       `SELECT ${RUN_COLUMNS} FROM title_writing_run WHERE workspace_id = $1 AND actor_id = $2 AND idempotency_key = $3`,
@@ -1191,7 +1201,8 @@ export class PostgresTitleWritingStore implements TitleWritingStore {
               workspaceId, projectId, sceneId, sourceSceneRevisionId: approvedId, ordinal: index + 1,
               shotType: shot.shotType.trim(), camera: shot.camera.trim(), action: shot.action.trim(),
               dialogue: breakdownDialogueText(shot), durationHint: null, plannedDurationMs: shot.plannedSeconds * 1000,
-              promptText: breakdownShotPromptText(approvedScene, shot, sceneChanged ? null : shot.firstFrame), createdBy: actorId,
+              promptText: breakdownShotPromptText(approvedScene, shot, sceneChanged ? null : shot.firstFrame),
+              videoPrompt: breakdownShotVideoPrompt(approvedScene, shot), createdBy: actorId,
               expectedVersion: Number(version.rows[0]?.row_version), traceId,
             });
             await this.textChain.addShotCharacterReferencesInTransaction(client, {

@@ -314,6 +314,8 @@ export interface TitleWritingStore {
   // methods above for claiming, reserving, sending, finishing, cancelling, resuming and recovery.
   /** True only when the breakdown columns, the scene link table and shot_revision.planned_duration_ms exist. */
   breakdownStorageReady(): Promise<boolean>;
+  /** True when shot_video_prompt exists. Absent on stores that do not place shots. */
+  videoPromptStorageReady?(): Promise<boolean>;
   /** The run created by this request identity, of any kind and project; null when the key is new. */
   findRunByKey(workspaceId: string, actorId: string, idempotencyKey: string): Promise<TitleRunBundle | null>;
   breakdownSource(workspaceId: string, projectId: string, episodeId: string): Promise<ScriptBreakdownSourceRead>;
