@@ -3,6 +3,7 @@ import {
   assertSeriesEpisodeSet,
   assertReviewTransition,
   canonicalInputHash,
+  composeShotVideoPrompt,
   type ReviewStatus,
 } from "@ai-drama/domain";
 import type { PoolClient, QueryResultRow } from "pg";
@@ -121,6 +122,7 @@ interface ShotStoryboardView {
   durationHint: string | null;
   plannedDurationMs: number | null;
   promptText: string;
+  videoPrompt: string | null;
   sourceScene: string;
   location: string | null;
   characters: Array<{ id: string; name: string; assetId: string | null }>;
@@ -186,6 +188,8 @@ export interface ShotRevisionInput {
    */
   plannedDurationMs?: number | null;
   promptText: string;
+  /** Independent motion prompt. Absent or blank writes nothing and needs no migration. */
+  videoPrompt?: string | null;
   createdBy: string;
   expectedVersion: number;
   traceId?: string;
@@ -285,11 +289,29 @@ function collectionPage(
   return { items, nextCursor };
 }
 
+async function writeShotVideoPrompt(client: PoolClient, input: { revisionId: string; workspaceId: string; projectId: string; prompt: string }) {
+  const text = input.prompt.trim();
+  if (!text) return;
+  if (text.length > 4000) throw new PersistenceError("VALIDATION_ERROR", "视频提示词过长，没有保存。");
+  const ready = await client.query<{ ready: boolean }>(`SELECT to_regclass('shot_video_prompt') IS NOT NULL AS ready`);
+  if (ready.rows[0]?.ready !== true) throw new PersistenceError("VALIDATION_ERROR", "视频提示词还不能保存，需要先完成存储迁移。");
+  await client.query(
+    `INSERT INTO shot_video_prompt (shot_revision_id, workspace_id, project_id, prompt)
+     VALUES ($1,$2,$3,$4)
+     ON CONFLICT (shot_revision_id) DO UPDATE SET prompt = EXCLUDED.prompt`,
+    [input.revisionId, input.workspaceId, input.projectId, text],
+  );
+}
+
 /** The optional drafts are not installed everywhere. The regular shot list has no dependency on either. */
 async function storyboardPage(client: PoolClient, collection: string, values: unknown[]) {
   const { rows: [tables] } = await client.query(`SELECT
     to_regclass('character_reference_selection') IS NOT NULL AS portraits,
+    to_regclass('shot_video_prompt') IS NOT NULL AS video,
     obj_description(to_regclass('comfyui_shot_image_selection'),'pg_class')='ads.comfyui.shot-image-selection.v1' AS selections`);
+  const videoSelect = tables?.video === true
+    ? `(SELECT prompt FROM shot_video_prompt WHERE shot_revision_id = revision.id)`
+    : "NULL::text";
   const portraitJoin = tables?.portraits === true ? `LEFT JOIN character_reference_selection portrait
     ON portrait.character_id = character.id AND portrait.source_character_revision_id = person_revision.id
     AND portrait.workspace_id = $1 AND portrait.project_id = $2
@@ -314,6 +336,7 @@ async function storyboardPage(client: PoolClient, collection: string, values: un
       'ordinal', revision.ordinal, 'shotType', revision.shot_type, 'camera', revision.camera,
       'action', revision.action, 'dialogue', revision.dialogue, 'durationHint', revision.duration_hint,
       'plannedDurationMs', (to_jsonb(revision)->>'planned_duration_ms')::int, 'promptText', revision.prompt_text,
+      'videoPrompt', ${videoSelect},
       'sourceScene', source.heading, 'location', location.name, 'characters', COALESCE(refs.items, '[]'::jsonb),
       'candidates', COALESCE(media.items, '[]'::jsonb), 'selectedAssetId', selection.asset_id
     ) END AS storyboard
@@ -959,6 +982,11 @@ export class TextChainService {
         input.promptText, contentHash, input.createdBy, ...(planned === null ? [] : [planned])],
     )).rows[0]?.id;
     if (!revisionId) throw new PersistenceError("REVISION_CREATE_FAILED", "Shot revision was not created");
+    if (input.videoPrompt?.trim()) {
+      await writeShotVideoPrompt(client, {
+        revisionId, workspaceId: input.workspaceId, projectId: input.projectId, prompt: input.videoPrompt,
+      });
+    }
     const rowVersion = await bumpPointer(
       client, "shot", shotId, input.workspaceId,
       input.shotId ? input.expectedVersion : 1, "current_revision_id", revisionId,
@@ -978,6 +1006,34 @@ export class TextChainService {
       }
     }
     return { entityId: shotId, revisionId, revisionNo, contentHash, rowVersion };
+  }
+
+  /** Writes a video prompt from this shot's camera, action and dialogue. Never copies the still prompt. */
+  async fillShotVideoPrompt(workspaceId: string, projectId: string, shotId: string): Promise<{ prompt: string }> {
+    return withTransaction(this.pool, async (client) => {
+      const row = (await client.query<QueryResultRow>(
+        `SELECT revision.id, revision.camera, revision.action, revision.dialogue, revision.shot_type,
+            source.heading, (to_jsonb(revision)->>'planned_duration_ms')::int AS planned_ms
+         FROM shot
+         JOIN shot_revision revision ON revision.id = shot.current_revision_id
+         LEFT JOIN scene_revision source ON source.id = revision.source_scene_revision_id
+         WHERE shot.id = $1 AND shot.workspace_id = $2 AND shot.project_id = $3`,
+        [shotId, workspaceId, projectId],
+      )).rows[0];
+      if (!row) throw new PersistenceError("NOT_FOUND", "这一镜还没有可补齐的分镜。");
+      const plannedMs = row.planned_ms === null || row.planned_ms === undefined ? null : Number(row.planned_ms);
+      const prompt = composeShotVideoPrompt({
+        heading: String(row.heading ?? ""),
+        shotType: String(row.shot_type ?? ""),
+        camera: String(row.camera ?? ""),
+        action: String(row.action ?? ""),
+        dialogue: row.dialogue === null || row.dialogue === undefined ? null : String(row.dialogue),
+        plannedSeconds: plannedMs && Number.isFinite(plannedMs) ? Math.round(plannedMs / 1000) : null,
+      });
+      if (!prompt) throw new PersistenceError("VALIDATION_ERROR", "这一镜还没有动作、运镜或对白，补不出视频提示词。");
+      await writeShotVideoPrompt(client, { revisionId: String(row.id), workspaceId, projectId, prompt });
+      return { prompt };
+    });
   }
 
   async listShotRevisions(

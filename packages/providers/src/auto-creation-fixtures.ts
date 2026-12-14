@@ -764,6 +764,8 @@ export interface AutoFixtureExchange {
   url: string;
   user: string;
   system: string;
+  model?: string;
+  authorization?: string;
 }
 
 /** A transport speaking each endpoint's own wire format, answering every automatic creation stage. */
@@ -783,7 +785,12 @@ export function autoFixtureTransport(options: {
     const stage = autoFixtureStageOf(user);
     const attempt = (attempts.get(stage) ?? 0) + 1;
     attempts.set(stage, attempt);
-    options.seen?.push({ stage, url: request.url, user, system });
+    const headers = request.headers as Record<string, string | undefined>;
+    options.seen?.push({
+      stage, url: request.url, user, system,
+      model: typeof body.model === "string" ? body.model : "",
+      authorization: headers.Authorization ?? headers.authorization ?? "",
+    });
     const custom = options.override?.(stage, attempt);
     if (custom === "throw") throw new TypeError("fetch failed");
     if (custom === "hang") {

@@ -95,6 +95,8 @@ describe("creator board voice matching", () => {
     expect(board.shots[0]?.lines[0]?.status).toBe("unassigned");
     expect(board.voiceNote).toContain("对白和剧本仍在");
     expect(board.shots[0]?.imageStatus).toBe("missing");
+    expect(board.shots[0]?.scenePrompt).toBe("雨夜车厢，红色信封");
+    expect(board.shots[0]?.videoPrompt).toBe("");
   });
 
   it("matches a preview to the exact binding and catalog revision, retaining the shot characters for editing", () => {

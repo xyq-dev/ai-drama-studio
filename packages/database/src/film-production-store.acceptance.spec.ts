@@ -6,7 +6,7 @@ import { filmProductionStartSchema, type FilmProductionRun } from "@ai-drama/con
 import { filmAdoptArtifact, filmClone, filmHash, filmInheritArtifacts, filmMakeArtifact, filmNewCall, filmRecoverExpired, newFilmRun } from "@ai-drama/domain";
 import { PostgresFilmProductionStore, type FilmRunScope } from "./film-production-store";
 import { filmAcceptanceTarget, verifyEmptyFilmAcceptanceDatabase } from "./film-production-acceptance-guard";
-import { FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, GUARDED_SINGLE_MIGRATIONS, OPERATOR_PERSONAL_OWNER_MIGRATION, runMigrations } from "./migrations";
+import { FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, GUARDED_SINGLE_MIGRATIONS, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, runMigrations } from "./migrations";
 import { runWithStoreCreatorAccess } from "./creator-access-context";
 
 const target = filmAcceptanceTarget(process.env); // Refuse before opening a connection.
@@ -53,7 +53,7 @@ afterAll(async () => { await pool.end(); });
 describe("film production real PostgreSQL acceptance", () => {
   it("upgrades additively, retains released data/approval constraints and replays without applying migrations", async () => {
     expect(migrationApplied).toEqual([FILM_PRODUCTION_MIGRATION]); expect(mediaApplied).toEqual([FILM_MEDIA_UPLOAD_MIGRATION]);
-    expect(replayApplied).toEqual([OPERATOR_PERSONAL_OWNER_MIGRATION]);
+    expect(replayApplied).toEqual([OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION]);
     expect((await runMigrations(pool)).applied).toEqual([]);
     expect(oldProjectAfter).toEqual(oldProject); expect(afterConstraints).toEqual(priorConstraints);
     expect(await store.storageReady()).toBe(true);

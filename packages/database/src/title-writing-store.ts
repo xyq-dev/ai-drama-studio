@@ -39,7 +39,7 @@ import {
   type TitleStepRecord,
   type TitleWritingStore,
 } from "@ai-drama/contracts";
-import { breakdownDialogueText, breakdownShotPromptText, formatTitleEpisode, shotsOfScene } from "@ai-drama/domain";
+import { breakdownDialogueText, breakdownShotPromptText, breakdownShotVideoPrompt, formatTitleEpisode, shotsOfScene } from "@ai-drama/domain";
 import { projectEpisodePlanIn } from "./episode-plan";
 import { FF_API_WRITING_MIGRATION, WRITING_PROVIDER_MIGRATION } from "./migrations";
 import { PersistenceError, type DatabasePool } from "./job-service";
@@ -1191,7 +1191,8 @@ export class PostgresTitleWritingStore implements TitleWritingStore {
               workspaceId, projectId, sceneId, sourceSceneRevisionId: approvedId, ordinal: index + 1,
               shotType: shot.shotType.trim(), camera: shot.camera.trim(), action: shot.action.trim(),
               dialogue: breakdownDialogueText(shot), durationHint: null, plannedDurationMs: shot.plannedSeconds * 1000,
-              promptText: breakdownShotPromptText(approvedScene, shot, sceneChanged ? null : shot.firstFrame), createdBy: actorId,
+              promptText: breakdownShotPromptText(approvedScene, shot, sceneChanged ? null : shot.firstFrame),
+              videoPrompt: breakdownShotVideoPrompt(approvedScene, shot), createdBy: actorId,
               expectedVersion: Number(version.rows[0]?.row_version), traceId,
             });
             await this.textChain.addShotCharacterReferencesInTransaction(client, {

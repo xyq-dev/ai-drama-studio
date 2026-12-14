@@ -284,3 +284,42 @@ export function breakdownShotPromptText(scene: ScriptBreakdownScene, shot: Scrip
   }
   return [setting, shot.shotType.trim(), shot.camera.trim(), shot.action.trim()].join("；");
 }
+
+/** Motion prompt for an external image-to-video tool. Empty when the shot has no camera, action or dialogue. */
+export function composeShotVideoPrompt(input: {
+  heading: string;
+  shotType: string;
+  camera: string;
+  action: string;
+  dialogue: string | null;
+  plannedSeconds: number | null;
+}): string {
+  const camera = input.camera.trim();
+  const action = input.action.trim();
+  const dialogue = input.dialogue?.trim() ?? "";
+  if (!camera && !action && !dialogue) return "";
+  const seconds = input.plannedSeconds && input.plannedSeconds > 0 ? `${String(input.plannedSeconds)} 秒` : "";
+  return [
+    "以本镜剧情图为第一帧。",
+    input.heading.trim() ? `场景：${input.heading.trim()}。` : "",
+    input.shotType.trim() ? `景别：${input.shotType.trim()}。` : "",
+    camera ? `镜头运动：${camera}。动作按这个运镜连续发生，视角跟着变化。` : "",
+    action ? `连续动作：${action}。表情随着动作变化，结束时停在动作完成的画面。` : "",
+    dialogue ? `对白与口型：${dialogue}。说话时口型跟上这句对白。` : "",
+    seconds ? `视频时长：${seconds}。` : "",
+    "环境声保留现场本来的声音。起始画面是剧情图，结束画面接到下一镜。人物的脸、服装和场景陈设保持与剧情图一致，不要中途更换。",
+  ].filter(Boolean).join("");
+}
+
+/** Video prompt composed from the shot plan. It does not reuse the still-image prompt. */
+export function breakdownShotVideoPrompt(scene: ScriptBreakdownScene, shot: ScriptBreakdownShot): string {
+  const dialogue = shot.dialogue.map((item) => `${item.speaker.trim()}：${item.line.trim()}`).filter((line) => line !== "：").join("\n");
+  return composeShotVideoPrompt({
+    heading: scene.heading,
+    shotType: shot.shotType,
+    camera: shot.camera,
+    action: shot.action,
+    dialogue: dialogue || null,
+    plannedSeconds: shot.plannedSeconds,
+  });
+}

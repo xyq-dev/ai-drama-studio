@@ -74,6 +74,26 @@ export interface AutoCreationDependencies {
   research: { fetchEnabled: boolean; allowedHosts: readonly string[] };
   configurationPending?: () => Promise<boolean>;
   /**
+   * Enabled admin writing config for new tasks. A null result keeps the process default.
+   * An unavailable lock is refused. It is never replaced by another model.
+   */
+  featureWritingLock?: () => Promise<{
+    providerKey: TitleWritingProviderKey | "bailian" | "ff-api";
+    model: string;
+    configVersion: string;
+    credentialRef?: string;
+    apiKey?: string;
+    modelUnavailable?: boolean;
+  } | null>;
+  featureWritingCommit?: (input: {
+    runId: string;
+    projectId: string;
+    providerKey: TitleWritingProviderKey | "bailian" | "ff-api";
+    model: string;
+    configVersion: string;
+    credentialRef: string;
+  }) => Promise<void>;
+  /**
    * Honest OpenAI sunburst image probe for options.media.
    * Must not treat writing OPENAI_API_KEY as media authorization.
    * When omitted, options report image as disconnected.
@@ -105,7 +125,7 @@ const MESSAGES: Record<string, string> = {
   AUTO_CREATION_PROJECT_NOT_EMPTY: "这部作品已经有故事或已经做过自动创作，不会覆盖。请新建作品再开始。",
   AUTO_CREATION_PROVIDER_UNCONFIGURED: "所选（或默认）模型服务现在不可用，没有发出调用，也不会自动改用其他模型服务。",
   AUTO_CREATION_PROVIDER_RETIRED: "这个模型服务已经退役，不能再发起新的创作。",
-  AUTO_CREATION_MODEL_UNAVAILABLE: "所选模型不在服务端允许的列表中。",
+  AUTO_CREATION_MODEL_UNAVAILABLE: "当前启用的编剧模型不可用，没有改用其他模型，也没有发出调用。",
   AUTO_CREATION_BUDGET_TOO_LOW: "调用预算少于正常完成所需的次数，没有创建任务，也没有发出任何调用。",
   AUTO_CREATION_BUDGET_TOO_HIGH: "调用预算超过了这次创作允许的最坏上限。",
   AUTO_CREATION_DAILY_QUOTA_LOW: "最近 24 小时剩余的调用次数不够完成这次创作的正常流程，没有创建任务，也没有发出任何调用。",
@@ -172,11 +192,29 @@ export class AutoCreationService {
         defaultModel: config.models[0] ?? null, missing: config.ok ? [] : config.missing,
       };
     });
+    const locked = await this.deps.featureWritingLock?.() ?? null;
+    const lockedKey = locked && isActiveTitleWritingProvider(locked.providerKey) ? locked.providerKey : null;
+    if (locked && lockedKey) {
+      const slot = providers.find((item) => item.providerKey === lockedKey);
+      if (slot) {
+        if (!slot.models.includes(locked.model)) slot.models = [locked.model, ...slot.models];
+        slot.defaultModel = locked.model;
+        if (locked.modelUnavailable) {
+          slot.ready = false;
+          slot.missing = ["当前启用的编剧模型不可用"];
+        } else {
+          slot.ready = true;
+          slot.missing = [];
+        }
+      }
+    }
     const firstReady = TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => providers.find((item) => item.providerKey === key)?.ready) ?? null;
+    const lockBlocks = locked !== null && (locked.modelUnavailable || lockedKey === null);
     const code = !this.deps.enabled ? "AUTO_CREATION_DISABLED"
       : !operatorConfigured(this.deps) ? "AUTO_CREATION_FORBIDDEN"
         : !storageReady ? "AUTO_CREATION_STORAGE_UNAVAILABLE"
-          : firstReady === null ? "AUTO_CREATION_PROVIDER_UNCONFIGURED" : "AUTO_CREATION_READY";
+          : lockBlocks ? "AUTO_CREATION_MODEL_UNAVAILABLE"
+            : firstReady === null ? "AUTO_CREATION_PROVIDER_UNCONFIGURED" : "AUTO_CREATION_READY";
     const snapshot = builtInSources();
     const readableMarket = snapshot.filter((source) => source.topic === "market" && source.status === "read").length;
     let pending: boolean;
@@ -193,7 +231,7 @@ export class AutoCreationService {
       storageReady,
       operatorTokenRequired: this.deps.siteOperator !== true,
       viewerIsCreator,
-      defaultProvider: this.deps.defaultProvider ?? firstReady,
+      defaultProvider: lockBlocks && !lockedKey ? null : lockedKey ?? this.deps.defaultProvider ?? firstReady,
       providers,
       configurationPending: pending,
       maxCallsPerDay: this.deps.maxCallsPerDay,
@@ -294,9 +332,21 @@ export class AutoCreationService {
     // A key already used is answered from its run, whatever the providers or switches are now.
     const previous = await this.deps.store.findRunByKey(this.deps.workspaceId, context.actorId, context.idempotencyKey);
     const replayed = previous && previous.run.projectId === projectId ? previous.run.input : null;
-    const providerKey = request.providerKey ?? replayed?.providerKey ?? this.deps.defaultProvider
-      ?? TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => this.deps.providers[key].ok) ?? TITLE_WRITING_PROVIDER_PREFERENCE[0]!;
-    let model = request.model ?? replayed?.model;
+    const locked = previous ? null : await this.deps.featureWritingLock?.() ?? null;
+    if (!previous && locked?.modelUnavailable) {
+      return failure(409, "AUTO_CREATION_MODEL_UNAVAILABLE", { message: "当前启用的编剧模型不可用，没有改用其他模型，也没有发出调用。" });
+    }
+    if (!previous && locked && !isActiveTitleWritingProvider(locked.providerKey)) {
+      return failure(503, "AUTO_CREATION_PROVIDER_UNCONFIGURED", { providerKey: locked.providerKey, message: "已启用的编剧渠道还不能用于自动创作，没有改用其他模型。" });
+    }
+    if (!previous && locked && ((request.providerKey && request.providerKey !== locked.providerKey) || (request.model && request.model !== locked.model))) {
+      return failure(409, "AUTO_CREATION_MODEL_UNAVAILABLE", { message: "编剧配置已更新，请刷新后确认模型。没有改用其他模型。" });
+    }
+    const providerKey = !previous && locked && isActiveTitleWritingProvider(locked.providerKey)
+      ? locked.providerKey
+      : request.providerKey ?? replayed?.providerKey ?? this.deps.defaultProvider
+        ?? TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => this.deps.providers[key].ok) ?? TITLE_WRITING_PROVIDER_PREFERENCE[0]!;
+    let model = !previous && locked?.model ? locked.model : request.model ?? replayed?.model;
     const researchFetch = replayed ? replayed.researchFetch : this.deps.research.fetchEnabled;
     const hardCap = autoCreationHardCap(plan.episodeCount, request.revisionRounds);
     const normal = autoCreationNormalCalls(plan.episodeCount);
@@ -310,11 +360,16 @@ export class AutoCreationService {
       if (!isActiveTitleWritingProvider(providerKey)) {
         return failure(409, "AUTO_CREATION_PROVIDER_RETIRED", { providerKey, label: TITLE_WRITING_PROVIDER_LABELS[providerKey] });
       }
-      // The configured default (or the chosen one) is used or nothing is: never another provider.
+      // The enabled writing config is used, or nothing is. A missing process key does not switch models.
       const provider = this.deps.providers[providerKey];
-      if (!provider.ok) return failure(503, "AUTO_CREATION_PROVIDER_UNCONFIGURED", { providerKey, missing: provider.missing });
-      model ??= provider.models[0]!;
-      if (!provider.models.includes(model)) return failure(400, "AUTO_CREATION_MODEL_UNAVAILABLE", { providerKey });
+      const usingLock = locked?.providerKey === providerKey && locked.model === model && Boolean(locked.apiKey);
+      if (!usingLock) {
+        if (!provider.ok) return failure(503, "AUTO_CREATION_PROVIDER_UNCONFIGURED", { providerKey, missing: provider.missing });
+        model ??= provider.models[0]!;
+        if (!provider.models.includes(model)) return failure(400, "AUTO_CREATION_MODEL_UNAVAILABLE", { providerKey });
+      } else if (!model || !provider.models.includes(model)) {
+        return failure(400, "AUTO_CREATION_MODEL_UNAVAILABLE", { providerKey, message: "当前启用的编剧模型不在允许的列表中，没有改用其他模型，也没有发出调用。" });
+      }
       if (!await this.deps.store.providerStorageReady(providerKey)) {
         return failure(503, "AUTO_CREATION_STORAGE_UNAVAILABLE", { providerKey, missing: [PROVIDER_MIGRATION_GAP] });
       }
@@ -370,6 +425,16 @@ export class AutoCreationService {
       if (created.kind === "conflict") return failure(409, "IDEMPOTENCY_KEY_REUSED");
       if (created.kind === "created") {
         if (hold?.holdId) await membership?.bindTask(hold.holdId, created.bundle.run.id);
+        if (locked?.apiKey && locked.credentialRef && locked.model) {
+          await this.deps.featureWritingCommit?.({
+            runId: created.bundle.run.id,
+            projectId,
+            providerKey: locked.providerKey,
+            model: locked.model,
+            configVersion: locked.configVersion,
+            credentialRef: locked.credentialRef,
+          });
+        }
         this.schedule(created.bundle.run.id);
       }
       return this.found(created.bundle, created.kind === "created" ? 201 : 200);

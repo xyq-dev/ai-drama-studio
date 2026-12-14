@@ -290,12 +290,34 @@ export class StudioRuntime implements OnModuleDestroy {
               const settings = adminModels?.runtimeSettings();
               return settings && vendor === "openai" ? settings.providers.openai.models : null;
             },
+            publishEnabledMediaKey: async ({ feature, vendor, secret }) => {
+              if (!adminMediaKeys) return "skipped";
+              const slot = feature === "storyboard" && vendor === "bailian" ? "DASHSCOPE_MEDIA_API_KEY" as const
+                : feature === "storyboard" && vendor === "openai" ? "OPENAI_MEDIA_API_KEY" as const
+                  : feature === "voice" && vendor === "minimax" ? "MINIMAX_API_KEY" as const
+                    : null;
+              if (!slot) return "skipped";
+              return adminMediaKeys.publishFromFeature(slot, secret);
+            },
           },
         });
       } catch (error) {
         await closePostgresPool(pool);
         throw error;
       }
+    }
+    if (featureConfig && adminMediaKeys) {
+      try {
+        for (const feature of ["storyboard", "voice"] as const) {
+          const binding = await featureConfig.readBinding(feature);
+          if (binding?.source !== "enabled") continue;
+          const slot = feature === "storyboard" && binding.vendor === "bailian" ? "DASHSCOPE_MEDIA_API_KEY" as const
+            : feature === "storyboard" && binding.vendor === "openai" ? "OPENAI_MEDIA_API_KEY" as const
+              : feature === "voice" && binding.vendor === "minimax" ? "MINIMAX_API_KEY" as const
+                : null;
+          if (slot) await adminMediaKeys.publishFromFeature(slot, binding.secret);
+        }
+      } catch { /* A media vault that cannot be read must not stop writing. */ }
     }
     const managed = adminModels?.runtimeSettings();
     const titleProviders = managed ? managedProviderConfigs(managed) : titleWritingProviderConfigs(env);
@@ -416,6 +438,7 @@ export class StudioRuntime implements OnModuleDestroy {
       providers: titleProviders,
       transport: createFetchTransport(),
       maxCallsPerDay,
+      ...writingBinding.engine,
       ...(env.AUTO_CREATION_RESEARCH_FETCH ? { fetchPages: createResearchFetcher({ allowedHosts }), defaultResearchUrls: [...OCEAN_ENGINE_ENTRY_URLS] } : {}),
     });
     // Shared with RealMediaService so a storyboard quote uses the same profile as its availability probe.
@@ -439,6 +462,7 @@ export class StudioRuntime implements OnModuleDestroy {
       maxActiveRuns,
       research: { fetchEnabled: env.AUTO_CREATION_RESEARCH_FETCH, allowedHosts },
       ...(configurationPending ? { configurationPending } : {}),
+      ...writingBinding.service,
       mediaImageProbe: storyboard.mediaImageProbe,
       mediaVoiceProbe: () => creatorSpeech.probe(),
       mediaVideoProbe: async () => {

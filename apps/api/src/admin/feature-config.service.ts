@@ -106,6 +106,8 @@ export interface FeaturePolicy {
   bailianWritingStorageReady?: () => Promise<boolean>;
   writingAllowlist?: (vendor: string) => Promise<readonly string[] | null>;
   writingCallsRemaining?: () => Promise<number | null>;
+  /** Copy an enabled media secret into the running media-key vault. Writing keys are never published. */
+  publishEnabledMediaKey?: (input: { feature: FeatureKey; vendor: string; model: string; secret: string }) => Promise<"applied" | "unchanged" | "conflict" | "skipped">;
 }
 
 export class FeatureConfigError extends Error {
@@ -312,7 +314,14 @@ export class FeatureConfigService {
     }
     await this.assertChoice(feature, body.vendor, slot.model, doc);
     await this.assertBoundKey(feature, body.vendor, slot, doc);
-    await this.assertCanActivate(feature, body.vendor, doc.credentials[slot.credentialRef]);
+    const secret = doc.credentials[slot.credentialRef];
+    await this.assertCanActivate(feature, body.vendor, secret);
+    if (secret && this.policy.publishEnabledMediaKey && (feature === "storyboard" || feature === "voice")) {
+      const published = await this.policy.publishEnabledMediaKey({ feature, vendor: body.vendor, model: slot.model, secret });
+      if (published === "conflict") {
+        throw new FeatureConfigError(409, "FEATURE_MEDIA_KEY_CONFLICT", "运行服务里已有另一把媒体密钥，没有启用，也没有覆盖它。");
+      }
+    }
     const next = await this.vault.update((current) => {
       const fresh = current.features[feature].slots[body.vendor];
       if (!fresh?.model || !fresh.credentialRef || !fresh.testedFingerprint || fresh.testToken !== body.testToken || fresh.draftStatus !== "passed" || fresh.model !== slot.model || fresh.credentialRef !== slot.credentialRef) {

@@ -66,6 +66,15 @@ describe("creator image routing", () => {
     }
   });
 
+  it("uses the enabled image secret when the process has no media key, and refuses a plan key", async () => {
+    const secret = "feature-image-key-only";
+    const installed = setup({ DASHSCOPE_MEDIA_API_KEY: undefined }, { ...bailian, secret });
+    expect(await installed.configurationForImageProvider("dashscope-media")).toMatchObject({ model: "qwen-image-3.0" });
+    expect(installed.runtime.mediaEnvironment().DASHSCOPE_MEDIA_API_KEY).toBe(secret);
+    const plan = setup({ DASHSCOPE_MEDIA_API_KEY: undefined }, { ...bailian, secret: "sk-sp-plan-key-xxxx" });
+    expect(await plan.configurationForImageProvider("dashscope-media")).toBeNull();
+  });
+
   it("does not expose an image default when the vault, quote tables, DB enablement or budget is unavailable", async () => {
     const s = setup();
     s.readBinding.mockRejectedValueOnce(new Error("vault offline"));

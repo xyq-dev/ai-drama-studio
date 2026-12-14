@@ -257,6 +257,8 @@ export {
   SCRIPT_BREAKDOWN_SYSTEM_PROMPT,
   breakdownDialogueText,
   breakdownShotPromptText,
+  breakdownShotVideoPrompt,
+  composeShotVideoPrompt,
   buildScriptBreakdownPrompt,
   lineInScript,
   normalizeForMatch,

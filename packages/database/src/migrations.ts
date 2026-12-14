@@ -128,6 +128,7 @@ export const ADMIN_WORK_ACTIONS_MIGRATION = "20261123000200_admin_work_actions";
 export const FILM_PRODUCTION_MIGRATION = "20261207000100_film_production";
 export const FILM_MEDIA_UPLOAD_MIGRATION = "20261207000200_film_media_upload";
 export const OPERATOR_PERSONAL_OWNER_MIGRATION = "20261213000100_operator_personal_owner";
+export const SHOT_VIDEO_PROMPT_MIGRATION = "20261214000100_shot_video_prompt";
 
 /**
  * The only migrations a guarded single run may apply, each with the migrations it requires. Each is applied by its own

@@ -557,8 +557,12 @@ describe("AI 自动创作 start card", () => {
     const button = await screen.findByRole("button", { name: "开始创作" });
     await waitFor(() => expect(screen.getByTestId("auto-provider-target").textContent).toContain("DeepSeek"));
     fireEvent.change(screen.getByLabelText(/调用预算/), { target: { value: "5" } });
+    expect(screen.getAllByText(/至少要 6 次/)).toHaveLength(1);
     fireEvent.click(button);
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("至少要 6 次"));
+    expect(screen.getAllByText(/至少要 6 次/)).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.change(screen.getByLabelText(/调用预算/), { target: { value: "6" } });
+    expect(screen.queryByText(/至少要 6 次/)).toBeNull();
     expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
   });
 
@@ -570,7 +574,8 @@ describe("AI 自动创作 start card", () => {
       await waitFor(() => expect(screen.getByTestId("auto-provider-target").textContent).toContain("DeepSeek"));
       fireEvent.change(document.getElementById(id)!, { target: { value } });
       fireEvent.click(button);
-      await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(message));
+      expect(screen.getAllByText(new RegExp(message))).toHaveLength(1);
+      expect(screen.queryByRole("alert")).toBeNull();
       expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
     });
 
@@ -581,7 +586,8 @@ describe("AI 自动创作 start card", () => {
     await waitFor(() => expect(screen.getByTestId("auto-provider-target").textContent).toContain("DeepSeek"));
     fireEvent.change(document.getElementById("auto-forbidden")!, { target: { value: "复仇,出轨,暴力,赌博,穿越,鬼怪" } });
     fireEvent.click(button);
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("最多 5 项"));
+    expect(screen.getAllByText(/最多 5 项/)).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
   });
 

@@ -113,6 +113,30 @@ export class AdminMediaKeysService implements AdminMediaKeysBackend {
     return this.toView(doc.saved);
   }
 
+  /**
+   * Put an enabled feature secret into its own media slot.
+   * A managed slot that already holds a different key is left unchanged.
+   */
+  async publishFromFeature(slot: MediaKeySlot, apiKey: string): Promise<"applied" | "unchanged" | "conflict"> {
+    const current = await this.vault.read();
+    const entry = current.saved.slots[slot];
+    if (entry.managed && entry.apiKey && entry.apiKey !== apiKey) return "conflict";
+    if (entry.managed && entry.apiKey === apiKey) {
+      this.apply(current.saved);
+      this.appliedRevision = current.saved.revision;
+      return "unchanged";
+    }
+    const doc = await this.vault.updateSlot({
+      expectedRevision: current.saved.revision,
+      slot,
+      secretAction: "replace",
+      apiKey,
+    });
+    this.apply(doc.saved);
+    this.appliedRevision = doc.saved.revision;
+    return "applied";
+  }
+
   async updateSlot(body: AdminMediaKeyUpdate): Promise<AdminMediaKeysView> {
     try {
       const doc = await this.vault.updateSlot(body);
