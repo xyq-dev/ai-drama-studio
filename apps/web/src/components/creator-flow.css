@@ -341,3 +341,62 @@
     margin-top: 4px;
   }
 }
+
+/* The automatic creation receipt stays next to the existing step navigation. */
+.creator-app .creator-script-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+  padding: 16px;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius);
+  background: var(--studio-card);
+  font-size: 15px;
+  line-height: 24px;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 80px;
+}
+
+.creator-app .creator-script-entry h2 {
+  margin-bottom: 4px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.creator-app .creator-script-entry p { color: var(--studio-muted); }
+.creator-app .creator-script-entry [role=alert] { color: var(--studio-error); }
+.creator-app .creator-script-entry label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--studio-control-height);
+  margin-top: 4px;
+  font-size: 14px;
+}
+
+.creator-app .creator-script-entry input { width: 18px; height: 18px; flex: none; }
+.creator-app .creator-script-entry a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--studio-control-height);
+  color: var(--studio-muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.creator-app .creator-script-actions { display: flex; gap: 16px; flex: none; }
+.creator-app .creator-script-actions button { box-shadow: none; padding: 9px 15px; font-weight: 500; line-height: 24px; }
+
+@media (max-width: 639px) {
+  .creator-app .creator-script-entry { align-items: stretch; flex-direction: column; gap: 12px; }
+  .creator-app .creator-script-actions { flex-direction: column-reverse; gap: 4px; }
+}
+
+@media (min-width: 1024px) {
+  .creator-app .creator-placement-jump { display: none; }
+}

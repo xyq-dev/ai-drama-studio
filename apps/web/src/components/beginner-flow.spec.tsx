@@ -22,6 +22,15 @@ function episode(no: number, review: string | null) {
     currentScriptFreshnessStatus: review ? "CURRENT" : null };
 }
 
+function automatic(...states: Array<"pending" | "saved" | "conflict">) {
+  return { runId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", projectId: P1, state: "completed", quality: "passed",
+    episodeCount: states.length, storySave: "saved", storyRevisionId: "story-1", packageStatus: "ready",
+    stages: states.map((scriptSave, index) => ({
+      stageKey: `episode:${index + 1}`, kind: "episode", state: "completed", scriptSave,
+      scriptRevisionId: scriptSave === "saved" ? `script-${index + 1}` : null,
+    })) };
+}
+
 interface World {
   title: string;
   story: ReturnType<typeof story> | null;
@@ -43,6 +52,8 @@ interface World {
   scenes?: unknown[];
   /** The work's latest automatic creation run (GET /auto-runs/latest). */
   autoRun?: unknown;
+  place?: (init: RequestInit) => Promise<Response>;
+  scriptText?: string;
   /** More fields of the project record (writingMode, episodeCount). */
   project?: Record<string, unknown>;
 }
@@ -92,6 +103,10 @@ function install(worlds: Record<string, World>) {
       return json({ id, title: world.title, premise: "梗概", version: 3, status: "ACTIVE", ...world.project });
     }
     if (path.endsWith("/auto-runs/latest")) return json({ run: world.autoRun ?? null });
+    if (world.place && path.includes("/auto-runs/") && path.endsWith("/scripts") && init?.method === "POST") return world.place(init);
+    if (world.scriptText && path.endsWith("/episodes/episode-1/scripts")) {
+      return json({ items: [{ ...story("DRAFT"), id: "script-1", sourceStoryRevisionId: "story-1", content: { text: world.scriptText } }], nextCursor: null });
+    }
     if (path.endsWith("/episodes")) return json({ items: world.episodes });
     if (path.endsWith("/stories")) return json({ items: world.story ? [world.story] : [], nextCursor: null });
     if (path.endsWith("/workflow-runs")) return json(world.runs ?? []);
@@ -209,13 +224,13 @@ describe("beginner flow", () => {
   });
 
   it("a work made by automatic creation always offers the way back to its run; reading it starts nothing", async () => {
-    const autoRun = { runId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", projectId: P1, state: "completed", quality: "passed", cancelRequested: false,
-      storySave: "saved", stages: [{ stageKey: "episode:1", state: "completed", scriptSave: null }] };
+    const autoRun = automatic("pending");
     const calls = install({ [P1]: { title: "夜班", story: story("DRAFT"), episodes: [], autoRun }, [P2]: { title: "手写", story: null, episodes: [] } });
     const view = render(<BeginnerFlow projectId={P1} />);
     const entry = await screen.findByTestId("auto-run-entry");
-    expect(within(entry).getByRole("link", { name: "回到 AI 自动创作任务" }).getAttribute("href")).toBe(`/projects/${P1}/auto`);
-    expect(entry.textContent).toContain("故事人工审核通过后，回到任务里把分集剧本写入作品");
+    await within(entry).findByText("故事待确认");
+    expect(within(entry).getByRole("link", { name: "查看创作任务" }).getAttribute("href")).toBe(`/projects/${P1}/auto`);
+    expect(within(entry).queryByRole("button", { name: "写入并查看剧本" })).toBeNull();
     // Only reads: no start, resume, cancel or placement request.
     expect(calls.filter((call) => call.includes("auto-runs")).every((call) => call.startsWith("GET ") && call.endsWith("/auto-runs/latest"))).toBe(true);
     view.unmount();
@@ -224,6 +239,119 @@ describe("beginner flow", () => {
     await screen.findByRole("heading", { name: "第 1 步 · 定故事" });
     await waitFor(() => expect(calls.some((call) => call.includes(`${P2}/auto-runs/latest`))).toBe(true));
     expect(screen.queryByTestId("auto-run-entry")).toBeNull();
+  });
+
+  it.each(["story", "script"])("places only on click from %s, then opens the saved draft once, including after reload", async step => {
+    window.history.replaceState(null, "", `/projects/${P1}/create?step=${step}`);
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const run = automatic("pending");
+    const world: World = {
+      title: "回信", story: story("APPROVED"), episodes: [episode(1, null)], autoRun: run, project: { episodeCount: 1 },
+      place: async init => {
+        expect(JSON.parse(String(init.body))).toEqual({ acceptStoryChanged: false });
+        await hold;
+        world.autoRun = automatic("saved");
+        world.episodes = [episode(1, "DRAFT")];
+        world.scriptText = "这封信，我等了整整十年。";
+        return json({ run: world.autoRun });
+      },
+    };
+    const calls = install({ [P1]: world });
+    const view = render(<BeginnerFlow projectId={P1} />);
+    const place = await screen.findByRole("button", { name: "写入并查看剧本" });
+    expect(calls.some(call => call.startsWith("POST"))).toBe(false);
+    fireEvent.click(place);
+    expect((place as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(place);
+    await act(async () => { release(); });
+    await screen.findByText("分集剧本已写入");
+    await screen.findByDisplayValue("这封信，我等了整整十年。");
+    expect(window.location.search).toBe("?step=script");
+    view.unmount();
+    render(<BeginnerFlow projectId={P1} />);
+    await screen.findByText("分集剧本已写入");
+    expect(screen.queryByRole("button", { name: "写入并查看剧本" })).toBeNull();
+    expect(calls.filter(call => call.startsWith("POST"))).toEqual([`POST /api/v1/projects/${P1}/auto-runs/${run.runId}/scripts`]);
+  });
+
+  it("requires acknowledgement after a story edit and reports preserved episodes separately", async () => {
+    const world: World = { title: "回信", story: { ...story("APPROVED"), id: "edited" }, episodes: [episode(1, "DRAFT"), episode(2, null)],
+      project: { episodeCount: 2 }, autoRun: automatic("pending", "pending"), scriptText: "手写剧本",
+      place: async init => {
+        expect(JSON.parse(String(init.body))).toEqual({ acceptStoryChanged: true });
+        world.episodes[1] = episode(2, "DRAFT");
+        return json({ run: automatic("conflict", "saved") });
+      } };
+    const calls = install({ [P1]: world });
+    render(<BeginnerFlow projectId={P1} />);
+    const place = await screen.findByRole("button", { name: "写入并查看剧本" }) as HTMLButtonElement;
+    expect(place.disabled).toBe(true);
+    fireEvent.click(place);
+    expect(calls.some(call => call.startsWith("POST"))).toBe(false);
+    fireEvent.click(screen.getByLabelText("我已了解差异，仍使用这版剧本"));
+    fireEvent.click(place);
+    await screen.findByText(/第 1 集已有内容，未覆盖/);
+    await screen.findByDisplayValue("手写剧本");
+    expect(screen.queryByText("分集剧本已写入")).toBeNull();
+  });
+
+  it.each(["network", "other run", "incomplete", "reread", "rejected"])("does not retry or navigate on %s", async mode => {
+    window.history.replaceState(null, "", `/projects/${P1}/create?step=story`);
+    const world: World = { title: "回信", story: story("APPROVED"), episodes: [episode(1, null)],
+      project: { episodeCount: 1 }, autoRun: automatic("pending"),
+      place: async () => {
+        if (mode === "network") throw new Error("offline");
+        if (mode === "rejected") return json({ error: { code: "AUTO_CREATION_STORY_CHANGED", message: "审核版本已变更" } }, 409);
+        if (mode === "reread") world.projectFailures = 1;
+        if (mode === "other run") return json({ run: { ...automatic("saved"), runId: P2 } });
+        return json({ run: automatic(mode === "incomplete" ? "pending" : "saved") });
+      } };
+    const calls = install({ [P1]: world });
+    render(<BeginnerFlow projectId={P1} />);
+    fireEvent.click(await screen.findByRole("button", { name: "写入并查看剧本" }));
+    if (mode === "reread") await screen.findByText(/最新进度暂时没有读到/);
+    else {
+      await screen.findByRole("button", { name: "重新读取" });
+      await screen.findByText(mode === "rejected" ? /审核版本已变更/ : /写入结果尚未确认/);
+    }
+    expect(window.location.search).toBe("?step=story");
+    expect(calls.filter(call => call.startsWith("POST"))).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "写入并查看剧本" })).toBeNull();
+  });
+
+  it("does not imply the revised package replaced previously saved scripts", async () => {
+    const autoRun = { ...automatic("saved"), storySave: "conflict", errorCode: "story_update_conflict" };
+    install({ [P1]: { title: "回信", story: story("APPROVED"), episodes: [episode(1, "DRAFT")], autoRun } });
+    render(<BeginnerFlow projectId={P1} />);
+    await screen.findByText("分集已有剧本");
+    expect(screen.getByText(/当前故事与生成剧本时的版本不同/)).toBeTruthy();
+    expect(screen.queryByText("分集剧本已写入")).toBeNull();
+    expect(screen.queryByRole("button", { name: "写入并查看剧本" })).toBeNull();
+  });
+
+  it("keeps a local script edit and disables placement until it is saved", async () => {
+    window.sessionStorage.setItem(`ads-draft:${P1}:script:episode-1:new`, JSON.stringify({ fingerprint: "x", idempotencyKey: "y", payload: { content: { text: "手写" } } }));
+    window.history.replaceState(null, "", `/projects/${P1}/create?step=story`);
+    install({ [P1]: { title: "回信", story: story("APPROVED"), episodes: [episode(1, null)], autoRun: automatic("pending") } });
+    render(<BeginnerFlow projectId={P1} />);
+    await screen.findByText(/请先保存本页未提交/);
+    expect((screen.getByRole("button", { name: "写入并查看剧本" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it.each(["stale", "initial conflict", "missing stage", "incomplete package", "wrong work"])("never offers placement on %s", async mode => {
+    const run = automatic("pending");
+    if (mode === "missing stage") run.stages = [];
+    if (mode === "initial conflict") run.storySave = "conflict";
+    if (mode === "incomplete package") run.packageStatus = "incomplete";
+    if (mode === "wrong work") run.projectId = P2;
+    install({ [P1]: { title: "回信", story: { ...story("APPROVED"), freshnessStatus: mode === "stale" ? "STALE" : "CURRENT" },
+      episodes: [episode(1, null)], autoRun: run } });
+    render(<BeginnerFlow projectId={P1} />);
+    await screen.findByRole("heading", { name: /第 [12] 步 ·/ });
+    if (mode === "wrong work") expect(screen.queryByTestId("auto-run-entry")).toBeNull();
+    else await screen.findByTestId("auto-run-entry");
+    expect(screen.queryByRole("button", { name: "写入并查看剧本" })).toBeNull();
   });
 
   it("shows each episode's real state and keeps review to the shown episode", async () => {

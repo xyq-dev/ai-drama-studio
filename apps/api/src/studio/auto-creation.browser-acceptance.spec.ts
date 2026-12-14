@@ -323,7 +323,7 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     (evidence.flows as Record<string, unknown>).A = { stubSends: seen.length, run: run[0], stories };
   }, 240_000);
 
-  it("A2: from the finished run to the story review, approved there, back to the run through the work's own entry, scripts written", async () => {
+  it("A2: review the story, place the draft and read it without returning to the run", async () => {
     expect(firstProject).not.toBe("");
     const sendsBefore = seen.length;
     const runId = (await q<{ id: string }>("SELECT id FROM auto_creation_run WHERE project_id = $1", [firstProject]))[0]!.id;
@@ -335,6 +335,8 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     await page.getByRole("heading", { name: "第 1 步 · 定故事" }).waitFor({ timeout: 30_000 });
     const entry = page.getByTestId("auto-run-entry");
     await entry.waitFor({ timeout: 30_000 });
+    await entry.getByText("故事待确认").waitFor();
+    expect(await entry.getByRole("button", { name: "写入并查看剧本" }).count()).toBe(0);
     // A person reviews: 提交审核, then 通过, in the version column of the story actually shown.
     const column = page.getByRole("complementary", { name: "检查面板" }).first();
     for (const [name, to] of [["提交审核", "IN_REVIEW"], ["通过", "APPROVED"]] as const) {
@@ -346,6 +348,8 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     }
     expect((await q<{ review_status: string }>("SELECT sr.review_status FROM story_revision sr JOIN project p ON p.current_story_revision_id = sr.id WHERE p.id = $1",
       [firstProject]))[0]!.review_status).toBe("APPROVED");
+    const place = entry.getByRole("button", { name: "写入并查看剧本" });
+    await place.waitFor({ timeout: 20_000 });
     // The entry stays after a refresh, and after signing in again with the work opened directly.
     await page.reload({ waitUntil: "domcontentloaded" });
     await entry.waitFor({ timeout: 30_000 });
@@ -360,14 +364,23 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     await page.getByRole("button", { name: "登录", exact: true }).click();
     await page.waitForURL(`${WEB}/projects/${firstProject}/create`, { timeout: 30_000 });
     await entry.waitFor({ timeout: 30_000 });
-    await viewports("02b-auto-entry-on-work", entry, entry.getByRole("link", { name: "回到 AI 自动创作任务" }));
-    // Back through the page's own link, not history or a typed address.
-    await entry.getByRole("link", { name: "回到 AI 自动创作任务" }).click();
-    await page.waitForURL(`${WEB}/projects/${firstProject}/auto`, { timeout: 30_000 });
-    await expect.poll(async () => await headline().textContent(), { timeout: 30_000 }).toBe("剧本包已完成（机器检查通过，仍需人工审核）");
+    await page.getByRole("button", { name: /^第 1 步 定故事/ }).click();
+    await page.waitForURL(`${WEB}/projects/${firstProject}/create?step=story`);
+    await viewports("02b-auto-entry-on-work", place, place);
     const placed = page.waitForResponse((response) => response.request().method() === "POST" && response.url().includes(`/auto-runs/${runId}/scripts`), { timeout: 20_000 });
-    await page.getByRole("button", { name: "写入分集剧本草稿" }).click();
+    await place.click();
     expect((await placed).status()).toBe(200);
+    await page.waitForURL(`${WEB}/projects/${firstProject}/create?step=script`, { timeout: 30_000 });
+    await page.getByRole("heading", { name: "第 2 步 · 看剧本" }).waitFor();
+    await entry.getByText("分集剧本已写入").waitFor();
+    await expect.poll(async () => (await page.locator('textarea[aria-label="正文"]').inputValue({ timeout: 5000 })).trim().length,
+      { timeout: 20_000 }).toBeGreaterThan(0);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await entry.getByText("分集剧本已写入").waitFor();
+    expect(await place.count()).toBe(0);
+    await entry.getByRole("link", { name: "查看创作任务" }).click();
+    await page.waitForURL(`${WEB}/projects/${firstProject}/auto`, { timeout: 30_000 });
+    await page.getByRole("link", { name: "查看分集剧本", exact: true }).waitFor();
     await page.getByTestId("auto-script-save-episode:1").waitFor({ timeout: 20_000 });
     // Refresh: the placement is stored, and nothing was sent to a model.
     await page.reload({ waitUntil: "domcontentloaded" });
@@ -377,7 +390,7 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     expect(scripts).toEqual([{ review_status: "DRAFT" }]);
     expect((await q<{ script_save: string }>("SELECT script_save FROM auto_creation_stage WHERE run_id = $1 AND stage_key = 'episode:1'", [runId]))[0]!.script_save).toBe("saved");
     expect(seen.length).toBe(sendsBefore);
-    (evidence.flows as Record<string, unknown>).A2 = { byPage: ["去作品中人工审核故事", "提交审核", "通过", "reload", "sign in again", "回到 AI 自动创作任务", "写入分集剧本草稿", "reload"], scripts, stubSends: 0 };
+    (evidence.flows as Record<string, unknown>).A2 = { byPage: ["去作品中人工审核故事", "提交审核", "通过", "reload", "sign in again", "写入并查看剧本", "看剧本", "reload", "查看创作任务", "reload"], scripts, stubSends: 0 };
   }, 240_000);
 
   it("A3: the completed run opens the added episode in the built script workbench without model calls", async () => {
