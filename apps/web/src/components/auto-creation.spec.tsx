@@ -7,7 +7,7 @@ import { fixtureAutoBible, fixtureAutoEpisode, fixtureAutoOutline } from "@ai-dr
 import { AutoCreationStatus } from "./auto-creation-status";
 import { AutoCreationStart } from "./auto-creation-start";
 import { AutoCreationRun } from "./auto-creation-run";
-import { AutoRunEntry } from "./auto-run-entry";
+import { useAutoRunEntry } from "./auto-run-entry";
 
 const P1 = "22222222-2222-4222-8222-222222222222";
 const RUN = "66666666-6666-4666-8666-666666666666";
@@ -1625,20 +1625,35 @@ describe("AI 自动创作 run page", () => {
     }
   });
 
+  it.each(["saved", "conflict"] as const)("replaces the placement control with a script link after %s", async scriptSave => {
+    const stage = { ...run().stages[0]!, stageKey: "episode:1", kind: "episode" as const, output: fixtureAutoEpisode(1),
+      scriptSave, scriptRevisionId: scriptSave === "saved" ? P1 : null };
+    const done = run({ stages: [stage] });
+    server(options(), ({ url }) => url.endsWith("/auto-runs/latest") ? json({ run: done }) : json({}, 500));
+    render(<AutoCreationRun projectId={P1} />);
+    const link = await screen.findByRole("link", { name: "查看分集剧本" });
+    expect(link.getAttribute("href")).toBe(`/projects/${P1}/create?step=script`);
+    expect(screen.getByTestId("auto-human-review").textContent).toContain("请逐集检查剧本");
+    expect(screen.queryByRole("button", { name: "写入分集剧本草稿" })).toBeNull();
+    expect(screen.queryByTestId("auto-generated-not-drafted")).toBeNull();
+  });
+
+  function Entry() { return useAutoRunEntry(P1).entry; }
+
   it("the entry on the work reads the run only and leads back to it", async () => {
     const fetches: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
       fetches.push(`${init?.method ?? "GET"} ${input}`);
       return json({ run: run({ state: "completed", quality: "passed", storySave: "saved" }) });
     }));
-    render(<AutoRunEntry projectId={P1} />);
+    render(<Entry />);
     const link = await screen.findByRole("link", { name: "回到 AI 自动创作任务" });
     expect(link.getAttribute("href")).toBe(`/projects/${P1}/auto`);
     expect(fetches).toEqual([`GET /api/v1/projects/${P1}/auto-runs/latest`]);
     cleanup();
     // Unreadable (storage not migrated, network down): no entry, no error on the work's page.
     vi.stubGlobal("fetch", vi.fn(async () => json({ error: { code: "AUTO_CREATION_STORAGE_UNAVAILABLE", message: "x" } }, 503)));
-    render(<AutoRunEntry projectId={P1} />);
+    render(<Entry />);
     await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalled());
     expect(screen.queryByTestId("auto-run-entry")).toBeNull();
   });

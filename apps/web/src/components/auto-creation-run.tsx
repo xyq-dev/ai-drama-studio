@@ -50,6 +50,7 @@ import {
   autoStageStateText,
   autoUncertainIds,
   normalizeAutoOptions,
+  scriptPlacement,
   stageOf,
   type AutoCreationOptionsView,
   type AutoCreationRunView,
@@ -222,7 +223,8 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
   // (Initial story_conflict keeps storySave=conflict too, but that path never saved this run's story — do not offer place.)
   const storyUpdateConflict = run.storyUpdateConflict === true || run.errorCode === "story_update_conflict"
     || (run.storySave === "conflict" && run.errorCode === "story_update_conflict");
-  const canOfferPlaceScripts = (run.storySave === "saved" || storyUpdateConflict) && run.state !== "running";
+  const placementDone = scriptPlacement(run)?.pending.length === 0;
+  const canOfferPlaceScripts = !placementDone && (run.storySave === "saved" || storyUpdateConflict) && run.state !== "running";
   const needsStoryInconsistencyAck = storyChanged || storyUpdateConflict;
 
   function resume() {
@@ -276,13 +278,14 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
             <li data-testid="auto-quality">机器质量检查（内部参考，不是人工审核）：{run.quality === "passed" ? "通过" : run.quality === "needs_work" ? "待完善" : "未完成"}</li>
             <li data-testid="auto-human-review">人工审核：{storyUpdateConflict
               ? "新剧本包与作品中已保存/已审核的故事不是同一版本（未覆盖作品故事）"
-              : run.storySave === "saved" ? "故事已存为「AI 自动生成草稿」，请在作品中由人审核"
+              : placementDone ? "写入操作时故事已通过审核，请逐集检查剧本"
+                : run.storySave === "saved" ? "故事已存为「AI 自动生成草稿」，请在作品中由人审核"
                 : run.storySave === "conflict" ? "作品已有故事，未覆盖"
                   : "尚未保存"}</li>
             <li data-testid="auto-video-status">{formatAutoCreationVideoStatusNote(mediaOptions)}</li>
           </ul>
           <p className={styles.helper} data-testid="auto-publish-gate">{formatUnreviewedDraftNotPublishableNote()}</p>
-          {run.stages.some((stage) => stage.kind === "episode" && stage.state === "completed" && stage.scriptSave !== "saved" && stage.output) ? (
+          {!placementDone && run.stages.some((stage) => stage.kind === "episode" && stage.state === "completed" && stage.scriptSave !== "saved" && stage.output) ? (
             <p className={styles.helper} data-testid="auto-generated-not-drafted">任务已经生成分集正文，但还没有写入作品分集草稿。下面是这次任务的真实结果，不会因此再发起一次生成。</p>
           ) : null}
           <AutoRecoverySummary stages={run.stages} />
@@ -305,6 +308,7 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
               <a className={styles.secondary} href={client.packageUrl(projectId, run.runId, "json")} download data-testid="auto-download-json">下载结构化数据（JSON）</a>
             </>
           ) : null}
+          {placementDone ? <a className={styles.textLink} href={`/projects/${projectId}/create?step=script`}>查看分集剧本</a> : null}
           {canOfferPlaceScripts ? <a className={styles.textLink} href={`/projects/${projectId}/create?step=story`} data-testid="auto-review-story-link">去作品中人工审核故事</a> : null}
         </div>
 

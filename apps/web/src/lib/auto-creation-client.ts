@@ -1,6 +1,7 @@
 import {
   AUTO_RESEARCH_SERVER_KEYS,
   AUTO_REVIEW_DIMENSION_LABELS,
+  TITLE_WRITING_MAX_EPISODES,
   autoErrorParts,
   autoStageEpisodeNo,
   autoStageRound,
@@ -52,6 +53,24 @@ export function autoStartReceiptRun(body: unknown, projectId: string): AutoCreat
   if (!run || typeof run !== "object") return null;
   const view = run as Partial<AutoCreationRunView>;
   return isEntityId(view.runId) && view.projectId === projectId ? run as AutoCreationRunView : null;
+}
+
+/** Only the original episode stages carry the placement receipt, even when their text was revised. */
+export function scriptPlacement(run: AutoCreationRunView) {
+  if (run.packageStatus !== "ready" || run.state === "running" || !isEntityId(run.runId)
+    || !Number.isInteger(run.episodeCount) || run.episodeCount < 1 || run.episodeCount > TITLE_WRITING_MAX_EPISODES || !Array.isArray(run.stages)) return null;
+  const changed = run.storyUpdateConflict === true || run.errorCode === "story_update_conflict";
+  if (!changed && (run.storySave !== "saved" || !run.storyRevisionId)) return null;
+  const pending: number[] = [];
+  const existing: number[] = [];
+  for (let no = 1; no <= run.episodeCount; no++) {
+    const stage = run.stages.find(item => item?.kind === "episode" && item.stageKey === `episode:${no}`);
+    if (!stage || stage.state !== "completed") return null;
+    if (stage.scriptSave === "pending") pending.push(no);
+    else if (stage.scriptSave === "conflict") existing.push(no);
+    else if (stage.scriptSave !== "saved" || !stage.scriptRevisionId) return null;
+  }
+  return { pending, existing, changed };
 }
 
 /** Browser side of automatic creation: start, read, stop, resume, place scripts. Keys never reach the page. */

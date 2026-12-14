@@ -44,7 +44,7 @@ import {
 import { safeUnsavedDrafts, saveText } from "../lib/unsaved-drafts";
 import { currentStoryRevision, storyboardPlanHref, type PageState } from "../lib/studio-model";
 import { BeginnerShell } from "./beginner-shell";
-import { AutoRunEntry } from "./auto-run-entry";
+import { useAutoRunEntry } from "./auto-run-entry";
 import { EntityPane, ScenePane, ScriptPane, StoryPane, TaskDrawer, usesSeriesWritingPage } from "./workbench";
 import { EpisodeComposeJobPanel } from "./episode-compose-job-panel";
 import { EpisodeComposePreflight } from "./episode-compose-preflight";
@@ -373,6 +373,18 @@ export function BeginnerFlow({ projectId }: { projectId: string }) {
     window.scrollTo({ top: 0 });
   }
 
+  const { entry, awaitingWrite } = useAutoRunEntry(projectId,
+    project?.id === projectId && !error && !textOnly && (step === "story" || step === "script") ? {
+      story: facts.story,
+      stale: base.refreshFailed,
+      episodes,
+      unsaved: drafts.some(draft => draft.entityKey === "story" || draft.entityKey.startsWith("script:")),
+      inScript: step === "script",
+      refresh: base.reloadAfterWrite,
+      open: no => { choose("script"); selectEpisode(no); },
+    } : undefined);
+  const guideToEntry = awaitingWrite && (step === "story" || (step === "script" && !episode?.currentScriptRevisionId));
+
   function openTasks() {
     tasksReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setTasksOpen(true);
@@ -514,7 +526,7 @@ export function BeginnerFlow({ projectId }: { projectId: string }) {
             <a className="text-[#5F5D66] underline" href={advancedHref()}>高级编辑</a>
           </div>
         </div>
-        <AutoRunEntry projectId={projectId} />
+        {entry}
         {textOnly ? (
           <div className="mt-3 rounded-[12px] border border-[#E7E5E0] bg-white p-4 text-[15px]" role="note" data-testid="series-text-only">
             <p>这是系列作品：系列模式当前仅支持文本编剧，在这里编辑和审核故事与各集剧本；人物参考图、试片和成片等媒体生产尚未开放。</p>
@@ -570,7 +582,7 @@ export function BeginnerFlow({ projectId }: { projectId: string }) {
               <div><dt className="text-[#5F5D66]">你需要决定</dt><dd>{info.decide}</dd></div>
               <div><dt className="text-[#5F5D66]">完成后得到</dt><dd>{info.result}</dd></div>
             </dl>
-            <StepGuide step={info.key} state={state} />
+            {!guideToEntry && <StepGuide step={info.key} state={state} />}
             {unfinished !== null ? (
               <button className="mt-3 rounded-[12px] border bg-white px-4 py-2 text-[15px]" type="button"
                 onClick={() => { selectEpisode(unfinished); setPendingFocus({ target: info.key === "sample" ? "candidates" : info.key === "final" ? "compose" : "editor", nonce: ++nonce.current }); }}>
@@ -578,7 +590,13 @@ export function BeginnerFlow({ projectId }: { projectId: string }) {
               </button>
             ) : null}
             <div className="creator-primary-bar fixed inset-x-0 bottom-0 z-10 border-t border-[#E7E5E0] bg-white p-3 lg:static lg:mt-4 lg:border-0 lg:p-0">
-              {backToSeries ? (
+              {guideToEntry ? (
+                <button className="creator-placement-jump ui-button ui-button-secondary w-full" type="button" onClick={() => {
+                  const card = document.getElementById("auto-run-entry");
+                  card?.focus({ preventScroll: true });
+                  card?.scrollIntoView?.({ block: "start" });
+                }}>前往分集写入</button>
+              ) : backToSeries ? (
                 <a className="block w-full rounded-[12px] bg-[var(--studio-accent)] px-5 py-3 text-center font-medium text-white lg:inline-block lg:w-auto"
                   href={`/projects/${projectId}/series`}>返回系列编剧页</a>
               ) : (
