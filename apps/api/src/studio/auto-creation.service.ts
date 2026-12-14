@@ -93,6 +93,8 @@ export interface AutoCreationDependencies {
     configVersion: string;
     credentialRef: string;
   }) => Promise<void>;
+  /** The credential frozen on an existing feature run. A missing snapshot is not replaced by the process key. */
+  featureCredential?: (run: { id: string; providerKey: string; model: string }) => Promise<{ apiKey: string; url: string; models: readonly string[] } | null>;
   /**
    * Honest OpenAI sunburst image probe for options.media.
    * Must not treat writing OPENAI_API_KEY as media authorization.
@@ -314,6 +316,17 @@ export class AutoCreationService {
     return autoRunView(bundle, { researchFetch: this.deps.research.fetchEnabled, includeResearchRejectionDiagnostic });
   }
 
+  /** A feature run resumes only on its frozen credential. A process run still has to be on the process allowlist. */
+  private async runProviderReady(input: { providerKey: string; model: string; writingCredential?: "feature" }, runId: string): Promise<boolean> {
+    if (isLegacyDeepseekRun(input)) return false;
+    if (input.writingCredential === "feature") {
+      const feature = await this.deps.featureCredential?.({ id: runId, providerKey: input.providerKey, model: input.model }) ?? null;
+      return Boolean(feature && feature.models.includes(input.model));
+    }
+    const provider = providerConfigFor(this.deps.providers, input.providerKey);
+    return provider !== null && provider.ok && provider.models.includes(input.model);
+  }
+
   private found(bundle: AutoRunBundle | null, status = 200, includeResearchRejectionDiagnostic = false): AutoCreationResult {
     return bundle ? { status, body: { run: this.view(bundle, includeResearchRejectionDiagnostic) } } : failure(404, "NOT_FOUND");
   }
@@ -377,8 +390,10 @@ export class AutoCreationService {
         if (!provider.ok) return failure(503, "AUTO_CREATION_PROVIDER_UNCONFIGURED", { providerKey, missing: provider.missing });
         model ??= provider.models[0]!;
         if (!provider.models.includes(model)) return failure(400, "AUTO_CREATION_MODEL_UNAVAILABLE", { providerKey });
-      } else if (!model || !provider.models.includes(model)) {
-        return failure(400, "AUTO_CREATION_MODEL_UNAVAILABLE", { providerKey, message: "当前启用的编剧模型不在允许的列表中，没有改用其他模型，也没有发出调用。" });
+      } else if (!model) {
+        // The enabled feature configuration is the source of truth. A historical process allowlist
+        // that still names only deepseek-flash does not veto that model, and nothing else is substituted.
+        return failure(400, "AUTO_CREATION_MODEL_UNAVAILABLE", { providerKey, message: "当前启用的编剧模型不可用，没有改用其他模型，也没有发出调用。" });
       }
       if (!await this.deps.store.providerStorageReady(providerKey)) {
         return failure(503, "AUTO_CREATION_STORAGE_UNAVAILABLE", { providerKey, missing: [PROVIDER_MIGRATION_GAP] });
@@ -561,7 +576,7 @@ export class AutoCreationService {
       }),
       confirmedCallIds: confirmed,
       maxActiveRuns: this.deps.maxActiveRuns,
-      providerReady: !legacy && provider !== null && provider.ok && provider.models.includes(input.model),
+      providerReady: await this.runProviderReady(input, runId),
       findingIds: planned.brief.findingIds,
       instruction: planned.brief.instruction,
       stageKeys,
@@ -616,7 +631,7 @@ export class AutoCreationService {
       requestHash: hashAutoResume(runId, confirmed),
       confirmedCallIds: confirmed,
       maxActiveRuns: this.deps.maxActiveRuns,
-      providerReady: !legacy && provider !== null && provider.ok && provider.models.includes(input.model),
+      providerReady: await this.runProviderReady(input, runId),
       blocked: block === "prompt_too_large" || block === "research_fetch_unavailable" || block === "research_sources_missing",
     }, this.now().toISOString());
     if (prepared.kind === "quota_denied") return failure(402, prepared.denial.code, { message: prepared.denial.message });

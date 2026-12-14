@@ -189,6 +189,7 @@ export function autoOptionsUnavailable(options: AutoCreationOptionsView | null):
   if (options.code === "AUTO_CREATION_FORBIDDEN") return "自动创作尚未获得调用授权，请联系管理员。";
   if (options.code === "AUTO_CREATION_STORAGE_UNAVAILABLE") return "自动创作存储暂不可用，请联系管理员。";
   if (options.code === "AUTO_CREATION_PROVIDER_UNCONFIGURED") return "自动创作尚无可用的编剧模型，请联系管理员。";
+  if (options.code === "AUTO_CREATION_MODEL_UNAVAILABLE") return "当前启用的编剧模型不可用，没有改用其他模型，也没有发出调用。";
   return "AI 自动创作暂不可用。";
 }
 

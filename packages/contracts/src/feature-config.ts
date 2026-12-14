@@ -108,7 +108,7 @@ export function featureModelLabel(model: string, vendor?: string): string {
 }
 
 export const FEATURE_PROBE_SCALE = "1 次最小请求";
-export const FEATURE_PROBE_COST_NOTE = "本次检测可能产生供应商费用。";
+export const FEATURE_PROBE_COST_NOTE = "本次检测可能产生供应商费用。请确认后再检测。只有检测通过后才能确认启用。";
 
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const featureKeySchema = z.enum(FEATURE_KEYS);
@@ -152,7 +152,8 @@ export const featureRollbackRequestSchema = z.object({
 }).strict();
 export type FeatureRollbackRequest = z.infer<typeof featureRollbackRequestSchema>;
 
-export type FeatureDraftStatus = "blank" | "saved" | "testing" | "passed" | "failed" | "unknown";
+export type FeatureDraftStatus = "blank" | "saved" | "testing" | "passed" | "failed" | "unknown" | "accepted" | "timeout";
+export type FeatureProbeOutcome = "unknown" | "accepted" | "timeout" | "failed";
 
 export interface FeatureSlotView {
   vendor: FeatureVendor;
@@ -212,7 +213,7 @@ export interface FeatureConfigView {
 
 export interface FeatureMutationResult {
   view: FeatureConfigView;
-  probe?: { ok: boolean; outcome?: "unknown"; message: string };
+  probe?: { ok: boolean; outcome?: FeatureProbeOutcome; message: string };
 }
 
 export type UsageStatus = "present" | "unknown" | "pending";

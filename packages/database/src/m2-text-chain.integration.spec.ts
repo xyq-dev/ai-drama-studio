@@ -1687,3 +1687,23 @@ describe("review aggregate versions", () => {
     ).toHaveLength(0);
   });
 });
+
+describe("shot video prompt fill", () => {
+  it("fills a missing prompt once and does not overwrite a custom prompt", async () => {
+    const graph = await buildChain();
+    await pool.query("UPDATE shot SET current_revision_id = $2 WHERE id = $1", [graph.shotId, graph.shotRevisionId]);
+    const first = await chain.fillShotVideoPrompt(graph.workspaceId, graph.projectId, graph.shotId, graph.shotRevisionId);
+    expect(first.created).toBe(true);
+    expect(first.prompt).not.toContain(graph.shotRevisionId);
+    expect(first.shotRevisionId).toBe(graph.shotRevisionId);
+    const again = await chain.fillShotVideoPrompt(graph.workspaceId, graph.projectId, graph.shotId, graph.shotRevisionId);
+    expect(again).toMatchObject({ created: false, prompt: first.prompt, shotRevisionId: graph.shotRevisionId });
+    await pool.query("UPDATE shot_video_prompt SET prompt = $2 WHERE shot_revision_id = $1", [graph.shotRevisionId, "自定义视频提示词"]);
+    const kept = await chain.fillShotVideoPrompt(graph.workspaceId, graph.projectId, graph.shotId, graph.shotRevisionId);
+    expect(kept).toMatchObject({ created: false, prompt: "自定义视频提示词" });
+    await expect(chain.fillShotVideoPrompt(graph.workspaceId, graph.projectId, graph.shotId, "99999999-9999-4999-8999-999999999999"))
+      .rejects.toMatchObject({ code: "REVISION_CONFLICT" });
+    const still = await pool.query<{ prompt: string }>("SELECT prompt FROM shot_video_prompt WHERE shot_revision_id = $1", [graph.shotRevisionId]);
+    expect(still.rows[0]?.prompt).toBe("自定义视频提示词");
+  });
+});

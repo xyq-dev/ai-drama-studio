@@ -15,7 +15,7 @@ export interface BoardLine {
   text: string;
   assetId: string | null;
   durationMs: number | null;
-  status: "ready" | "stale" | "missing" | "unassigned";
+  status: "ready" | "stale" | "missing" | "unassigned" | "generating" | "failed";
 }
 
 export interface BoardShot {
@@ -108,11 +108,17 @@ export function nextPlayable(lines: BoardLine[], state: Playback): string | null
 
 export function matchLineAudio(
   line: { lineId: string; lineInputRevisionId: string },
-  takes: Array<{ assetId: string; lineId: string; lineInputRevisionId: string; durationMs: number; selectable: boolean }>,
+  takes: Array<{ assetId: string; lineId: string; lineInputRevisionId: string; durationMs: number; selectable: boolean; status?: string }>,
   selected: Array<{ lineId: string; takeAssetId: string; lineInputRevisionId: string; usable?: boolean; durationMs?: number }>,
 ): Pick<BoardLine, "assetId" | "durationMs" | "status"> {
   const choice = selected.find((item) => item.lineId === line.lineId);
-  if (!choice) return { assetId: null, durationMs: null, status: "missing" };
+  if (!choice) {
+    const own = takes.filter((item) => item.lineId === line.lineId && item.lineInputRevisionId === line.lineInputRevisionId);
+    const busy = own.some((item) => item.status === "QUEUED" || item.status === "PENDING" || item.status === "RUNNING" || item.status === "WAITING_EXTERNAL");
+    if (busy) return { assetId: null, durationMs: null, status: "generating" };
+    if (own.some((item) => item.status === "FAILED")) return { assetId: null, durationMs: null, status: "failed" };
+    return { assetId: null, durationMs: null, status: "missing" };
+  }
   if (choice.lineInputRevisionId !== line.lineInputRevisionId || choice.usable === false) {
     return { assetId: null, durationMs: null, status: "stale" };
   }

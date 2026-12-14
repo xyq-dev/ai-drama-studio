@@ -384,11 +384,13 @@ export class StudioService {
       }));
   }
 
-  async fillShotVideoPrompt(projectId: string, shotId: string, context: StudioContext) {
+  async fillShotVideoPrompt(projectId: string, shotId: string, body: unknown, context: StudioContext) {
     await this.store.getProject(this.workspaceId, projectId);
-    const identity = { shotId };
+    const parsed = z.object({ shotRevisionId: z.string().uuid().optional() }).strict().safeParse(body ?? {});
+    if (!parsed.success) throw new PersistenceError("VALIDATION_ERROR", "补齐请求无效，没有写入。");
+    const identity = { shotId, shotRevisionId: parsed.data.shotRevisionId ?? null };
     return this.jobs.runIdempotent(this.scope(context, "POST", `/projects/${projectId}/shots/${shotId}/video-prompt`, identity), 200,
-      () => this.textChain.fillShotVideoPrompt(this.workspaceId, projectId, shotId));
+      () => this.textChain.fillShotVideoPrompt(this.workspaceId, projectId, shotId, parsed.data.shotRevisionId ?? null));
   }
 
   async listSceneRevisions(projectId: string, episodeId: string, sceneId: string) {

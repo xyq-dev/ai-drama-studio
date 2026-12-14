@@ -220,11 +220,12 @@ export class StudioController {
   fillShotVideoPrompt(
     @Param("projectId", UUID_PARAM_PIPE) projectId: string,
     @Param("shotId", UUID_PARAM_PIPE) shotId: string,
+    @Body() body: unknown,
     @Res({ passthrough: true }) response: StatusResponse,
     @Headers("idempotency-key") key?: string,
     @Headers("x-trace-id") trace?: string,
   ) {
-    return this.send(response, this.studio.fillShotVideoPrompt(projectId, shotId, this.context(key, trace)));
+    return this.send(response, this.studio.fillShotVideoPrompt(projectId, shotId, body, this.context(key, trace)));
   }
 
   @Post("projects/:projectId/episodes/:episodeId/scenes/:sceneId/shots/:shotId/revisions")

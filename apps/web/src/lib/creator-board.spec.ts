@@ -67,6 +67,19 @@ describe("creator board voice matching", () => {
     )).toEqual({ assetId: ASSET_A, durationMs: 2900, status: "ready" });
   });
 
+  it("shows generating and failed speech without treating them as playable recordings", () => {
+    expect(matchLineAudio(
+      { lineId: LINE_A, lineInputRevisionId: INPUT_A },
+      [{ assetId: ASSET_A, lineId: LINE_A, lineInputRevisionId: INPUT_A, durationMs: 0, selectable: false, status: "RUNNING" }],
+      [],
+    ).status).toBe("generating");
+    expect(matchLineAudio(
+      { lineId: LINE_A, lineInputRevisionId: INPUT_A },
+      [{ assetId: ASSET_A, lineId: LINE_A, lineInputRevisionId: INPUT_A, durationMs: 0, selectable: false, status: "FAILED" }],
+      [],
+    ).status).toBe("failed");
+  });
+
   it("marks audio stale when the selected take belongs to an older line revision", () => {
     expect(matchLineAudio(
       { lineId: LINE_A, lineInputRevisionId: INPUT_A },

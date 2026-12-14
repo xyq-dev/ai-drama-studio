@@ -492,7 +492,7 @@ describe("AI 自动创作 start card", () => {
     const delayedOptions = new Promise<Response>((resolve) => { returnOptions = resolve; });
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ method: init?.method ?? "GET", url, body: init?.body ? JSON.parse(String(init.body)) : null });
-      if (url.endsWith("/writing/auto-runs/options")) return delayedOptions;
+      if (url.endsWith("/writing/auto-runs/options")) return (await delayedOptions).clone();
       return url === "/api/v1/projects"
         ? json({ id: P1 }, 201)
         : json({ run: { runId: RUN, projectId: P1, state: "running" } }, 201);
@@ -536,6 +536,31 @@ describe("AI 自动创作 start card", () => {
     expect(screen.getByTestId("auto-research-mode").textContent).toContain("AI 创作策划");
     fireEvent.change(screen.getByLabelText("集数"), { target: { value: "3" } });
     expect(screen.getByTestId("auto-calls").textContent).toContain("正常 8 次");
+  });
+
+  it("does not create a work when the refreshed writer model is unavailable", async () => {
+    let block = false;
+    const calls: Call[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ method: init?.method ?? "GET", url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (String(url).endsWith("/writing/auto-runs/options")) {
+        return json(block
+          ? options({ code: "AUTO_CREATION_MODEL_UNAVAILABLE", providers: [
+            { providerKey: "deepseek", label: "DeepSeek", ready: false, models: ["deepseek-v4-pro"], defaultModel: "deepseek-v4-pro", missing: ["当前启用的编剧模型不可用"] },
+          ] })
+          : options({ providers: [
+            { providerKey: "deepseek", label: "DeepSeek", ready: true, models: ["deepseek-v4-pro"], defaultModel: "deepseek-v4-pro", missing: [] },
+          ] }));
+      }
+      return json({ id: P1 }, 201);
+    }));
+    render(<AutoCreationStart />);
+    const button = await screen.findByRole("button", { name: "开始创作" });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    block = true;
+    fireEvent.click(button);
+    await screen.findByText(/没有改用其他模型/);
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
   });
 
   it("an unusable configured default blocks the start and is never replaced by a ready provider", async () => {

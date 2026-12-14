@@ -289,14 +289,24 @@ function collectionPage(
   return { items, nextCursor };
 }
 
-async function writeShotVideoPrompt(client: PoolClient, input: { revisionId: string; workspaceId: string; projectId: string; prompt: string; required?: boolean }) {
+async function writeShotVideoPrompt(client: PoolClient, input: { revisionId: string; workspaceId: string; projectId: string; prompt: string; required?: boolean; fill?: boolean }): Promise<"written" | "kept" | "skipped"> {
   const text = input.prompt.trim();
-  if (!text) return;
+  if (!text) return "skipped";
   if (text.length > 4000) throw new PersistenceError("VALIDATION_ERROR", "视频提示词过长，没有保存。");
   const ready = await client.query<{ ready: boolean }>(`SELECT to_regclass('shot_video_prompt') IS NOT NULL AS ready`);
   if (ready.rows[0]?.ready !== true) {
     if (input.required) throw new PersistenceError("VALIDATION_ERROR", "视频提示词还不能保存，需要先完成存储迁移。");
-    return;
+    return "skipped";
+  }
+  if (input.fill) {
+    const inserted = await client.query(
+      `INSERT INTO shot_video_prompt (shot_revision_id, workspace_id, project_id, prompt)
+       VALUES ($1,$2,$3,$4)
+       ON CONFLICT (shot_revision_id) DO NOTHING
+       RETURNING shot_revision_id`,
+      [input.revisionId, input.workspaceId, input.projectId, text],
+    );
+    return inserted.rowCount ? "written" : "kept";
   }
   await client.query(
     `INSERT INTO shot_video_prompt (shot_revision_id, workspace_id, project_id, prompt)
@@ -304,6 +314,7 @@ async function writeShotVideoPrompt(client: PoolClient, input: { revisionId: str
      ON CONFLICT (shot_revision_id) DO UPDATE SET prompt = EXCLUDED.prompt`,
     [input.revisionId, input.workspaceId, input.projectId, text],
   );
+  return "written";
 }
 
 /** The optional drafts are not installed everywhere. The regular shot list has no dependency on either. */
@@ -1011,8 +1022,8 @@ export class TextChainService {
     return { entityId: shotId, revisionId, revisionNo, contentHash, rowVersion };
   }
 
-  /** Writes a video prompt from this shot's camera, action and dialogue. Never copies the still prompt. */
-  async fillShotVideoPrompt(workspaceId: string, projectId: string, shotId: string): Promise<{ prompt: string }> {
+  /** Fills a missing video prompt. An existing prompt, including a custom one, is returned unchanged. */
+  async fillShotVideoPrompt(workspaceId: string, projectId: string, shotId: string, expectedRevisionId?: string | null): Promise<{ prompt: string; created: boolean; shotRevisionId: string }> {
     return withTransaction(this.pool, async (client) => {
       const row = (await client.query<QueryResultRow>(
         `SELECT revision.id, revision.camera, revision.action, revision.dialogue, revision.shot_type,
@@ -1020,10 +1031,21 @@ export class TextChainService {
          FROM shot
          JOIN shot_revision revision ON revision.id = shot.current_revision_id
          LEFT JOIN scene_revision source ON source.id = revision.source_scene_revision_id
-         WHERE shot.id = $1 AND shot.workspace_id = $2 AND shot.project_id = $3`,
+         WHERE shot.id = $1 AND shot.workspace_id = $2 AND shot.project_id = $3
+         FOR UPDATE OF shot`,
         [shotId, workspaceId, projectId],
       )).rows[0];
       if (!row) throw new PersistenceError("NOT_FOUND", "这一镜还没有可补齐的分镜。");
+      const revisionId = String(row.id);
+      if (expectedRevisionId && expectedRevisionId !== revisionId) {
+        throw new PersistenceError("REVISION_CONFLICT", "这一镜已经更新，请重新读取后再补齐。没有覆盖已有提示词。");
+      }
+      const stored = (await client.query<QueryResultRow>(
+        `SELECT prompt FROM shot_video_prompt WHERE shot_revision_id = $1`,
+        [revisionId],
+      )).rows[0];
+      const existing = typeof stored?.prompt === "string" ? stored.prompt.trim() : "";
+      if (existing) return { prompt: existing, created: false, shotRevisionId: revisionId };
       const plannedMs = row.planned_ms === null || row.planned_ms === undefined ? null : Number(row.planned_ms);
       const prompt = composeShotVideoPrompt({
         heading: String(row.heading ?? ""),
@@ -1034,8 +1056,16 @@ export class TextChainService {
         plannedSeconds: plannedMs && Number.isFinite(plannedMs) ? Math.round(plannedMs / 1000) : null,
       });
       if (!prompt) throw new PersistenceError("VALIDATION_ERROR", "这一镜还没有动作、运镜或对白，补不出视频提示词。");
-      await writeShotVideoPrompt(client, { revisionId: String(row.id), workspaceId, projectId, prompt, required: true });
-      return { prompt };
+      const written = await writeShotVideoPrompt(client, { revisionId, workspaceId, projectId, prompt, required: true, fill: true });
+      if (written === "kept") {
+        const again = (await client.query<QueryResultRow>(
+          `SELECT prompt FROM shot_video_prompt WHERE shot_revision_id = $1`,
+          [revisionId],
+        )).rows[0];
+        const kept = typeof again?.prompt === "string" ? again.prompt.trim() : "";
+        if (kept) return { prompt: kept, created: false, shotRevisionId: revisionId };
+      }
+      return { prompt, created: written === "written", shotRevisionId: revisionId };
     });
   }
 

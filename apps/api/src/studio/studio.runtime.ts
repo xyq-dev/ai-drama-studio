@@ -470,6 +470,7 @@ export class StudioRuntime implements OnModuleDestroy {
       research: { fetchEnabled: env.AUTO_CREATION_RESEARCH_FETCH, allowedHosts },
       ...(configurationPending ? { configurationPending } : {}),
       ...writingBinding.service,
+      ...(writingBinding.engine.featureCredential ? { featureCredential: writingBinding.engine.featureCredential } : {}),
       mediaImageProbe: storyboard.mediaImageProbe,
       mediaVoiceProbe: () => creatorSpeech.probe(),
       mediaVideoProbe: async () => {

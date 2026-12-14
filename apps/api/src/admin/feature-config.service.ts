@@ -28,6 +28,7 @@ import {
   type FeatureConfigView,
   type FeatureDraftSave,
   type FeatureEnableRequest,
+  type FeatureProbeOutcome,
   type FeatureRollbackRequest,
   type FeatureKey,
   type FeatureLiveView,
@@ -76,7 +77,7 @@ export interface FeatureProbeInput {
 
 export interface FeatureProbeResult {
   ok: boolean;
-  outcome?: "unknown";
+  outcome?: FeatureProbeOutcome;
   message?: string;
   usage?: UsageAmount;
   cost?: UsageCost;
@@ -601,7 +602,7 @@ export class FeatureConfigService {
       model: slot.model,
       configVersion: null,
       credentialRef: slot.credentialRef,
-      result: result.ok ? "succeeded" : result.outcome ?? "failed",
+      result: result.ok ? "succeeded" : result.outcome === "unknown" ? "unknown" : "failed",
       usage: normalizeUsage(result.usage),
       cost: normalizeCost(result.cost),
       vendorRequestId,
@@ -626,7 +627,9 @@ export class FeatureConfigService {
           fresh.testToken = id("tt");
           fresh.failureMessage = null;
         } else {
-          fresh.draftStatus = result.outcome ?? "failed";
+          fresh.draftStatus = result.outcome === "accepted" || result.outcome === "timeout" || result.outcome === "unknown"
+            ? result.outcome
+            : "failed";
           fresh.testToken = null;
           fresh.failureMessage = message;
         }
