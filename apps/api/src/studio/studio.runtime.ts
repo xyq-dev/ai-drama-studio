@@ -21,7 +21,9 @@ import {
   type PostgresPool,
 } from "@ai-drama/database";
 import { writingFeatureBinding } from "./feature-writing-binding";
-import { sampleVideoGenerationEnabled, realMediaAccessAllowed, storyboardProviderForVendor, filmMediaObjectSchema, type AutoCreationOptionsView, type FilmProductionRun, type ComfyUiAdminCheck, type TitleRunKind } from "@ai-drama/contracts";
+import { CreatorSpeechRoute } from "./creator-speech-route";
+import { storyboardImageBinding } from "./feature-storyboard-binding";
+import { sampleVideoGenerationEnabled, realMediaAccessAllowed, filmMediaObjectSchema, type AutoCreationOptionsView, type FilmProductionRun, type ComfyUiAdminCheck, type TitleRunKind } from "@ai-drama/contracts";
 import {
   AutoCreationEngine, SeriesWritingEngine, TitleWritingEngine, WritingCandidateExecutor, DefaultFilmProductionExecutor, createFetchTransport, createResearchFetcher, titleWritingProviderConfigs,
 } from "@ai-drama/providers";
@@ -52,7 +54,7 @@ import {
   PostgresVimaxPlanningStore, RealMediaStore, PostgresSpeechStore, PostgresSpeechBatchStore, PostgresVoiceComposeStore,
   UploadSessionStore,
 } from "@ai-drama/database";
-import { VimaxPlanningExecutor, ServerRealMediaRuntime, MediaS3Client, ManagedStorageRouter, readVerifiedS3MediaObject, readVerifiedUploadObject, canonicalMiniMaxTtsBaseUrl, applyManagedMediaKeys } from "@ai-drama/providers";
+import { VimaxPlanningExecutor, ServerRealMediaRuntime, MediaS3Client, ManagedStorageRouter, readVerifiedS3MediaObject, readVerifiedUploadObject, applyManagedMediaKeys } from "@ai-drama/providers";
 import { StorageSettingsService } from "../admin/storage-settings.service";
 import { VimaxPlanningService } from "./vimax-planning.service";
 import { RealMediaService } from "./real-media.service";
@@ -416,8 +418,11 @@ export class StudioRuntime implements OnModuleDestroy {
       maxCallsPerDay,
       ...(env.AUTO_CREATION_RESEARCH_FETCH ? { fetchPages: createResearchFetcher({ allowedHosts }), defaultResearchUrls: [...OCEAN_ENGINE_ENTRY_URLS] } : {}),
     });
-    // Shared with RealMediaService below: options.media must use the same enabled sunburst config path.
+    // Shared with RealMediaService so a storyboard quote uses the same profile as its availability probe.
     const mediaStore = new RealMediaStore(pool, realRuntime.receiptCipher ? { receiptCipher: realRuntime.receiptCipher } : {});
+    const speechStore = new PostgresSpeechStore(pool, jobs);
+    const creatorSpeech = new CreatorSpeechRoute(realRuntime, featureConfig, mediaStore, speechStore);
+    const storyboard = storyboardImageBinding(featureConfig, realRuntime, mediaStore);
     const autoCreation = new AutoCreationService({
       workspaceId,
       creatorMembership: membership,
@@ -434,69 +439,8 @@ export class StudioRuntime implements OnModuleDestroy {
       maxActiveRuns,
       research: { fetchEnabled: env.AUTO_CREATION_RESEARCH_FETCH, allowedHosts },
       ...(configurationPending ? { configurationPending } : {}),
-      mediaImageProbe: async () => {
-        // Hot-reloaded admin media keys live in the runtime env — never only the process snapshot.
-        const mediaEnv = realRuntime.mediaEnvironment();
-        const resolve = async (providerKey: "openai-media" | "dashscope-media") => {
-          try {
-            const resolved = await realRuntime.configurationForImageProvider(providerKey);
-            return resolved && await mediaStore.configurationStillEnabled(resolved) ? resolved : null;
-          } catch {
-            return null;
-          }
-        };
-        const openaiConfiguration = await resolve("openai-media");
-        const dashscopeConfiguration = await resolve("dashscope-media");
-        return {
-          processImageProvider: mediaEnv.REAL_MEDIA_IMAGE_PROVIDER,
-          // Legacy fields kept for older readers — OpenAI only.
-          imageProvider: mediaEnv.REAL_MEDIA_IMAGE_PROVIDER,
-          mediaApiKeyPresent: Boolean(mediaEnv.OPENAI_MEDIA_API_KEY),
-          configuration: openaiConfiguration,
-          openai: {
-            providerKey: "openai-media" as const,
-            // Writing OPENAI_API_KEY is intentionally ignored — only the media key counts.
-            mediaApiKeyPresent: Boolean(mediaEnv.OPENAI_MEDIA_API_KEY),
-            unitPricePresent: Boolean(mediaEnv.OPENAI_MEDIA_PRICE_IMAGE),
-            priceVersionPresent: Boolean(mediaEnv.REAL_MEDIA_PRICE_VERSION),
-            configuration: openaiConfiguration,
-          },
-          dashscope: {
-            providerKey: "dashscope-media" as const,
-            // Image media key only — never Bailian TTS or writing keys.
-            mediaApiKeyPresent: Boolean(mediaEnv.DASHSCOPE_MEDIA_API_KEY),
-            unitPricePresent: Boolean(mediaEnv.DASHSCOPE_MEDIA_PRICE_IMAGE),
-            priceVersionPresent: Boolean(mediaEnv.REAL_MEDIA_PRICE_VERSION),
-            configuration: dashscopeConfiguration,
-          },
-        };
-      },
-      mediaVoiceProbe: async () => {
-        const mediaEnv = realRuntime.mediaEnvironment();
-        let configuration;
-        try {
-          const resolved = await realRuntime.minimaxTtsConfiguration();
-          configuration = resolved && await mediaStore.configurationStillEnabled(resolved) ? resolved : null;
-        } catch {
-          configuration = null;
-        }
-        let baseUrlCompliant = true;
-        try {
-          canonicalMiniMaxTtsBaseUrl(mediaEnv.MINIMAX_TTS_BASE_URL ?? "https://api.minimaxi.com");
-        } catch {
-          baseUrlCompliant = false;
-        }
-        return {
-          // Only MINIMAX_API_KEY counts — never ELEVENLABS_TTS_API_KEY or writing OPENAI_API_KEY.
-          minimaxApiKeyPresent: Boolean(mediaEnv.MINIMAX_API_KEY),
-          unitPricePresent: Boolean(mediaEnv.MINIMAX_TTS_PRICE_CHARACTER),
-          priceVersionPresent: Boolean(mediaEnv.REAL_MEDIA_PRICE_VERSION),
-          baseUrlCompliant,
-          configuration,
-          // Phase 3 wires speech catalog/quote/generate onto MiniMax; assertRealMediaInput accepts minimaxSpeech.
-          webPathAcceptsMinimax: true,
-        };
-      },
+      mediaImageProbe: storyboard.mediaImageProbe,
+      mediaVoiceProbe: () => creatorSpeech.probe(),
       mediaVideoProbe: async () => {
         const mediaEnv = realRuntime.mediaEnvironment();
         let configuration;
@@ -571,31 +515,18 @@ export class StudioRuntime implements OnModuleDestroy {
     });
     const realMedia = new RealMediaService({ workspaceId, enabled: realRuntime.enabled, readEnabled:realAccessAllowed, characterReferenceGate:env.M3_CHARACTER_REFERENCE_GATE, store: mediaStore, jobs, assets: mediaAssets,
       configurationFor: async (capability, client) => {
+        if (capability === "audio.tts") return creatorSpeech.legacyShotConfiguration(client);
         const configuration = await realRuntime.configurationFor(capability);
         return configuration && await mediaStore.configurationStillEnabled(configuration, client) ? configuration : null;
       },
-      configurationForImageProvider: async (providerKey, client) => {
-        const configuration = await realRuntime.configurationForImageProvider(providerKey);
-        return configuration && await mediaStore.configurationStillEnabled(configuration, client) ? configuration : null;
-      },
+      configurationForImageProvider: storyboard.configurationForImageProvider,
+      featureImageProvider: storyboard.featureImageProvider,
       comfyUiConfigurationFor: async client => {
         const configuration = realRuntime.comfyUiConfiguration();
         return configuration?.enabled && await mediaStore.configurationStillEnabled(configuration, client) ? configuration : null;
       },
       comfyUiReadiness: () => realRuntime.checkComfyUi(),
       ...(featureConfig ? {
-        featureImageProvider: async () => {
-          const binding = await featureConfig!.readBinding("storyboard");
-          if (!binding || binding.source !== "enabled") return null;
-          return storyboardProviderForVendor(binding.vendor);
-        },
-        featureVoiceVendor: async () => {
-          const binding = await featureConfig!.readBinding("voice");
-          if (!binding || binding.source !== "enabled") return null;
-          if (binding.vendor === "bailian") return "bailian" as const;
-          if (binding.vendor === "minimax") return "minimax" as const;
-          return null;
-        },
         onFeatureMediaTask: async (input) => {
           const execution = await mediaStore.loadExecution(workspaceId, input.jobId);
           const capability = execution?.inputSnapshot.capability;
@@ -625,25 +556,8 @@ export class StudioRuntime implements OnModuleDestroy {
           });
         },
       } : {}),
-      minimaxTtsConfigurationFor: async client => {
-        const configuration = await realRuntime.minimaxTtsConfiguration();
-        return configuration && await mediaStore.configurationStillEnabled(configuration, client) ? configuration : null;
-      },
-      speechCatalog: async () => {
-        const binding = featureConfig ? await featureConfig.readBinding("voice") : null;
-        const bailian = binding?.source === "enabled" && binding.vendor === "bailian";
-        if (bailian) {
-          const configuration = await realRuntime.configurationFor("audio.tts");
-          return configuration && await mediaStore.configurationStillEnabled(configuration)
-            ? realRuntime.speechCatalog()
-            : { available: false, reasonCode: "SPEECH_PROVIDER_NOT_CONFIGURED" as const, catalogVersion: "none", voices: [] };
-        }
-        // Official website voice is MiniMax speech-2.8-hd. Bailian is used only after an explicit enable.
-        const configuration = await realRuntime.minimaxTtsConfiguration();
-        return configuration && await mediaStore.configurationStillEnabled(configuration)
-          ? realRuntime.minimaxSpeechCatalog()
-          : { available: false, reasonCode: "SPEECH_PROVIDER_NOT_CONFIGURED" as const, catalogVersion: "none", voices: [] };
-      },
+      speechConfigurationFor: client => creatorSpeech.configuration(client),
+      speechCatalog: () => creatorSpeech.catalog(),
       ...(objectStore ? { objects: {
         // Generated media reads still prefer the receipt-gated client; uploads work without image keys / receipt cipher.
         readVerified: mediaClient
@@ -651,7 +565,6 @@ export class StudioRuntime implements OnModuleDestroy {
           : async () => { throw new Error("MEDIA_OBJECT_CONTENT_INVALID"); },
         readUpload: (asset, scope) => readVerifiedUploadObject(objectStore, asset, scope),
       } } : {}) });
-    const speechStore = new PostgresSpeechStore(pool, jobs);
     const speech = new SpeechService({ workspaceId, store: speechStore, batchStore: new PostgresSpeechBatchStore(pool, jobs), generation: realMedia.speechPort() });
     const voiceCompose = new VoiceComposeService({ workspaceId,
       enabled: realComposeAllowed && env.M4_LOCAL_COMPOSE_ENABLED && Boolean(composeObjectDir), jobs,

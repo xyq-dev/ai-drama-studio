@@ -1,4 +1,5 @@
 import {
+  AUTO_CREATION_CHECKS_V21,
   AUTO_CREATION_EPISODE_SCHEMA,
   AUTO_CREATION_RESEARCH_SCHEMA,
   readAutoStageRecovery,
@@ -15,9 +16,14 @@ describe("Postgres automatic creation recovery", () => {
     executedWith: { answerContract: "limited" }, marketEvidence: { status: "unavailable" },
   } } as AutoStageOutput;
   const episode = { schema: AUTO_CREATION_EPISODE_SCHEMA, episodeNo: 1, scenes: [{ sceneNo: 1 }, { sceneNo: 2 }] } as AutoStageOutput;
+  const limited = { schema: AUTO_CREATION_RESEARCH_SCHEMA, hypotheses: [], serverRecord: {
+    executedWith: { answerContract: "limited", checksVersion: AUTO_CREATION_CHECKS_V21 }, marketEvidence: { status: "unavailable" },
+  } } as AutoStageOutput;
   const compact: AutoStageRecovery = { kind: "asset_needs_compacted", sceneNos: [1, 2] };
   const cases: { stageKey: string; output: AutoStageOutput; recovery: AutoStageRecovery }[] = [
     { stageKey: "research", output: research, recovery: { kind: "research_planning" } },
+    { stageKey: "research", output: limited, recovery: { kind: "research_hypotheses_removed", rationaleRemoved: false } },
+    { stageKey: "research", output: limited, recovery: { kind: "research_hypotheses_removed", rationaleRemoved: true } },
     { stageKey: "episode:1", output: episode, recovery: compact },
     { stageKey: "revise:1:episode:1", output: episode, recovery: compact },
   ];
@@ -77,6 +83,10 @@ describe("Postgres automatic creation recovery", () => {
       executedWith: { answerContract: "sourced" }, marketEvidence: { status: "available" },
     } } as AutoStageOutput;
     expect(readAutoStageRecovery("research", "completed", sourced, { kind: "research_planning" })).toBeNull();
+    const dropped = { kind: "research_hypotheses_removed", rationaleRemoved: false };
+    expect(readAutoStageRecovery("research", "completed", sourced, dropped)).toBeNull();
+    expect(readAutoStageRecovery("research", "completed", research, dropped)).toBeNull();
+    expect(readAutoStageRecovery("research", "completed", limited, { ...dropped, rationaleRemoved: "false" })).toBeNull();
   });
 });
 

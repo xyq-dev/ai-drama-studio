@@ -108,7 +108,9 @@ export function CreatorShell({ children, activePath, workspaceNavigation, header
   if (navigationMode === "top") return <div className={`creator-app ${styles.shell} ${styles.topShell}`} data-ui="hongguo" data-navigation="top">
     <a className={styles.skip} href="#main">跳到正文</a>
     <header className={styles.productionHeader} aria-label="工作区页眉">
-      <div className={styles.productionIdentity}><a className={styles.productionBrand} href="/studio" aria-label="红果，返回我的作品">红果</a><a className={styles.backToWorks} href="/studio"><span aria-hidden="true">←</span>返回作品</a></div>
+      <div className={styles.productionIdentity}><a className={styles.productionBrand} href="/studio" aria-label="红果，返回我的作品">红果</a>
+        {selectedPath !== "/" && <a className={styles.backToWorks} href="/studio"><span aria-hidden="true">←</span>返回作品</a>}
+      </div>
       <div className={styles.productionTitle}>{headerContent}</div>
       <details ref={account} className={styles.productionAccount} onKeyDown={(event) => { if (event.key === "Escape" && account.current) { account.current.open = false; account.current.querySelector("summary")?.focus(); } }}>
         <summary>我的账号</summary><div className={styles.accountMenu}><AccountControl variant="drawer" /><a href="/account">打开账号与用量</a></div>

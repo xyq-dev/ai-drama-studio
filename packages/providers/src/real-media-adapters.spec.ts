@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { RealMediaConfiguration, RealMediaSnapshot } from "@ai-drama/contracts";
+import { loadRealMediaEnvironment, ServerRealMediaRuntime } from "./real-media-runtime";
 import { MediaSubmissionUnknownError, type MediaGenerationRequest } from "./media-adapter";
 import { DashScopeMediaAdapter, ElevenLabsMusicAdapter, safeDashScopeMediaOutputUrl,
   type RealMediaHttpTransport, type RealMediaHttpResponse } from "./real-media-adapters";
@@ -50,6 +51,69 @@ describe("real media adapter protocol (no network)", () => {
     expect(result).toMatchObject({ state: "SUCCEEDED", accounting: { costs: [], usage: { image_count: 1 } } });
     expect(JSON.stringify(result)).not.toContain("never-copy");
     expect(transport.mock.calls.map(([r]) => r.method)).toEqual(["POST", "GET"]);
+  });
+  it("uses the frozen Beijing image workspace for both submission and polling, including after a JSONB round trip", async () => {
+    const env = {
+      REAL_MEDIA_ENABLED: "true", REAL_MEDIA_RECEIPT_KEY: Buffer.alloc(32, 1).toString("base64"), REAL_MEDIA_PRICE_VERSION: "test-price",
+      DASHSCOPE_MEDIA_PRICE_IMAGE: "0.18", DASHSCOPE_MEDIA_API_KEY: key, DASHSCOPE_IMAGE_WORKSPACE_ID: "image-example",
+      DASHSCOPE_TTS_WORKSPACE_ID: "tts-example", DASHSCOPE_TTS_API_KEY: "separate-example-voice-key",
+    };
+    const transport = vi.fn<RealMediaHttpTransport>()
+      .mockResolvedValueOnce(response({ output: { task_id: "task_1", task_status: "PENDING" } }))
+      .mockResolvedValueOnce(response({ output: { task_id: "task_1", task_status: "SUCCEEDED", choices: [
+        { finish_reason: "stop", message: { content: [{ image: url }] } },
+      ] } }))
+      .mockResolvedValueOnce(response({ output: { task_id: "task_0", task_status: "RUNNING" } }));
+    const runtime = (overrides = {}) => new ServerRealMediaRuntime(input().workspaceId, loadRealMediaEnvironment({ ...env, ...overrides }), true, transport);
+    const server = runtime();
+    const quoted = (await server.configurationForImageProvider("dashscope-media"))!;
+    const frozen = Object.fromEntries(Object.entries(quoted).reverse()) as typeof quoted;
+    expect(JSON.stringify(frozen)).not.toMatch(/test-media-key|image-example|tts-example/);
+    const adapter = await server.adapterFor(frozen, "submit");
+    expect(await adapter.submit(input(frozen))).toMatchObject({ kind: "waiting", providerRequestId: "task_1" });
+    const poll = await server.adapterFor(frozen, "query");
+    expect(await poll.inspect("task_1")).toMatchObject({ state: "SUCCEEDED", outputs: [{ kind: "IMAGE" }] });
+    const legacy = (await runtime({ DASHSCOPE_IMAGE_WORKSPACE_ID: undefined }).configurationFor("image.generate"))!;
+    expect(await (await server.adapterFor(legacy, "query")).inspect("task_0")).toMatchObject({ state: "ACTIVE" });
+    for (const other of [{ DASHSCOPE_IMAGE_WORKSPACE_ID: "other" }, { DASHSCOPE_IMAGE_WORKSPACE_ID: undefined }, { DASHSCOPE_MEDIA_API_KEY: "changed-key" }]) {
+      await expect(runtime(other).adapterFor(frozen, "query")).rejects.toThrow("REAL_MEDIA_CONFIGURATION_CHANGED");
+      await expect(runtime(other).adapterFor(frozen, "submit")).rejects.toThrow("REAL_MEDIA_CONFIGURATION_CHANGED");
+    }
+    expect(transport.mock.calls.map(([r]) => [r.method, r.url, r.headers.Authorization])).toEqual([
+      ["POST", "https://image-example.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/image-generation/generation", "Bearer " + key],
+      ["GET", "https://image-example.cn-beijing.maas.aliyuncs.com/api/v1/tasks/task_1", "Bearer " + key],
+      ["GET", "https://dashscope.aliyuncs.com/api/v1/tasks/task_0", "Bearer " + key],
+    ]);
+  });
+  it("keeps the image workspace process-only and rejects URLs, empty and invalid workspace IDs", () => {
+    expect(loadRealMediaEnvironment({}, { DASHSCOPE_IMAGE_WORKSPACE_ID: "file-only" }).DASHSCOPE_IMAGE_WORKSPACE_ID).toBeUndefined();
+    for (const id of ["", "test.example", "https://test", "test/path", "x".repeat(64)]) {
+      expect(() => loadRealMediaEnvironment({ DASHSCOPE_IMAGE_WORKSPACE_ID: id })).toThrow("DASHSCOPE_IMAGE_WORKSPACE_ID");
+    }
+  });
+  it("submits a creator line to the selected Beijing workspace using only its own credential", async () => {
+    const transport = vi.fn<RealMediaHttpTransport>().mockResolvedValue(response({
+      request_id: "tts_1", output: { finish_reason: "stop", audio: { url: url.replace("file.png", "file.wav") } },
+    }));
+    const runtime = new ServerRealMediaRuntime(input().workspaceId, {
+      REAL_MEDIA_ENABLED: "true", REAL_MEDIA_RECEIPT_KEY: Buffer.alloc(32, 22).toString("base64"),
+      REAL_MEDIA_PRICE_VERSION: "test-v1", REAL_MEDIA_VOICE_PROVIDER: "dashscope-media",
+      DASHSCOPE_TTS_API_KEY: "synthetic-voice-only", DASHSCOPE_MEDIA_API_KEY: "synthetic-media-only",
+      DASHSCOPE_TTS_WORKSPACE_ID: "ws-example", DASHSCOPE_MEDIA_PRICE_TTS_CHARACTER: "0.0001",
+    }, true, transport);
+    const config = (await runtime.configurationFor("audio.tts", "creator"))!;
+    const reordered = Object.fromEntries(Object.entries(config).reverse()) as unknown as RealMediaConfiguration;
+    const request = input(reordered);
+    (request.inputSnapshot as RealMediaSnapshot).speech = {
+      voice: (await runtime.speechCatalog("creator")).voices[1], spokenText: "你好。", speed: 1, emotion: "neutral",
+    } as RealMediaSnapshot["speech"];
+    const adapter = await runtime.adapterFor(reordered, "submit");
+    expect(await adapter.submit(request)).toMatchObject({ kind: "succeeded", providerRequestId: "tts_1" });
+    expect(transport).toHaveBeenCalledOnce();
+    const sent = transport.mock.calls[0]![0];
+    expect(sent.url).toBe("https://ws-example.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation");
+    expect(sent.headers.Authorization).toBe("Bearer synthetic-voice-only");
+    expect(JSON.parse(sent.body!)).toEqual({ model: "qwen3-tts-flash", input: { text: "你好。", voice: "Ethan", language_type: "Chinese" } });
   });
   it("does not infer actual price from usage", async () => {
     const c = config("audio.tts"), transport = vi.fn<RealMediaHttpTransport>().mockResolvedValue(response({

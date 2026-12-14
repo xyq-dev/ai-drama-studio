@@ -80,3 +80,37 @@ describe("real-media official MiniMax speech port", () => {
     expect(createQuote).not.toHaveBeenCalled();
   });
 });
+
+describe("real-media creator Bailian speech port", () => {
+  const bailian: RealMediaConfiguration = {
+    ...minimax, id: "tts-provider", version: "tts-v1", providerKey: "dashscope-media",
+    model: "qwen3-tts-flash", region: "beijing", credentialRef: "env:dashscope-media", parameters: { creatorVoice: true },
+  };
+  const line: SpeechGenerationInput = {
+    ...speech, voice: { ...voice, providerKey: bailian.providerKey, model: bailian.model, modelVersion: bailian.version,
+      providerConfigurationId: bailian.id, providerConfigurationVersion: bailian.version,
+      voiceId: "Cherry", catalogVoiceId: "dashscope:Cherry" },
+  };
+  it("quotes only a matching approved line and refuses stale voices before any dispatch", async () => {
+    const createQuote = vi.fn(async () => ({ quoteId: "voice-quote" }));
+    const jobs = vi.fn();
+    const options = {
+      workspaceId: speech.workspaceId, enabled: true,
+      store: { receiptReady: () => true, requireReady: async () => undefined, createQuote,
+        transaction: async (work: (client: unknown) => Promise<unknown>) => work({}) },
+      speechConfigurationFor: async () => bailian, jobs: { createAndQueueWorkflowJob: jobs },
+    } as unknown as RealMediaServiceOptions;
+    const port = new RealMediaService(options).speechPort();
+    await expect(port.quote(line)).resolves.toMatchObject({ quoteId: "voice-quote", inputHash: line.inputHash });
+    expect(createQuote).toHaveBeenCalledWith(expect.objectContaining({
+      frozen: expect.objectContaining({ speech: line, configuration: bailian, sourceText: line.spokenText }),
+    }));
+    for (const changed of [speech, { ...line, voice: { ...line.voice, providerConfigurationVersion: "old" } }]) {
+      await expect(port.quote(changed)).rejects.toMatchObject({ code: "SPEECH_CATALOG_CHANGED" });
+    }
+    await expect(port.quote({ ...line, speed: 1.1 })).rejects.toMatchObject({ code: "SPEECH_VOICE_UNSUPPORTED" });
+    await expect(port.quote({ ...line, spokenText: "雨".repeat(601) })).rejects.toMatchObject({ code: "SPEECH_LINE_TOO_LONG" });
+    expect(createQuote).toHaveBeenCalledOnce();
+    expect(jobs).not.toHaveBeenCalled();
+  });
+});

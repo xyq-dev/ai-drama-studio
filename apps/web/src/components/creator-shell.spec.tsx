@@ -126,6 +126,14 @@ it("hands focus and inert ownership from the drawer to a category dialog", () =>
 });
 
 
+it("keeps only the works navigation link on the creation homepage", () => {
+  render(<CreatorShell navigationMode="top" activePath="/" headerContent={<a href="/studio">我的作品</a>}>
+    <main>创作中心</main>
+  </CreatorShell>);
+  expect(screen.getByRole("link", { name: "我的作品" }).getAttribute("href")).toBe("/studio");
+  expect(screen.queryByRole("link", { name: "返回作品" })).toBeNull();
+});
+
 it("gives production workspaces a full-width top navigation without exposing removed destinations", () => {
   render(<CreatorShell navigationMode="top" headerContent={<span>雨夜便利店</span>}
     topNavigation={<nav aria-label="制作导航"><a href="?view=flow" aria-current="page">创作流程</a><a href="?view=videos">视频回传</a></nav>}>

@@ -1,4 +1,4 @@
-import type { SpeechBinding, SpeechCapabilities, SpeechPlanView, SpeechTakesPage } from "@ai-drama/contracts";
+import type { SpeechBinding, SpeechCapabilities, SpeechPlanView, SpeechTakesPage, SpeechVoice } from "@ai-drama/contracts";
 
 /** One spoken line. Playback and billing always use these server ids, never a list position. */
 export interface BoardLine {
@@ -9,6 +9,8 @@ export interface BoardLine {
   episodeId: string;
   speakerId: string;
   speakerName: string;
+  /** Only set when the binding revision matches the active catalog entry. */
+  catalogVoiceId?: string;
   delivery: string;
   text: string;
   assetId: string | null;
@@ -35,6 +37,7 @@ export interface BoardShot {
   imageAssetId: string | null;
   imageStatus: "ready" | "pending" | "failed" | "missing";
   characters: string[];
+  characterOptions?: Array<{ id: string; name: string }>;
   location: string | null;
   lines: BoardLine[];
 }
@@ -263,11 +266,15 @@ export interface ShotSource {
   storyboard?: StoryboardSource;
 }
 
-function speakerOf(revisionId: string, bindings: SpeechBinding[], characters: Array<{ id: string; name: string }>): { speakerId: string; speakerName: string } {
-  const binding = bindings.find((item) => item.currentRevision.id === revisionId);
+function speakerOf(binding: SpeechBinding | undefined, characters: Array<{ id: string; name: string }>, catalog: SpeechVoice[]) {
   if (!binding) return { speakerId: "", speakerName: "对白" };
-  if (binding.speakerId === "narrator") return { speakerId: "narrator", speakerName: "旁白" };
-  return { speakerId: binding.speakerId, speakerName: characters.find((item) => item.id === binding.speakerId)?.name ?? "角色" };
+  const { speakerId, currentRevision: voice } = binding;
+  const speakerName = speakerId === "narrator" ? "旁白" : characters.find((item) => item.id === speakerId)?.name ?? "角色";
+  const match = catalog.find((entry) => entry.catalogVoiceId === voice.catalogVoiceId
+    && entry.providerConfigurationId === voice.providerConfigurationId && entry.providerConfigurationVersion === voice.providerConfigurationVersion
+    && entry.providerKey === voice.providerKey && entry.model === voice.model
+    && entry.modelVersion === voice.modelVersion && entry.voiceId === voice.voiceId);
+  return { speakerId, speakerName, catalogVoiceId: match?.catalogVoiceId };
 }
 
 export function assembleShot(
@@ -276,6 +283,7 @@ export function assembleShot(
   bindings: SpeechBinding[],
   plan: SpeechPlanView | null,
   takes: SpeechTakesPage | null,
+  catalog: SpeechVoice[] = [],
 ): BoardShot {
   const view = source.storyboard;
   const shotRevisionId = source.currentRevisionId || source.entityId;
@@ -287,15 +295,15 @@ export function assembleShot(
   if (revision) {
     for (const line of revision.lines) {
       const audio = matchLineAudio(line, takes?.items ?? [], takes?.selected ?? []);
-      const speaker = speakerOf(line.speakerBindingRevisionId, bindings, view?.characters ?? []);
+      const binding = bindings.find((item) => item.currentRevision.id === line.speakerBindingRevisionId);
+      const speaker = speakerOf(binding, view?.characters ?? [], catalog);
       lines.push({
         key: line.lineId,
         lineId: line.lineId,
         lineInputRevisionId: line.lineInputRevisionId,
         shotRevisionId,
         episodeId: episode.id,
-        speakerId: speaker.speakerId,
-        speakerName: speaker.speakerName,
+        ...speaker,
         delivery: line.emotion === "neutral" ? "" : line.emotion,
         text: line.displayText,
         ...audio,
@@ -337,6 +345,7 @@ export function assembleShot(
     scenePrompt: prompt,
     videoPrompt: prompt,
     characters,
+    characterOptions: view?.characters ?? [],
     location: view?.location ?? null,
     lines,
     ...image,
@@ -379,7 +388,11 @@ export async function loadBoard(loaders: BoardLoaders): Promise<CreatorBoard> {
     loaders.bindings().catch(() => [] as SpeechBinding[]),
   ]);
   const shots: BoardShot[] = [];
-  let voiceNote: string | null = capabilities && !capabilities.available ? "配音服务未接通，对白已保留。" : null;
+  const voices = catalogVoices(capabilities);
+  const unavailable = !capabilities ? "暂时无法读取配音服务状态，请稍后刷新。"
+    : !capabilities.available ? "配音服务暂未启用，请联系管理员。"
+    : !voices.length ? "暂无可用音色，请联系管理员。" : null;
+  let incomplete = false;
   for (const episode of episodePage.items) {
     const scenes = await collect((cursor) => loaders.scenes(episode.id, cursor));
     for (const scene of scenes) {
@@ -396,18 +409,18 @@ export async function loadBoard(loaders: BoardLoaders): Promise<CreatorBoard> {
             plan = await loaders.plan(revisionId);
             if (plan?.currentRevision) takes = await loaders.takes(plan.currentRevision.id);
           } catch {
-            voiceNote = "部分对白的配音状态没有读到，对白和剧本仍在。";
+            incomplete = true;
           }
         }
-        shots.push(assembleShot(episode, source, bindings, plan, takes));
+        shots.push(assembleShot(episode, source, bindings, plan, takes, capabilities?.voices));
       }
     }
   }
   return {
     title: project.title?.trim() || "未命名作品",
-    voiceAvailable: Boolean(capabilities?.available),
-    voiceNote,
+    voiceAvailable: voices.length > 0,
+    voiceNote: [unavailable, incomplete ? "部分对白的配音状态没有读到，对白和剧本仍在。" : null].filter(Boolean).join(" ") || null,
     shots,
-    voices: catalogVoices(capabilities),
+    voices,
   };
 }

@@ -25,6 +25,8 @@ export interface RealMediaServiceOptions {
   configurationForImageProvider?(providerKey:AutoStoryboardImageProviderKey,client?:MediaTransactionClient):Promise<RealMediaConfiguration|null>;
   /** Official MiniMax speech-2.8-hd configuration. Independent of configurationFor("audio.tts") Bailian. */
   minimaxTtsConfigurationFor?(client?:MediaTransactionClient):Promise<RealMediaConfiguration|null>;
+  /** Creator speech only. A null result must not fall back to a legacy provider. */
+  speechConfigurationFor?(client?:MediaTransactionClient):Promise<RealMediaConfiguration|null>;
   comfyUiConfigurationFor?(client?:MediaTransactionClient):Promise<RealMediaConfiguration|null>;
   comfyUiReadiness?():Promise<ComfyUiAvailability>;
   speechCatalog?(workspaceId:string,projectId:string):Promise<SpeechCapabilities>;
@@ -276,6 +278,7 @@ export class RealMediaService {
         if(bound&&bound!==frozenImageProvider)throw new PersistenceError("REAL_MEDIA_CONFIGURATION_CHANGED","Storyboard provider changed; obtain a new quote");
       }
       const current=frozenImageProvider?await this.autoStoryboardConfiguration(frozenImageProvider,client)
+        :snapshot.speech&&(this.options.speechConfigurationFor||this.options.featureVoiceVendor)?await this.activeSpeechConfiguration(client)
         :snapshot.configuration.providerKey==="minimax-tts"?await this.minimaxTtsConfiguration(client)
         :await this.configuration(snapshot.capability,client,snapshot.configuration.providerKey==="comfyui");
       if(realMediaInputHash(current)!==realMediaInputHash(snapshot.configuration))throw new PersistenceError("REAL_MEDIA_CONFIGURATION_CHANGED","Provider configuration changed; obtain a new quote");
@@ -324,6 +327,19 @@ export class RealMediaService {
     }
     return config;
   }
+  private async activeSpeechConfiguration(client?:MediaTransactionClient){
+    if(!this.options.speechConfigurationFor){
+      return officialVoiceRoute(await this.options.featureVoiceVendor?.()??null)==="bailian"
+        ? this.configuration("audio.tts",client) : this.minimaxTtsConfiguration(client);
+    }
+    const config=await this.options.speechConfigurationFor(client);
+    if(!config?.enabled||config.capability!=="audio.tts"
+      ||!(config.providerKey==="dashscope-media"&&config.model==="qwen3-tts-flash"
+        ||config.providerKey==="minimax-tts"&&config.model==="speech-2.8-hd")){
+      throw new PersistenceError("REAL_MEDIA_PROVIDER_DISABLED","Selected speech profile is unavailable");
+    }
+    return config;
+  }
   speechPort():SpeechGenerationPort{
     return {
       capabilities:async(workspaceId,projectId)=>{
@@ -332,15 +348,21 @@ export class RealMediaService {
       },
       quote:async(input)=>{
         await this.ready();if(input.workspaceId!==this.options.workspaceId)throw new PersistenceError("NOT_FOUND","Workspace not found");
-        const voiceRoute=officialVoiceRoute(this.options.featureVoiceVendor?await this.options.featureVoiceVendor():null);
-        if(voiceRoute==="bailian"){
-          const config=await this.configuration("audio.tts");
-          if(config.providerKey!=="dashscope-media"||config.model!=="qwen3-tts-flash"){
+        const config=await this.activeSpeechConfiguration();
+        if(config.providerKey==="dashscope-media"){
+          if(config.model!=="qwen3-tts-flash"){
             throw new PersistenceError("REAL_MEDIA_PROVIDER_DISABLED","Enabled Bailian voice is not the qwen3-tts-flash adapter");
           }
-          const maxChars=input.voice.capabilities.maxTextCharacters??2_000;
-          if(input.emotion!=="neutral"||input.speed!==1||[...input.spokenText].length>maxChars){
-            throw new PersistenceError("SPEECH_VOICE_UNSUPPORTED","Enabled Bailian voice supports neutral delivery at normal speed within the catalog limit");
+          const maxChars=Math.min(600,input.voice.capabilities.maxTextCharacters??600);
+          if(input.voice.providerKey!==config.providerKey||input.voice.model!==config.model
+            ||input.voice.providerConfigurationId!==config.id||input.voice.providerConfigurationVersion!==config.version
+            ||input.voice.modelVersion!==config.version||input.voice.catalogVoiceId!=="dashscope:"+input.voice.voiceId
+            ||!["Cherry","Ethan","Serena"].includes(input.voice.voiceId)){
+            throw new PersistenceError("SPEECH_CATALOG_CHANGED","Bailian speech voice no longer matches the active catalog");
+          }
+          if([...input.spokenText].length>maxChars)throw new PersistenceError("SPEECH_LINE_TOO_LONG","Bailian speech exceeds the catalog limit");
+          if(input.emotion!=="neutral"||input.speed!==1){
+            throw new PersistenceError("SPEECH_VOICE_UNSUPPORTED","Enabled Bailian voice supports neutral delivery at normal speed");
           }
           await this.options.store.transaction(client=>assertSpeechGenerationInputInTransaction(client,input));
           const quote=await this.options.store.createQuote({workspaceId:input.workspaceId,projectId:input.projectId,actorId:storeActorId(),
@@ -348,8 +370,6 @@ export class RealMediaService {
               sourceHash:createHash("sha256").update(input.spokenText).digest("hex"),configuration:config,speech:input}});
           return {...quote,inputHash:input.inputHash};
         }
-        // Official website TTS is MiniMax speech-2.8-hd only — never quote Bailian or ElevenLabs as a fallback.
-        const config=await this.minimaxTtsConfiguration();
         const maxChars=input.voice.capabilities.maxTextCharacters??2_000;
         if(input.voice.providerKey!=="minimax-tts"||input.voice.model!=="speech-2.8-hd"
           ||input.voice.providerConfigurationId!==config.id||input.voice.providerConfigurationVersion!==config.version

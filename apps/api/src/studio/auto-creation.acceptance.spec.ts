@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   AUTO_CREATION_CHECKS_VERSION,
   AUTO_CREATION_PROMPT_VERSION,
+  AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   autoCreationNormalCalls,
   autoCreationWorstCalls,
   type AutoEpisode,
@@ -42,7 +43,7 @@ import {
 } from "@ai-drama/database";
 import { AutoCreationEngine, hashAutoCreationInput, titleWritingProviderConfigs } from "@ai-drama/providers";
 import {
-  AUTO_FIXTURE_UNPLACED, autoFixtureTransport, fixtureAutoResearchV1, fixtureAutoResearchV2, fixtureAutoResearchV3, type AutoFixtureExchange, type AutoFixturePlan,
+  AUTO_FIXTURE_UNPLACED, autoFixtureTransport, chatCompletionsAnswer, fixtureAutoResearchV1, fixtureAutoResearchV2, fixtureAutoResearchV3, type AutoFixtureExchange, type AutoFixturePlan,
 } from "@ai-drama/providers/title-writing-fixtures";
 import { AutoCreationService } from "./auto-creation.service";
 
@@ -77,9 +78,10 @@ const transport = autoFixtureTransport({ seen, plan: new Proxy({}, { get: (_targ
     return undefined;
   } });
 
-function service(options: { maxCallsPerDay?: number; maxActiveRuns?: number; hold?: Array<() => Promise<void>>; engineStore?: PostgresAutoCreationStore } = {}) {
+function service(options: { maxCallsPerDay?: number; maxActiveRuns?: number; hold?: Array<() => Promise<void>>; engineStore?: PostgresAutoCreationStore;
+  transport?: typeof transport } = {}) {
   const maxCallsPerDay = options.maxCallsPerDay ?? 500;
-  const engine = new AutoCreationEngine({ workspaceId, store: options.engineStore ?? store, providers, transport, maxCallsPerDay, timeoutMs: 30_000 });
+  const engine = new AutoCreationEngine({ workspaceId, store: options.engineStore ?? store, providers, transport: options.transport ?? transport, maxCallsPerDay, timeoutMs: 30_000 });
   const pending = options.hold ?? [];
   const svc = new AutoCreationService({
     workspaceId, enabled: true, operatorToken: TOKEN, defaultProvider: "deepseek", providers, store, engine, projects: runtime,
@@ -701,6 +703,37 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     (evidence.v5Refused as Record<string, unknown>)[flag] = { runId, stageError: code };
   });
 
+  it("checks v21: a rejected fourth audience hypothesis is discarded before storage, reload and export without a second research call", async () => {
+    const kept = ["H1", "H2", "H3"].map((id) => ({ id, statement: "待验证反转能否吸引观众。", howToVerify: "比较不同结尾的反馈。" }));
+    const response = chatCompletionsAnswer({
+      schema: AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
+      hypotheses: [...kept, { id: "H4", statement: "三名学生观众更喜欢反转。", howToVerify: "核对问卷原文。" }],
+      audience: { primary: "喜欢悬疑的观众", viewingNeeds: ["理解误会"], emotionalAppeals: ["真相揭晓"] },
+      contentStructure: [{ referenceId: null, application: { pattern: "抛出误会", why: "用角色选择揭开真相。" } }],
+      opportunities: ["在车站发生的误会"],
+    });
+    const before = seen.length;
+    const { svc, settle } = service({ transport: autoFixtureTransport({ seen,
+      override: (stage) => stage === "research" ? { status: 200, body: response } : undefined }) });
+    const id = await project(1);
+    const started = await svc.start(id, { revisionRounds: 0, callBudget: 6 }, TOKEN, ctx("v21-audience-count"));
+    expect(started.status).toBe(201);
+    const runId = runOf(started.body).runId;
+    await settle();
+    const reload = service();
+    await reload.engine.maintain();
+    const run = runOf((await reload.svc.get(id, runId)).body);
+    expect(run).toMatchObject({ state: "completed", callsUsed: 6, quality: "passed", storySave: "saved", packageStatus: "ready" });
+    expect(seen.slice(before).map(({ stage }) => stage)).toEqual(["research", "directions", "bible", "outline", "episode:1", "review:1"]);
+    const recovery = { kind: "research_hypotheses_removed", rationaleRemoved: false };
+    expect(run.stages.find(({ stageKey }) => stageKey === "research")).toMatchObject({ recovery, output: { hypotheses: kept } });
+    const json = (await reload.svc.package(id, runId, "json")).download!.text;
+    expect(JSON.parse(json)).toMatchObject({ recoveries: [{ stageKey: "research", ...recovery }] });
+    const rows = await q("SELECT * FROM auto_creation_stage WHERE run_id = $1", [runId]);
+    expect(JSON.stringify([rows, json, seen.slice(before)])).not.toMatch(/三名学生观众|核对问卷原文/u);
+    evidence.audienceCountRecovery = { runId, calls: run.callsUsed, recovery };
+  });
+
   it("checks v20: both local repairs persist through reload, review and script downloads without an extra send", async () => {
     const assets = ["手写单", "长桌", "签字笔", "考勤屏", "手机"];
     plan = { unplacedQuantities: true, viewingDurationBoundary: "choice", review: { highIssueRounds: [1] }, revisionScene4Assets: assets };
@@ -728,7 +761,7 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
       };
       const safeWhy = "本项仅用于叙事设计，实际观众反馈待验证。";
       expect(json).toMatchObject({ status: { scriptPackage: "ready", humanReview: "not_confirmed", video: "not_started" },
-        run: { checksVersion: "ads.auto-creation.checks.v20", promptVersion: "ads.auto-creation.prompt.v17" },
+        run: { checksVersion: AUTO_CREATION_CHECKS_VERSION, promptVersion: "ads.auto-creation.prompt.v17" },
         recoveries: [{ stageKey: "research", kind: "research_planning" }, { stageKey: "revise:1:episode:1", kind: "asset_needs_compacted", sceneNos: [4] }],
         episodes: [{ version: "revise:1:episode:1" }], reviews: [{ stageKey: "review:1" }, { stageKey: "review:2" }] });
       expect(json.research.analysis.contentStructure[2]!.application.why).toBe(safeWhy);

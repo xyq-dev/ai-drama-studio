@@ -3,6 +3,7 @@ import {
   AUTO_CREATION_BIBLE_SCHEMA,
   AUTO_CREATION_CHECKS_V17,
   AUTO_CREATION_CHECKS_V20,
+  AUTO_CREATION_CHECKS_V21,
   autoRecoveryNote,
   readAutoStageRecovery,
   type AutoStageRecovery,
@@ -594,6 +595,9 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
     lines = [...head, ...(mode === "limited" ? limitedResearchLines(input, catalog) : sourcedResearchLines(input, catalog)), sourcesBlock(context.sources!), catalogBlock(catalog)];
   } else if (kind === "directions") {
     const ids = researchIds(context.research!);
+    // A locally dropped hypothesis can leave H2 as the first surviving id. Never suggest a missing H1.
+    const exampleId = executedChecksVersion(input) === AUTO_CREATION_CHECKS_V21 && context.sources?.researchMode === "limited"
+      ? ids[0] ?? "H1" : "H1";
     lines = [
       ...head,
       "任务：提出 2–3 个有实质差异的原创方向（不同主角处境、不同核心冲突或不同情绪），用于自动选择。",
@@ -602,7 +606,7 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
       "数字规则与研究阶段相同：differentiation、difficultyNote 可以写本作品的创作数量（“两次反转”“两处室内场景”“三个人物”，人物和地点不超过用户上限），不写任何市场或受众统计；"
         + (input.promptVersion === AUTO_CREATION_PROMPT_VERSION && ids.length === 0
           ? "audienceFit（与目标观众和资料的关系）写成待验证的判断。没有研究编号时 evidenceIds 写 []。"
-          : "audienceFit（与目标观众和资料的关系）写成待验证的判断并引用研究编号（如“可能契合想看小人物扳回一局的观众，待验证 H1”），")
+          : `audienceFit（与目标观众和资料的关系）写成待验证的判断并引用研究编号（如“可能契合想看小人物扳回一局的观众，待验证 ${exampleId}”），`)
         + "不写年龄、占比、人数；一句话故事等故事内容里的数字不受此限。",
       "ratings 是你对每个方向的 1–5 分内部自评（受众契合、冲突强度、原创性、可执行性、约束契合），只用于内部比较。",
       "任何方向都不能包含用户禁止的题材或元素。",
@@ -1490,11 +1494,19 @@ function recoverableRationaleIndex(result: AutoValidation): number | null {
   return match ? Number(match[1]) : null;
 }
 
+function unsupportedAudienceHypothesis(result: AutoValidation): number | null {
+  if (result.ok || result.code !== "unsourced_number" || result.semantic !== "market_statistic"
+    || result.rule !== "audience_count") return null;
+  const match = /^hypotheses\[(\d+)\]\.statement$/u.exec(result.field ?? "");
+  return match ? Number(match[1]) : null;
+}
+
 /** Only the automatic engine opts in. Never resend a response or accept any change without the full checks. */
 export function validateAutoStageOutputWithRecovery(stageKey: string, content: string, input: AutoCreationFrozenInput,
   context: AutoCreationContext): AutoValidation {
   const original = validateAutoStageOutput(stageKey, content, input, context);
-  if (original.ok || executedChecksVersion(input) !== AUTO_CREATION_CHECKS_V20) return original;
+  const version = executedChecksVersion(input);
+  if (original.ok || (version !== AUTO_CREATION_CHECKS_V20 && version !== AUTO_CREATION_CHECKS_V21)) return original;
   const kind = autoStageKind(stageKey);
   if ((kind === "episode" || kind === "revise") && original.code === "invalid_output"
     && original.category === "too_big" && /^scenes\[\d+\]\.assetNeeds$/u.test(original.field ?? "")) {
@@ -1504,22 +1516,36 @@ export function validateAutoStageOutputWithRecovery(stageKey: string, content: s
     return checked.ok ? { ...checked, recovery: { kind: "asset_needs_compacted", sceneNos: repairs.map((r) => r.sceneNo) } } : checked;
   }
 
+  const mayDropHypotheses = version === AUTO_CREATION_CHECKS_V21;
   if (stageKey !== "research" || autoResearchModeOf(context.sources) !== "limited"
-    || recoverableRationaleIndex(original) === null) return original;
-  // At this point strict validation has already parsed the JSON and checked the catalog. The answer
-  // schema caps the loop. Replace only the rationale, never its reference, pattern, audience or facts.
+    || (recoverableRationaleIndex(original) === null && !(mayDropHypotheses && unsupportedAudienceHypothesis(original) !== null))) return original;
+  // The schema bounds the work (six rationales and eight optional hypotheses). The strict pass
+  // above has already checked all catalog IDs. Never edit references, patterns, audience or facts.
   const parsed = autoLimitedResearchSchemaFor(input.promptVersion).safeParse(parseJson(content));
   if (!parsed.success) return original;
   let checked: AutoValidation = original;
-  for (let i = 0; i < parsed.data.contentStructure.length; i += 1) {
+  const { contentStructure, hypotheses } = parsed.data;
+  const limit = contentStructure.length + (mayDropHypotheses ? hypotheses.length : 0);
+  let rationaleRemoved = false;
+  let hypothesisRemoved = false;
+  for (let i = 0; i < limit; i += 1) {
     const index = recoverableRationaleIndex(checked);
-    if (index === null) return checked;
-    const application = parsed.data.contentStructure[index]?.application;
-    if (!application || settledMarketClaim(application.why) || numberTokens(application.why).length !== 1
-      || hasAutoEpisodeTotalConflict(application.why, input.episodeCount)) return checked;
-    application.why = "本项仅用于叙事设计，实际观众反馈待验证。";
+    if (index !== null) {
+      const application = contentStructure[index]?.application;
+      if (!application || settledMarketClaim(application.why) || numberTokens(application.why).length !== 1
+        || hasAutoEpisodeTotalConflict(application.why, input.episodeCount)) return checked;
+      application.why = "本项仅用于叙事设计，实际观众反馈待验证。";
+      rationaleRemoved = true;
+    } else {
+      const rejected = mayDropHypotheses ? unsupportedAudienceHypothesis(checked) : null;
+      if (rejected === null || !hypotheses[rejected]) return checked;
+      // Drop the entire suggestion, including its verification plan. Keep survivors' original IDs.
+      hypotheses.splice(rejected, 1);
+      hypothesisRemoved = true;
+    }
     checked = validateAutoStageOutput(stageKey, JSON.stringify(parsed.data), input, context);
-    if (checked.ok) return { ...checked, recovery: { kind: "research_planning" } };
+    if (checked.ok) return { ...checked, recovery: hypothesisRemoved
+      ? { kind: "research_hypotheses_removed", rationaleRemoved } : { kind: "research_planning" } };
   }
   return checked;
 }

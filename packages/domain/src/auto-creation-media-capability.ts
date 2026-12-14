@@ -8,8 +8,8 @@ import {
 /**
  * Honest auto-creation media capability reporting (phase 2–3 + storyboard source).
  * Image: OpenAI sunburst and Bailian qwen-image-3.0 reported per Provider.
- * Voice: MiniMax speech-2.8-hd. Video: DashScope wan2.6 + local compose/export.
- * Never treat writing OPENAI_API_KEY, ELEVENLABS_TTS_API_KEY, or Bailian TTS as official voice auth.
+ * Voice: MiniMax speech-2.8-hd or explicitly selected Bailian Qwen TTS. Video: DashScope wan2.6 + local compose/export.
+ * Voice credentials cannot be inferred from writing or video readiness.
  * Never treat writing OPENAI_API_KEY as an image credential.
  */
 
@@ -94,6 +94,10 @@ export function passesOfficialMediaPriceGate(
     if (!Number.isInteger(duration) || duration < 1 || duration > 100_000) return false;
     return limitUnits >= priceUnits * BigInt(duration);
   }
+  if (configuration.providerKey === "dashscope-media" && configuration.unitType === "character") {
+    // The local per-line estimate counts two billed units for even a single code point.
+    return limitUnits >= priceUnits * 2n;
+  }
   return limitUnits >= priceUnits;
 }
 
@@ -118,6 +122,8 @@ export interface AutoStoryboardImageProviderProbe {
 export interface AutoStoryboardImageProbe {
   /** Process `REAL_MEDIA_IMAGE_PROVIDER` (undefined when unset). Default hint only. */
   processImageProvider: string | undefined;
+  /** An enabled feature binding wins even if its own configuration is unavailable. */
+  lockedImageProvider?: AutoStoryboardImageProviderKey | null;
   openai: AutoStoryboardImageProviderProbe;
   dashscope: AutoStoryboardImageProviderProbe;
   /**
@@ -130,17 +136,18 @@ export interface AutoStoryboardImageProbe {
 }
 
 /**
- * Official MiniMax speech-2.8-hd probe. Key may only be MINIMAX_API_KEY.
- * Never treat ELEVENLABS_TTS_API_KEY, writing OPENAI_API_KEY, or Bailian TTS as a substitute.
+ * A missing vendor denotes a legacy MiniMax probe. Never guess voice from other media.
  */
 export interface AutoOfficialVoiceProbe {
+  vendor?: "bailian" | "minimax";
+  bailianApiKeyPresent?: boolean;
   minimaxApiKeyPresent: boolean;
   unitPricePresent: boolean;
   priceVersionPresent: boolean;
   /** False when MINIMAX_TTS_BASE_URL is set but fails canonical MiniMax origin rules. */
   baseUrlCompliant: boolean;
   /**
-   * Enabled speech-2.8-hd configuration from minimaxTtsConfiguration() that passed DB enablement.
+   * The active voice configuration after DB enablement and credential validation.
    * Null when the runtime closed the configuration (missing key/price/baseUrl/model).
    */
   configuration: RealMediaConfiguration | null;
@@ -181,9 +188,12 @@ export type AutoCreationImageProviderOption = {
 };
 
 export type AutoCreationMediaOptions = {
+  voiceProvider?: { vendor: "bailian" | "minimax"; model: string; connected: boolean };
   realProviders: string[];
   mockOnly: boolean;
   missing: string[];
+  defaultImageProvider?: AutoStoryboardImageProviderKey | null;
+  lockedImageProvider?: AutoStoryboardImageProviderKey | null;
   imageProviders: AutoCreationImageProviderOption[];
 };
 
@@ -191,6 +201,7 @@ function normalizeImageProbe(probe: AutoStoryboardImageProbe): AutoStoryboardIma
   if (probe.openai && probe.dashscope) {
     return {
       processImageProvider: probe.processImageProvider ?? probe.imageProvider,
+      lockedImageProvider: probe.lockedImageProvider ?? null,
       openai: probe.openai,
       dashscope: probe.dashscope,
       imageProvider: probe.processImageProvider ?? probe.imageProvider,
@@ -286,9 +297,22 @@ export function isDashScopeStoryboardImageConnected(probe: AutoStoryboardImagePr
   return diagnoseDashScopeStoryboardImageGaps(probe).length === 0;
 }
 
-/** Gaps that keep official MiniMax voice disconnected. Empty means connected. */
+/** Gaps that keep the selected voice disconnected. Empty means connected. */
 export function diagnoseAutoOfficialVoiceGaps(probe: AutoOfficialVoiceProbe): string[] {
   const gaps: string[] = [];
+  if (probe.vendor === "bailian") {
+    if (!probe.bailianApiKeyPresent) gaps.push("百炼配音未接通，请管理员核对语音凭证和工作空间");
+    if (!probe.unitPricePresent || !probe.priceVersionPresent) gaps.push("百炼配音未接通，语音单价或价格版本尚未设置");
+    const config = probe.configuration;
+    if (!config?.enabled || config.providerKey !== "dashscope-media" || config.capability !== "audio.tts"
+      || config.model !== "qwen3-tts-flash" || config.region !== "beijing"
+      || config.unitType !== "character" || config.currency !== "CNY" || !config.priceVersion) {
+      gaps.push("百炼配音未接通，请管理员核对千问语音合成配置");
+    } else if (!passesOfficialMediaPriceGate(config)) {
+      gaps.push("百炼配音未接通，单次费用上限不足或单价无效");
+    }
+    return gaps;
+  }
   if (!probe.minimaxApiKeyPresent) {
     gaps.push("正式配音未接通：缺少 MINIMAX_API_KEY（不得用 ELEVENLABS_TTS_API_KEY、写作 OPENAI_API_KEY 或百炼 TTS 替补）");
   }
@@ -444,16 +468,29 @@ export function resolveAutoCreationMediaOptions(
     imageProviderOption(image.openai, AUTO_CREATION_OPENAI_IMAGE_MODEL, diagnoseOpenAiStoryboardImageGaps, "USD"),
     imageProviderOption(image.dashscope, AUTO_CREATION_DASHSCOPE_IMAGE_MODEL, diagnoseDashScopeStoryboardImageGaps, "CNY"),
   ];
+  // Only consider the image profiles here. In realProviders the DashScope id denotes video.
+  const lockedImageProvider = image.lockedImageProvider ?? null;
+  const preferred = image.processImageProvider ?? AUTO_CREATION_DASHSCOPE_IMAGE_PROVIDER;
+  const availableImages = imageProviders.filter((item) => item.connected
+    && (!lockedImageProvider || item.providerKey === lockedImageProvider));
+  const defaultImageProvider = (availableImages.find((item) => item.providerKey === preferred) ?? availableImages[0])?.providerKey ?? null;
   const realProviders: string[] = [];
   if (openaiGaps.length === 0) realProviders.push(AUTO_CREATION_OPENAI_IMAGE_PROVIDER);
-  if (voiceGaps.length === 0) realProviders.push(AUTO_CREATION_MINIMAX_TTS_PROVIDER);
+  if (voiceGaps.length === 0 && probes.voice.vendor !== "bailian") realProviders.push(AUTO_CREATION_MINIMAX_TTS_PROVIDER);
   if (isAutoOfficialVideoGenerateConnected(probes.video)) realProviders.push(AUTO_CREATION_VIDEO_PROVIDER);
 
   return {
     realProviders,
-    mockOnly: realProviders.length === 0 && dashscopeGaps.length > 0,
+    voiceProvider: {
+      vendor: probes.voice.vendor ?? "minimax",
+      model: probes.voice.vendor === "bailian" ? "qwen3-tts-flash" : AUTO_CREATION_OFFICIAL_TTS_MODEL,
+      connected: voiceGaps.length === 0,
+    },
+    mockOnly: realProviders.length === 0 && dashscopeGaps.length > 0 && voiceGaps.length > 0,
     missing: [...openaiGaps, ...dashscopeGaps, ...voiceGaps, ...videoGaps, AUTO_CREATION_SCRIPT_BREAKDOWN_MISSING],
     imageProviders,
+    defaultImageProvider,
+    lockedImageProvider,
   };
 }
 
@@ -534,7 +571,7 @@ export function formatAutoCreationMediaDeliveryNote(media: AutoCreationMediaOpti
     ?? media.realProviders.includes(AUTO_CREATION_OPENAI_IMAGE_PROVIDER);
   const qwen = media.imageProviders.find((item) => item.providerKey === AUTO_CREATION_DASHSCOPE_IMAGE_PROVIDER)?.connected
     ?? false;
-  const voice = media.realProviders.includes(AUTO_CREATION_MINIMAX_TTS_PROVIDER);
+  const voice = media.voiceProvider?.connected ?? media.realProviders.includes(AUTO_CREATION_MINIMAX_TTS_PROVIDER);
   const video = media.realProviders.includes(AUTO_CREATION_VIDEO_PROVIDER);
   const finished = !media.missing.some((item) => item.includes("成片合成") || item.includes("成片导出"));
   const parts = ["本次先交付故事正文和分集剧本", "分镜图可选用模型生成（确认费用后）或自行上传"];
@@ -550,7 +587,7 @@ export function formatAutoCreationMediaDeliveryNote(media: AutoCreationMediaOpti
 /** Result-page video/finished status — never claims publishable. */
 export function formatAutoCreationVideoStatusNote(media: AutoCreationMediaOptions | null | undefined): string {
   if (!media) return "视频成片：未开始。之后可以去生成配音、动态和成片（仍须人工审核，机器检查通过不等于可发布）。";
-  const voice = media.realProviders.includes(AUTO_CREATION_MINIMAX_TTS_PROVIDER);
+  const voice = media.voiceProvider?.connected ?? media.realProviders.includes(AUTO_CREATION_MINIMAX_TTS_PROVIDER);
   const video = media.realProviders.includes(AUTO_CREATION_VIDEO_PROVIDER);
   const finished = !media.missing.some((item) => item.includes("成片合成") || item.includes("成片导出"));
   if (voice && video && finished) {

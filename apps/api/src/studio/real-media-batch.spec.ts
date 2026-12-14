@@ -51,6 +51,13 @@ describe("real-media speech batch integration",()=>{
     expect(result.reused).toBe(true);expect(f.jobs.mock.calls[1]![0]).toEqual(originalScope);
     expect(assertSpeechBatchDispatchInTransaction).toHaveBeenCalledTimes(1);expect(f.consumeAuthorization).toHaveBeenCalledTimes(1);expect(bindSpeechBatchJobInTransaction).toHaveBeenCalledTimes(1);
   });
+  it("rejects an already quoted line after the active speech configuration changes",async()=>{
+    const f=fixture();
+    f.options.speechConfigurationFor=async()=>({...configuration,version:"changed"});
+    await expect(f.service.speechPort().generate({...speech,quoteId,budgetAuthorizationId,actorId:"actor",traceId:"trace",idempotencyKey:"operation-key"}))
+      .rejects.toMatchObject({code:"REAL_MEDIA_CONFIGURATION_CHANGED"});
+    expect(f.bindAuthorization).not.toHaveBeenCalled();
+  });
   it("authorizes only the quoted bounded operation from the server batch port",async()=>{
     const f=fixture(),port=f.service.speechPort();
     await expect(port.authorize!({workspaceId:"workspace",projectId:"project",actorId:"actor",quoteId,maximumAmount:"0.01",confirmedUncertainJobIds:[],idempotencyKey:"authorization-key"})).resolves.toEqual({budgetAuthorizationId});

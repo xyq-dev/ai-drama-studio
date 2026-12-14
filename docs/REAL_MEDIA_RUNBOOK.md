@@ -2,6 +2,14 @@
 
 更新：2026-11-02。本文说明当前代码怎样受控启用，不表示已经启用。**本轮真实付费模型调用 0、业务库 SQL 0、服务器部署 0。** 新能力默认关闭；独立 SQL 草案、业务库安装、真实试验和部署分别核对授权。Mock/协议替身、正弦波与 lavfi 素材只证明工程链路。
 
+## 创作首页与逐句配音
+
+首页按可用配置显示生图、配音状态。详见[界面与验收](design/creator-media-readiness/README.md)和[百炼逐句配音说明](BAILIAN_CREATOR_SPEECH.md)。这里的“可用”只表示本地配置、凭据、计价和存储检查通过。上线仍须逐项核对云端权限。创作者确认费用后才会触发对应的真实媒体请求。
+
+- API 和 Worker 需要使用一致的配置与价格版本。生图指定百炼时，核对 `REAL_MEDIA_IMAGE_PROVIDER=dashscope-media`、`DASHSCOPE_MEDIA_API_KEY`、`DASHSCOPE_MEDIA_PRICE_IMAGE`、`REAL_MEDIA_PRICE_VERSION`、单次费用上限与已启用的 `dashscope-media / image.generate` 记录。后台已启用的生图绑定优先于进程默认值，必须与当前供应商、模型及实际凭据一致。未配置或不匹配时仍可编剧，不能借用编剧凭据出图。
+- 使用百炼北京空间时可在两端进程注入 `DASHSCOPE_IMAGE_WORKSPACE_ID`，只填空间 ID。创建和查询使用同一空间域名。不使用空间时应移除此变量，原有任务保留原域名。专用配音另用 `DASHSCOPE_TTS_API_KEY` 和 `DASHSCOPE_TTS_WORKSPACE_ID`。两者均不得填入 Token Plan 或转发地址。
+- 更换凭据前先检查待提交与在途任务，未完成时保留原配置。更换凭据要同步升级凭据版本，按下表保留上一个版本的查询能力。更换空间前先完成原空间任务，不能跨空间重发。不要打印密钥、回执或签名 URL。
+
 ## 当前入口
 
 | 功能 | 当前实现与范围 |

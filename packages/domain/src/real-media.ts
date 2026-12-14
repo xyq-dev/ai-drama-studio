@@ -86,8 +86,14 @@ export function assertRealMediaInput(input:Omit<RealMediaSnapshot,"budget">):voi
     return;
   }
   if(input.capability==="audio.tts"){
-    // Legacy Bailian per-line path. Official commercial voice is MiniMax only.
+    // The creator workspace-bound profile is exclusively for a matching, frozen speech line.
     const speech=input.speech;
+    if(config.parameters.creatorVoice===true&&(!speech||config.providerKey!=="dashscope-media"||config.model!=="qwen3-tts-flash"
+      ||input.minimaxSpeech||input.dialogue||speech.voice.providerKey!==config.providerKey||speech.voice.model!==config.model
+      ||speech.voice.providerConfigurationId!==config.id||speech.voice.providerConfigurationVersion!==config.version
+      ||speech.voice.modelVersion!==config.version||speech.voice.catalogVoiceId!=="dashscope:"+speech.voice.voiceId)){
+      throw new DomainError("REAL_MEDIA_TTS_PATH_UNSUPPORTED","Bailian creator speech requires a matching catalog voice and line");
+    }
     if([...text].length>600||!["Cherry","Ethan","Serena"].includes(String(speech?.voice.voiceId??config.parameters.voice??"Cherry"))
       ||(speech&&(speech.spokenText!==text||speech.emotion!=="neutral"||speech.speed!==1)))throw new DomainError("VALIDATION_ERROR","Speech supports at most 600 characters, a catalog voice and neutral normal-speed delivery");
   }

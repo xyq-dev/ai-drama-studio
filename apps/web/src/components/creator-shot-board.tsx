@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CreatorShell } from "./creator-shell";
 import { SpeechPanel } from "./speech-panel";
 import { loadCreatorBoard } from "../lib/creator-board-load";
+import { useModalKeyboard } from "../lib/modal-keyboard";
 import {
   assetContentUrl,
   clearEpisodeVoices,
@@ -28,6 +29,42 @@ import styles from "./creator-shot-board.module.css";
 const IMAGE_STATUS = { ready: "已生成", pending: "待确认", failed: "生成失败", missing: "剧情图待补" } as const;
 const NO_VOICES: EpisodeVoiceChoice[] = [];
 
+/** A sample is an existing selected take, never a request to synthesize a new one. */
+function VoiceSample({ sample, speed }: { sample: BoardLine | undefined; speed: number }) {
+  const player = useRef<HTMLAudioElement>(null);
+  const [state, setState] = useState<"idle" | "playing" | "failed">("idle");
+  useEffect(() => {
+    const audio = player.current;
+    return () => audio?.pause();
+  }, []);
+  useEffect(() => {
+    if (player.current) player.current.playbackRate = speed;
+  }, [speed]);
+
+  function preview() {
+    const audio = player.current;
+    if (!audio || !sample?.assetId) return;
+    if (state === "playing") {
+      audio.pause();
+      setState("idle");
+      return;
+    }
+    audio.src = assetContentUrl(sample.assetId);
+    audio.playbackRate = speed;
+    void audio.play().then(() => setState("playing")).catch(() => setState("failed"));
+  }
+
+  return <div className={styles.sample}>
+    <audio ref={player} aria-label="音色试听播放器" onEnded={() => setState("idle")} />
+    <div role="status">
+      {sample ? <><strong>{sample.speakerName} · 本集已选录音</strong><p className={styles.muted}>{sample.text}</p></>
+        : <p>本集没有这个音色的可用录音。只能试听已有录音。</p>}
+      {state === "failed" ? <p>录音暂时无法播放，请重试。</p> : null}
+    </div>
+    <button className={styles.secondary} type="button" disabled={!sample?.assetId} onClick={preview}>{state === "playing" ? "停止试听" : "试听"}</button>
+  </div>;
+}
+
 function lineButtonLabel(line: BoardLine, playback: Playback): string {
   if (line.status === "unassigned") return "待分配";
   if (line.status === "stale") return "语音已失效";
@@ -51,6 +88,11 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   const [notice, setNotice] = useState<string | null>(null);
   const [scriptOpen, setScriptOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
+  const settingsPanel = useRef<HTMLDivElement>(null);
+  const settingsTrigger = useRef<HTMLButtonElement>(null);
+  const editor = useRef<HTMLDivElement>(null);
+  useModalKeyboard(settingsOpen, settingsPanel, () => setSettingsOpen(false));
   const [promptTab, setPromptTab] = useState<"scene" | "video">("scene");
   const [editorLine, setEditorLine] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -83,16 +125,33 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   const selected = shots.find((shot) => shot.shotRevisionId === selectedId) ?? shots[0] ?? null;
   const lines = useMemo(() => shots.flatMap((shot) => shot.lines), [shots]);
   const episodeVoices = selected ? voices[selected.episodeId] ?? NO_VOICES : NO_VOICES;
+  const episodeLines = useMemo(() => lines.filter((line) => line.episodeId === selected?.episodeId), [lines, selected?.episodeId]);
   const speakers = useMemo(() => {
     const map = new Map<string, string>();
-    for (const line of lines.filter((line) => selected && line.episodeId === selected.episodeId && line.speakerId)) {
-      if (!map.has(line.speakerId)) map.set(line.speakerId, line.speakerName);
+    for (const line of episodeLines) {
+      if (line.speakerId && !map.has(line.speakerId)) map.set(line.speakerId, line.speakerName);
     }
     return [...map.entries()];
-  }, [lines, selected]);
-  const activeVoice = board?.voices.find((voice) => voice.catalogVoiceId === catalogVoiceId) ?? board?.voices[0];
+  }, [episodeLines]);
+  const activeVoice = board?.voices.find((voice) => voice.catalogVoiceId === catalogVoiceId);
+  const matching = episodeLines.filter((line) => activeVoice && line.catalogVoiceId === activeVoice.catalogVoiceId && playable(line));
+  const sample = matching.find((line) => line.speakerId === speakerId) ?? matching[0];
   const speedMin = activeVoice?.speedMin ?? 0.8;
   const speedMax = activeVoice?.speedMax ?? 1.2;
+  const previewSpeed = clampSpeed(speed, speedMin, speedMax);
+  const assignedVoice = episodeLines.find((line) => line.speakerId === speakerId && line.catalogVoiceId)?.catalogVoiceId;
+  const editTarget = selected?.lines.find((line) => line.speakerId === speakerId) ?? selected?.lines[0];
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const trigger = settingsTrigger.current;
+    settingsPanel.current?.focus();
+    return () => trigger?.focus();
+  }, [settingsOpen]);
+
+  useEffect(() => {
+    if (editorLine && !settingsOpen) editor.current?.focus();
+  }, [editorLine, settingsOpen]);
 
   useEffect(() => {
     if (speakerId && speakers.some(([id]) => id === speakerId)) return;
@@ -101,9 +160,10 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
 
   useEffect(() => {
     const choice = episodeVoices.find((item) => item.speakerId === speakerId);
-    setCatalogVoiceId(choice?.catalogVoiceId || board?.voices[0]?.catalogVoiceId || "");
+    const saved = board?.voices.find((voice) => voice.catalogVoiceId === choice?.catalogVoiceId);
+    setCatalogVoiceId(saved?.catalogVoiceId ?? assignedVoice ?? board?.voices[0]?.catalogVoiceId ?? "");
     setSpeed(choice?.speed ?? 1);
-  }, [selected?.episodeId, speakerId, episodeVoices, board?.voices]);
+  }, [selected?.episodeId, speakerId, episodeVoices, board?.voices, assignedVoice, settingsOpen]);
 
   function stopAudio() {
     audioRef.current?.pause();
@@ -167,7 +227,7 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
 
   function selectShot(shotRevisionId: string) {
     setSelectedId(shotRevisionId);
-    if (playbackRef.current.scope !== "episode") stopAudio();
+    stopAudio();
     setEditorLine(null);
     setConfirmLine(null);
   }
@@ -193,35 +253,33 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   }
 
   function applyVoices() {
-    if (!selected || !speakerId || !catalogVoiceId) return;
+    if (!selected || !speakerId || !activeVoice) return;
     const others = episodeVoices.filter((item) => item.speakerId !== speakerId);
-    const next = saveEpisodeVoices(window.sessionStorage, projectId, selected.episodeId, [
-      ...others,
-      { speakerId, catalogVoiceId, speed: clampSpeed(speed, speedMin, speedMax) },
-    ]);
-    setVoices(next);
-    setNotice("已记住本集的音色和语速。其他集没有改动。播放已有语音不会重新合成；重新生成仍要先确认费用。");
+    try {
+      setVoices(saveEpisodeVoices(window.sessionStorage, projectId, selected.episodeId, [
+        ...others, { speakerId, catalogVoiceId, speed: previewSpeed },
+      ]));
+      setSettingsNotice("已记住该角色的本集试听偏好。");
+    } catch {
+      setSettingsNotice("浏览器无法保存试听偏好，本次选择仍可用。");
+    }
   }
 
   function restoreVoices() {
     if (!selected) return;
-    setVoices(clearEpisodeVoices(window.sessionStorage, projectId, selected.episodeId));
-    setNotice("已恢复本集的默认音色。");
+    try {
+      setVoices(clearEpisodeVoices(window.sessionStorage, projectId, selected.episodeId));
+      setSettingsNotice("已恢复本集所有角色的默认试听偏好。");
+    } catch {
+      setSettingsNotice("浏览器无法清除试听偏好。");
+    }
   }
 
-  function previewVoice() {
-    const line = lines.find((item) => item.episodeId === selected?.episodeId && item.speakerId === speakerId && playable(item));
-    const audio = audioRef.current;
-    if (!line?.assetId || !audio) {
-      setNotice("这个角色还没有可试听的语音，试听不会发起合成。");
-      return;
-    }
-    audio.pause();
-    audio.src = assetContentUrl(line.assetId);
-    audio.playbackRate = clampSpeed(speed, speedMin, speedMax);
-    setPlayback({ lineKey: line.key, paused: false, scope: "line" });
-    setSelectedId(line.shotRevisionId);
-    void audio.play().then(() => setNotice("正在试听已有语音，没有重新合成。")).catch(() => setNotice("试听没有开始，没有发起合成。"));
+  function openEditor(lineKey: string) {
+    stopAudio();
+    setSettingsOpen(false);
+    setConfirmLine(null);
+    setEditorLine(lineKey);
   }
 
   const groups = new Map<string, BoardShot[]>();
@@ -246,15 +304,22 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
             <h1 className={styles.title}>{board?.title ?? "分镜与配音"}</h1>
           </div>
           <div className={styles.header}>
-            <button className={styles.secondary} type="button" onClick={() => setSettingsOpen(true)}>配音设置</button>
+            <button ref={settingsTrigger} className={styles.secondary} type="button" disabled={!selected}
+              onClick={() => { stopAudio(); setSettingsNotice(null); setSettingsOpen(true); }}>配音设置</button>
             <button className={styles.secondary} type="button" onClick={() => setScriptOpen(true)} disabled={shots.length === 0}>完整剧本</button>
             <button className={styles.secondary} type="button" onClick={exportScript} disabled={shots.length === 0}>导出剧本</button>
           </div>
         </header>
         {error ? <p role="alert">{error}</p> : null}
         {!board && !error ? <p role="status">正在读取分镜和对白</p> : null}
-        {board && shots.length === 0 ? <p role="status">分镜还没有写入。已完成的剧本仍在创作进度里，不会因为分镜未完成而丢失。</p> : null}
-        {board?.voiceNote ? <p role="status">{board.voiceNote}</p> : null}
+        {board && !selected ? (
+          <section className={styles.empty} role="status">
+            <h2>还没有分镜</h2>
+            <p>先在创作进度中完成剧本和分镜，再来设置角色配音。</p>
+            <a className={styles.primary} href={`/projects/${projectId}/auto`}>查看创作进度</a>
+          </section>
+        ) : null}
+        {selected && board?.voiceNote ? <p className={styles.voiceNote} role="status">{board.voiceNote}</p> : null}
         {notice ? <p role="status">{notice}</p> : null}
         {selected ? (
           <div className={styles.layout}>
@@ -309,24 +374,29 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
                     <p><strong>{line.speakerName}</strong>{line.delivery ? `（${line.delivery}）` : ""} {line.text}</p>
                     <button className={styles.iconButton} type="button" disabled={!playable(line)} aria-pressed={playing} onClick={() => toggle(line)}>{label}</button>
                     {line.status === "unassigned" ? (
-                      <button className={styles.textButton} type="button" onClick={() => { setEditorLine(line.key); setConfirmLine(null); }}>整理对白</button>
+                      <button className={styles.textButton} type="button" onClick={() => openEditor(line.key)}>整理对白</button>
                     ) : (
-                      <button className={styles.textButton} type="button" onClick={() => { setConfirmLine(line.key); setEditorLine(null); }}>重新生成这一句</button>
+                      <button className={styles.textButton} type="button" disabled={!board?.voiceAvailable}
+                        onClick={() => { setConfirmLine(line.key); setEditorLine(null); }}>{line.status === "missing" ? "生成这一句" : "重新生成这一句"}</button>
                     )}
                   </div>
                 );
               })}
               {confirmLine === selected.lines.find((line) => line.key === confirmLine)?.key ? (
-                <p role="status">重新生成会先报价并确认费用。播放已有语音不会再次合成。</p>
+                <p role="status">请在配音编辑中查看本句报价，确认费用后才会生成。</p>
               ) : null}
-              {confirmLine ? (
-                <button className={styles.primary} type="button" onClick={() => { setEditorLine(confirmLine); setConfirmLine(null); }}>继续确认费用</button>
+              {confirmLine && board?.voiceAvailable ? (
+                <button className={styles.primary} type="button" onClick={() => openEditor(confirmLine)}>继续确认费用</button>
               ) : null}
               {editorLine ? (
-                renderVoiceEditor ? renderVoiceEditor(selected, selected.lines.find((line) => line.key === editorLine) ?? selected.lines[0]!) : (
-                  <SpeechPanel projectId={projectId} shotRevisionId={selected.shotRevisionId} dialogue={selected.lines.map((line) => line.text).join("\n")}
-                    characters={speakers.map(([id, name]) => ({ id, name }))} onChanged={() => { stopAudio(); setReloadKey((value) => value + 1); }} />
-                )
+                <div ref={editor} tabIndex={-1} className={styles.editor}>
+                  <p className={styles.voiceNote}>正式配音按作品绑定角色声音，换声可能影响其他集。生成前须确认费用。</p>
+                  {renderVoiceEditor ? renderVoiceEditor(selected, selected.lines.find((line) => line.key === editorLine) ?? selected.lines[0]!) : (
+                    <SpeechPanel projectId={projectId} shotRevisionId={selected.shotRevisionId} dialogue={selected.lines.map((line) => line.text).join("\n")}
+                      characters={selected.characterOptions ?? speakers.filter(([id]) => id !== "narrator").map(([id, name]) => ({ id, name }))}
+                      onChanged={() => { stopAudio(); setReloadKey((value) => value + 1); }} />
+                  )}
+                </div>
               ) : null}
               <p>环境音效：{selected.ambience ?? "这一镜没有单独的环境音。"}</p>
               <div className={styles.tabs} role="tablist" aria-label="提示词">
@@ -358,29 +428,40 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
             </div>
           </div>
         ) : null}
-        {settingsOpen && selected ? (
+        {settingsOpen && selected && board ? (
           <div className={styles.dialog} role="presentation" onClick={() => setSettingsOpen(false)}>
-            <div className={`${styles.sheet} ${styles.column}`} role="dialog" aria-modal="true" aria-labelledby="board-voice-title" onClick={(event) => event.stopPropagation()}>
-              <h2 id="board-voice-title">角色配音</h2>
-              <p>第{selected.episodeNo}集。这里的修改只保存这一集。</p>
-              {!board?.voiceAvailable || board.voices.length === 0 ? <p role="status">配音服务未接通，对白已保留。</p> : (
+            <div ref={settingsPanel} tabIndex={-1} className={`${styles.sheet} ${styles.voiceSheet}`} role="dialog" aria-modal="true" aria-labelledby="board-voice-title" onClick={(event) => event.stopPropagation()}>
+              <div className={styles.sheetHead}>
+                <h2 id="board-voice-title">角色配音</h2>
+                <button className={styles.textButton} type="button" onClick={() => setSettingsOpen(false)}>关闭</button>
+              </div>
+              {!board.voiceAvailable || !board.voices.length ? <p role="status">{board.voiceNote ?? "暂无可用音色，请联系管理员。"}</p>
+                : !speakers.length ? <p role="status">{episodeLines.length ? "本集还没有分配说话人。请先在有对白的镜头中整理对白。" : "本集还没有对白。"}</p> : (
                 <>
+                  <p className={styles.muted}>第 {selected.episodeNo} 集 · 试听偏好只保留在当前标签页，不更改正式配音。</p>
                   <div className={styles.voices} role="group" aria-label="本集角色">
-                    {speakers.map(([id, name]) => <button className={styles.secondary} key={id} type="button" aria-pressed={id === speakerId} onClick={() => setSpeakerId(id)}>{name}</button>)}
+                    {speakers.map(([id, name]) => <button className={styles.secondary} key={id} type="button" aria-pressed={id === speakerId} onClick={() => { setSpeakerId(id); setSettingsNotice(null); }}>{name}</button>)}
                   </div>
+                  <h3>音色</h3>
                   <div className={styles.voices} role="group" aria-label="音色">
-                    {board.voices.map((voice) => <button className={styles.secondary} key={voice.catalogVoiceId} type="button" aria-pressed={voice.catalogVoiceId === catalogVoiceId} onClick={() => setCatalogVoiceId(voice.catalogVoiceId)}>{voice.name}</button>)}
+                    {board.voices.map((voice) => <button className={styles.secondary} key={voice.catalogVoiceId} type="button" aria-pressed={voice.catalogVoiceId === catalogVoiceId} onClick={() => { setCatalogVoiceId(voice.catalogVoiceId); setSettingsNotice(null); }}>{voice.name}</button>)}
                   </div>
-                  <label htmlFor="board-speed">语速 {clampSpeed(speed, speedMin, speedMax).toFixed(1)}x</label>
-                  <input id="board-speed" type="range" min={speedMin} max={speedMax} step={0.1} value={clampSpeed(speed, speedMin, speedMax)} onChange={(event) => setSpeed(Number(event.target.value))} />
+                  {speedMin < speedMax ? <div className={styles.speed}>
+                    <label htmlFor="board-speed">试听倍速 {previewSpeed.toFixed(1)}×</label>
+                    <input id="board-speed" type="range" min={speedMin} max={speedMax} step={0.1} value={previewSpeed} onChange={(event) => { setSpeed(Number(event.target.value)); setSettingsNotice(null); }} />
+                  </div> : null}
+                  <VoiceSample key={JSON.stringify([speakerId, catalogVoiceId, sample?.assetId])} sample={sample} speed={previewSpeed} />
                   <div className={styles.settingsActions}>
-                    <button className={styles.secondary} type="button" onClick={previewVoice}>试听</button>
-                    <button className={styles.secondary} type="button" onClick={restoreVoices}>恢复默认</button>
-                    <button className={styles.primary} type="button" onClick={applyVoices}>应用到本集</button>
+                    <button className={styles.secondary} type="button" onClick={restoreVoices}>恢复本集默认</button>
+                    <button className={styles.primary} type="button" disabled={!speakerId || !activeVoice} onClick={applyVoices}>记住试听偏好</button>
                   </div>
+                  {settingsNotice ? <p role="status">{settingsNotice}</p> : null}
                 </>
               )}
-              <button className={styles.secondary} type="button" onClick={() => setSettingsOpen(false)}>关闭</button>
+              {editTarget && board.voiceAvailable ? <div className={styles.editAction}>
+                <p className={styles.muted}>正式配音按作品绑定声音，生成前须确认费用。</p>
+                <button className={styles.secondary} type="button" onClick={() => openEditor(editTarget.key)}>{editTarget.status === "unassigned" ? "整理本镜对白" : "编辑本镜配音"}</button>
+              </div> : null}
             </div>
           </div>
         ) : null}

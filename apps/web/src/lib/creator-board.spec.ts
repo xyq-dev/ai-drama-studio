@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SpeechBinding, SpeechPlanView, SpeechTakesPage } from "@ai-drama/contracts";
+import type { SpeechBinding, SpeechPlanView, SpeechTakesPage, SpeechVoice } from "@ai-drama/contracts";
 import {
   assembleShot,
   clearEpisodeVoices,
@@ -97,8 +97,13 @@ describe("creator board voice matching", () => {
     expect(board.shots[0]?.imageStatus).toBe("missing");
   });
 
-  it("binds the spoken line to the revision id returned by the server", () => {
-    const binding = { id: CHARACTER, speakerId: CHARACTER, rowVersion: 1, currentRevision: { id: VOICE } } as SpeechBinding;
+  it("matches a preview to the exact binding and catalog revision, retaining the shot characters for editing", () => {
+    const catalog: SpeechVoice = {
+      catalogVoiceId: "warm", name: "温暖女声", voiceId: "A", providerKey: "test", providerConfigurationId: REVISION,
+      providerConfigurationVersion: "1", model: "test-speech", modelVersion: "1", locale: "zh-CN", rightsRef: "test",
+      capabilities: { emotions: ["neutral"], speedMin: 1, speedMax: 1 },
+    };
+    const binding = { id: CHARACTER, speakerId: CHARACTER, rowVersion: 1, currentRevision: { ...catalog, id: VOICE } } as SpeechBinding;
     const plan = { currentRevision: { lines: [{
       lineId: LINE_A, lineInputRevisionId: INPUT_A, speakerBindingRevisionId: VOICE, emotion: "压低声音", displayText: "师傅，这封信是谁放的？",
     }] } } as SpeechPlanView;
@@ -106,16 +111,23 @@ describe("creator board voice matching", () => {
       items: [{ assetId: ASSET_B, lineId: LINE_B, lineInputRevisionId: INPUT_B, durationMs: 1, selectable: true }, { assetId: ASSET_A, lineId: LINE_A, lineInputRevisionId: INPUT_A, durationMs: 2900, selectable: true }],
       selected: [{ lineId: LINE_A, takeAssetId: ASSET_A, lineInputRevisionId: INPUT_A }],
     } as SpeechTakesPage;
-    const shot = assembleShot({ id: EPISODE, episodeNo: 1 }, {
+    const assemble = (voice: SpeechVoice) => assembleShot({ id: EPISODE, episodeNo: 1 }, {
       entityId: SHOT, currentRevisionId: REVISION, storyboard: {
         ordinal: 2, shotType: "近景", camera: "固定", action: "她打开红色信封", dialogue: "旧文本",
         durationHint: null, plannedDurationMs: 10000, promptText: "雨夜车厢", sourceScene: "雨夜上车",
         location: "末班车", characters: [{ id: CHARACTER, name: "林夏" }], candidates: [], selectedAssetId: null,
       },
-    }, [binding], plan, takes);
+    }, [binding], plan, takes, [voice]);
+    const shot = assemble(catalog);
     expect(shot.shotRevisionId).toBe(REVISION);
     expect(shot.shotId).toBe(SHOT);
-    expect(shot.lines[0]).toMatchObject({ lineId: LINE_A, speakerName: "林夏", assetId: ASSET_A, status: "ready" });
+    expect(shot.characterOptions).toEqual([{ id: CHARACTER, name: "林夏" }]);
+    expect(shot.lines[0]).toMatchObject({ lineId: LINE_A, speakerName: "林夏", assetId: ASSET_A, status: "ready", catalogVoiceId: "warm" });
+    for (const change of [{ providerConfigurationVersion: "2" }, { voiceId: "B" }, { modelVersion: "2" }, { catalogVoiceId: "cold" }]) {
+      const unmatched = assemble({ ...catalog, ...change }).lines[0]!;
+      expect(unmatched.catalogVoiceId).toBeUndefined();
+      expect(unmatched.assetId).toBe(ASSET_A);
+    }
   });
 
   it("walks the next playable line in the episode and stops inside one shot", () => {
