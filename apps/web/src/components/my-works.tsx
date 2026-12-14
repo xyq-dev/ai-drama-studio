@@ -7,6 +7,7 @@ import { ApiError, StudioClient } from "../lib/studio-client";
 import { loadProjectFacts } from "../lib/beginner-facts";
 import { STEPS, STEP_STATE_MARK, STEP_STATE_TEXT, stepsFor, stepStates, type StepKey, type StepState } from "../lib/beginner-steps";
 import { useModalKeyboard } from "../lib/modal-keyboard";
+import { ADMIN_TRASH_URL, MAX_ADMIN_TRASH_WORKS, type ProjectTrashAccess } from "../lib/project-trash-access";
 import { shouldPoll } from "../lib/studio-model";
 import { BeginnerShell } from "./beginner-shell";
 import { ProjectBulkActions, SelectionCheckbox } from "./project-bulk-actions";
@@ -109,7 +110,7 @@ function todo(step: StepKey, state: StepState, mode: ProjectItem["writingMode"])
   }
 }
 
-export function MyWorks() {
+export function MyWorks({ trashAccess = "personal" }: { trashAccess?: ProjectTrashAccess }) {
   const [desktop, setDesktop] = useState(true);
   const categoryDialog = useRef<HTMLDivElement>(null);
   const categoryInput = useRef<HTMLInputElement>(null);
@@ -390,7 +391,8 @@ export function MyWorks() {
   const selectedCategory = query.category === "all" ? "全部作品" : query.category === "uncategorized" ? "未分类" : categories.find((item) => item.id === query.category)?.name ?? "分类作品";
   const filtered = Boolean(query.q) || query.category !== "all";
 
-  const selectedItems = items?.filter((item) => selected.has(item.id)) ?? [];
+  const selectedItems = items?.filter((item) => selected.has(item.id))
+    .map(item => ({ ...item, title: item.script?.title || item.title })) ?? [];
   const allSelected = Boolean(items?.length) && selectedItems.length === items?.length;
   const mixedSelection = selectedItems.length > 0 && !allSelected;
   const controlsBusy = bulkBusy || loadingPage || categoryBusy;
@@ -411,7 +413,8 @@ export function MyWorks() {
     </div>
     <button ref={categoryOpener} className={styles.newCategory} type="button" disabled={!summary?.categoriesReady || bulkBusy} onClick={() => { setCreatingCategory(true); setCategoryError(null); }}><span aria-hidden="true">＋</span>新建分类</button>
     {summary && !summary.categoriesReady ? <p className={styles.sidebarNote}>分类功能尚未启用，作品仍可正常打开。</p> : null}
-    <a className={styles.trashLink} href="/studio/trash"><img src="/design/tailadmin-v2/icon-trash.svg" width={20} height={20} alt="" />回收站</a>
+    {trashAccess === "denied" ? <p className={styles.sidebarNote}>当前账号无回收站管理权限。</p> :
+      <a className={styles.trashLink} href={trashAccess === "admin" ? ADMIN_TRASH_URL : "/studio/trash"}><img src="/design/tailadmin-v2/icon-trash.svg" width={20} height={20} alt="" />回收站</a>}
   </div>;
 
   return (
@@ -508,10 +511,12 @@ export function MyWorks() {
             <div className={styles.bulkControls}>
               <label className={styles.selectAll}><SelectionCheckbox checked={allSelected} mixed={mixedSelection} disabled={controlsBusy || !items?.length} label="全选已显示作品" onChange={toggleAll} /><span>全选已显示</span></label>
               <strong className={styles.selectedCount}>已选 {selectedItems.length} 部</strong>
-              <ProjectBulkActions selected={selectedItems} categories={categories} categoriesReady={summary?.categoriesReady ?? false} disabled={controlsBusy || Boolean(error)} onBusyChange={setBulkBusy} onComplete={completeBulk} />
+              <ProjectBulkActions selected={selectedItems} trashAccess={trashAccess} categories={categories} categoriesReady={summary?.categoriesReady ?? false} disabled={controlsBusy || Boolean(error)} onBusyChange={setBulkBusy} onComplete={completeBulk} />
               <button className={styles.cancelSelection} type="button" disabled={controlsBusy || !selectedItems.length} onClick={() => setSelected(new Set())}>取消选择</button>
             </div>
-            <p className={styles.bottomHint}>删除后可在回收站恢复。全选仅包含当前已显示的作品。</p>
+            <p className={styles.bottomHint}>{trashAccess === "denied" ? "当前账号不能移入回收站。" :
+              trashAccess === "admin" && selectedItems.length > MAX_ADMIN_TRASH_WORKS ? `每次最多移入 ${MAX_ADMIN_TRASH_WORKS} 部，请减少选择。` :
+              "删除后可在回收站恢复。"}全选仅包含当前已显示的作品。</p>
           </footer>
         </div>
         {creatingCategory ? <div className={styles.overlay}><div ref={categoryDialog} className={styles.dialog} role="dialog" aria-modal="true" aria-labelledby={categoryHeadingId} aria-busy={categoryBusy}>

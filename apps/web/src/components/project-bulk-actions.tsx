@@ -3,6 +3,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, StudioClient } from "../lib/studio-client";
 import { useModalKeyboard } from "../lib/modal-keyboard";
+import { MAX_ADMIN_TRASH_WORKS, type ProjectTrashAccess } from "../lib/project-trash-access";
+import { AdminWorkActionDialog, type WorkOperation, type WorkResult } from "./admin-work-action-dialog";
 import styles from "./my-works.module.css";
 
 interface SelectedWork { id: string; title: string; categoryId: string | null; categoryRevision: number }
@@ -13,6 +15,7 @@ interface Preview {
 }
 interface Check { work: SelectedWork; preview?: Preview; error?: string }
 const client = new StudioClient();
+const fetchAdmin = (input: string, init?: RequestInit) => globalThis.fetch(input, init);
 const message = (error: unknown) => error instanceof ApiError ? error.detail : "结果未确认，请刷新作品列表及回收站核对后再操作。";
 
 export function SelectionCheckbox({ checked, mixed = false, disabled, label, onChange, className = styles.checkbox }: {
@@ -24,14 +27,16 @@ export function SelectionCheckbox({ checked, mixed = false, disabled, label, onC
     aria-checked={mixed ? "mixed" : checked} disabled={disabled} aria-label={label} onChange={onChange} />;
 }
 
-/** Uses the existing version-checked single-work endpoints; results are reported per work. */
-export function ProjectBulkActions({ selected, categories, categoriesReady, disabled, onBusyChange, onComplete }: {
+export function ProjectBulkActions({ selected, trashAccess = "personal", categories, categoriesReady, disabled, onBusyChange, onComplete }: {
+  trashAccess?: ProjectTrashAccess;
   selected: SelectedWork[]; categories: Array<{ id: string; name: string }>; categoriesReady: boolean;
   disabled: boolean; onBusyChange: (busy: boolean) => void;
   onComplete: (succeeded: string[], notice: string, errors: string[]) => Promise<void>;
 }) {
   const [mode, setMode] = useState<"category" | "delete" | null>(null);
-  const open = mode !== null;
+  const [adminOperation, setAdminOperation] = useState<WorkOperation | null>(null);
+  const open = mode !== null || adminOperation !== null;
+  const canTrash = trashAccess === "personal" || (trashAccess === "admin" && selected.length <= MAX_ADMIN_TRASH_WORKS);
   const [snapshot, setSnapshot] = useState<SelectedWork[]>([]);
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [checks, setChecks] = useState<Check[]>([]);
@@ -46,7 +51,7 @@ export function ProjectBulkActions({ selected, categories, categoriesReady, disa
   const cancel = useRef<HTMLButtonElement>(null);
   const heading = useId();
   useEffect(() => { alive.current = true; return () => { alive.current = false; token.current += 1; }; }, []);
-  useEffect(() => { if (open) cancel.current?.focus(); }, [open]);
+  useEffect(() => { if (mode) cancel.current?.focus(); }, [mode]);
 
   function close() {
     if (inFlight.current) return;
@@ -55,7 +60,7 @@ export function ProjectBulkActions({ selected, categories, categoriesReady, disa
     setReading(false);
     onBusyChange(false);
   }
-  useModalKeyboard(open, dialog, close);
+  useModalKeyboard(mode !== null, dialog, close);
   const wasOpen = useRef(false);
   useEffect(() => {
     if (open) wasOpen.current = true;
@@ -109,9 +114,31 @@ export function ProjectBulkActions({ selected, categories, categoriesReady, disa
     }
   }
 
+  async function closeAdmin(result?: WorkResult) {
+    if (!adminOperation) return;
+    setAdminOperation(null);
+    if (!result) { onBusyChange(false); return; }
+    const failed = new Set(result.details.map(item => item.id));
+    const succeeded = adminOperation.works.map(item => item.id).filter(id => !failed.has(id));
+    inFlight.current = true;
+    setWriting(true);
+    try {
+      await onComplete(succeeded, result.summary, result.details.map(item => `《${item.title}》：${item.message}`));
+    } finally {
+      inFlight.current = false;
+      if (alive.current) { setWriting(false); onBusyChange(false); }
+    }
+  }
+
   async function inspect(button: HTMLButtonElement) {
-    if (disabled || open || inFlight.current || !selected.length) return;
+    if (disabled || open || inFlight.current || !selected.length || !canTrash) return;
     opener.current = button;
+    if (trashAccess === "admin") {
+      // Keep the selection fixed through progress rerenders, preview and confirmation.
+      setAdminOperation({ mode: "trash", works: selected.map(({ id, title }) => ({ id, title, ownerName: "我的作品" })) });
+      onBusyChange(true);
+      return;
+    }
     const snapshot = selected.map((work) => ({ ...work }));
     const current = ++token.current;
     setMode("delete");
@@ -169,10 +196,11 @@ export function ProjectBulkActions({ selected, categories, categoriesReady, disa
       disabled={disabled || open || !selected.length || !categoriesReady} onClick={(event) => openCategory(event.currentTarget)}>
       归类到 <img src="/design/tailadmin-v2/icon-chevron.svg" width={16} height={16} alt="" />
     </button>
-    <button className={styles.bulkDelete} type="button" disabled={disabled || open || !selected.length} onClick={(event) => void inspect(event.currentTarget)}>
+    <button className={styles.bulkDelete} type="button" disabled={disabled || open || !selected.length || !canTrash} onClick={(event) => void inspect(event.currentTarget)}>
       移入回收站
     </button>
-    {open ? <div className={styles.overlay}><div ref={dialog} className={styles.dialog} role="dialog" aria-modal="true" aria-labelledby={heading} aria-busy={reading || writing}>
+    {adminOperation && <AdminWorkActionDialog operation={adminOperation} fetchImpl={fetchAdmin} onClose={closeAdmin} />}
+    {mode ? <div className={styles.overlay}><div ref={dialog} className={styles.dialog} role="dialog" aria-modal="true" aria-labelledby={heading} aria-busy={reading || writing}>
       {mode === "category" ? <>
         <h2 id={heading}>归类所选作品</h2>
         <p className={styles.dialogNote}>将已选的 {snapshot.length} 部作品归入同一分类。确认后生效。</p>
