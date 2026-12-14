@@ -392,7 +392,13 @@ export class PostgresSpeechStore implements SpeechPersistence {
           ...(asset ? { durationMs: Number(asset.duration_ms) } : {}) };
       });
       const items = rows.rows.slice(0, 100).map(take);
-      return { items, selected, hasMore: rows.rows.length > 100, rowVersion: Number(p.row_version), nextCursor: rows.rows.length > 100 ? items.at(-1)!.assetId : null };
+      const jobs = await client.query<Row>(`SELECT j.state, j.input_snapshot#>>'{speech,lineId}' AS line_id
+        FROM generation_job j
+        WHERE j.workspace_id=$1 AND j.project_id=$2 AND j.source_shot_revision_id=$3 AND j.kind='MEDIA_TTS'
+          AND j.state IN ('PENDING','QUEUED','RUNNING','WAITING_EXTERNAL','FAILED','CANCELED')
+        ORDER BY j.created_at DESC LIMIT 200`, [workspaceId, p.project_id, p.shot_revision_id]);
+      return { items, selected, jobs: jobs.rows.map((row) => ({ lineId: String(row.line_id ?? ""), state: String(row.state) })).filter((row) => row.lineId.length > 0),
+        hasMore: rows.rows.length > 100, rowVersion: Number(p.row_version), nextCursor: rows.rows.length > 100 ? items.at(-1)!.assetId : null };
     });
   }
   private async insertSelection(client: PoolClient, workspaceId: string, projectId: string, slotId: string, lineId: string, inputId: string,

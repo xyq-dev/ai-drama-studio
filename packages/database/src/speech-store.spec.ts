@@ -91,6 +91,7 @@ describe("speech persistence boundaries", () => {
       const s = sourceAnswers(sql); if (s) return s;
       if (sql.includes("FROM speech_plan_revision r")) return [{ id: uid("8"), current_revision_id: input.planRevisionId, shot_revision_id: input.shotRevisionId, project_id: input.projectId, row_version: 4 }];
       if (sql.includes("FROM speech_take t")) return [];
+      if (sql.includes("FROM generation_job j")) return [{ line_id: line.lineId, state: "QUEUED" }];
       if (sql.includes("FROM speech_selection_slot slot")) return [{ id: uid("9"), line_id: line.lineId, take_asset_id: uid("8"), line_input_revision_id: line.lineInputRevisionId,
         checksum_sha256: "d".repeat(64), selected_by: "owner", selected_at: new Date("2026-11-01T00:00:00Z"), inherited_from_selection_id: null }];
       throw new Error(`Unexpected query: ${sql}`);
@@ -98,8 +99,10 @@ describe("speech persistence boundaries", () => {
     const store = new PostgresSpeechStore({ connect: async () => c.client }, {} as JobPersistenceService);
     const page = await store.takes(input.workspaceId, input.planRevisionId);
     expect(page.items).toEqual([]);
+    expect(page.jobs).toEqual([{ lineId: line.lineId, state: "QUEUED" }]);
     expect(page.selected[0]?.takeAssetId).toBe(uid("8"));
     expect(page.rowVersion).toBe(4);
+    expect(c.query.mock.calls.some(([sql]) => sql.includes("FROM generation_job j") && sql.includes("j.state"))).toBe(true);
   });
   it("keeps the current selection and downstream freshness when explicitly choosing the same exact take", async () => {
     const checksum = "d".repeat(64), assetId = uid("8"), selectionId = uid("9");

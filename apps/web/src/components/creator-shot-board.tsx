@@ -94,6 +94,8 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   const [readError, setReadError] = useState<{ shotRevisionId: string; text: string } | null>(null);
   const fillKeys = useRef(new Map<string, string>());
   const fillingLock = useRef(new Set<string>());
+  const confirmedPrompts = useRef(new Map<string, string>());
+  const refreshSeq = useRef(0);
   const [scriptOpen, setScriptOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
@@ -133,23 +135,42 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   const selected = shots.find((shot) => shot.shotRevisionId === selectedId) ?? shots[0] ?? null;
 
   function rememberPrompt(shotRevisionId: string, prompt: string) {
+    confirmedPrompts.current.set(shotRevisionId, prompt);
     setBoard((current) => current && ({
       ...current,
       shots: current.shots.map((item) => item.shotRevisionId === shotRevisionId ? { ...item, videoPrompt: prompt } : item),
     }));
   }
 
-  async function rereadBoard() {
-    const revisionId = selected?.shotRevisionId ?? "";
+  function mergeConfirmed(value: CreatorBoard): CreatorBoard {
+    return {
+      ...value,
+      shots: value.shots.map((item) => {
+        const saved = confirmedPrompts.current.get(item.shotRevisionId);
+        if (saved && !item.videoPrompt.trim()) return { ...item, videoPrompt: saved };
+        if (item.videoPrompt.trim()) confirmedPrompts.current.delete(item.shotRevisionId);
+        return item;
+      }),
+    };
+  }
+
+  async function readBoard(revisionId: string) {
+    const seq = ++refreshSeq.current;
     const read = load ?? loadCreatorBoard;
     try {
       const value = await read(projectId);
-      setBoard(value);
+      if (seq !== refreshSeq.current) return;
+      setBoard(mergeConfirmed(value));
       setError(null);
       setReadError(null);
     } catch {
+      if (seq !== refreshSeq.current) return;
       setReadError({ shotRevisionId: revisionId, text: "已保存。重新读取失败，可以重新读取，不会再次写入。" });
     }
+  }
+
+  async function rereadBoard() {
+    await readBoard(selected?.shotRevisionId ?? "");
   }
 
   async function fillVideoPrompt() {
@@ -174,18 +195,7 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
       rememberPrompt(shot.shotRevisionId, prompt);
       setPromptNotice({ shotRevisionId: shot.shotRevisionId, text: "视频提示词已补齐" });
       setError(null);
-      try {
-        const value = await (load ?? loadCreatorBoard)(projectId);
-        setBoard(value);
-        setBoard((current) => current && ({
-          ...current,
-          shots: current.shots.map((item) => item.shotRevisionId === shot.shotRevisionId && !item.videoPrompt.trim()
-            ? { ...item, videoPrompt: prompt } : item),
-        }));
-        setReadError(null);
-      } catch {
-        setReadError({ shotRevisionId: shot.shotRevisionId, text: "已保存。重新读取失败，可以重新读取，不会再次写入。" });
-      }
+      await readBoard(shot.shotRevisionId);
     } catch (caught) {
       const detail = caught instanceof ApiError && caught.status >= 400 && caught.status < 500 ? caught.detail : "";
       const safe = detail.length > 0 && detail.length <= 160 && !/sk-|api[_-]?key|bearer|authorization/i.test(detail);

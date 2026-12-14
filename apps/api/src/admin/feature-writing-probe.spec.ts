@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { featureWritingProbe } from "./feature-writing-probe";
+import { featureWritingProbe, validWav } from "./feature-writing-probe";
 
 const input = { feature: "writing", vendor: "bailian", apiKey: "sk-test-fake-only", model: "qwen-plus", kind: "admin_test", vendorRequestId: "probe_mock" } as const;
 const valid = '{"title":"雨夜重逢"}';
@@ -142,6 +142,16 @@ describe("media draft probes", () => {
     const whole = vi.fn<typeof fetch>(async () => Response.json({ data: [{ b64_json: ONE_PIXEL_PNG }] }));
     expect((await featureWritingProbe(whole)(openai)).ok).toBe(true);
     delete process.env.OPENAI_BASE_URL;
+  });
+
+  it("rejects a WAV chunk length that would otherwise keep the parser spinning", () => {
+    const bytes = Buffer.alloc(60);
+    bytes.write("RIFF", 0);
+    bytes.write("WAVE", 8);
+    bytes.write("fmt ", 12);
+    bytes.writeUInt32LE(0xfffffff8, 16);
+    expect(validWav(bytes)).toBe(false);
+    expect(validWav(wavBytes())).toBe(true);
   });
 });
 

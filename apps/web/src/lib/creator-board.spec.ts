@@ -67,17 +67,13 @@ describe("creator board voice matching", () => {
     )).toEqual({ assetId: ASSET_A, durationMs: 2900, status: "ready" });
   });
 
-  it("shows generating and failed speech without treating them as playable recordings", () => {
-    expect(matchLineAudio(
-      { lineId: LINE_A, lineInputRevisionId: INPUT_A },
-      [{ assetId: ASSET_A, lineId: LINE_A, lineInputRevisionId: INPUT_A, durationMs: 0, selectable: false, status: "RUNNING" }],
-      [],
-    ).status).toBe("generating");
-    expect(matchLineAudio(
-      { lineId: LINE_A, lineInputRevisionId: INPUT_A },
-      [{ assetId: ASSET_A, lineId: LINE_A, lineInputRevisionId: INPUT_A, durationMs: 0, selectable: false, status: "FAILED" }],
-      [],
-    ).status).toBe("failed");
+  it("shows generating and failed speech from the generation job, not the take asset status", () => {
+    const line = { lineId: LINE_A, lineInputRevisionId: INPUT_A };
+    const asset = { assetId: ASSET_A, lineId: LINE_A, lineInputRevisionId: INPUT_A, durationMs: 0, selectable: false, status: "FAILED" };
+    expect(matchLineAudio(line, [asset], []).status).toBe("missing");
+    expect(matchLineAudio(line, [], [], [{ lineId: LINE_A, state: "RUNNING" }]).status).toBe("generating");
+    expect(matchLineAudio(line, [], [], [{ lineId: LINE_A, state: "FAILED" }]).status).toBe("failed");
+    expect(matchLineAudio(line, [{ ...asset, selectable: true, durationMs: 2900 }], [], [{ lineId: LINE_A, state: "FAILED" }]).status).toBe("missing");
   });
 
   it("marks audio stale when the selected take belongs to an older line revision", () => {

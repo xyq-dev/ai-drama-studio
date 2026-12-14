@@ -106,17 +106,22 @@ export function nextPlayable(lines: BoardLine[], state: Playback): string | null
   return pool[index + 1]?.key ?? null;
 }
 
+const BUSY_SPEECH = new Set(["PENDING", "QUEUED", "RUNNING", "WAITING_EXTERNAL"]);
+
 export function matchLineAudio(
   line: { lineId: string; lineInputRevisionId: string },
   takes: Array<{ assetId: string; lineId: string; lineInputRevisionId: string; durationMs: number; selectable: boolean; status?: string }>,
   selected: Array<{ lineId: string; takeAssetId: string; lineInputRevisionId: string; usable?: boolean; durationMs?: number }>,
+  jobs: Array<{ lineId: string; state: string }> = [],
 ): Pick<BoardLine, "assetId" | "durationMs" | "status"> {
   const choice = selected.find((item) => item.lineId === line.lineId);
   if (!choice) {
-    const own = takes.filter((item) => item.lineId === line.lineId && item.lineInputRevisionId === line.lineInputRevisionId);
-    const busy = own.some((item) => item.status === "QUEUED" || item.status === "PENDING" || item.status === "RUNNING" || item.status === "WAITING_EXTERNAL");
-    if (busy) return { assetId: null, durationMs: null, status: "generating" };
-    if (own.some((item) => item.status === "FAILED")) return { assetId: null, durationMs: null, status: "failed" };
+    const ownJobs = jobs.filter((item) => item.lineId === line.lineId);
+    if (ownJobs.some((item) => BUSY_SPEECH.has(item.state))) return { assetId: null, durationMs: null, status: "generating" };
+    const reusable = takes.some((item) => item.lineId === line.lineId && item.lineInputRevisionId === line.lineInputRevisionId && item.selectable);
+    if (!reusable && ownJobs.some((item) => item.state === "FAILED" || item.state === "CANCELED")) {
+      return { assetId: null, durationMs: null, status: "failed" };
+    }
     return { assetId: null, durationMs: null, status: "missing" };
   }
   if (choice.lineInputRevisionId !== line.lineInputRevisionId || choice.usable === false) {
@@ -302,7 +307,7 @@ export function assembleShot(
   const revision = plan?.currentRevision;
   if (revision) {
     for (const line of revision.lines) {
-      const audio = matchLineAudio(line, takes?.items ?? [], takes?.selected ?? []);
+      const audio = matchLineAudio(line, takes?.items ?? [], takes?.selected ?? [], takes?.jobs ?? []);
       const binding = bindings.find((item) => item.currentRevision.id === line.speakerBindingRevisionId);
       const speaker = speakerOf(binding, view?.characters ?? [], catalog);
       lines.push({

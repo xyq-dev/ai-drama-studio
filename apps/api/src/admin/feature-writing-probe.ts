@@ -181,10 +181,11 @@ export function validWav(bytes: Uint8Array): boolean {
   let offset = 12;
   while (offset + 8 <= bytes.length) {
     const id = ascii(bytes, offset, 4);
-    const size = bytes[offset + 4]! | (bytes[offset + 5]! << 8) | (bytes[offset + 6]! << 16) | (bytes[offset + 7]! << 24);
-    if (id === "data") return size >= 16 && offset + 8 + size <= bytes.length;
-    if (size > bytes.length) return false;
-    offset += 8 + size + (size % 2);
+    const size = (bytes[offset + 4]! | (bytes[offset + 5]! << 8) | (bytes[offset + 6]! << 16) | (bytes[offset + 7]! << 24)) >>> 0;
+    const end = offset + 8 + size;
+    if (!Number.isSafeInteger(end) || end > bytes.length) return false;
+    if (id === "data") return size >= 16;
+    offset = end + (size % 2);
   }
   return false;
 }
