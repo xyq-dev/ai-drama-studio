@@ -67,7 +67,7 @@ export interface AutoCreationDependencies {
   defaultProvider: TitleWritingProviderKey | null;
   providers: Record<TitleWritingProviderKey, WritingProviderConfig>;
   store: AutoCreationStore;
-  engine: Pick<AutoCreationEngine, "workspaceId" | "drive" | "maintain">;
+  engine: Pick<AutoCreationEngine, "workspaceId" | "executorId" | "drive" | "maintain">;
   projects: Pick<RuntimeStore, "getProject" | "getProjectEpisodePlan" | "episodePlanReady">;
   maxCallsPerDay: number;
   maxActiveRuns: number;
@@ -206,6 +206,13 @@ export class AutoCreationService {
           slot.ready = true;
           slot.missing = [];
         }
+      }
+    }
+    if (locked) {
+      for (const slot of providers) {
+        if (slot.providerKey === lockedKey) continue;
+        slot.ready = false;
+        slot.missing = ["当前启用的是另一项编剧配置，没有改用这项。"];
       }
     }
     const firstReady = TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => providers.find((item) => item.providerKey === key)?.ready) ?? null;
@@ -347,6 +354,9 @@ export class AutoCreationService {
       : request.providerKey ?? replayed?.providerKey ?? this.deps.defaultProvider
         ?? TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => this.deps.providers[key].ok) ?? TITLE_WRITING_PROVIDER_PREFERENCE[0]!;
     let model = !previous && locked?.model ? locked.model : request.model ?? replayed?.model;
+    const writingCredential = replayed?.writingCredential === "feature"
+      ? "feature" as const
+      : !previous && locked?.apiKey && locked.credentialRef ? "feature" as const : undefined;
     const researchFetch = replayed ? replayed.researchFetch : this.deps.research.fetchEnabled;
     const hardCap = autoCreationHardCap(plan.episodeCount, request.revisionRounds);
     const normal = autoCreationNormalCalls(plan.episodeCount);
@@ -397,6 +407,7 @@ export class AutoCreationService {
       callBudget,
       providerKey,
       model,
+      ...(writingCredential ? { writingCredential } : {}),
       authorization: { mode: "auto", proof: this.deps.siteOperator === true && proof.session ? "site_session" : "operator_token",
         initiatedBy: context.actorId, executor: "auto-creation-engine" },
       now: startedAt,
@@ -425,15 +436,30 @@ export class AutoCreationService {
       if (created.kind === "conflict") return failure(409, "IDEMPOTENCY_KEY_REUSED");
       if (created.kind === "created") {
         if (hold?.holdId) await membership?.bindTask(hold.holdId, created.bundle.run.id);
-        if (locked?.apiKey && locked.credentialRef && locked.model) {
-          await this.deps.featureWritingCommit?.({
-            runId: created.bundle.run.id,
-            projectId,
-            providerKey: locked.providerKey,
-            model: locked.model,
-            configVersion: locked.configVersion,
-            credentialRef: locked.credentialRef,
-          });
+        if (writingCredential === "feature" && locked?.apiKey && locked.credentialRef && locked.model) {
+          const heldAt = this.now();
+          const holder = this.deps.engine.executorId;
+          const held = await this.deps.store.claimRun(
+            this.deps.workspaceId, created.bundle.run.id, holder, heldAt.toISOString(),
+            new Date(heldAt.getTime() + 60_000).toISOString(),
+          );
+          if (!held) {
+            return failure(503, "AUTO_CREATION_PROVIDER_UNCONFIGURED", { message: "启用的编剧凭据还没有写入这次任务，没有改用其他密钥，也没有发出调用。" });
+          }
+          try {
+            if (!this.deps.featureWritingCommit) throw new Error("missing feature writing commit");
+            await this.deps.featureWritingCommit({
+              runId: created.bundle.run.id,
+              projectId,
+              providerKey: locked.providerKey,
+              model: locked.model,
+              configVersion: locked.configVersion,
+              credentialRef: locked.credentialRef,
+            });
+          } catch {
+            await this.deps.store.finishRun(this.deps.workspaceId, created.bundle.run.id, holder, "needs_attention", "provider_unconfigured", this.now().toISOString());
+            return failure(503, "AUTO_CREATION_PROVIDER_UNCONFIGURED", { message: "启用的编剧凭据没有写入这次任务，没有改用其他密钥，也没有发出调用。" });
+          }
         }
         this.schedule(created.bundle.run.id);
       }

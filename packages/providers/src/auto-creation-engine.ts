@@ -151,6 +151,7 @@ export function newAutoRun(options: {
   callBudget: number;
   providerKey: TitleWritingStoredProviderKey;
   model: string;
+  writingCredential?: "feature";
   authorization: AutoCreationAuthorization;
   now: Date;
   /**
@@ -182,6 +183,7 @@ export function newAutoRun(options: {
     maxOutputTokens: TEXT_WRITING_MAX_OUTPUT_TOKENS,
     providerKey: options.providerKey,
     model: options.model,
+    ...(options.writingCredential === "feature" ? { writingCredential: "feature" as const } : {}),
     ...frozenProviderAdapter(options.providerKey),
     authorization: options.authorization,
   };
@@ -454,6 +456,9 @@ export class AutoCreationEngine {
     const listed = providerConfigFor(this.deps.providers, run.input.providerKey);
     const adapter = listed ? (this.deps.adapters ?? WRITING_ADAPTERS)[listed.providerKey] : undefined;
     const feature = adapter ? await this.deps.featureCredential?.({ id: run.id, providerKey: run.input.providerKey, model: run.input.model }) ?? null : null;
+    if (run.input.writingCredential === "feature" && (!feature || !feature.models.includes(run.input.model))) {
+      return this.finish(runId, "needs_attention", "provider_unconfigured");
+    }
     const provider = feature && adapter && feature.models.includes(run.input.model)
       ? { providerKey: adapter.providerKey, ok: true as const, url: feature.url, apiKey: feature.apiKey, models: [...feature.models], missing: [] as string[], workspaceId: null }
       : listed;

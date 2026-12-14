@@ -79,6 +79,10 @@ describe("media draft probes", () => {
     expect(JSON.parse(String(transport.mock.calls[0]![1]?.body))).toMatchObject({ model: "qwen3-tts-flash" });
     const fake = vi.fn<typeof fetch>(async () => Response.json({ ok: true }));
     expect(await featureWritingProbe(fake)(voice)).toMatchObject({ ok: false });
+    for (const audio of [null, {}, []]) {
+      const empty = vi.fn<typeof fetch>(async () => Response.json({ output: { finish_reason: "stop", audio } }));
+      expect(await featureWritingProbe(empty)(voice)).toMatchObject({ ok: false });
+    }
   });
 
   it("maps MiniMax credential and balance failures and only passes when audio comes back", async () => {

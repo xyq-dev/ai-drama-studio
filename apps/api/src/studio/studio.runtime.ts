@@ -71,6 +71,13 @@ import { openCreatorHold, requireWritingForNewProject } from "../membership/crea
 /** Title writing recovery pass. Only expired leases are fenced, so a live run is never touched. */
 const TITLE_WRITING_MAINTENANCE_MS = 15_000;
 
+function mediaSlotFor(feature: string, vendor: string) {
+  if (feature === "storyboard" && vendor === "bailian") return "DASHSCOPE_MEDIA_API_KEY" as const;
+  if (feature === "storyboard" && vendor === "openai") return "OPENAI_MEDIA_API_KEY" as const;
+  if (feature === "voice" && vendor === "minimax") return "MINIMAX_API_KEY" as const;
+  return null;
+}
+
 @Injectable()
 export class StudioRuntime implements OnModuleDestroy {
   readonly store: RuntimeStore;
@@ -290,12 +297,15 @@ export class StudioRuntime implements OnModuleDestroy {
               const settings = adminModels?.runtimeSettings();
               return settings && vendor === "openai" ? settings.providers.openai.models : null;
             },
+            classifyEnabledMediaKey: async ({ feature, vendor, secret }) => {
+              if (!adminMediaKeys) return "skipped";
+              const slot = mediaSlotFor(feature, vendor);
+              if (!slot) return "skipped";
+              return adminMediaKeys.classifyFeatureKey(slot, secret);
+            },
             publishEnabledMediaKey: async ({ feature, vendor, secret }) => {
               if (!adminMediaKeys) return "skipped";
-              const slot = feature === "storyboard" && vendor === "bailian" ? "DASHSCOPE_MEDIA_API_KEY" as const
-                : feature === "storyboard" && vendor === "openai" ? "OPENAI_MEDIA_API_KEY" as const
-                  : feature === "voice" && vendor === "minimax" ? "MINIMAX_API_KEY" as const
-                    : null;
+              const slot = mediaSlotFor(feature, vendor);
               if (!slot) return "skipped";
               return adminMediaKeys.publishFromFeature(slot, secret);
             },
@@ -311,10 +321,7 @@ export class StudioRuntime implements OnModuleDestroy {
         for (const feature of ["storyboard", "voice"] as const) {
           const binding = await featureConfig.readBinding(feature);
           if (binding?.source !== "enabled") continue;
-          const slot = feature === "storyboard" && binding.vendor === "bailian" ? "DASHSCOPE_MEDIA_API_KEY" as const
-            : feature === "storyboard" && binding.vendor === "openai" ? "OPENAI_MEDIA_API_KEY" as const
-              : feature === "voice" && binding.vendor === "minimax" ? "MINIMAX_API_KEY" as const
-                : null;
+          const slot = mediaSlotFor(feature, binding.vendor);
           if (slot) await adminMediaKeys.publishFromFeature(slot, binding.secret);
         }
       } catch { /* A media vault that cannot be read must not stop writing. */ }

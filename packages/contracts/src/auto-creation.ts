@@ -381,6 +381,11 @@ export interface AutoCreationFrozenInput {
   maxOutputTokens: number;
   providerKey: TitleWritingStoredProviderKey;
   model: string;
+  /**
+   * Present only when this run must use the enabled writing credential.
+   * Absent on older runs and on runs that used the process catalog.
+   */
+  writingCredential?: "feature";
   providerAdapter?: typeof DEEPSEEK_PROVIDER_ADAPTER;
   authorization: AutoCreationAuthorization;
 }

@@ -152,11 +152,20 @@ async function probeBailianVoice(input: FeatureProbeInput, fetchImpl: typeof fet
   const body = await readObject(response, input.apiKey);
   if (response.status === 401 || response.status === 403) return { ok: false, message: "凭据无效，检测没有启用配音。" };
   const output = recordOf(body.output);
-  const audio = typeof output.audio === "object" || (typeof output.audio_url === "string" && output.audio_url.startsWith("https://"));
+  const audio = bailianSpeechAudio(output);
   if (response.status === 200 && audio && output.finish_reason === "stop") {
     return { ok: true, message: "真实合成已返回录音。凭据有效，模型可用。这还不是已启用。" };
   }
   return { ok: false, message: withoutSecret("供应商没有确认所选模型。", input.apiKey) };
+}
+
+/** A usable recording is an https URL. null, an empty object, and an array are not audio. */
+function bailianSpeechAudio(output: Record<string, unknown>): boolean {
+  if (typeof output.audio_url === "string" && output.audio_url.startsWith("https://")) return true;
+  const audio = output.audio;
+  if (!audio || typeof audio !== "object" || Array.isArray(audio)) return false;
+  const url = Reflect.get(audio, "url");
+  return typeof url === "string" && url.startsWith("https://");
 }
 
 export function featureProbeBlockReason(feature: string, vendor: string): string | null {

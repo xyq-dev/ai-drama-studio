@@ -40,6 +40,7 @@ interface Setup {
   mediaVoiceProbe?: () => Promise<AutoOfficialVoiceProbe>;
   mediaVideoProbe?: () => Promise<AutoOfficialVideoProbe>;
   featureWritingLock?: () => Promise<{ providerKey: TitleWritingProviderKey | "bailian" | "ff-api"; model: string; configVersion: string; credentialRef?: string; apiKey?: string; modelUnavailable?: boolean } | null>;
+  featureWritingCommit?: (input: { runId: string }) => Promise<void>;
   featureCredential?: (run: { id: string; providerKey: string; model: string }) => Promise<{ apiKey: string; url: string; models: readonly string[] } | null>;
 }
 
@@ -81,7 +82,7 @@ function setup(options: Setup = {}) {
     ...(options.mediaImageProbe ? { mediaImageProbe: options.mediaImageProbe } : {}),
     ...(options.mediaVoiceProbe ? { mediaVoiceProbe: options.mediaVoiceProbe } : {}),
     ...(options.mediaVideoProbe ? { mediaVideoProbe: options.mediaVideoProbe } : {}),
-    ...(options.featureWritingLock ? { featureWritingLock: options.featureWritingLock, featureWritingCommit: async () => undefined } : {}),
+    ...(options.featureWritingLock ? { featureWritingLock: options.featureWritingLock, featureWritingCommit: options.featureWritingCommit ?? (async () => undefined) } : {}),
   });
   const settle = async () => { while (pending.length > 0) await pending.shift()!(); };
   const run = async (runId: string) => ((await service.get(P1, runId)).body as { run: AutoCreationRunView }).run;
@@ -780,7 +781,7 @@ describe("automatic creation API", () => {
     });
 
     it("sends the enabled writing model in the provider request and keeps an older run on its snapshot", async () => {
-      const env: TitleWritingProviderEnv = { DEEPSEEK_API_KEY: "sk-deepseek-process-key-01" };
+      const env: TitleWritingProviderEnv = { ...BOTH, DEEPSEEK_API_KEY: "sk-deepseek-process-key-01" };
       const featureKey = "sk-feature-v4-pro-key";
       const lock = { providerKey: "deepseek", model: "deepseek-v4-pro", configVersion: "ver-pro", credentialRef: "cred-pro", apiKey: featureKey };
       const { service, settle, seen, store } = setup({
@@ -792,6 +793,9 @@ describe("automatic creation API", () => {
       });
       const started = await service.start(P1, { idea: "末班车" }, TOKEN, CONTEXT("locked-model"));
       expect(started.status).toBe(201);
+      const choices = ((await service.options()).body as AutoCreationOptionsView).providers;
+      expect(choices.find((item) => item.providerKey === "deepseek")?.ready).toBe(true);
+      expect(choices.filter((item) => item.providerKey !== "deepseek").every((item) => item.ready === false)).toBe(true);
       await settle();
       expect(seen[0]).toMatchObject({ model: "deepseek-v4-pro", authorization: `Bearer ${featureKey}` });
       expect(seen.some((item) => item.model === "deepseek-flash")).toBe(false);
@@ -810,6 +814,33 @@ describe("automatic creation API", () => {
       }).service.start(P1, { idea: "另一部" }, TOKEN, CONTEXT("unavailable-model"));
       expect(blocked.status).toBe(409);
       expect(errorCode(blocked.body)).toBe("AUTO_CREATION_MODEL_UNAVAILABLE");
+    });
+
+    it("does not send the process key when the enabled writing credential was not stored", async () => {
+      const env: TitleWritingProviderEnv = { DEEPSEEK_API_KEY: "sk-deepseek-process-key-01" };
+      const lock = { providerKey: "deepseek" as const, model: "deepseek-v4-pro", configVersion: "ver-pro", credentialRef: "cred-pro", apiKey: "sk-feature-v4-pro-key" };
+      const missing = setup({
+        env,
+        featureWritingLock: async () => lock,
+        featureWritingCommit: async () => { throw new Error("lock disk full"); },
+        featureCredential: async () => null,
+      });
+      const failed = await missing.service.start(P1, { idea: "凭据没写上" }, TOKEN, CONTEXT("lock-failed"));
+      expect(failed.status).toBe(503);
+      await missing.settle();
+      expect(missing.seen).toHaveLength(0);
+      expect(missing.store.runs[0]?.state).toBe("needs_attention");
+      const unbound = setup({
+        env,
+        featureWritingLock: async () => lock,
+        featureCredential: async () => null,
+      });
+      const started = await unbound.service.start(P1, { idea: "锁丢了" }, TOKEN, CONTEXT("lock-missing"));
+      expect(started.status).toBe(201);
+      await unbound.settle();
+      expect(unbound.seen).toHaveLength(0);
+      expect(unbound.store.runs[0]?.state).toBe("needs_attention");
+      expect(unbound.store.runs[0]?.errorCode).toBe("provider_unconfigured");
     });
 
     it("unconfirmed user revise stays a quote and leaves call count / model send unchanged", async () => {

@@ -106,7 +106,12 @@ export interface FeaturePolicy {
   bailianWritingStorageReady?: () => Promise<boolean>;
   writingAllowlist?: (vendor: string) => Promise<readonly string[] | null>;
   writingCallsRemaining?: () => Promise<number | null>;
-  /** Copy an enabled media secret into the running media-key vault. Writing keys are never published. */
+  /**
+   * Read-only check before activation. A conflict here leaves both the feature vault and the running key unchanged.
+   * Writing keys are never published.
+   */
+  classifyEnabledMediaKey?: (input: { feature: FeatureKey; vendor: string; model: string; secret: string }) => Promise<"apply" | "unchanged" | "conflict" | "skipped">;
+  /** Copy an enabled media secret into the running media-key vault. Call only after the feature vault write succeeds. */
   publishEnabledMediaKey?: (input: { feature: FeatureKey; vendor: string; model: string; secret: string }) => Promise<"applied" | "unchanged" | "conflict" | "skipped">;
 }
 
@@ -316,9 +321,10 @@ export class FeatureConfigService {
     await this.assertBoundKey(feature, body.vendor, slot, doc);
     const secret = doc.credentials[slot.credentialRef];
     await this.assertCanActivate(feature, body.vendor, secret);
-    if (secret && this.policy.publishEnabledMediaKey && (feature === "storyboard" || feature === "voice")) {
-      const published = await this.policy.publishEnabledMediaKey({ feature, vendor: body.vendor, model: slot.model, secret });
-      if (published === "conflict") {
+    const publishesMedia = Boolean(secret && this.policy.publishEnabledMediaKey && (feature === "storyboard" || feature === "voice"));
+    if (publishesMedia && secret && this.policy.classifyEnabledMediaKey) {
+      const classified = await this.policy.classifyEnabledMediaKey({ feature, vendor: body.vendor, model: slot.model, secret });
+      if (classified === "conflict") {
         throw new FeatureConfigError(409, "FEATURE_MEDIA_KEY_CONFLICT", "运行服务里已有另一把媒体密钥，没有启用，也没有覆盖它。");
       }
     }
@@ -347,6 +353,12 @@ export class FeatureConfigService {
         }
       }
     }, body.expectedRevision);
+    if (publishesMedia && secret && this.policy.publishEnabledMediaKey) {
+      const published = await this.policy.publishEnabledMediaKey({ feature, vendor: body.vendor, model: slot.model, secret });
+      if (published === "conflict") {
+        throw new FeatureConfigError(409, "FEATURE_MEDIA_KEY_CONFLICT", "配置已经启用。运行服务里已有另一把媒体密钥，没有覆盖它。");
+      }
+    }
     return this.toView(next);
   }
 

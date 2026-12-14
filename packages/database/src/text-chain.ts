@@ -289,12 +289,15 @@ function collectionPage(
   return { items, nextCursor };
 }
 
-async function writeShotVideoPrompt(client: PoolClient, input: { revisionId: string; workspaceId: string; projectId: string; prompt: string }) {
+async function writeShotVideoPrompt(client: PoolClient, input: { revisionId: string; workspaceId: string; projectId: string; prompt: string; required?: boolean }) {
   const text = input.prompt.trim();
   if (!text) return;
   if (text.length > 4000) throw new PersistenceError("VALIDATION_ERROR", "视频提示词过长，没有保存。");
   const ready = await client.query<{ ready: boolean }>(`SELECT to_regclass('shot_video_prompt') IS NOT NULL AS ready`);
-  if (ready.rows[0]?.ready !== true) throw new PersistenceError("VALIDATION_ERROR", "视频提示词还不能保存，需要先完成存储迁移。");
+  if (ready.rows[0]?.ready !== true) {
+    if (input.required) throw new PersistenceError("VALIDATION_ERROR", "视频提示词还不能保存，需要先完成存储迁移。");
+    return;
+  }
   await client.query(
     `INSERT INTO shot_video_prompt (shot_revision_id, workspace_id, project_id, prompt)
      VALUES ($1,$2,$3,$4)
@@ -1031,7 +1034,7 @@ export class TextChainService {
         plannedSeconds: plannedMs && Number.isFinite(plannedMs) ? Math.round(plannedMs / 1000) : null,
       });
       if (!prompt) throw new PersistenceError("VALIDATION_ERROR", "这一镜还没有动作、运镜或对白，补不出视频提示词。");
-      await writeShotVideoPrompt(client, { revisionId: String(row.id), workspaceId, projectId, prompt });
+      await writeShotVideoPrompt(client, { revisionId: String(row.id), workspaceId, projectId, prompt, required: true });
       return { prompt };
     });
   }

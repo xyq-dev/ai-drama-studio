@@ -877,6 +877,16 @@ export class PostgresTitleWritingStore implements TitleWritingStore {
     }
   }
 
+  /** The video-prompt table is newer than script breakdown. A missing table must not start a paid breakdown. */
+  async videoPromptStorageReady(): Promise<boolean> {
+    try {
+      const result = await this.query("SELECT to_regclass('shot_video_prompt') IS NOT NULL AS present", []);
+      return result.rows[0]?.present === true;
+    } catch {
+      return false;
+    }
+  }
+
   async findRunByKey(workspaceId: string, actorId: string, idempotencyKey: string): Promise<TitleRunBundle | null> {
     const result = await this.query(
       `SELECT ${RUN_COLUMNS} FROM title_writing_run WHERE workspace_id = $1 AND actor_id = $2 AND idempotency_key = $3`,
