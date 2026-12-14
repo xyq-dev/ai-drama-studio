@@ -11,7 +11,7 @@ async function main() {
   const allowed = process.env.NODE_ENV !== "production" || environment.REAL_MEDIA_ALLOW_PRODUCTION === "true";
   const runtime = new ServerRealMediaRuntime(workspaceId, environment, allowed);
   const configurations = [...(await Promise.all((["image.generate", "video.generate", "audio.tts", "audio.music"] as const)
-    .map(c => runtime.configurationFor(c)))), runtime.comfyUiConfiguration()]
+    .map(c => runtime.configurationFor(c, "creator")))), runtime.comfyUiConfiguration()]
     .filter((c): c is RealMediaConfiguration => c?.enabled === true);
   if (!configurations.length) throw new Error("REAL_MEDIA_NO_CONFIGURED_CAPABILITY");
   if (!args.includes("--execute")) {

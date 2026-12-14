@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AutoStoryboardImageProviderKey } from "./real-media";
 import type { TitleResumeRequest, WritingQuotaDenial } from "./title-writing-store";
 import {
   DEEPSEEK_PROVIDER_ADAPTER,
@@ -131,16 +132,19 @@ export const AUTO_CREATION_SELECTION_RULES = "ads.auto-creation.selection-rules.
  * v19: lexicalized ordinals are ordinary words; a creative ordinal with no ranking context is unverified.
  * v20: automatic creation may remove an unsupported viewing-time rationale in limited planning or compact short
  * asset lists locally, then rerun the entire original validation before accepting the stage. No extra model calls.
+ * v21: in limited planning, remove optional hypotheses with unsupported audience counts and revalidate the answer.
  */
 export const AUTO_CREATION_CHECKS_V17 = "ads.auto-creation.checks.v17" as const;
 export const AUTO_CREATION_CHECKS_V20 = "ads.auto-creation.checks.v20" as const;
-export const AUTO_CREATION_CHECKS_VERSION = AUTO_CREATION_CHECKS_V20;
+export const AUTO_CREATION_CHECKS_V21 = "ads.auto-creation.checks.v21" as const;
+export const AUTO_CREATION_CHECKS_VERSION = AUTO_CREATION_CHECKS_V21;
 /** Every checks version a stored run or review may carry. */
 export type AutoCreationChecksVersion = "ads.auto-creation.checks.v1" | "ads.auto-creation.checks.v2" | "ads.auto-creation.checks.v3"
   | "ads.auto-creation.checks.v4" | "ads.auto-creation.checks.v5" | "ads.auto-creation.checks.v6" | "ads.auto-creation.checks.v7"
   | "ads.auto-creation.checks.v8" | "ads.auto-creation.checks.v9" | "ads.auto-creation.checks.v10" | "ads.auto-creation.checks.v11"
   | "ads.auto-creation.checks.v12" | "ads.auto-creation.checks.v13" | "ads.auto-creation.checks.v14" | "ads.auto-creation.checks.v15"
-  | "ads.auto-creation.checks.v16" | typeof AUTO_CREATION_CHECKS_V17 | "ads.auto-creation.checks.v18" | "ads.auto-creation.checks.v19" | typeof AUTO_CREATION_CHECKS_V20;
+  | "ads.auto-creation.checks.v16" | typeof AUTO_CREATION_CHECKS_V17 | "ads.auto-creation.checks.v18" | "ads.auto-creation.checks.v19"
+  | typeof AUTO_CREATION_CHECKS_V20 | typeof AUTO_CREATION_CHECKS_V21;
 /**
  * v4: the answer contract follows the run's saved research mode. limited: the model writes hypotheses, the audience as
  * text, content structures and opportunities only; the server assembles the rest (no facts, no observations, the
@@ -1194,12 +1198,17 @@ export type AutoCreationScriptSave = "pending" | "saved" | "conflict";
 /** Server-only provenance, never part of the model answer, dependency hashes or call ledger. */
 export type AutoStageRecovery =
   | { kind: "research_planning" }
+  | { kind: "research_hypotheses_removed"; rationaleRemoved: boolean }
   | { kind: "asset_needs_compacted"; sceneNos: number[] };
 
 /** Fixed display text for the run page and the downloadable record. No raw model rationale. */
 export function autoRecoveryNote(stageKey: string, recovery: AutoStageRecovery): { title: string; text: string } {
   if (recovery.kind === "research_planning") {
     return { title: "研究与受众分析", text: "已移除缺少依据的观看时长判断，按创意策划继续。" };
+  }
+  if (recovery.kind === "research_hypotheses_removed") {
+    const removed = recovery.rationaleRemoved ? "观众人数假设和观看时长判断" : "观众人数假设";
+    return { title: "研究与受众分析", text: `已移除缺少依据的${removed}，按创意策划继续。` };
   }
   const round = autoStageRound(stageKey);
   const episode = `第 ${String(autoStageEpisodeNo(stageKey))} 集`;
@@ -1215,10 +1224,15 @@ export function readAutoStageRecovery(stageKey: string, state: AutoCreationStage
   if (state !== "completed" || !output || !value || typeof value !== "object" || Array.isArray(value)
     || !Object.hasOwn(value, "kind")) return null;
   const { kind, sceneNos: raw } = value as Record<string, unknown>;
-  if (kind === "research_planning") {
-    return Object.keys(value).length === 1 && stageKey === "research" && output.schema === AUTO_CREATION_RESEARCH_SCHEMA
-      && output.serverRecord?.executedWith?.answerContract === "limited" && output.serverRecord.marketEvidence?.status === "unavailable"
-      ? { kind: "research_planning" } : null;
+  if (kind === "research_planning" || kind === "research_hypotheses_removed") {
+    if (stageKey !== "research" || output.schema !== AUTO_CREATION_RESEARCH_SCHEMA
+      || output.serverRecord?.executedWith?.answerContract !== "limited" || output.serverRecord.marketEvidence?.status !== "unavailable") return null;
+    if (kind === "research_planning") return Object.keys(value).length === 1 ? { kind } : null;
+    const { rationaleRemoved } = value as Record<string, unknown>;
+    return Object.keys(value).length === 2 && Object.hasOwn(value, "rationaleRemoved") && typeof rationaleRemoved === "boolean"
+      && output.serverRecord.executedWith.checksVersion === AUTO_CREATION_CHECKS_V21
+      && Array.isArray(output.hypotheses) && output.hypotheses.length < 8
+      ? { kind, rationaleRemoved } : null;
   }
   const episodeNo = autoStageEpisodeNo(stageKey);
   if (kind !== "asset_needs_compacted" || Object.keys(value).length !== 2 || !Object.hasOwn(value, "sceneNos")
@@ -1648,9 +1662,8 @@ export interface AutoCreationOptionsView {
   };
   /**
    * Media chain behind the script package.
-   * Phase 2–3: `openai-media` when sunburst image is connected; `minimax-tts` when MiniMax speech-2.8-hd is
-   * connected and the website path accepts it; `dashscope-media` when wan2.6-i2v-flash video generate is connected.
-   * missing lists concrete gaps (never hard-coded demo-only placeholders when a probe exists).
+   * Explicit, capability-scoped routing. A vendor can serve both video and audio.
+   * Legacy realProviders alone must not enable every capability of a vendor.
    * imageProviders reports each adapted image Provider separately (OpenAI sunburst and Bailian qwen-image-3.0);
    * never hard-code image capability as OpenAI-only or as mockOnly.
    */
@@ -1658,6 +1671,10 @@ export interface AutoCreationOptionsView {
     realProviders: string[];
     mockOnly: boolean;
     missing: string[];
+    /** Absent on older servers. An active binding takes precedence over client preferences. */
+    defaultImageProvider?: AutoStoryboardImageProviderKey | null;
+    lockedImageProvider?: AutoStoryboardImageProviderKey | null;
+    voiceProvider?: { vendor: "bailian" | "minimax"; model: string; connected: boolean };
     imageProviders: Array<{
       providerKey: "openai-media" | "dashscope-media";
       model: string;

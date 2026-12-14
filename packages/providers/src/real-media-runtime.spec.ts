@@ -307,3 +307,33 @@ describe("independent minimax speech configuration", () => {
     expect((await runtime.speechCatalog()).voices[0]?.providerKey).toBe("dashscope-media");
   });
 });
+
+describe("creator Bailian credential isolation", () => {
+  const dedicated = { ...configured, REAL_MEDIA_VOICE_PROVIDER: "dashscope-media",
+    DASHSCOPE_TTS_API_KEY: "test-voice-credential", DASHSCOPE_TTS_WORKSPACE_ID: "ws-example" };
+  it("only accepts the explicit selector and workspace in the server process", () => {
+    expect(loadRealMediaEnvironment({}, dedicated).REAL_MEDIA_VOICE_PROVIDER).toBeUndefined();
+    expect(loadRealMediaEnvironment({}, dedicated).DASHSCOPE_TTS_WORKSPACE_ID).toBeUndefined();
+    expect(() => loadRealMediaEnvironment({ REAL_MEDIA_VOICE_PROVIDER: "other" })).toThrow("REAL_MEDIA_VOICE_PROVIDER");
+    expect(() => loadRealMediaEnvironment({ DASHSCOPE_TTS_WORKSPACE_ID: "ws.test/path" })).toThrow("DASHSCOPE_TTS_WORKSPACE_ID");
+  });
+  it.each([{ DASHSCOPE_TTS_API_KEY: "" }, { DASHSCOPE_TTS_API_KEY: "sk-sp-test-plan" },
+    { DASHSCOPE_TTS_WORKSPACE_ID: undefined }, { DASHSCOPE_MEDIA_PRICE_TTS_CHARACTER: undefined },
+    { REAL_MEDIA_PRICE_VERSION: undefined }])("refuses incomplete creator profiles and plan keys (%o)", async (overrides) => {
+    const runtime = new ServerRealMediaRuntime(workspaceId, loadRealMediaEnvironment({ ...dedicated, ...overrides }), true);
+    expect(await runtime.configurationFor("audio.tts", "creator")).toBeNull();
+    expect((await runtime.speechCatalog("creator")).voices).toEqual([]);
+  });
+  it("separates legacy and dedicated snapshots and refuses changed voices without a new quote", async () => {
+    const runtime = new ServerRealMediaRuntime(workspaceId, loadRealMediaEnvironment(dedicated), true);
+    const creator = (await runtime.configurationFor("audio.tts", "creator"))!;
+    const legacy = (await runtime.configurationFor("audio.tts"))!;
+    expect(creator.id).toBe(legacy.id);
+    expect(creator.version).not.toBe(legacy.version);
+    expect(creator.parameters.creatorVoice).toBe(true);
+    expect(JSON.stringify(creator)).not.toMatch(/test-voice-credential|ws-example|server-only-test-key/);
+    const changed = new ServerRealMediaRuntime(workspaceId, { ...dedicated, DASHSCOPE_TTS_API_KEY: "test-next-voice-credential" }, true);
+    await expect(changed.adapterFor(creator, "submit")).rejects.toThrow("REAL_MEDIA_CONFIGURATION_CHANGED");
+    await expect(changed.adapterFor(legacy, "submit")).resolves.toBeDefined();
+  });
+});

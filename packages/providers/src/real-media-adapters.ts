@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
-import type { RealMediaConfiguration, RealMediaSnapshot } from "@ai-drama/contracts";
+import { isBailianWorkspaceId, type RealMediaConfiguration, type RealMediaSnapshot } from "@ai-drama/contracts";
 import {
   MediaSubmissionUnknownError,
   type MediaCapability, type MediaGenerationRequest, type MediaProviderAdapter,
@@ -142,8 +142,18 @@ function dashOutputs(capability: MediaCapability, value: Record<string, unknown>
 export class DashScopeMediaAdapter implements MediaProviderAdapter {
   readonly providerKey = DASHSCOPE_MEDIA_PROVIDER_KEY;
   readonly #key: string;
-  constructor(readonly configuration: RealMediaConfiguration, key: string, private readonly transport: RealMediaHttpTransport = fetchRealMediaHttp) {
+  readonly #baseUrl: string;
+  constructor(readonly configuration: RealMediaConfiguration, key: string, private readonly transport: RealMediaHttpTransport = fetchRealMediaHttp,
+    workspaceId?: string) {
     this.#key = checkedSecret(key);
+    const scopedImage = configuration.capability === "image.generate" && configuration.parameters.targetIdentity !== undefined;
+    if (workspaceId !== undefined && ((!scopedImage && configuration.capability !== "audio.tts") || !isBailianWorkspaceId(workspaceId))) {
+      throw new Error("MEDIA_CONFIGURATION_UNSUPPORTED");
+    }
+    if ((scopedImage || (configuration.enabled && configuration.parameters.creatorVoice === true)) && !workspaceId) {
+      throw new Error("MEDIA_CONFIGURATION_UNSUPPORTED");
+    }
+    this.#baseUrl = workspaceId ? "https://" + workspaceId + ".cn-beijing.maas.aliyuncs.com" : DASH;
     // A bound adapter must retain the exact budgeted profile even if its caller later edits the source object.
     this.configuration = Object.freeze({ ...structuredClone(configuration), parameters: Object.freeze(structuredClone(configuration.parameters)) });
     const model = { "image.generate": "qwen-image-3.0", "video.generate": "wan2.6-i2v-flash", "audio.tts": "qwen3-tts-flash" } as Record<string, string>;
@@ -185,7 +195,7 @@ export class DashScopeMediaAdapter implements MediaProviderAdapter {
     } else throw new Error("MEDIA_CAPABILITY_UNSUPPORTED");
     let response: RealMediaHttpResponse, parsed: Record<string, unknown>, id: string | undefined;
     try {
-      response = await this.transport({ method: "POST", url: DASH + path, body: JSON.stringify(body), timeoutMs: 120_000,
+      response = await this.transport({ method: "POST", url: this.#baseUrl + path, body: JSON.stringify(body), timeoutMs: 120_000,
         maxResponseBytes: MAX_JSON, headers: { Authorization: "Bearer " + this.#key, "Content-Type": "application/json",
           ...(path === TTS ? {} : { "X-DashScope-Async": "enable" }) } });
       parsed = json(response);
@@ -206,7 +216,7 @@ export class DashScopeMediaAdapter implements MediaProviderAdapter {
       return observation(id, "UNKNOWN", this.providerKey, this.configuration.model);
     }
     try {
-      const response = await this.transport({ method: "GET", url: DASH + TASK + id, timeoutMs: 30_000, maxResponseBytes: MAX_JSON,
+      const response = await this.transport({ method: "GET", url: this.#baseUrl + TASK + id, timeoutMs: 30_000, maxResponseBytes: MAX_JSON,
         headers: { Authorization: "Bearer " + this.#key } });
       const parsed = json(response), output = record(parsed.output);
       if (response.status !== 200 || output.task_id !== id) return observation(id, "UNKNOWN", this.providerKey, this.configuration.model);

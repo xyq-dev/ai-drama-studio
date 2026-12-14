@@ -1,6 +1,7 @@
 import { describe,expect,it,vi } from "vitest";
 import type { RealMediaExecution } from "@ai-drama/database";
-import { MediaSubmissionUnknownError,type MediaSubmitResult } from "@ai-drama/providers";
+import { MediaSubmissionUnknownError,ServerRealMediaRuntime,type MediaSubmitResult,type RealMediaHttpTransport } from "@ai-drama/providers";
+import type { SpeechGenerationInput } from "@ai-drama/contracts";
 import { realMediaInputHash } from "@ai-drama/domain";
 import { createMediaHeartbeat,RealMediaRecovery,runRealMediaJob,type RealMediaWorkerDependencies } from "./real-media-job";
 function execution():RealMediaExecution{
@@ -19,6 +20,42 @@ function deps(){
   return {values,submit,inspect,dependencies:values as unknown as RealMediaWorkerDependencies};
 }
 describe("real media receipt recovery",()=>{
+  it("consumes a frozen creator line exactly once and rejects changed catalog identities before intent",async()=>{
+    const transport=vi.fn<RealMediaHttpTransport>().mockResolvedValue({
+      status:200,headers:{"content-type":"application/json"},bytes:Buffer.from(JSON.stringify({
+        request_id:"tts_request_1",output:{finish_reason:"stop",audio:{url:"https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/test/audio.wav"}},
+      })),
+    });
+    const workspaceId="00000000-0000-4000-8000-000000000001";
+    const runtime=new ServerRealMediaRuntime(workspaceId,{
+      REAL_MEDIA_ENABLED:"true",REAL_MEDIA_RECEIPT_KEY:Buffer.alloc(32,77).toString("base64"),
+      REAL_MEDIA_VOICE_PROVIDER:"dashscope-media",DASHSCOPE_TTS_API_KEY:"synthetic-voice-only",
+      DASHSCOPE_TTS_WORKSPACE_ID:"ws-example",DASHSCOPE_MEDIA_PRICE_TTS_CHARACTER:"0.0001",REAL_MEDIA_PRICE_VERSION:"v1",
+    },true,transport);
+    const configuration=(await runtime.configurationFor("audio.tts","creator"))!;
+    const voice=(await runtime.speechCatalog("creator")).voices[2]!;
+    const speech:SpeechGenerationInput={workspaceId,projectId:"project",shotRevisionId:"shot",planRevisionId:"plan",
+      lineId:"line",lineInputRevisionId:"revision",inputHash:"a".repeat(64),displayText:"你好",spokenText:"你好",
+      voice:{...voice,id:"voice",bindingId:"binding",contentHash:"b".repeat(64)},emotion:"neutral",speed:1};
+    const e=execution();
+    e.workspaceId=workspaceId;
+    e.inputSnapshot={...e.inputSnapshot,configuration,speech};
+    e.inputHash=realMediaInputHash(e.inputSnapshot);
+    const d=deps();
+    d.dependencies.adapterFor=(profile,mode)=>runtime.adapterFor(profile,mode);
+    await runRealMediaJob(e,d.dependencies);
+    expect(d.values.store.beginSubmission).toHaveBeenCalledOnce();
+    expect(transport).toHaveBeenCalledOnce();
+    expect(JSON.parse(transport.mock.calls[0]![0].body!)).toMatchObject({input:{voice:"Serena",text:"你好"}});
+    expect(d.values.store.acknowledge).toHaveBeenCalledWith(expect.objectContaining({providerRequestId:"tts_request_1"}));
+    const stale=deps();
+    speech.voice.providerConfigurationVersion="old";
+    e.inputHash=realMediaInputHash(e.inputSnapshot);
+    await runRealMediaJob(e,stale.dependencies);
+    expect(stale.values.store.beginSubmission).not.toHaveBeenCalled();
+    expect(stale.values.adapterFor).not.toHaveBeenCalled();
+    expect(transport).toHaveBeenCalledOnce();
+  });
   it("stops an automatic storyboard with an incomplete image profile before intent or adapter use",async()=>{
     const d=deps(),e=execution();
     // dashscope-media without the frozen qwen-image-3.0 profile must not submit.

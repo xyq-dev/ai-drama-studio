@@ -227,6 +227,26 @@ describe("auto-creation media capability (phase 3 voice + video)", () => {
     expect(JSON.stringify(media)).not.toMatch(/sk-|api[_-]?key\s*=/i);
   });
 
+  it("reports an explicitly enabled Bailian voice independently of video, image and MiniMax", () => {
+    const voice = voiceProbe({
+      vendor: "bailian", bailianApiKeyPresent: true, minimaxApiKeyPresent: false, webPathAcceptsMinimax: false,
+      configuration: minimax({ providerKey: "dashscope-media", model: "qwen3-tts-flash", region: "beijing", credentialRef: "env:dashscope-media" }),
+    });
+    const media = resolveAutoCreationMediaOptions({
+      image: { imageProvider: undefined, mediaApiKeyPresent: false, configuration: null },
+      voice, video: videoProbe({ dashscopeApiKeyPresent: false, configuration: null }),
+    });
+    expect(media.voiceProvider).toEqual({ vendor: "bailian", model: "qwen3-tts-flash", connected: true });
+    expect(media.realProviders).toEqual([]);
+    expect(media.mockOnly).toBe(false);
+    expect(formatAutoCreationMediaDeliveryNote(media)).toContain("正式配音已接通");
+    expect(formatAutoCreationVideoStatusNote(media)).toContain("部分媒体已接通");
+    for (const blocked of [{ bailianApiKeyPresent: false }, { priceVersionPresent: false },
+      { configuration: minimax() }, { configuration: wanVideo() }, { configuration: null }]) {
+      expect(isAutoOfficialVoiceConnected({ ...voice, ...blocked })).toBe(false);
+    }
+  });
+
   it("never treats Bailian or ElevenLabs config as official MiniMax voice", () => {
     expect(isAutoOfficialVoiceConnected(voiceProbe({
       configuration: minimax({ providerKey: "dashscope-media", model: "qwen3-tts-flash" }),

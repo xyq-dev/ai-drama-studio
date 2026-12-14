@@ -46,8 +46,8 @@ const board: CreatorBoard = {
     shot({
       shotRevisionId: SHOT1, episodeId: EP1, episodeNo: 1, ordinal: 2, imageAssetId: IMAGE, imageStatus: "ready",
       lines: [
-        spoken({ key: LINE1, shotRevisionId: SHOT1, episodeId: EP1, status: "ready", assetId: ASSET1, speakerId: "lin", speakerName: "林夏" }),
-        spoken({ key: LINE2, shotRevisionId: SHOT1, episodeId: EP1, status: "stale", text: "你妈。", speakerId: "driver", speakerName: "司机", durationMs: 2500 }),
+        spoken({ key: LINE1, shotRevisionId: SHOT1, episodeId: EP1, status: "ready", assetId: ASSET1, speakerId: "lin", speakerName: "林夏", catalogVoiceId: "warm" }),
+        spoken({ key: LINE2, shotRevisionId: SHOT1, episodeId: EP1, status: "stale", text: "你妈。", speakerId: "driver", speakerName: "司机", durationMs: 2500, catalogVoiceId: "low" }),
       ],
     }),
     shot({
@@ -60,10 +60,10 @@ const board: CreatorBoard = {
   ],
 };
 
-function renderBoard() {
+function renderBoard(initial = board) {
   return render(createElement(CreatorShotBoard, {
     projectId: PROJECT,
-    initial: board,
+    initial,
     renderVoiceEditor: () => createElement("p", null, "配音确认"),
   }));
 }
@@ -110,7 +110,7 @@ describe("creator shot board", () => {
     expect((screen.getByRole("button", { name: "下载图片" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("copies prompts and applies a voice to the current episode only", async () => {
+  it("copies prompts and saves audition preferences for this episode only", () => {
     renderBoard();
     fireEvent.click(screen.getByRole("button", { name: "复制场景提示词" }));
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith("雨夜车厢，红色信封");
@@ -119,13 +119,72 @@ describe("creator shot board", () => {
     fireEvent.click(screen.getByRole("button", { name: "配音设置" }));
     const dialog = screen.getByRole("dialog", { name: "角色配音" });
     fireEvent.click(within(dialog).getByRole("button", { name: "低沉男声" }));
-    fireEvent.click(within(dialog).getByRole("button", { name: "应用到本集" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "记住试听偏好" }));
+    expect(within(dialog).getByText("已记住该角色的本集试听偏好。")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    fireEvent.click(screen.getByRole("button", { name: "配音设置" }));
+    expect(screen.getByRole("button", { name: "低沉男声" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.keyDown(window, { key: "Escape" });
     fireEvent.click(screen.getByRole("button", { name: /第二集|01/ }));
     fireEvent.click(screen.getByRole("button", { name: "配音设置" }));
     const next = screen.getByRole("dialog", { name: "角色配音" });
     expect(within(next).getByRole("button", { name: "低沉男声" }).getAttribute("aria-pressed")).toBe("false");
     expect(within(next).getByRole("button", { name: "温暖女声" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("offers the creation progress link instead of an inert setup button on an empty project", () => {
+    renderBoard({ ...board, shots: [], voiceAvailable: false, voiceNote: "配音服务暂未启用，请联系管理员。" });
+    expect(screen.getByRole("button", { name: "配音设置" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("link", { name: "查看创作进度" }).getAttribute("href")).toBe(`/projects/${PROJECT}/auto`);
+    expect(screen.queryByText(/对白已保留/)).toBeNull();
+  });
+
+  it("keeps existing recordings playable if the service is offline but does not offer a paid retry", () => {
+    const voiceNote = "配音服务暂未启用，请联系管理员。";
+    renderBoard({ ...board, voices: [], voiceAvailable: false, voiceNote });
+    expect(screen.getByText(voiceNote)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "播放 2.9 秒" }).hasAttribute("disabled")).toBe(false);
+    expect(screen.getAllByRole("button", { name: "重新生成这一句" }).every((item) => item.hasAttribute("disabled"))).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "配音设置" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText(voiceNote)).toBeTruthy();
+    expect(dialog.queryByRole("button", { name: "试听" })).toBeNull();
+  });
+
+  it("only previews matching recordings, stops on switching voice and leaves the shot untouched", async () => {
+    renderBoard();
+    const trigger = screen.getByRole("button", { name: "配音设置" });
+    fireEvent.click(trigger);
+    const dialog = within(screen.getByRole("dialog"));
+    const audio = dialog.getByLabelText("音色试听播放器") as HTMLAudioElement;
+    fireEvent.change(dialog.getByRole("slider"), { target: { value: "1.2" } });
+    fireEvent.click(dialog.getByRole("button", { name: "试听" }));
+    await dialog.findByRole("button", { name: "停止试听" });
+    expect(audio.getAttribute("src")).toBe(`/api/v1/assets/${ASSET1}/content`);
+    expect(audio.playbackRate).toBe(1.2);
+    vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
+    fireEvent.click(dialog.getByRole("button", { name: "低沉男声" }));
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+    expect(dialog.getByText(/本集没有这个音色/)).toBeTruthy();
+    expect(dialog.getByRole("button", { name: "试听" }).hasAttribute("disabled")).toBe(true);
+    expect(dialog.getByLabelText("音色试听播放器").getAttribute("src")).toBeNull();
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.getByRole("button", { name: /02 红色信封/ }).getAttribute("aria-current")).toBe("true");
+  });
+
+  it("links to the official editor for an unassigned shot without claiming an audition or starting generation", () => {
+    const line = spoken({ key: "unassigned", shotRevisionId: SHOT1, episodeId: EP1, speakerId: "", status: "unassigned" });
+    renderBoard({ ...board, shots: [{ ...board.shots[0]!, lines: [line] }] });
+    fireEvent.click(screen.getByRole("button", { name: "配音设置" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText(/还没有分配说话人/)).toBeTruthy();
+    expect(dialog.queryByRole("button", { name: "试听" })).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "整理本镜对白" }));
+    expect(screen.getByText("配音确认")).toBeTruthy();
+    expect(screen.getByText(/换声可能影响其他集/)).toBeTruthy();
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
   });
 
   it("asks before opening the paid voice confirmation", () => {

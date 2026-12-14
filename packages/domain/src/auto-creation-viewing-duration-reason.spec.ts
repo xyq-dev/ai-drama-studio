@@ -17,7 +17,7 @@ import {
 } from "@ai-drama/contracts";
 import { OCEAN_ENGINE_ENTRY_URLS, collectSources } from "./auto-creation-sources";
 import { uncitedNumberReading, type AutoNumberFrame } from "./auto-creation-numbers";
-import { validateAutoStageOutput, validateAutoStageOutputWithRecovery, type AutoCreationContext } from "./auto-creation";
+import { buildAutoCreationPrompt, validateAutoStageOutput, validateAutoStageOutputWithRecovery, type AutoCreationContext } from "./auto-creation";
 import { seriesAutoInput, validateSeriesStageOutput, type SeriesContext } from "./series-writing";
 import { autoReferenceCatalogOf } from "./auto-creation-references";
 
@@ -240,5 +240,70 @@ describe("checks v20: recover a limited rationale only after strict rejection", 
     const legacy = validateAutoStageOutputWithRecovery("research", answer("limited", unverified), old, limitedContext(old));
     const sourced = validateAutoStageOutputWithRecovery("research", answer("sourced", unverified), run, sourcedContext(run));
     for (const result of [legacy, sourced]) expect(result).toMatchObject({ ok: false, reason: "not_pending" });
+  });
+});
+
+describe("checks v21: limited research recovery with optional audience hypotheses", () => {
+  const run = { ...input(), episodeCount: 1 };
+  const limited = limitedContext(run);
+  const recover = (value: unknown) => validateAutoStageOutputWithRecovery("research", JSON.stringify(value), run, limited);
+  const count = "三名学生观众更喜欢反转。";
+  const base = JSON.parse(answer("limited", "用角色的选择推动情节。")) as AutoResearchLimitedCatalogAnswer;
+  const rejected = { id: "H1", statement: count, howToVerify: "核对问卷。" };
+
+  it("combines both repairs, rechecks shifted indexes, and never instructs the writer to cite a removed ID", () => {
+    const sample = JSON.parse(answer("limited", BRANCHES[5][1])) as AutoResearchLimitedCatalogAnswer;
+    const retained = { ...base.hypotheses[0]!, id: "H2", statement: "待验证：观众能否在60秒内理解人物冲突。" };
+    sample.hypotheses = [rejected, retained, { ...rejected, id: "H3" }];
+    const result = recover(sample);
+    expect(result).toMatchObject({
+      ok: true, recovery: { kind: "research_hypotheses_removed", rationaleRemoved: true },
+      output: { hypotheses: [retained], unverified: [{ field: "hypotheses[0].statement", rule: "duration_unconfirmed" }],
+        contentStructure: [{ application: { why: "本项仅用于叙事设计，实际观众反馈待验证。" } }] },
+    });
+    if (!result.ok || result.output.schema !== "ads.auto-creation.research.v4") throw new Error("missing research");
+    const prompt = buildAutoCreationPrompt("directions", run, { ...limited, research: result.output }).user;
+    expect(prompt).toContain("evidenceIds 只能引用研究里实际存在的编号：H2；");
+    expect(prompt).not.toMatch(/H1|H3|三名学生观众|核对问卷/u);
+  });
+
+  it("can remove all eight optional items without manufacturing a fact or a citation", () => {
+    const hypotheses = Array.from({ length: 8 }, (_, i) => ({ ...rejected, id: `H${String(i + 1)}` }));
+    const result = recover({ ...base, hypotheses });
+    expect(result).toMatchObject({
+      ok: true, recovery: { kind: "research_hypotheses_removed", rationaleRemoved: false },
+      output: { hypotheses: [], facts: [], observations: [], audience: { basis: "hypothesis", sourceIds: [] },
+        serverRecord: { marketEvidence: { status: "unavailable" } } },
+    });
+    if (!result.ok || result.output.schema !== "ads.auto-creation.research.v4") throw new Error("missing research");
+    expect(buildAutoCreationPrompt("directions", run, { ...limited, research: result.output }).user).toContain("没有研究编号时 evidenceIds 写 []");
+  });
+
+  it("refuses independently invalid fields, other numeric rules, invalid IDs and non-optional data", () => {
+    const bad = { ...base, hypotheses: [rejected] };
+    for (const value of [
+      { ...bad, hypotheses: [rejected, { ...rejected, id: "H2", statement: "七成观众会喜欢。" }] },
+      { ...bad, opportunities: [count] },
+      { ...base, hypotheses: [{ ...base.hypotheses[0]!, howToVerify: count }] },
+      { ...base, audience: { ...base.audience, primary: count } },
+      { ...bad, hypotheses: [rejected, rejected] },
+      { ...bad, facts: [] },
+      { ...bad, contentStructure: [{ ...base.contentStructure[0]!, referenceId: "R-0000000000" }] },
+    ]) {
+      const result = recover(value);
+      expect(result).toMatchObject({ ok: false });
+      expect(result).not.toHaveProperty("recovery");
+      expect(result).not.toHaveProperty("output");
+    }
+  });
+
+  it("keeps the sourced contract and series writing strict", () => {
+    const source = { ...JSON.parse(answer("sourced", "线索推动故事。")), hypotheses: [rejected] };
+    const expected = { ok: false, code: "unsourced_number", field: "hypotheses[0].statement", rule: "audience_count" };
+    expect(validateAutoStageOutputWithRecovery("research", JSON.stringify(source), run, sourcedContext(run))).toMatchObject(expected);
+    for (const [name, , check] of PATHS) {
+      if (name === "sourced") continue;
+      expect(check(JSON.stringify({ ...base, hypotheses: [rejected] }))).toMatchObject(expected);
+    }
   });
 });

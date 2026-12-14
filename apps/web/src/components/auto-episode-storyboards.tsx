@@ -273,7 +273,17 @@ function StoryboardScope({
           rows.push({ ...label, quote: null, detail: reasonText(caught, "暂时无法取得报价，已跳过。") });
         }
       }
-      if (inAction.current === operation) setQuoteReview({ rows, allEpisodes });
+      if (inAction.current !== operation) return;
+      // A provider switch between per-shot requests invalidates the entire estimate.
+      const first = rows.find((row) => row.quote)?.quote;
+      if (first && rows.some(({ quote }) => quote && (quote.currency !== first.currency
+        || quote.providerConfigurationId !== first.providerConfigurationId
+        || quote.providerConfigurationVersion !== first.providerConfigurationVersion
+        || quote.priceVersion !== first.priceVersion))) {
+        setFailure("报价期间生图服务或价格发生变化，请重新获取报价。");
+        return;
+      }
+      setQuoteReview({ rows, allEpisodes });
     } finally { end(operation); }
   }
 

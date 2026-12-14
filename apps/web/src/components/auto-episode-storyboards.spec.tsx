@@ -25,7 +25,7 @@ const view = (...episodes: AutoStoryboardEpisode[]): AutoStoryboardView => ({
   imageAvailable: true, selectionAvailable: true, characterReferencesAvailable: false, episodes,
 });
 
-function fixture(initial = view(episode(1))) {
+function fixture(initial = view(episode(1)), secondQuote: Partial<Record<"currency" | "providerConfigurationId" | "providerConfigurationVersion" | "priceVersion", string>> = {}) {
   const state = { value: initial, authorizationFailure: "", generationRefusal: "", loseReceiptFor: "", zeroQuote: false, breakdownOptions: null as ScriptBreakdownOptionsView | null };
   const writes: Array<{ method: string; url: string; body: unknown; key: string | null }> = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
@@ -43,6 +43,7 @@ function fixture(initial = view(episode(1))) {
       maximumAmount: "1", expiresAt: "2099-01-01T00:00:00.000Z",
       providerConfigurationId: J, providerConfigurationVersion: "1", priceVersion: "1",
       actualCost: "unknown", singleOperation: true,
+      ...(url.includes(B) ? secondQuote : {}),
     });
     if (url.endsWith("/authorize")) {
       if (state.authorizationFailure === "network") throw new TypeError("network");
@@ -72,6 +73,18 @@ afterEach(() => {
 });
 
 describe("Auto episode storyboard", () => {
+  it.each([{ currency: "CNY" }, { providerConfigurationId: AUTH }, { providerConfigurationVersion: "2" }, { priceVersion: "2" }])(
+    "discards a mixed batch before showing a total or authorizing it (%j)", async (change) => {
+      const { writes } = fixture(view(episode(1), episode(2, [shot(B)])), change);
+      render(<AutoEpisodeStoryboards projectId={P} runId={R} autoQuote />);
+      expect(await screen.findByText(/报价期间生图服务或价格发生变化/)).toBeTruthy();
+      expect(screen.queryByText(/合计估算/)).toBeNull();
+      expect(screen.queryByRole("button", { name: /确认生成/ })).toBeNull();
+      expect(writes).toHaveLength(2);
+      expect(writes.every((item) => item.url.endsWith("/quote"))).toBe(true);
+    },
+  );
+
   it("opens an exact scoped estimate once and authorizes only after confirmation", async () => {
     const { writes } = fixture(view(episode(1, [shot(A)]), episode(2, [shot(B)])));
     const page = render(<AutoEpisodeStoryboards projectId={P} runId={R} autoQuote />);

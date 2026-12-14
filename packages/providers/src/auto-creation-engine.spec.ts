@@ -33,6 +33,7 @@ import { chatCompletionsAnswer, messagesAnswer } from "./title-writing-fixtures"
 const WS = "11111111-1111-4111-8111-111111111111";
 const P1 = "22222222-2222-4222-8222-222222222222";
 const FROZEN_V19 = { promptVersion: "ads.auto-creation.prompt.v17", checksVersion: "ads.auto-creation.checks.v19" } as const;
+const FROZEN_V20 = { promptVersion: "ads.auto-creation.prompt.v17", checksVersion: "ads.auto-creation.checks.v20" } as const;
 const START = Date.parse("2026-10-18T00:00:00Z");
 
 function providers(): Record<TitleWritingProviderKey, WritingProviderConfig> {
@@ -607,7 +608,7 @@ describe("automatic creation engine", () => {
 
   it("checks v20: limited planning and the revised fourth scene recover locally, then the revised script passes its second review", async () => {
     const assets = ["手写单", "长桌", "签字笔", "考勤屏", "手机"];
-    const { store, run, engine, seen, view } = await setup({ revisionRounds: 1, callBudget: 8,
+    const { store, run, engine, seen, view } = await setup({ versions: FROZEN_V20, revisionRounds: 1, callBudget: 8,
       plan: { unplacedQuantities: true, viewingDurationBoundary: "choice", review: { highIssueRounds: [1] }, revisionScene4Assets: assets } });
     await engine.drive(run.id);
     await engine.maintain();
@@ -633,6 +634,46 @@ describe("automatic creation engine", () => {
     expect(episode.scenes[3]!.assetNeeds.join("、")).toBe(assets.join("、"));
     expect(autoFixtureBlock(seen.at(-1)!.user, "待审：episode:1")).toEqual(episode);
     expect(JSON.stringify({ result, seen, runs: store.runs, stages: store.stages, calls: store.calls })).not.toContain("观众会在前10秒决定是否继续看");
+  });
+
+  // The original rejected text was not retained. This sample reproduces the field and rule, not the prose.
+  it.each([false, true])("a fourth unsupported audience count never reaches directions or bills a retry (frozen v20: %s)", async (frozen) => {
+    const kept = ["H1", "H2", "H3"].map((id) => ({ id, statement: "待验证观众是否理解主角的误会。", howToVerify: "试读后复述经过。" }));
+    const refused = { id: "H4", statement: "三名学生观众更喜欢反转。", howToVerify: "核对问卷原文。" };
+    const answer = {
+      schema: AUTO_CREATION_RESEARCH_ANSWER_SCHEMA, hypotheses: [...kept, refused],
+      audience: { primary: "喜欢悬疑的观众", viewingNeeds: ["理解误会"], emotionalAppeals: ["真相揭晓"] },
+      contentStructure: [{ referenceId: null, application: { pattern: "先抛出误会", why: "用角色选择揭开真相。" } }],
+      opportunities: ["在车站发生的误会"],
+    };
+    const deepseek = titleWritingProviderConfigs({ DEEPSEEK_API_KEY: "sk-deepseek-test-0123456789", TITLE_WRITING_DEEPSEEK_MODELS: "m-1" });
+    const { store, run, engine, seen, view } = await setup({
+      providers: deepseek, providerKey: "deepseek", revisionRounds: 0, callBudget: 6, versions: frozen ? FROZEN_V20 : undefined,
+      override: (stage) => stage === "research" ? { status: 200, body: chatCompletionsAnswer(answer) } : undefined,
+    });
+    await engine.drive(run.id);
+    await engine.maintain();
+    const result = await view();
+    const stored = (await store.getRunById(WS, run.id))!;
+    const research = result.stages.find(({ stageKey }) => stageKey === "research")!;
+    expect(seen.filter(({ stage }) => stage === "research")).toHaveLength(1);
+    expect(JSON.stringify({ result, stored, seen })).not.toMatch(/三名学生观众|核对问卷原文/u);
+    if (frozen) {
+      expect(research).toMatchObject({ state: "rejected", output: null,
+        errorCode: "unsourced_number@hypotheses[3].statement:chinese_numeral+market_statistic+audience_count" });
+      expect(result).toMatchObject({ state: "failed", callsUsed: 1 });
+      expect(seen).toHaveLength(1);
+      return;
+    }
+    const recovery = { kind: "research_hypotheses_removed", rationaleRemoved: false };
+    expect(research).toMatchObject({ state: "completed", output: { hypotheses: kept }, recovery });
+    expect(result).toMatchObject({ state: "completed", callsUsed: 6, storySave: "saved", quality: "passed" });
+    expect(seen.map(({ stage }) => stage)).toEqual(["research", "directions", "bible", "outline", "episode:1", "review:1"]);
+    expect(autoFixtureBlock(seen[1]!.user, "研究结论")).toMatchObject({ hypotheses: kept });
+    const meta = { runId: run.id, projectId: P1, input: run.input, quality: result.quality, state: result.state, callsUsed: 6,
+      callCap: 6, revisionRoundsUsed: 0, storySave: result.storySave, generatedAt: new Date(START).toISOString() };
+    expect(autoPackageJson(meta, stored.stages)).toMatchObject({ recoveries: [{ stageKey: "research", ...recovery }] });
+    expect(autoPackageMarkdown(meta, stored.stages)).toContain("已移除缺少依据的观众人数假设");
   });
 
   it("checks v20: the same viewing time in the design itself cannot be replaced as a rationale", async () => {

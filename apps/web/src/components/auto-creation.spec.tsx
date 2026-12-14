@@ -277,7 +277,7 @@ describe("AI 自动创作 start card", () => {
     render(<AutoCreationStart />);
     await screen.findByTestId("auto-provider-target");
     expect(screen.getByTestId("auto-storyboard-source")).toBeTruthy();
-    const preference = screen.getByRole("checkbox", { name: "剧本写完后，自动为每集生成分镜头" }) as HTMLInputElement;
+    const preference = screen.getByRole("checkbox", { name: "分镜就绪后自动打开生图报价" }) as HTMLInputElement;
     expect(preference.checked).toBe(false);
     expect(preference.disabled).toBe(false);
     expect(screen.getByTestId("auto-storyboard-openai-status").textContent).toContain("尚未计价");
@@ -307,7 +307,7 @@ describe("AI 自动创作 start card", () => {
     render(<AutoCreationStart />);
     await screen.findByTestId("auto-provider-target");
     fireEvent.click(screen.getByRole("radio", { name: "自己上传图片" }));
-    expect(screen.queryByRole("checkbox", { name: "剧本写完后，自动为每集生成分镜头" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "分镜就绪后自动打开生图报价" })).toBeNull();
     expect(screen.getByTestId("auto-storyboard-upload-note").textContent).toContain("不报价");
     expect(screen.getByTestId("auto-storyboard-upload-note").textContent).toContain("不等于分镜审核通过");
     fireEvent.click(screen.getByRole("button", { name: "开始创作" }));
@@ -348,10 +348,62 @@ describe("AI 自动创作 start card", () => {
     expect(screen.getByTestId("auto-storyboard-openai-status").textContent).toContain("已接通");
     expect(screen.getByTestId("auto-storyboard-openai-status").textContent).toContain("0.04");
     expect(screen.getByTestId("auto-storyboard-dashscope-status").textContent).toContain("尚未计价");
-    expect(screen.getByTestId("auto-storyboard-dashscope-status").textContent).toContain("DASHSCOPE_MEDIA_API_KEY");
-    expect(screen.getByTestId("auto-voice-status").textContent).toContain("MINIMAX_API_KEY");
-    expect((screen.getByRole("checkbox", { name: "剧本写完后，自动为每集生成分镜头" }) as HTMLInputElement).disabled).toBe(false);
+    expect(screen.getByTestId("auto-storyboard-dashscope-status").textContent).toContain("暂未接通");
+    expect(screen.getByTestId("auto-voice-status").textContent).toContain("还没有接通");
+    expect(document.body.textContent).not.toContain("API_KEY");
+    expect((screen.getByRole("checkbox", { name: "分镜就绪后自动打开生图报价" }) as HTMLInputElement).disabled).toBe(false);
     expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
+  });
+
+  it.each(["available", "default", "locked"] as const)("uses Bailian as the %s image route and separates voice and video", async (route) => {
+    const media = options().media;
+    media.imageProviders[1]!.connected = true;
+    media.imageProviders[1]!.missing = [];
+    media.imageProviders[1]!.unitPrice = "0.12";
+    media.imageProviders[1]!.currency = "CNY";
+    if (route !== "available") {
+      media.imageProviders[0]!.connected = true;
+      media.defaultImageProvider = route === "locked" ? "openai-media" : "dashscope-media";
+    }
+    if (route === "locked") media.lockedImageProvider = "dashscope-media";
+    media.voiceProvider = { vendor: "bailian", model: "qwen3-tts-flash", connected: true };
+    const calls = server(options({ media }), ({ url }) => url === "/api/v1/projects" ? json({ id: P1 }, 201)
+      : json({ run: { runId: RUN, projectId: P1, state: "running" } }, 201));
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    render(<AutoCreationStart />);
+    await screen.findByTestId("auto-provider-target");
+    const radio = screen.getByRole("radio", { name: /百炼 qwen-image/ }) as HTMLInputElement;
+    expect(radio.checked).toBe(true);
+    expect(radio.closest("fieldset")?.disabled).toBe(route === "locked");
+    expect(screen.getByTestId("auto-voice-status").textContent).toContain("阿里云百炼");
+    expect(screen.getByTestId("auto-finished-video-status").textContent).toContain("还没有接通");
+    expect(screen.getByTestId("creation-summary").textContent).toContain("剧情图片确认费用后生成");
+    expect(screen.getByTestId("mobile-media-status").textContent).toContain("配音 确认费用后生成");
+    expect(screen.getByTestId("auto-storyboard-dashscope-status").textContent).toContain("0.12 CNY");
+    fireEvent.click(screen.getByRole("button", { name: "开始创作" }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    const writes = calls.filter(({ method }) => method === "POST");
+    expect(writes.map(({ url }) => url)).toEqual(["/api/v1/projects", `/api/v1/projects/${P1}/auto-runs`]);
+    expect(writes[1]?.body).toMatchObject({ idea: "", storyboardImageProvider: "dashscope-media", autoStoryboardAfterScripts: true });
+  });
+
+  it("does not treat a video connection or another image provider as permission to use a blocked route", async () => {
+    const media = options().media;
+    media.realProviders = ["dashscope-media", "minimax-tts"];
+    media.voiceProvider = { vendor: "bailian", model: "qwen3-tts-flash", connected: false };
+    media.lockedImageProvider = "dashscope-media";
+    media.imageProviders[0]!.connected = true;
+    server(options({ media }));
+    render(<AutoCreationStart />);
+    await screen.findByTestId("auto-provider-target");
+    expect(screen.getByTestId("creation-summary").textContent).toContain("剧情图片暂未接通");
+    expect(screen.getByTestId("mobile-media-status").textContent).toContain("配音 暂未接通");
+    expect((screen.getByRole("checkbox", { name: "分镜就绪后自动打开生图报价" }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole("button", { name: "开始创作" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole("radio", { name: "自己上传图片" }));
+    expect(screen.getByTestId("creation-summary").textContent).toContain("自行上传");
+    expect(document.body.textContent).not.toMatch(/一次生成|API_KEY/);
   });
 
   it("shows MiniMax voice and finished video connected without starting paid generation", async () => {

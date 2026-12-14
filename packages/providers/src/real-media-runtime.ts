@@ -1,4 +1,5 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
+import { isBailianPlanKey, isBailianWorkspaceId } from "@ai-drama/contracts";
 import type { ComfyUiAvailability, RealMediaCapability, RealMediaConfiguration, SpeechCapabilities } from "@ai-drama/contracts";
 import { realMediaInputHash } from "@ai-drama/domain";
 import { canonicalComfyUiOrigin, ComfyUiImageAdapter } from "./comfyui-image-adapter";
@@ -18,8 +19,10 @@ const LIMIT = 12 * 1024 * 1024;
 export const REAL_MEDIA_ENV_KEYS = [
   "REAL_MEDIA_ENABLED", "REAL_MEDIA_ALLOW_PRODUCTION", "REAL_MEDIA_PRICE_VERSION",
   "REAL_MEDIA_RECEIPT_KEY", "REAL_MEDIA_RECEIPT_KEY_VERSION", "REAL_MEDIA_PREVIOUS_RECEIPT_KEY", "REAL_MEDIA_PREVIOUS_RECEIPT_KEY_VERSION",
+  "REAL_MEDIA_VOICE_PROVIDER", "DASHSCOPE_TTS_WORKSPACE_ID", "DASHSCOPE_TTS_API_KEY", "DASHSCOPE_TTS_CREDENTIAL_VERSION",
+  "DASHSCOPE_TTS_PREVIOUS_API_KEY", "DASHSCOPE_TTS_PREVIOUS_CREDENTIAL_VERSION",
   "DASHSCOPE_MEDIA_API_KEY", "DASHSCOPE_MEDIA_CREDENTIAL_VERSION", "DASHSCOPE_MEDIA_PREVIOUS_API_KEY", "DASHSCOPE_MEDIA_PREVIOUS_CREDENTIAL_VERSION",
-  "DASHSCOPE_MEDIA_PRICE_IMAGE", "DASHSCOPE_MEDIA_PRICE_VIDEO_SECOND", "DASHSCOPE_MEDIA_PRICE_TTS_CHARACTER", "DASHSCOPE_MEDIA_VIDEO_SECONDS",
+  "DASHSCOPE_IMAGE_WORKSPACE_ID", "DASHSCOPE_MEDIA_PRICE_IMAGE", "DASHSCOPE_MEDIA_PRICE_VIDEO_SECOND", "DASHSCOPE_MEDIA_PRICE_TTS_CHARACTER", "DASHSCOPE_MEDIA_VIDEO_SECONDS",
   "ELEVENLABS_MEDIA_API_KEY", "ELEVENLABS_MEDIA_CREDENTIAL_VERSION", "ELEVENLABS_MEDIA_PREVIOUS_API_KEY", "ELEVENLABS_MEDIA_PREVIOUS_CREDENTIAL_VERSION",
   "ELEVENLABS_MEDIA_PRICE_MUSIC_SECOND", "ELEVENLABS_MEDIA_MUSIC_SECONDS",
   "ELEVENLABS_TTS_API_KEY", "ELEVENLABS_TTS_CREDENTIAL_VERSION", "ELEVENLABS_TTS_PREVIOUS_API_KEY", "ELEVENLABS_TTS_PREVIOUS_CREDENTIAL_VERSION",
@@ -48,8 +51,8 @@ export function loadRealMediaEnvironment(processEnv: Record<string, string | und
   const result: RealMediaEnvironment = {};
   const errors: string[] = [];
   for (const name of REAL_MEDIA_ENV_KEYS) {
-    const processOnly = name.startsWith("COMFYUI_") || /API_KEY|RECEIPT_KEY/.test(name) || name === "REAL_MEDIA_ALLOW_PRODUCTION"
-      || name === "OPENAI_BASE_URL" || name === "OPENAI_API_BASE" || name === "REAL_MEDIA_IMAGE_PROVIDER";
+    const processOnly = name === "REAL_MEDIA_VOICE_PROVIDER" || name.startsWith("DASHSCOPE_TTS_") || name.startsWith("COMFYUI_") || /API_KEY|RECEIPT_KEY/.test(name) || name === "REAL_MEDIA_ALLOW_PRODUCTION"
+      || name === "OPENAI_BASE_URL" || name === "OPENAI_API_BASE" || name === "REAL_MEDIA_IMAGE_PROVIDER" || name === "DASHSCOPE_IMAGE_WORKSPACE_ID";
     const value = processEnv[name] !== undefined ? processEnv[name] : processOnly ? undefined : fileEnv[name];
     if (value !== undefined) result[name] = value;
   }
@@ -72,6 +75,12 @@ export function loadRealMediaEnvironment(processEnv: Record<string, string | und
       catch { errors.push(name); delete result[name]; }
     }
     if (name === "REAL_MEDIA_IMAGE_PROVIDER" && value !== "dashscope-media" && value !== "openai-media") errors.push(name);
+  }
+  if (result.REAL_MEDIA_VOICE_PROVIDER !== undefined && !["minimax-tts", "dashscope-media"].includes(result.REAL_MEDIA_VOICE_PROVIDER)) {
+    errors.push("REAL_MEDIA_VOICE_PROVIDER");
+  }
+  for (const name of ["DASHSCOPE_TTS_WORKSPACE_ID", "DASHSCOPE_IMAGE_WORKSPACE_ID"] as const) {
+    if (result[name] !== undefined && !isBailianWorkspaceId(result[name])) errors.push(name);
   }
   if (result.OPENAI_BASE_URL && result.OPENAI_API_BASE && result.OPENAI_BASE_URL !== result.OPENAI_API_BASE) {
     errors.push("OPENAI_BASE_URL", "OPENAI_API_BASE");
@@ -158,6 +167,10 @@ export function openAiImageBaseUrl(environment: Pick<RealMediaEnvironment, "OPEN
   if (primary && alias && primary !== alias) throw new RealMediaEnvironmentError(["OPENAI_BASE_URL", "OPENAI_API_BASE"]);
   return primary || alias;
 }
+// Bind Beijing image requests to both the original endpoint and its credential without storing either in a quote.
+function imageTargetIdentity(workspace: string, key: string): string {
+  return createHmac("sha256", key).update("dashscope-image:" + workspace).digest("hex");
+}
 function digest(value: unknown): string { return createHash("sha256").update(JSON.stringify(value)).digest("hex"); }
 function uuidFor(value: unknown): string {
   const hex = digest(value);
@@ -178,7 +191,7 @@ export class ServerRealMediaRuntime {
     if (!UUID.test(workspaceId)) throw new RealMediaEnvironmentError(["APP_WORKSPACE_ID"]);
     this.receiptCipher = createRealMediaReceiptCipher(environment);
     this.enabled = allowed && environment.REAL_MEDIA_ENABLED === "true" && Boolean(this.receiptCipher);
-    for (const [provider, prefix] of [["dashscope-media", "DASHSCOPE_MEDIA"], ["elevenlabs-media", "ELEVENLABS_MEDIA"], ["elevenlabs-tts", "ELEVENLABS_TTS"], ["openai-media", "OPENAI_MEDIA"], ["comfyui", "COMFYUI"]] as const) {
+    for (const [provider, prefix] of [["dashscope-tts", "DASHSCOPE_TTS"], ["dashscope-media", "DASHSCOPE_MEDIA"], ["elevenlabs-media", "ELEVENLABS_MEDIA"], ["elevenlabs-tts", "ELEVENLABS_TTS"], ["openai-media", "OPENAI_MEDIA"], ["comfyui", "COMFYUI"]] as const) {
       const read = (suffix: string) => environment[(prefix + suffix) as keyof RealMediaEnvironment];
       if (validKey(read("_API_KEY"))) this.#credentials.set(provider + ":" + (read("_CREDENTIAL_VERSION") ?? "v1"), read("_API_KEY")!);
       if (validKey(read("_PREVIOUS_API_KEY")) && read("_PREVIOUS_CREDENTIAL_VERSION")) {
@@ -305,21 +318,41 @@ export class ServerRealMediaRuntime {
     }
     const credentialVersion = this.#environment.DASHSCOPE_MEDIA_CREDENTIAL_VERSION ?? "v1";
     const price = this.#environment.DASHSCOPE_MEDIA_PRICE_IMAGE;
-    if (!this.#credentials.has(providerKey + ":" + credentialVersion) || !price || !AMOUNT.test(price)
+    const key = this.#credentials.get(providerKey + ":" + credentialVersion);
+    const workspace = this.#environment.DASHSCOPE_IMAGE_WORKSPACE_ID;
+    if (workspace !== undefined && !isBailianWorkspaceId(workspace)) return null;
+    if (!key || isBailianPlanKey(key) || !price || !AMOUNT.test(price)
       || Number(price) <= 0 || !this.#environment.REAL_MEDIA_PRICE_VERSION) return null;
     const base = {
       providerKey, capability: "image.generate" as const, region: "beijing", model: "qwen-image-3.0",
       credentialRef: "env:dashscope-media", credentialVersion, priceVersion: this.#environment.REAL_MEDIA_PRICE_VERSION,
       currency: "CNY" as const, unitPrice: price,
       maximumOperationAmount: this.#environment.REAL_MEDIA_MAX_SINGLE_CNY ?? "10",
-      unitType: "image" as const, parameters: {},
+      unitType: "image" as const, parameters: workspace ? { targetIdentity: imageTargetIdentity(workspace, key) } : {},
     };
     const version = "media-" + digest(base).slice(0, 24);
     return { ...base, id: uuidFor([this.workspaceId, providerKey, "image.generate"]), version, enabled: true, queryAllowed: true };
   }
 
-  async configurationFor(capability: RealMediaCapability): Promise<RealMediaConfiguration | null> {
+  /** A creator line has its own explicit voice key. Film and legacy shot requests retain their own frozen credentials. */
+  async configurationFor(capability: RealMediaCapability, scope: "legacy" | "creator" = "legacy"): Promise<RealMediaConfiguration | null> {
     if (!this.enabled) return null;
+    if (capability === "audio.tts" && scope === "creator" && this.#environment.REAL_MEDIA_VOICE_PROVIDER === "dashscope-media") {
+      const credentialVersion = this.#environment.DASHSCOPE_TTS_CREDENTIAL_VERSION ?? "v1";
+      const key = this.#credentials.get("dashscope-tts:" + credentialVersion);
+      const workspace = this.#environment.DASHSCOPE_TTS_WORKSPACE_ID;
+      const price = this.#environment.DASHSCOPE_MEDIA_PRICE_TTS_CHARACTER;
+      if (!key || isBailianPlanKey(key) || !workspace || !isBailianWorkspaceId(workspace)
+        || !price || !AMOUNT.test(price) || Number(price) <= 0 || !this.#environment.REAL_MEDIA_PRICE_VERSION) return null;
+      const base = { providerKey: "dashscope-media", capability, region: "beijing", model: "qwen3-tts-flash",
+        credentialRef: "env:dashscope-media", credentialVersion, priceVersion: this.#environment.REAL_MEDIA_PRICE_VERSION,
+        currency: "CNY" as const, unitPrice: price, unitType: "character" as const,
+        maximumOperationAmount: this.#environment.REAL_MEDIA_MAX_SINGLE_CNY ?? "10",
+        parameters: { voice: "Cherry", creatorVoice: true, targetIdentity: digest(workspace) } };
+      // Reject a changed credential even if the operator inadvertently reused its version label.
+      const version = "media-" + createHmac("sha256", key).update(JSON.stringify(base)).digest("hex").slice(0, 24);
+      return { ...base, id: uuidFor([this.workspaceId, base.providerKey, capability]), version, enabled: true, queryAllowed: true };
+    }
     if (capability === "image.generate") {
       const imageProvider = this.#environment.REAL_MEDIA_IMAGE_PROVIDER ?? "dashscope-media";
       if (imageProvider !== "dashscope-media" && imageProvider !== "openai-media") {
@@ -406,7 +439,9 @@ export class ServerRealMediaRuntime {
       if (mode === "query" && !configuration.queryAllowed) throw new Error("REAL_MEDIA_QUERY_DISABLED");
       return this.comfyUiAdapter(configuration, mode);
     }
-    const key = this.#credentials.get(configuration.providerKey + ":" + configuration.credentialVersion);
+    const creatorVoice = configuration.providerKey === "dashscope-media" && configuration.capability === "audio.tts"
+      && configuration.parameters.creatorVoice === true;
+    const key = this.#credentials.get((creatorVoice ? "dashscope-tts" : configuration.providerKey) + ":" + configuration.credentialVersion);
     if (!key) throw new Error("REAL_MEDIA_CREDENTIAL_VERSION_UNAVAILABLE");
     if (mode === "submit") {
       const active = configuration.providerKey === "elevenlabs-tts"
@@ -416,11 +451,20 @@ export class ServerRealMediaRuntime {
           : configuration.capability === "image.generate"
             && (configuration.providerKey === "openai-media" || configuration.providerKey === "dashscope-media")
             ? await this.configurationForImageProvider(configuration.providerKey)
-            : await this.configurationFor(configuration.capability);
-      if (!active || digest(active) !== digest(configuration)) throw new Error("REAL_MEDIA_CONFIGURATION_CHANGED");
+            : await this.configurationFor(configuration.capability, creatorVoice ? "creator" : "legacy");
+      if (!active || realMediaInputHash(active) !== realMediaInputHash(configuration)) throw new Error("REAL_MEDIA_CONFIGURATION_CHANGED");
     } else if (!configuration.queryAllowed) throw new Error("REAL_MEDIA_QUERY_DISABLED");
     const adapterConfiguration = mode === "query" ? { ...configuration, enabled: false } : configuration;
-    const adapter = configuration.providerKey === "dashscope-media" ? new DashScopeMediaAdapter(adapterConfiguration, key, this.transport)
+    let workspace = creatorVoice && mode === "submit" ? this.#environment.DASHSCOPE_TTS_WORKSPACE_ID : undefined;
+    // Jobs quoted before an image workspace was configured still poll the original legacy host.
+    if (configuration.providerKey === "dashscope-media" && configuration.capability === "image.generate"
+      && configuration.parameters.targetIdentity !== undefined) {
+      workspace = this.#environment.DASHSCOPE_IMAGE_WORKSPACE_ID;
+      if (!workspace || configuration.parameters.targetIdentity !== imageTargetIdentity(workspace, key)) {
+        throw new Error("REAL_MEDIA_CONFIGURATION_CHANGED");
+      }
+    }
+    const adapter = configuration.providerKey === "dashscope-media" ? new DashScopeMediaAdapter(adapterConfiguration, key, this.transport, workspace)
       : configuration.providerKey === "elevenlabs-media" ? new ElevenLabsMusicAdapter(adapterConfiguration, key, this.transport)
       : configuration.providerKey === "openai-media" ? new OpenAiImageAdapter(adapterConfiguration, key, this.transport)
       : configuration.providerKey === "elevenlabs-tts" ? new ElevenLabsTtsAdapter(adapterConfiguration, key, this.transport)
@@ -432,12 +476,9 @@ export class ServerRealMediaRuntime {
       submit: async () => { throw new Error("MEDIA_SUBMIT_DISABLED"); },
       inspect: (id: string) => adapter.inspect(id), resolveOutput: (output: MediaProviderOutput) => adapter.resolveOutput(output) });
   }
-  /**
-   * Legacy Bailian catalog for configurationFor("audio.tts").
-   * Official website voice is MiniMax — use minimaxSpeechCatalog() instead.
-   */
-  async speechCatalog(): Promise<SpeechCapabilities> {
-    const configuration = await this.configurationFor("audio.tts");
+  /** Caller selects the creator route explicitly. Film snapshots keep using the legacy credential profile. */
+  async speechCatalog(scope: "legacy" | "creator" = "legacy"): Promise<SpeechCapabilities> {
+    const configuration = await this.configurationFor("audio.tts", scope);
     if (!configuration) return { available: false, reasonCode: "SPEECH_PROVIDER_NOT_CONFIGURED", catalogVersion: "none", voices: [] };
     return { available: true, reasonCode: null, catalogVersion: "dashscope-voices.v1:" + configuration.version,
       voices: [["Cherry", "清亮女声"], ["Ethan", "清朗男声"], ["Serena", "活泼女声"]].map(([voiceId, name]) => ({
