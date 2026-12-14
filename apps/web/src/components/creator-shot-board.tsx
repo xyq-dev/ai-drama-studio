@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CreatorShell } from "./creator-shell";
 import { SpeechPanel } from "./speech-panel";
 import { loadCreatorBoard } from "../lib/creator-board-load";
-import { StudioClient } from "../lib/studio-client";
+import { ApiError, StudioClient } from "../lib/studio-client";
 import { useModalKeyboard } from "../lib/modal-keyboard";
 import {
   assetContentUrl,
@@ -69,6 +69,8 @@ function VoiceSample({ sample, speed }: { sample: BoardLine | undefined; speed: 
 function lineButtonLabel(line: BoardLine, playback: Playback): string {
   if (line.status === "unassigned") return "待分配";
   if (line.status === "stale") return "语音已失效";
+  if (line.status === "generating") return "生成中";
+  if (line.status === "failed") return "生成失败，重试";
   if (line.status !== "ready" || !line.assetId) return "还没有语音";
   const length = line.durationMs ? formatSpeechSeconds(line.durationMs) : "时长未知";
   if (playback.lineKey === line.key && !playback.paused) return `暂停 ${length}`;
@@ -87,7 +89,13 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   const [selectedId, setSelectedId] = useState(initial?.shots[0]?.shotRevisionId ?? "");
   const [playback, setPlayback] = useState<Playback>(idlePlayback);
   const [notice, setNotice] = useState<string | null>(null);
-  const [fillingPrompt, setFillingPrompt] = useState(false);
+  const [fillingIds, setFillingIds] = useState<ReadonlySet<string>>(new Set());
+  const [promptNotice, setPromptNotice] = useState<{ shotRevisionId: string; text: string } | null>(null);
+  const [readError, setReadError] = useState<{ shotRevisionId: string; text: string } | null>(null);
+  const fillKeys = useRef(new Map<string, string>());
+  const fillingLock = useRef(new Set<string>());
+  const confirmedPrompts = useRef(new Map<string, string>());
+  const refreshSeq = useRef(0);
   const [scriptOpen, setScriptOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
@@ -126,22 +134,82 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   const shots = board?.shots ?? [];
   const selected = shots.find((shot) => shot.shotRevisionId === selectedId) ?? shots[0] ?? null;
 
-  async function fillVideoPrompt() {
-    if (!selected?.shotId || fillingPrompt) return;
-    setFillingPrompt(true);
-    setNotice(null);
+  function rememberPrompt(shotRevisionId: string, prompt: string) {
+    confirmedPrompts.current.set(shotRevisionId, prompt);
+    setBoard((current) => current && ({
+      ...current,
+      shots: current.shots.map((item) => item.shotRevisionId === shotRevisionId ? { ...item, videoPrompt: prompt } : item),
+    }));
+  }
+
+  function mergeConfirmed(value: CreatorBoard): CreatorBoard {
+    return {
+      ...value,
+      shots: value.shots.map((item) => {
+        const saved = confirmedPrompts.current.get(item.shotRevisionId);
+        if (saved && !item.videoPrompt.trim()) return { ...item, videoPrompt: saved };
+        if (item.videoPrompt.trim()) confirmedPrompts.current.delete(item.shotRevisionId);
+        return item;
+      }),
+    };
+  }
+
+  async function readBoard(revisionId: string) {
+    const seq = ++refreshSeq.current;
+    const read = load ?? loadCreatorBoard;
     try {
-      await new StudioClient().write({
-        path: `/projects/${projectId}/shots/${selected.shotId}/video-prompt`,
-        idempotencyKey: crypto.randomUUID(),
-        body: {},
-      });
-      setReloadKey((value) => value + 1);
-      setNotice("视频提示词已补齐");
+      const value = await read(projectId);
+      if (seq !== refreshSeq.current) return;
+      setBoard(mergeConfirmed(value));
+      setError(null);
+      setReadError(null);
     } catch {
-      setNotice("这一镜还补不出单独的视频提示词。请先写好运镜、动作或对白。");
+      if (seq !== refreshSeq.current) return;
+      setReadError({ shotRevisionId: revisionId, text: "已保存。重新读取失败，可以重新读取，不会再次写入。" });
+    }
+  }
+
+  async function rereadBoard() {
+    await readBoard(selected?.shotRevisionId ?? "");
+  }
+
+  async function fillVideoPrompt() {
+    const shot = selected;
+    if (!shot?.shotId || fillingLock.current.has(shot.shotRevisionId)) return;
+    fillingLock.current.add(shot.shotRevisionId);
+    setFillingIds((current) => new Set(current).add(shot.shotRevisionId));
+    const idempotencyKey = fillKeys.current.get(shot.shotRevisionId) ?? crypto.randomUUID();
+    fillKeys.current.set(shot.shotRevisionId, idempotencyKey);
+    try {
+      const saved = await new StudioClient().write<{ prompt?: string }>({
+        path: `/projects/${projectId}/shots/${shot.shotId}/video-prompt`,
+        idempotencyKey,
+        body: { shotRevisionId: shot.shotRevisionId },
+      });
+      const prompt = typeof saved.body?.prompt === "string" ? saved.body.prompt.trim() : "";
+      if (!prompt) {
+        setPromptNotice({ shotRevisionId: shot.shotRevisionId, text: "这一镜还补不出单独的视频提示词。请先写好运镜、动作或对白。" });
+        return;
+      }
+      fillKeys.current.delete(shot.shotRevisionId);
+      rememberPrompt(shot.shotRevisionId, prompt);
+      setPromptNotice({ shotRevisionId: shot.shotRevisionId, text: "视频提示词已补齐" });
+      setError(null);
+      await readBoard(shot.shotRevisionId);
+    } catch (caught) {
+      const detail = caught instanceof ApiError && caught.status >= 400 && caught.status < 500 ? caught.detail : "";
+      const safe = detail.length > 0 && detail.length <= 160 && !/sk-|api[_-]?key|bearer|authorization/i.test(detail);
+      setPromptNotice({
+        shotRevisionId: shot.shotRevisionId,
+        text: safe ? detail : "补齐没有完成。可以重试，不会重复写入。",
+      });
     } finally {
-      setFillingPrompt(false);
+      fillingLock.current.delete(shot.shotRevisionId);
+      setFillingIds((current) => {
+        const next = new Set(current);
+        next.delete(shot.shotRevisionId);
+        return next;
+      });
     }
   }
   const lines = useMemo(() => shots.flatMap((shot) => shot.lines), [shots]);
@@ -393,12 +461,15 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
                 return (
                   <div className={styles.line} key={line.key} data-playing={playing ? "true" : "false"}>
                     <p><strong>{line.speakerName}</strong>{line.delivery ? `（${line.delivery}）` : ""} {line.text}</p>
-                    <button className={styles.iconButton} type="button" disabled={!playable(line)} aria-pressed={playing} onClick={() => toggle(line)}>{label}</button>
+                    <button className={styles.iconButton} type="button" disabled={line.status === "generating" || (line.status !== "failed" && !playable(line))} aria-pressed={playing}
+                      onClick={() => { if (line.status === "failed") { setConfirmLine(line.key); setEditorLine(null); return; } toggle(line); }}>{label}</button>
                     {line.status === "unassigned" ? (
                       <button className={styles.textButton} type="button" onClick={() => openEditor(line.key)}>整理对白</button>
+                    ) : line.status === "generating" ? (
+                      <span role="status">生成中。不会再次发起配音。</span>
                     ) : (
                       <button className={styles.textButton} type="button" disabled={!board?.voiceAvailable}
-                        onClick={() => { setConfirmLine(line.key); setEditorLine(null); }}>{line.status === "missing" ? "生成这一句" : "重新生成这一句"}</button>
+                        onClick={() => { setConfirmLine(line.key); setEditorLine(null); }}>{line.status === "failed" ? "重试生成" : line.status === "missing" ? "生成这一句" : "重新生成这一句"}</button>
                     )}
                   </div>
                 );
@@ -435,9 +506,13 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
                   <button className={styles.secondary} type="button" disabled={!selected.videoPrompt} onClick={() => void copy(selected.videoPrompt, "视频提示词已复制")}>复制视频提示词</button>
                 </div>
                 <pre>{selected.videoPrompt || "这一镜还没有单独的视频提示词，待生成。"}</pre>
+                {promptNotice?.shotRevisionId === selected.shotRevisionId ? <p role="status">{promptNotice.text}</p> : null}
+                {readError?.shotRevisionId === selected.shotRevisionId ? (
+                  <p role="alert">{readError.text} <button className={styles.textButton} type="button" onClick={() => void rereadBoard()}>重新读取</button></p>
+                ) : null}
                 {selected.videoPrompt ? null : (
-                  <button className={styles.secondary} type="button" disabled={fillingPrompt} onClick={() => void fillVideoPrompt()}>
-                    {fillingPrompt ? "正在补齐…" : "补齐视频提示词"}
+                  <button className={styles.secondary} type="button" disabled={fillingIds.has(selected.shotRevisionId)} onClick={() => void fillVideoPrompt()}>
+                    {fillingIds.has(selected.shotRevisionId) ? "正在补齐…" : "补齐视频提示词"}
                   </button>
                 )}
                 <p className={styles.muted}>这一页不会发起视频生成，也不会因此扣费。</p>

@@ -78,7 +78,8 @@ export interface SpeechSelection {
   /** Public listing recomputes eligibility independently of the current candidate page. */
   usable?: boolean; durationMs?: number;
 }
-export interface SpeechTakesPage { items: SpeechTake[]; selected: SpeechSelection[]; hasMore: boolean; rowVersion: number; nextCursor?: string | null }
+export interface SpeechLineJob { lineId: string; state: string }
+export interface SpeechTakesPage { items: SpeechTake[]; selected: SpeechSelection[]; jobs: SpeechLineJob[]; hasMore: boolean; rowVersion: number; nextCursor?: string | null }
 export const speechMixRequestSchema = z.object({ videoAssetId: id, musicAssetId: id.nullable().optional(),
   originalAudio: z.enum(["mute", "confirmed-ambience"]).default("mute"),
   musicGain: z.number().min(0).max(1).default(0.25), ducking: z.boolean().default(true),

@@ -32,7 +32,7 @@ export const SPEECH_NOT_ENABLED_TITLE = "配音服务暂未启用，请联系管
 export const SPEECH_NOT_ENABLED_DETAIL = "这是服务尚未配置，不是这次任务失败，配置完成前请不要反复点击生成配音。";
 export const SPEECH_SINGLE_FAILURE_TITLE = "单次生成失败，可以重试";
 export const SPEECH_SINGLE_FAILURE_DETAIL = "这是单次任务失败，服务仍处于可用状态。请勿将其与「配音服务暂未启用，请联系管理员。」混淆。";
-const EMPTY_TAKES: SpeechTakesPage = { items: [], selected: [], hasMore: false, rowVersion: 0 };
+const EMPTY_TAKES: SpeechTakesPage = { items: [], selected: [], jobs: [], hasMore: false, rowVersion: 0 };
 const AMOUNT = /^(0|[1-9]\d{0,7})(\.\d{1,8})?$/;
 interface SpeechCostConfirmation { lineId: string; quoteId: string; inputHash: string; maximumAmount: string; confirmed: boolean; confirmedUncertain: boolean }
 

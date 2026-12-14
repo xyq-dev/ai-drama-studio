@@ -87,6 +87,8 @@ function pendingDraft(card: FeatureCardView): FeatureSlotView | null {
         item.draftStatus === "saved" ||
         item.draftStatus === "failed" ||
         item.draftStatus === "unknown" ||
+        item.draftStatus === "accepted" ||
+        item.draftStatus === "timeout" ||
         item.draftStatus === "testing" ||
         (item.draftStatus === "passed" && !liveMatches(card, item)),
     ) ?? null
@@ -95,10 +97,12 @@ function pendingDraft(card: FeatureCardView): FeatureSlotView | null {
 
 const DRAFT_STATUS_LABEL = {
   saved: "草稿已保存 · 待验证",
-  testing: "正在验证…",
-  failed: "检测未通过",
-  unknown: "结果未知",
+  testing: "检测中",
+  accepted: "已受理",
   passed: "检测通过",
+  failed: "检测失败",
+  timeout: "检测超时",
+  unknown: "结果未知",
 };
 
 function formError(caught: unknown) {
@@ -210,7 +214,8 @@ export function FeatureConfig() {
       ? slot.draftStatus
       : null;
   const needsTest =
-    savedStatus === "saved" || savedStatus === "failed" || savedStatus === "unknown";
+    savedStatus === "saved" || savedStatus === "failed" || savedStatus === "unknown"
+    || savedStatus === "accepted" || savedStatus === "timeout";
   const canTest = Boolean(needsTest && !busy && !slot?.probeBlockReason);
   const visibleStatus = savedStatus && busy === `test:${fieldKey}` ? "testing" : savedStatus;
   const needsEnable = Boolean(savedStatus === "passed" && card && slot && !liveMatches(card, slot));
@@ -437,7 +442,7 @@ export function FeatureConfig() {
               {visibleStatus && !error && (
                 <div role="status" className={styles.draftStatus} data-outcome={visibleStatus}>
                   <strong>{DRAFT_STATUS_LABEL[visibleStatus]}</strong>
-                  {(visibleStatus === "failed" || visibleStatus === "unknown") &&
+                  {(visibleStatus === "failed" || visibleStatus === "unknown" || visibleStatus === "accepted" || visibleStatus === "timeout") &&
                     slot?.failureMessage && <p>{slot.failureMessage}</p>}
                 </div>
               )}

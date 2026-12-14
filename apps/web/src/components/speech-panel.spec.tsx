@@ -34,7 +34,7 @@ const PLAN_DATA: SpeechPlanView = {
     speakerBindingRevisionId: VOICE, sourceStart: 3, sourceEnd: 8, displayText: "这不是我。", emotion: "neutral", speed: 1,
     pauseAfterMs: 0, lineInputRevisionId: LINE, inputHash: HASH }] },
 };
-const EMPTY: SpeechTakesPage = { items: [], selected: [], hasMore: false, rowVersion: 3 };
+const EMPTY: SpeechTakesPage = { items: [], selected: [], jobs: [], hasMore: false, rowVersion: 3 };
 const CANDIDATE = { assetId: TAKE, lineId: LINE, lineInputRevisionId: LINE, checksumSha256: HASH, durationMs: 1200,
   selectable: true, status: "ACTIVE", jobId: TAKE, alignmentVersion: "sentence-duration-v1" as const };
 const SELECTION = { id: OLD_TAKE, lineId: LINE, takeAssetId: OLD_TAKE, checksumSha256: HASH, lineInputRevisionId: LINE,

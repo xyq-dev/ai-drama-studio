@@ -63,6 +63,7 @@ const API = `http://127.0.0.1:${String(API_PORT)}`;
 const PASSWORD = `acceptance-${randomUUID()}`;
 const DEEPSEEK_STUB_KEY = `stub-deepseek-not-a-provider-key-${randomUUID()}`;
 const DESKTOP = { width: 1280, height: 800 };
+const WIDE = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
 
 const pool = createPostgresPool({ connectionString: acceptanceUrl, connectionTimeoutMs: 2_000, statementTimeoutMs: 10_000, queryTimeoutMs: 10_000 });
@@ -148,9 +149,9 @@ async function waitFor(what: string, check: () => Promise<boolean>, ms = 90_000)
   }
 }
 
-/** At 1280×800 and 390×844: no horizontal overflow, the primary action visible inside the viewport and not covered. */
+/** At 1280×800, 1440×900 and 390×844: no horizontal overflow, the primary action visible inside the viewport and not covered. */
 async function viewports(name: string, ready: Locator, primary?: Locator): Promise<void> {
-  for (const [label, size] of [["1280", DESKTOP], ["390", PHONE]] as const) {
+  for (const [label, size] of [["1280", DESKTOP], ["1440", WIDE], ["390", PHONE]] as const) {
     await page.setViewportSize(size);
     await ready.first().waitFor({ state: "visible", timeout: 20_000 });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -193,6 +194,13 @@ beforeAll(async () => {
   }
   const ledger = (await q<{ name: string }>("SELECT name FROM schema_migration ORDER BY name")).map((row) => row.name);
   expect(ledger).not.toContain(SCRIPT_BREAKDOWN_MIGRATION);
+  await pool.query(`CREATE TABLE IF NOT EXISTS shot_video_prompt (
+    shot_revision_id uuid PRIMARY KEY REFERENCES shot_revision(id),
+    workspace_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    prompt text NOT NULL CHECK (char_length(prompt) BETWEEN 1 AND 4000),
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`);
   evidence.migrationsApplied = ledger;
   await q("INSERT INTO workspace (id, name, status) VALUES ($1, 'auto-creation-browser-acceptance', 'ACTIVE')", [WORKSPACE]);
   creator = await createWritingCreator(pool, WORKSPACE, PASSWORD);
@@ -783,6 +791,134 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     plan = {};
     (evidence.flows as Record<string, unknown>).B5 = { stubSends: seen.length - before, stageError: stage.error_code };
   }, 240_000);
+
+  it("D: real API fills a missing video prompt once at 1440 and 390, and a later fill does not overwrite it", async () => {
+    expect(firstProject).toMatch(/^[0-9a-f-]{36}$/u);
+    const script = (await q<{ id: string; episode_id: string }>(
+      "SELECT id, episode_id FROM script_revision WHERE project_id = $1 ORDER BY revision_no LIMIT 1",
+      [firstProject],
+    ))[0];
+    expect(script?.id).toBeTruthy();
+    const hash = "cd".repeat(32);
+    const scene = (await q<{ id: string }>(
+      "INSERT INTO scene (workspace_id, project_id, episode_id) VALUES ($1, $2, $3) RETURNING id",
+      [WORKSPACE, firstProject, script!.episode_id],
+    ))[0];
+    const sceneRevision = (await q<{ id: string }>(
+      `INSERT INTO scene_revision
+        (workspace_id, project_id, episode_id, scene_id, revision_no, source_script_revision_id,
+         ordinal, heading, summary, content_hash, created_by)
+       VALUES ($1,$2,$3,$4,1,$5,1,'INT. ROOM','a room',$6,'author') RETURNING id`,
+      [WORKSPACE, firstProject, script!.episode_id, scene!.id, script!.id, hash],
+    ))[0];
+    await q("UPDATE scene SET current_revision_id = $2 WHERE id = $1", [scene!.id, sceneRevision!.id]);
+    async function addShot(ordinal: number, action: string): Promise<{ shotId: string; revisionId: string }> {
+      const shot = (await q<{ id: string }>(
+        "INSERT INTO shot (workspace_id, project_id, episode_id, scene_id) VALUES ($1,$2,$3,$4) RETURNING id",
+        [WORKSPACE, firstProject, script!.episode_id, scene!.id],
+      ))[0];
+      const revision = (await q<{ id: string }>(
+        `INSERT INTO shot_revision
+          (workspace_id, project_id, scene_id, shot_id, revision_no, source_scene_revision_id,
+           ordinal, shot_type, camera, action, dialogue, prompt_text, content_hash, created_by)
+         VALUES ($1,$2,$3,$4,1,$5,$6,'close','缓推',$7,'她：信封里是一把旧钥匙','室内，夜，红信封',$8,'author') RETURNING id`,
+        [WORKSPACE, firstProject, scene!.id, shot!.id, sceneRevision!.id, ordinal, action, hash],
+      ))[0];
+      await q("UPDATE shot SET current_revision_id = $2 WHERE id = $1", [shot!.id, revision!.id]);
+      return { shotId: shot!.id, revisionId: revision!.id };
+    }
+    const second = await addShot(2, "她打开红色信封");
+    await addShot(3, "他放下茶杯");
+    const posts: string[] = [];
+    await page.route("**/shots/*/video-prompt", async (route) => {
+      if (route.request().method() === "POST") posts.push(route.request().headers()["idempotency-key"] ?? "");
+      if (posts.length === 1) await new Promise((resolve) => setTimeout(resolve, 1200));
+      await route.continue();
+    });
+    try {
+      await page.setViewportSize(WIDE);
+      await page.goto(`${WEB}/projects/${firstProject}/board`, { waitUntil: "domcontentloaded" });
+      await page.getByRole("button", { name: /她打开红色信封/u }).click();
+      const fill = page.getByRole("button", { name: "补齐视频提示词", exact: true });
+      await fill.waitFor({ state: "visible", timeout: 15_000 }).catch(async () => {
+        throw new Error(`fill button missing\n${(await page.locator("body").innerText()).slice(0, 2500)}`);
+      });
+      await fill.click();
+      await expect.poll(async () => page.getByRole("button", { name: "正在补齐…", exact: true }).isDisabled(), { timeout: 5_000 }).toBe(true);
+      await page.getByText("视频提示词已补齐", { exact: true }).waitFor({ timeout: 20_000 });
+      if (shotsDir) await page.screenshot({ path: join(shotsDir, "board-fill-1440.png"), fullPage: true });
+      expect(posts).toHaveLength(1);
+      expect(posts[0]).toMatch(/^[0-9a-f-]{36}$/u);
+      expect(await page.getByText("待生成").count()).toBe(0);
+      expect(await page.getByText("分镜暂时没有载入").count()).toBe(0);
+      await page.getByText("不会用示例图代替").waitFor();
+      expect(await page.getByRole("button", { name: "待分配", exact: true }).isDisabled()).toBe(true);
+      await page.getByRole("button", { name: /他放下茶杯/u }).click();
+      expect(await page.getByText("视频提示词已补齐").count()).toBe(0);
+      await page.getByText("待生成").waitFor();
+      await page.setViewportSize(PHONE);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(overflow).toBeLessThanOrEqual(0);
+      await page.getByRole("button", { name: /她打开红色信封/u }).click();
+      await page.getByRole("button", { name: "视频提示词", exact: true }).click();
+      await page.getByText("视频提示词已补齐", { exact: true }).waitFor();
+      if (shotsDir) await page.screenshot({ path: join(shotsDir, "board-fill-390.png"), fullPage: true });
+      await context!.grantPermissions(["clipboard-read", "clipboard-write"], { origin: WEB });
+      await page.getByRole("button", { name: "复制视频提示词", exact: true }).click();
+      await page.getByText("视频提示词已复制", { exact: true }).waitFor();
+      const copiedVideo = await page.evaluate(() => navigator.clipboard.readText());
+      expect(copiedVideo).toContain("她打开红色信封");
+      expect(copiedVideo).not.toContain("室内，夜，红信封");
+      await page.getByRole("button", { name: "场景提示词", exact: true }).click();
+      await page.getByRole("button", { name: "复制场景提示词", exact: true }).click();
+      await page.getByText("场景提示词已复制", { exact: true }).waitFor();
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("室内，夜，红信封");
+      const [download] = await Promise.all([
+        page.waitForEvent("download"),
+        page.getByRole("button", { name: "导出剧本", exact: true }).click(),
+      ]);
+      const exported = await readFile(await download.path());
+      const exportText = exported.toString("utf8");
+      expect(exportText).toContain("场景提示词：室内，夜，红信封");
+      expect(exportText).toContain("视频提示词：");
+      expect(exportText).toContain("视频提示词：待生成");
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.getByRole("button", { name: /她打开红色信封/u }).click();
+      await page.getByRole("button", { name: "视频提示词", exact: true }).click();
+      expect(await page.getByText("视频提示词已补齐").count()).toBe(0);
+      expect(await page.getByRole("button", { name: "补齐视频提示词" }).count()).toBe(0);
+      await q("UPDATE shot_video_prompt SET prompt = $2 WHERE shot_revision_id = $1", [second.revisionId, "自定义视频提示词"]);
+      const kept = await page.evaluate(async (input: { projectId: string; shotId: string; revisionId: string }) => {
+        const token = document.cookie.split(";").map((part) => part.trim()).map((part) => [part.slice(0, part.indexOf("=")), part.slice(part.indexOf("=") + 1)] as const)
+          .find(([name, value]) => (name === "ads_csrf" || name === "__Host-ads_csrf") && /^[A-Za-z0-9_-]{43}$/u.test(value))?.[1] ?? "";
+        const response = await fetch(`/api/v1/projects/${input.projectId}/shots/${input.shotId}/video-prompt`, {
+          method: "POST", credentials: "include",
+          headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID(), "x-csrf-token": token },
+          body: JSON.stringify({ shotRevisionId: input.revisionId }),
+        });
+        return { status: response.status, body: await response.json() as { prompt?: string; created?: boolean } };
+      }, { projectId: firstProject, shotId: second.shotId, revisionId: second.revisionId });
+      expect(kept).toMatchObject({ status: 200, body: { prompt: "自定义视频提示词", created: false } });
+      const conflict = await page.evaluate(async (input: { projectId: string; shotId: string }) => {
+        const token = document.cookie.split(";").map((part) => part.trim()).map((part) => [part.slice(0, part.indexOf("=")), part.slice(part.indexOf("=") + 1)] as const)
+          .find(([name, value]) => (name === "ads_csrf" || name === "__Host-ads_csrf") && /^[A-Za-z0-9_-]{43}$/u.test(value))?.[1] ?? "";
+        const response = await fetch(`/api/v1/projects/${input.projectId}/shots/${input.shotId}/video-prompt`, {
+          method: "POST", credentials: "include",
+          headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID(), "x-csrf-token": token },
+          body: JSON.stringify({ shotRevisionId: "99999999-9999-4999-8999-999999999999" }),
+        });
+        return response.status;
+      }, { projectId: firstProject, shotId: second.shotId });
+      expect(conflict).toBe(409);
+      const still = (await q<{ prompt: string }>("SELECT prompt FROM shot_video_prompt WHERE shot_revision_id = $1", [second.revisionId]))[0];
+      expect(still?.prompt).toBe("自定义视频提示词");
+      expect(posts.filter((key) => key.length > 0).length).toBeGreaterThanOrEqual(1);
+      (evidence.flows as Record<string, unknown>).D = { fillPosts: posts.length, viewport: [1440, 390], paidCalls: 0 };
+    } finally {
+      await page.unroute("**/shots/*/video-prompt");
+      await page.setViewportSize(DESKTOP);
+    }
+  }, 120_000);
 
   it("C: no page errors and no real model was called", () => {
     expect(pageErrors).toEqual([]);

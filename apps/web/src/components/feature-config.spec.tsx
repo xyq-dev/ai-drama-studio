@@ -420,7 +420,7 @@ it("sends confirmCost only after the operator confirms, and keeps a failed draft
     fireEvent.click(confirm);
   });
   const draft = within(await screen.findByRole("dialog", { name: "生图配置" }));
-  expect(await draft.findByText("检测未通过")).toBeTruthy();
+  expect(await draft.findByText("检测失败")).toBeTruthy();
   expect(draft.getByRole("status").dataset.outcome).toBe("failed");
   expect(calls.filter((call) => call.url.endsWith("/test"))).toHaveLength(1);
   expect(screen.getByText("测试没有通过，草稿已保留，可以重试。")).toBeTruthy();
@@ -542,11 +542,11 @@ it("shows the saved failure only in the drawer for the vendor with the pending d
   await screen.findByRole("table", { name: "功能绑定" });
   expect(screen.queryByRole("heading", { name: "配置变更" })).toBeNull();
   expect(screen.queryByRole("button", { name: /验证草稿|检测连接/ })).toBeNull();
-  expect(screen.queryByText("检测未通过")).toBeNull();
+  expect(screen.queryByText("检测失败")).toBeNull();
   expect(screen.queryByText("供应商拒绝了这次检测。")).toBeNull();
   const draft = await openEditor();
   expect((draft.getByLabelText("调用渠道") as HTMLSelectElement).value).toBe("deepseek");
-  expect(draft.getByText("检测未通过")).toBeTruthy();
+  expect(draft.getByText("检测失败")).toBeTruthy();
   expect(draft.getByText("供应商拒绝了这次检测。")).toBeTruthy();
   expect(screen.queryByText("演示")).toBeNull();
   expect(document.body.textContent).not.toMatch(/演示|模拟/);
@@ -732,7 +732,7 @@ it("keeps a new vendor selection when the previous probe finishes and never enab
   const saved = await openEditor();
   expect(saved.getByText("结果未知")).toBeTruthy();
   expect(saved.getByRole("status").dataset.outcome).toBe("unknown");
-  expect(screen.queryByText("检测未通过")).toBeNull();
+  expect(screen.queryByText("检测失败")).toBeNull();
   expect(screen.queryByRole("button", { name: "确认启用" })).toBeNull();
   expect(calls.filter(({ url }) => url.endsWith("/test"))).toHaveLength(1);
 });

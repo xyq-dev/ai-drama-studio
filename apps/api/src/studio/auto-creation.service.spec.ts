@@ -83,6 +83,7 @@ function setup(options: Setup = {}) {
     ...(options.mediaVoiceProbe ? { mediaVoiceProbe: options.mediaVoiceProbe } : {}),
     ...(options.mediaVideoProbe ? { mediaVideoProbe: options.mediaVideoProbe } : {}),
     ...(options.featureWritingLock ? { featureWritingLock: options.featureWritingLock, featureWritingCommit: options.featureWritingCommit ?? (async () => undefined) } : {}),
+    ...(options.featureCredential ? { featureCredential: options.featureCredential } : {}),
   });
   const settle = async () => { while (pending.length > 0) await pending.shift()!(); };
   const run = async (runId: string) => ((await service.get(P1, runId)).body as { run: AutoCreationRunView }).run;
@@ -778,6 +779,42 @@ describe("automatic creation API", () => {
       expect(seen).toHaveLength(before);
       expect((await run(runId)).callsUsed).toBe(beforeCalls);
       expect(store.resumes.filter((item) => item.runId === runId)).toHaveLength(0);
+    });
+
+    it("starts the enabled Pro model when the historical allowlist only names Flash", async () => {
+      const env: TitleWritingProviderEnv = {
+        DEEPSEEK_API_KEY: "sk-deepseek-process-key-01",
+        TITLE_WRITING_DEEPSEEK_MODELS: "deepseek-flash",
+      };
+      const featureKey = "sk-feature-v4-pro-key";
+      const lock = { providerKey: "deepseek" as const, model: "deepseek-v4-pro", configVersion: "ver-pro", credentialRef: "cred-pro", apiKey: featureKey };
+      const flash = setup({ env });
+      const older = await flash.service.start(P1, { idea: "旧任务", providerKey: "deepseek", model: "deepseek-flash" }, TOKEN, CONTEXT("flash-only-old"));
+      expect(older.status).toBe(201);
+      await flash.settle();
+      expect(flash.seen.every((item) => item.model === "deepseek-flash")).toBe(true);
+      expect(flash.store.runs[0]?.input.model).toBe("deepseek-flash");
+      const pro = setup({
+        env,
+        featureWritingLock: async () => lock,
+        featureCredential: async (run) => run.model === "deepseek-v4-pro"
+          ? { apiKey: featureKey, url: "https://api.deepseek.com/chat/completions", models: ["deepseek-v4-pro"] }
+          : null,
+      });
+      const view = (await pro.service.options()).body as AutoCreationOptionsView;
+      expect(view.code).toBe("AUTO_CREATION_READY");
+      expect(view.providers.find((item) => item.providerKey === "deepseek")).toMatchObject({ ready: true, defaultModel: "deepseek-v4-pro" });
+      const started = await pro.service.start(P1, { idea: "新任务", providerKey: "deepseek", model: "deepseek-v4-pro" }, TOKEN, CONTEXT("flash-allowlist-pro"));
+      expect(started.status).toBe(201);
+      await pro.settle();
+      expect(pro.seen.length).toBeGreaterThan(0);
+      expect(pro.seen.every((item) => item.model === "deepseek-v4-pro")).toBe(true);
+      expect(pro.seen.some((item) => item.model === "deepseek-flash")).toBe(false);
+      expect(pro.store.runs[0]?.input.model).toBe("deepseek-v4-pro");
+      expect(flash.store.runs[0]?.input.model).toBe("deepseek-flash");
+      const blocked = await setup({ env, featureWritingLock: async () => ({ ...lock, modelUnavailable: true }) }).service.start(P1, { idea: "不可用" }, TOKEN, CONTEXT("pro-unavailable"));
+      expect(blocked.status).toBe(409);
+      expect(errorCode(blocked.body)).toBe("AUTO_CREATION_MODEL_UNAVAILABLE");
     });
 
     it("sends the enabled writing model in the provider request and keeps an older run on its snapshot", async () => {

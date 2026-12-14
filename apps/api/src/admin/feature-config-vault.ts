@@ -18,7 +18,7 @@ const slotSchema = z.object({
   boundVendor: z.boolean().optional(),
   model: ffApiModelIdSchema.nullable(),
   credentialRef: z.string().regex(/^fc_[A-Za-z0-9_-]{8,80}$/).nullable(),
-  draftStatus: z.enum(["blank", "saved", "testing", "passed", "failed", "unknown"]),
+  draftStatus: z.enum(["blank", "saved", "testing", "passed", "failed", "unknown", "accepted", "timeout"]),
   testToken: z.string().regex(/^[A-Za-z0-9_-]{16,80}$/).nullable(),
   testedFingerprint: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
   failureMessage: z.string().max(400).nullable(),

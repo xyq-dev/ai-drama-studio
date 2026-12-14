@@ -307,6 +307,16 @@ export function AutoCreationStart() {
     let current = draft;
     try {
       if (!current.projectId) {
+        const latest = await auto.options();
+        if (!live()) return;
+        const blocked = autoOptionsUnavailable(latest);
+        const requested = current.request;
+        const slot = latest.providers.find((item) => item.providerKey === requested.providerKey);
+        const modelBlocked = Boolean(requested.providerKey) && (!slot?.ready || (requested.model ? !slot.models.includes(requested.model) : slot.defaultModel === null));
+        if (blocked || modelBlocked) {
+          throw new TitleWritingError(409, latest.code === "AUTO_CREATION_READY" ? "AUTO_CREATION_MODEL_UNAVAILABLE" : latest.code,
+            blocked ?? "当前启用的编剧模型不可用，没有改用其他模型，也没有发出调用。", null);
+        }
         if (!await access.check() || !live()) {
           if (fresh && live()) {
             clearPending(current);
@@ -333,7 +343,11 @@ export function AutoCreationStart() {
       window.location.assign(`/projects/${current.projectId!}/auto`);
     } catch (caught) {
       if (!live()) return;
-      if (access.recordRefusal(caught)) {
+      if (!current.projectId && caught instanceof TitleWritingError && caught.status >= 400 && caught.status < 500) {
+        clearPending(current);
+        setPending(null);
+        setError(startError(caught, false));
+      } else if (access.recordRefusal(caught)) {
         if (!current.projectId) {
           clearPending(current);
           setPending(null);

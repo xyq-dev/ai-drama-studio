@@ -194,4 +194,75 @@ describe("creator shot board", () => {
     fireEvent.click(screen.getByRole("button", { name: "继续确认费用" }));
     expect(screen.getByText("配音确认")).toBeTruthy();
   });
+
+  it("locks one shot while filling its video prompt and does not move the result to another shot", async () => {
+    let release: (value: Response) => void = () => undefined;
+    const held = new Promise<Response>((resolve) => { release = resolve; });
+    const keys: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      keys.push(String(new Headers(init?.headers).get("Idempotency-Key")));
+      return held;
+    }));
+    const empty = shot({ shotRevisionId: SHOT2, shotId: SHOT2, episodeId: EP1, episodeNo: 1, ordinal: 3, videoPrompt: "" });
+    const other = shot({ shotRevisionId: SHOT3, shotId: SHOT3, episodeId: EP1, episodeNo: 1, ordinal: 4, videoPrompt: "" });
+    render(createElement(CreatorShotBoard, {
+      projectId: PROJECT,
+      initial: { ...board, shots: [empty, other] },
+      load: async () => { throw new Error("read failed"); },
+    }));
+    fireEvent.click(screen.getByRole("button", { name: /03/ }));
+    const fill = screen.getByRole("button", { name: "补齐视频提示词" });
+    fireEvent.click(fill);
+    fireEvent.click(fill);
+    expect(keys).toHaveLength(1);
+    expect((screen.getByRole("button", { name: "正在补齐…" }) as HTMLButtonElement).disabled).toBe(true);
+    release(json({ prompt: "镜头缓推，她打开红色信封" }));
+    await screen.findByText("视频提示词已补齐");
+    expect(screen.getByText("镜头缓推，她打开红色信封")).toBeTruthy();
+    await screen.findByText(/重新读取失败/);
+    expect(screen.queryByText(/待生成/)).toBeNull();
+    expect(screen.queryByText("分镜暂时没有载入")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
+    expect(keys).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: /04/ }));
+    expect(screen.queryByText("视频提示词已补齐")).toBeNull();
+    expect(screen.getByText(/待生成/)).toBeTruthy();
+  });
+
+  it("keeps a later shot's saved prompt when an earlier refresh finishes last", async () => {
+    const reads: Array<(value: CreatorBoard) => void> = [];
+    let writes = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      writes += 1;
+      return json({ prompt: writes === 1 ? "甲镜提示词" : "乙镜提示词", created: true });
+    }));
+    const first = shot({ shotRevisionId: SHOT2, shotId: SHOT2, episodeId: EP1, episodeNo: 1, ordinal: 3, videoPrompt: "" });
+    const second = shot({ shotRevisionId: SHOT3, shotId: SHOT3, episodeId: EP1, episodeNo: 1, ordinal: 4, videoPrompt: "" });
+    render(createElement(CreatorShotBoard, {
+      projectId: PROJECT,
+      initial: { ...board, shots: [first, second] },
+      load: () => new Promise<CreatorBoard>((resolve) => { reads.push(resolve); }),
+    }));
+    fireEvent.click(screen.getByRole("button", { name: /03/ }));
+    fireEvent.click(screen.getByRole("button", { name: "补齐视频提示词" }));
+    await waitFor(() => expect(reads).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: /04/ }));
+    fireEvent.click(screen.getByRole("button", { name: "补齐视频提示词" }));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    reads[1]!({ ...board, shots: [
+      { ...first, videoPrompt: "甲镜提示词" },
+      { ...second, videoPrompt: "乙镜提示词" },
+    ] });
+    reads[0]!({ ...board, shots: [
+      { ...first, videoPrompt: "甲镜提示词" },
+      { ...second, videoPrompt: "" },
+    ] });
+    await screen.findByText("乙镜提示词");
+    expect(screen.queryByRole("button", { name: "补齐视频提示词" })).toBeNull();
+    expect(screen.queryByText(/待生成/)).toBeNull();
+  });
 });
+
+function json(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } });
+}
