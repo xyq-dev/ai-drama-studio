@@ -20,7 +20,7 @@ import type { INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import { type Browser, type BrowserContext, type Locator, type Page, type Request, chromium } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AUTO_CREATION_PROMPT_VERSION, autoCreationNormalCalls, type AutoCreationFrozenInput } from "@ai-drama/contracts";
+import { AUTO_CREATION_CHECKS_V21, AUTO_CREATION_CHECKS_VERSION, AUTO_CREATION_PROMPT_VERSION, autoCreationNormalCalls, type AutoCreationFrozenInput } from "@ai-drama/contracts";
 import {
   AUTO_CREATION_MIGRATION,
   BASE_MIGRATIONS,
@@ -39,7 +39,7 @@ import {
   runMigrations,
   verifyTitleWritingAcceptanceDatabase,
 } from "@ai-drama/database";
-import { AutoCreationEngine, titleWritingProviderConfigs } from "@ai-drama/providers";
+import { AutoCreationEngine, hashAutoCreationInput, titleWritingProviderConfigs } from "@ai-drama/providers";
 import { autoFixtureTransport, type AutoFixtureExchange, type AutoFixturePlan } from "@ai-drama/providers/title-writing-fixtures";
 import { AppModule } from "../app.module";
 import { createWritingCreator } from "../../test/creator-browser-acceptance";
@@ -676,6 +676,60 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     // The story review entry stays reachable from the run.
     await page.getByRole("link", { name: "去作品中人工审核故事" }).waitFor();
     (evidence.flows as Record<string, unknown>).B2 = { stubSends: seen.length - before, creativeQuantities: true };
+  }, 240_000);
+
+  it("B-age: a story decade passes and an unsupported audience statistic still stops, without retries", async () => {
+    const start = async (secondViewingNeed: string) => {
+      plan = { secondViewingNeed };
+      await page.goto(`${WEB}/create`, { waitUntil: "domcontentloaded" });
+      await page.locator("#auto-idea").fill("80后当爹");
+      await page.getByRole("button", { name: "9:16 竖屏", exact: true }).click();
+      await page.getByRole("button", { name: "开始创作", exact: true }).click();
+      await page.waitForURL(/\/projects\/[0-9a-f-]{36}\/auto$/, { timeout: 30_000 });
+      return page.url().split("/").at(-2)!;
+    };
+    const before = seen.length;
+    const story = "看到80后当爹的日常困境";
+    const id = await start(story);
+    await expect.poll(() => headline().textContent(), { timeout: 90_000 }).toContain("剧本包已完成");
+    expect(seen.slice(before).map(({ stage }) => stage)).toEqual(["research", "directions", "bible", "outline", "episode:1", "review:1"]);
+    expect(seen[before + 1]!.user).toContain(story);
+    const [row] = await q<{ input_json: AutoCreationFrozenInput; calls_used: number }>(
+      "SELECT input_json, calls_used FROM auto_creation_run WHERE project_id = $1", [id]);
+    expect(row).toMatchObject({ input_json: { idea: "80后当爹 画面比例9:16。", checksVersion: AUTO_CREATION_CHECKS_VERSION,
+      episodeCount: 1, episodeSeconds: 60, callBudget: 12, revisionRounds: 2 }, calls_used: 6 });
+    await viewports("age-story", page.getByTestId("auto-download-md"), headline());
+
+    const rejectedId = await start("80后观众占比达到70%");
+    await expect.poll(() => headline().textContent(), { timeout: 90_000 }).toBe("没有完成");
+    const reason = page.getByText(/系统把第 2 条观看需求/u);
+    await reason.waitFor();
+    const technical = page.getByText(/^停在「/u);
+    expect(await technical.isVisible()).toBe(false);
+    // The separately collapsed call ledger still carries its original code.
+    expect(await page.getByText(/数量或排名缺少可核实的依据/u).count()).toBe(1);
+    expect(await page.getByTestId("auto-calls").textContent()).toContain("audience.viewingNeeds[1]");
+    expect(await page.getByRole("link", { name: "返回创作页", exact: true }).count()).toBe(0);
+    await page.getByText("查看检查详情", { exact: true }).click();
+    await technical.waitFor();
+    expect(await technical.textContent()).toContain("受众年龄或年龄段");
+    const [failed] = await q<{ id: string; input_json: AutoCreationFrozenInput; error_code: string; output_json: unknown }>(
+      "SELECT r.id, r.input_json, s.error_code, s.output_json FROM auto_creation_run r JOIN auto_creation_stage s ON s.run_id = r.id WHERE r.project_id = $1 AND s.stage_key = 'research'", [rejectedId]);
+    expect(failed).toMatchObject({ error_code: "unsourced_number@audience.viewingNeeds[1]:digits+market_statistic+audience_age", output_json: null });
+
+    // Recreate a stored checks.v21 rejection for the upgrade path. A page reload never resends it.
+    const frozen = { ...failed!.input_json, checksVersion: AUTO_CREATION_CHECKS_V21 };
+    await q("UPDATE auto_creation_run SET input_json = $2, input_hash = $3 WHERE id = $1",
+      [failed!.id, JSON.stringify(frozen), hashAutoCreationInput(rejectedId, frozen)]);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const restart = page.getByRole("link", { name: "返回创作页", exact: true });
+    await restart.waitFor();
+    await viewports("age-refused", reason, restart);
+    await restart.click();
+    await page.locator("#auto-idea").waitFor();
+    expect(seen.slice(before + 6).map(({ stage }) => stage)).toEqual(["research"]);
+    plan = {};
+    (evidence.flows as Record<string, unknown>).storyGeneration = { completedCalls: 6, rejectedCalls: 1, automaticResends: 0 };
   }, 240_000);
 
   it("B3: a share hidden in a verification plan stops research after one call; the page names the stage, field, meaning and rule, not the key", async () => {

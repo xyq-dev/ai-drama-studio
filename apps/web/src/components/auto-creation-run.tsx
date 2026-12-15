@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
+  AUTO_CREATION_CHECKS_VERSION,
   TITLE_WRITING_PROVIDER_LABELS,
+  autoErrorParts,
   autoStageEpisodeNo,
   autoRecoveryNote,
   readAutoStageRecovery,
@@ -36,6 +38,7 @@ import {
   autoCanUserRevise,
   autoErrorText,
   autoOutputRefused,
+  autoResearchAgeRefusal,
   autoResearchRejectionDiagnosticOf,
   autoResumeRefused,
   autoUserReviseRefused,
@@ -223,8 +226,18 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
     ? <span className={styles.warning} data-testid="auto-unverified-mark">（含未核实数字）</span> : null;
   const chosenIndex = directions && chosen ? directions.candidates.indexOf(chosen) : -1;
   const directionNotices = autoUnverifiedOf(directions).filter((item) => item.field.startsWith(`candidates[${String(chosenIndex)}].`));
-  const runError = autoErrorText(run.errorCode);
-  const rejected = run.stages.find((stage) => stage.state === "rejected" || stage.state === "unknown");
+  const canResume = autoCanResume(run);
+  const stopped = canResume ? run.stages.find((stage) => stage.state === "rejected" || stage.state === "unknown") : undefined;
+  // A run stores the bare rule. Show it once, with the stage's details, without swallowing an independent run error.
+  const runError = stopped?.errorCode && autoErrorParts(stopped.errorCode).code === run.errorCode ? null : autoErrorText(run.errorCode);
+  const ageRefusal = stopped ? autoResearchAgeRefusal(stopped) : null;
+  const offerRestart = ageRefusal && !pendingResume && run.checksVersion && run.checksVersion !== AUTO_CREATION_CHECKS_VERSION;
+  const stopDetail = stopped ? (
+    <p className={ageRefusal ? styles.helper : styles.error} role={ageRefusal ? undefined : "status"}>
+      停在「{autoStageLabel(stopped.stageKey)}」：{autoErrorText(stopped.errorCode)}
+    </p>
+  ) : null;
+  const actionNotice = actionError ? <p className={styles.error} role="alert">{actionError}</p> : null;
   const writing = run.state === "running" ? run.stages.find((stage) => stage.kind === "episode" && (stage.state === "submitted" || stage.state === "reserved")) : undefined;
   const writingEpisodeNo = writing ? autoStageEpisodeNo(writing.stageKey) : null;
   // After story_update_conflict the new package and the saved/reviewed story are different versions: show write + ack.
@@ -279,6 +292,47 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
           </ul>
         </header>
 
+        {canResume ? (
+          <section className={styles.card} aria-labelledby="auto-resume-title">
+            <h2 id="auto-resume-title" className={styles.sectionTitle}>{ageRefusal ? "研究与受众分析未通过" : "继续创作"}</h2>
+            {ageRefusal ? <p role="status">{ageRefusal}</p> : stopDetail}
+            {stopped && autoOutputRefused(stopped.errorCode) ? (
+              <p className={styles.helper} data-testid="auto-output-refused">
+                不是密钥或账户问题，不需要更换密钥。{!pendingResume ? "继续会重新发送这一步，产生新的计费调用，回答仍可能无法通过检查。" : null}
+              </p>
+            ) : null}
+            {offerRestart ? (
+              <p className={styles.helper}>继续会沿用旧检查规则。要用新规则，请回到创作页重新开始。新任务也可能产生费用。</p>
+            ) : null}
+            {pendingResume ? (
+              <p className={styles.warning} data-testid="auto-resume-pending">
+                上一次继续请求没有收到确认{pendingResume.confirmUncertainCallIds.length > 0 ? `（确认重发的调用：${pendingResume.confirmUncertainCallIds.join("、")}）` : ""}。
+                重试会原样发送同一个请求，不会换成新的确认；收到结果后才能发起新的继续。
+              </p>
+            ) : uncertain.length > 0 ? (
+              <label className={styles.check}>
+                <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+                有 {uncertain.length} 次调用结果不确定（{uncertain.join("、")}），可能已经计费。我确认可能重复计费，重新发送这一步。
+              </label>
+            ) : null}
+            {needsToken ? <input className={styles.input} aria-label="操作者令牌" type="password" value={token} onChange={(event) => setToken(event.target.value)} /> : null}
+            <div className={styles.actions}>
+              {offerRestart ? <a className={styles.primary} href="/create">返回创作页</a> : null}
+              <button className={offerRestart ? styles.secondary : styles.primary} type="button"
+                disabled={busy || (!pendingResume && uncertain.length > 0 && !confirmed)} onClick={resume}>
+                {pendingResume ? "重试上次继续请求" : "从已保存的阶段继续"}
+              </button>
+            </div>
+            {actionNotice}
+            {ageRefusal ? (
+              <details className={styles.more}>
+                <summary>查看检查详情</summary>
+                {stopDetail}
+              </details>
+            ) : null}
+          </section>
+        ) : null}
+
         <section className={autoStyles.section} aria-labelledby="auto-status-title" data-testid="auto-status">
           <h2 id="auto-status-title" className={styles.sectionTitle}>状态</h2>
           {writingEpisodeNo !== null ? <p role="status">正在写第 {writingEpisodeNo} 集</p> : null}
@@ -313,7 +367,10 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
           ) : null}
           {run.packageStatus === "ready" || run.state !== "running" ? (
             <>
-              <a className={styles.primary} href={client.packageUrl(projectId, run.runId, "markdown")} download data-testid="auto-download-md">下载剧本包（Markdown）</a>
+              <a className={run.packageStatus === "ready" ? styles.primary : styles.secondary}
+                href={client.packageUrl(projectId, run.runId, "markdown")} download data-testid="auto-download-md">
+                {run.packageStatus === "ready" ? "下载剧本包（Markdown）" : "下载当前进度（Markdown）"}
+              </a>
               <a className={styles.secondary} href={client.packageUrl(projectId, run.runId, "json")} download data-testid="auto-download-json">下载结构化数据（JSON）</a>
             </>
           ) : null}
@@ -460,32 +517,6 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
           </section>
         ) : null}
 
-        {autoCanResume(run) ? (
-          <section className={styles.resume} aria-labelledby="auto-resume-title">
-            <h2 id="auto-resume-title" className={styles.sectionTitle}>继续</h2>
-            {rejected ? <p>停在「{autoStageLabel(rejected.stageKey)}」：{autoErrorText(rejected.errorCode)}</p> : null}
-            {rejected && autoOutputRefused(rejected.errorCode) ? (
-              <p className={styles.helper} data-testid="auto-output-refused">
-                这是模型回答没有通过程序检查，不是密钥或账户问题，不需要更换密钥。继续会重新发送这一步，是一次新的计费调用，模型仍可能给出不合格的回答；程序不会自动重发或修格式。
-              </p>
-            ) : null}
-            {pendingResume ? (
-              <p className={styles.warning} data-testid="auto-resume-pending">
-                上一次继续请求没有收到确认{pendingResume.confirmUncertainCallIds.length > 0 ? `（确认重发的调用：${pendingResume.confirmUncertainCallIds.join("、")}）` : ""}。
-                重试会原样发送同一个请求，不会换成新的确认；收到结果后才能发起新的继续。
-              </p>
-            ) : uncertain.length > 0 ? (
-              <label className={styles.check}>
-                <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
-                有 {uncertain.length} 次调用结果不确定（{uncertain.join("、")}），可能已经计费。我确认可能重复计费，重新发送这一步。
-              </label>
-            ) : null}
-            {needsToken ? <input className={styles.input} aria-label="操作者令牌" type="password" value={token} onChange={(event) => setToken(event.target.value)} /> : null}
-            <button className={styles.primary} type="button" disabled={busy || (!pendingResume && uncertain.length > 0 && !confirmed)} onClick={resume}>
-              {pendingResume ? "重试上次继续请求" : "从已保存的阶段继续"}
-            </button>
-          </section>
-        ) : null}
         {canOfferPlaceScripts ? (
           <p className={styles.helper} data-testid="auto-place-scripts">
             {storyUpdateConflict
@@ -507,7 +538,7 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
               : "审核通过的故事和生成剧本时用的故事不同（审核时改过）。我确认仍按 AI 生成的分集剧本写入草稿，之后再自行修改。"}
           </label>
         ) : null}
-        {actionError ? <p className={styles.error} role="alert">{actionError}</p> : null}
+        {!canResume ? actionNotice : null}
 
         {storyProse?.length ? (
           <details className={`${autoStyles.section} ${autoStyles.episode}`} data-testid="auto-story-prose">
@@ -549,7 +580,7 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
                 {stage.scriptSave === "conflict" ? (
                   <span className={styles.warning} data-testid={`auto-script-save-${stage.stageKey}`}>这一集作品里已有剧本，没有覆盖（AI 版本保留在剧本包中）</span>
                 ) : null}
-                {stage.errorCode && stage.state !== "completed" ? <span className={styles.stepError}>{autoErrorText(stage.errorCode)}</span> : null}
+                {stage !== stopped && stage.errorCode && stage.state !== "completed" ? <span className={styles.stepError}>{autoErrorText(stage.errorCode)}</span> : null}
                 {stage === researchStage && researchRejectionDiagnostic ? (
                   <span className={styles.helper} data-testid="auto-rejection-diagnostic">
                     拒收片段「{researchRejectionDiagnostic.excerpt}」{researchRejectionDiagnostic.truncated ? "（片段已截断）" : ""}

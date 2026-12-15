@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  AUTO_CREATION_CHECKS_V21,
+  AUTO_CREATION_CHECKS_VERSION,
   AUTO_CREATION_DIRECTIONS_SCHEMA,
+  AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   autoCreationConstraintsSchema,
   type AutoCreationFrozenInput,
 } from "@ai-drama/contracts";
 import { OCEAN_ENGINE_ENTRY_URLS, collectSources } from "./auto-creation-sources";
-import { buildAutoCreationPrompt, validateAutoStageOutput, type AutoCreationContext } from "./auto-creation";
+import { buildAutoCreationPrompt, validateAutoStageOutput, validateAutoStageOutputWithRecovery, type AutoCreationContext } from "./auto-creation";
 import { autoReferenceCatalog, autoReferenceCatalogOf } from "./auto-creation-references";
 import { builtInSources } from "./auto-creation-sources";
 
@@ -73,6 +76,94 @@ function limitedStored(): unknown {
 }
 
 const hypothesis = (statement: string, howToVerify = "上线后用真实观看数据对比。") => ({ hypotheses: [{ id: "H1", statement, howToVerify }] });
+
+describe("checks v22: a story generation is not evidence of viewer demographics", () => {
+  const run = input({ promptVersion: AUTO_CREATION_PROMPT_VERSION, checksVersion: AUTO_CREATION_CHECKS_VERSION,
+    idea: "80后当爹 画面比例9:16。", revisionRounds: 2, callBudget: 12 });
+  const old = { ...run, checksVersion: AUTO_CREATION_CHECKS_V21 };
+  const story = "看到80后当爹的日常困境";
+  const needs = (extra: string) => ({ primary: "想看亲子故事的成年观众", viewingNeeds: ["看到父女和解", extra], emotionalAppeals: ["理解父亲"] });
+  const check = (extra: string, frozen = run) => validateAutoStageOutputWithRecovery("research",
+    limited({ audience: needs(extra) }), frozen, context(frozen));
+
+  it("reproduces the reported field and code on v21 without changing its prompt or accepting its output", () => {
+    expect(check(story, old)).toMatchObject({ ok: false, code: "unsourced_number", field: "audience.viewingNeeds[1]",
+      category: "digits", semantic: "market_statistic", rule: "audience_age" });
+    expect(buildAutoCreationPrompt("research", old, context(old)).user).not.toContain("区分角色与观众");
+    expect(buildAutoCreationPrompt("research", run, context(run)).user).toContain("勿从题材推断观众");
+  });
+
+  it.each([story, "希望看到八零后父亲的育儿日常", "剧中８０后奶爸的困境", "主角是 80 后", "感受《80后当爹》的亲子冲突"])(
+    "retains the story wording verbatim without recovery: %s", (text) => {
+      const result = check(text);
+      expect(result).toMatchObject({ ok: true, output: { audience: needs(text), unverified: [] } });
+      expect(result).not.toHaveProperty("recovery");
+    });
+
+  it.each([
+    "80后观众", "待验证：80后父亲更喜欢亲子故事", "拟面向80后当爹的人群", "数据显示，80后父亲的故事很受欢迎",
+    "主角是80后，观众也是80后", "90后当爹的困境", "主角是1980后", "角色是80后观众", "80后当爹的人最爱看短剧",
+    "25至35岁的观众", "本剧主角是80后，七成观众喜欢", "80后当爹的故事，排名第一。",
+  ])("the idea does not unlock a demographic, result, ranking or another decade: %s", (text) => {
+    const result = validateAutoStageOutput("research", limited({ audience: needs(text) }), run, context(run));
+    expect(result).toMatchObject({ ok: false, code: "unsourced_number", field: "audience.viewingNeeds[1]" });
+  });
+
+  it.each([
+    "目标观众包括80后当爹的新手爸爸", "观众群体中有不少八零后当爸的男性", "拟面向一位８０后父亲",
+    "主要受众包括80后父亲和有相同经历的家长", "80后当爹的新手父亲", "观众包括80后当爹的爸爸，主角也是父亲",
+  ])("requires positive story context for an age in the primary audience: %s", (primary) => {
+    const content = limited({ audience: { ...needs(story), primary } });
+    expect(validateAutoStageOutputWithRecovery("research", content, run, context(run))).toMatchObject({
+      ok: false, code: "unsourced_number", field: "audience.primary", rule: "audience_age",
+    });
+  });
+
+  it("keeps strict evidence requirements for citations and for ideas without that story setting", () => {
+    for (const idea of ["", "1980后", "父女和解 画面比例9:16。"]) {
+      const other = { ...run, idea };
+      expect(validateAutoStageOutput("research", limited({ audience: needs(story) }), other, context(other)))
+        .toMatchObject({ ok: false, rule: "audience_age" });
+    }
+    const cited = sourced({ audience: { ...needs(story), basis: "sourced", sourceIds: ["S-KB-CRAFT"] } });
+    expect(validateAutoStageOutputWithRecovery("research", cited, run, sourcedContext(run))).toMatchObject({ ok: false });
+    const unsupported = sourced({ audience: { ...needs("拟纳入35岁观众"), basis: "hypothesis", sourceIds: [] } });
+    expect(validateAutoStageOutputWithRecovery("research", unsupported, run, sourcedContext(run)))
+      .toMatchObject({ ok: false, rule: "audience_age" });
+  });
+
+  it("can remove an isolated age interval from extra needs only, never a second quantity", () => {
+    expect(check("拟满足25-35岁观众的期待")).toMatchObject({ ok: true, recovery: { kind: "research_age_removed" },
+      output: { audience: { viewingNeeds: ["看到父女和解"] } } });
+    expect(check("拟满足25-35岁观众的期待，吸引100人")).toMatchObject({ ok: false });
+    expect(check("拟满足25-35岁观众的期待", old)).toMatchObject({ ok: false });
+  });
+
+  it("omits only unsupported optional list items, rechecking shifted indexes and other repairs", () => {
+    const audience = { ...needs("希望满足35岁观众的需求"), emotionalAppeals: ["90后观众", "80后观众", "亲情"] };
+    const result = validateAutoStageOutputWithRecovery("research", limited({ audience, ...hypothesis("三名学生观众更喜欢反转。"),
+      contentStructure: [{ referenceId: null, application: { pattern: "主角主动选择", why: "观众能在30秒内理解冲突。" } }] }), run, context(run));
+    expect(result).toMatchObject({ ok: true, recovery: { kind: "research_age_removed", rationaleRemoved: true, hypothesisRemoved: true },
+      output: { hypotheses: [], audience: { primary: audience.primary, viewingNeeds: ["看到父女和解"], emotionalAppeals: ["亲情"] } } });
+  });
+
+  it("refuses missing required content, mixed statistics, results and unrelated errors after a correction", () => {
+    const audience = needs("80后观众");
+    for (const data of [
+      { audience: { ...audience, primary: "80后观众" } },
+      { audience: { ...audience, viewingNeeds: ["80后观众"] } },
+      { audience: { ...audience, emotionalAppeals: ["35岁观众"] } },
+      { audience: needs("80后观众，过半喜欢反转") }, { audience: needs("目标人群为80后，用户增长最快") },
+      { audience: needs("80后观众占比达到70%") }, { audience: needs("80后观众排名第一") },
+      { audience: needs("数据显示80后观众更喜欢亲子剧情") }, { audience: needs("80后观众想看全剧共三集") },
+      { audience, opportunities: ["七成观众偏爱反转"] }, { audience, extra: [] },
+    ]) {
+      const result = validateAutoStageOutputWithRecovery("research", limited(data), run, context(run));
+      expect(result).toMatchObject({ ok: false });
+      expect(result).not.toHaveProperty("recovery");
+    }
+  });
+});
 
 describe("A. creative quantities and plans are not market claims", () => {
   // The three samples Codex reproduced against the deployed checks (each refused as chinese_numeral before v3).
@@ -326,6 +417,15 @@ describe("C. a pending marker covers only its own judgement; the frozen audience
       differentiation: "d", productionDifficulty: "low", difficultyNote: "n", audienceFit: "契合想看小人物扳回一局的观众（假设 H1）", evidenceIds: ["H1"],
       ratings: { audienceFit: 4, conflictStrength: 4, originality: 4, feasibility: 4, constraintFit: 4 }, ...fields,
     })),
+  });
+
+  it("checks the decade again in the directions stage", () => {
+    const run = input({ checksVersion: AUTO_CREATION_CHECKS_VERSION, promptVersion: AUTO_CREATION_PROMPT_VERSION, idea: "80后当爹" });
+    const ctx = { ...context(run), research: limitedStored() as never };
+    const check = (audienceFit: string) => validateAutoStageOutput("directions", directions({ audienceFit,
+      differentiation: "聚焦80后父亲的困境" }), run, ctx);
+    expect(check("主角是80后，亲子冲突可能引发共鸣。")).toMatchObject({ ok: true });
+    expect(check("拟面向80后观众。")).toMatchObject({ ok: false, rule: "audience_age" });
   });
 
   // Each passed the reviewed head (5046fb6): a plan word anywhere in the sentence unlocked the audience finding next to it.

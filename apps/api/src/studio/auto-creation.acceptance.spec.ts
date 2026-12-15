@@ -681,6 +681,34 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     (evidence.v5Refused as Record<string, unknown>)[flag] = { runId, stageError: code };
   });
 
+  it("checks v22: drops an unsupported extra age description without persisting it or sending research twice", async () => {
+    const extra = "满足35岁观众的期待";
+    const before = seen.length;
+    const { svc, settle } = service({ transport: autoFixtureTransport({ seen, plan: { secondViewingNeed: extra } }) });
+    const id = await project(1);
+    const request = { idea: "80后当爹 画面比例9:16。", revisionRounds: 2, callBudget: 12 };
+    const started = await svc.start(id, request, TOKEN, ctx("v22-age"));
+    expect(started.status).toBe(201);
+    const runId = runOf(started.body).runId;
+    await settle();
+    const reload = service();
+    await reload.engine.maintain();
+    const run = runOf((await reload.svc.get(id, runId)).body);
+    expect(run).toMatchObject({ state: "completed", checksVersion: AUTO_CREATION_CHECKS_VERSION, callsUsed: 6, packageStatus: "ready" });
+    const recovery = { kind: "research_age_removed", rationaleRemoved: false, hypothesisRemoved: false };
+    expect(run.stages.find(({ stageKey }) => stageKey === "research")).toMatchObject({
+      recovery, output: { audience: { viewingNeeds: ["一集内看到结果"] } },
+    });
+    const json = (await reload.svc.package(id, runId, "json")).download!.text;
+    expect(JSON.parse(json)).toMatchObject({ recoveries: [{ stageKey: "research", ...recovery }] });
+    const rows = await q("SELECT * FROM auto_creation_stage WHERE run_id = $1", [runId]);
+    expect(JSON.stringify([rows, json, seen.slice(before)])).not.toContain(extra);
+    expect((await reload.svc.start(id, request, TOKEN, ctx("v22-age"))).status).toBe(200);
+    await reload.settle();
+    expect(seen.slice(before).map(({ stage }) => stage)).toEqual(["research", "directions", "bible", "outline", "episode:1", "review:1"]);
+    evidence.audienceAgeRecovery = { calls: run.callsUsed, recovery };
+  });
+
   it("checks v21: a rejected fourth audience hypothesis is discarded before storage, reload and export without a second research call", async () => {
     const kept = ["H1", "H2", "H3"].map((id) => ({ id, statement: "待验证反转能否吸引观众。", howToVerify: "比较不同结尾的反馈。" }));
     const response = chatCompletionsAnswer({

@@ -133,18 +133,20 @@ export const AUTO_CREATION_SELECTION_RULES = "ads.auto-creation.selection-rules.
  * v20: automatic creation may remove an unsupported viewing-time rationale in limited planning or compact short
  * asset lists locally, then rerun the entire original validation before accepting the stage. No extra model calls.
  * v21: in limited planning, remove optional hypotheses with unsupported audience counts and revalidate the answer.
+ * v22: distinguish a story generation from audience demographics and omit unsupported age-only extras in limited planning.
  */
 export const AUTO_CREATION_CHECKS_V17 = "ads.auto-creation.checks.v17" as const;
 export const AUTO_CREATION_CHECKS_V20 = "ads.auto-creation.checks.v20" as const;
 export const AUTO_CREATION_CHECKS_V21 = "ads.auto-creation.checks.v21" as const;
-export const AUTO_CREATION_CHECKS_VERSION = AUTO_CREATION_CHECKS_V21;
+export const AUTO_CREATION_CHECKS_V22 = "ads.auto-creation.checks.v22" as const;
+export const AUTO_CREATION_CHECKS_VERSION = AUTO_CREATION_CHECKS_V22;
 /** Every checks version a stored run or review may carry. */
 export type AutoCreationChecksVersion = "ads.auto-creation.checks.v1" | "ads.auto-creation.checks.v2" | "ads.auto-creation.checks.v3"
   | "ads.auto-creation.checks.v4" | "ads.auto-creation.checks.v5" | "ads.auto-creation.checks.v6" | "ads.auto-creation.checks.v7"
   | "ads.auto-creation.checks.v8" | "ads.auto-creation.checks.v9" | "ads.auto-creation.checks.v10" | "ads.auto-creation.checks.v11"
   | "ads.auto-creation.checks.v12" | "ads.auto-creation.checks.v13" | "ads.auto-creation.checks.v14" | "ads.auto-creation.checks.v15"
   | "ads.auto-creation.checks.v16" | typeof AUTO_CREATION_CHECKS_V17 | "ads.auto-creation.checks.v18" | "ads.auto-creation.checks.v19"
-  | typeof AUTO_CREATION_CHECKS_V20 | typeof AUTO_CREATION_CHECKS_V21;
+  | typeof AUTO_CREATION_CHECKS_V20 | typeof AUTO_CREATION_CHECKS_V21 | typeof AUTO_CREATION_CHECKS_V22;
 /**
  * v4: the answer contract follows the run's saved research mode. limited: the model writes hypotheses, the audience as
  * text, content structures and opportunities only; the server assembles the rest (no facts, no observations, the
@@ -1204,12 +1206,18 @@ export type AutoCreationScriptSave = "pending" | "saved" | "conflict";
 export type AutoStageRecovery =
   | { kind: "research_planning" }
   | { kind: "research_hypotheses_removed"; rationaleRemoved: boolean }
+  | { kind: "research_age_removed"; rationaleRemoved: boolean; hypothesisRemoved: boolean }
   | { kind: "asset_needs_compacted"; sceneNos: number[] };
 
 /** Fixed display text for the run page and the downloadable record. No raw model rationale. */
 export function autoRecoveryNote(stageKey: string, recovery: AutoStageRecovery): { title: string; text: string } {
   if (recovery.kind === "research_planning") {
     return { title: "研究与受众分析", text: "已移除缺少依据的观看时长判断，按创意策划继续。" };
+  }
+  if (recovery.kind === "research_age_removed") {
+    const removed = ["受众年龄描述", ...(recovery.hypothesisRemoved ? ["观众人数假设"] : []),
+      ...(recovery.rationaleRemoved ? ["观看时长判断"] : [])];
+    return { title: "研究与受众分析", text: `已移除缺少依据的${removed.join("、")}，按创意策划继续。` };
   }
   if (recovery.kind === "research_hypotheses_removed") {
     const removed = recovery.rationaleRemoved ? "观众人数假设和观看时长判断" : "观众人数假设";
@@ -1229,15 +1237,24 @@ export function readAutoStageRecovery(stageKey: string, state: AutoCreationStage
   if (state !== "completed" || !output || !value || typeof value !== "object" || Array.isArray(value)
     || !Object.hasOwn(value, "kind")) return null;
   const { kind, sceneNos: raw } = value as Record<string, unknown>;
-  if (kind === "research_planning" || kind === "research_hypotheses_removed") {
+  if (kind === "research_planning" || kind === "research_hypotheses_removed" || kind === "research_age_removed") {
     if (stageKey !== "research" || output.schema !== AUTO_CREATION_RESEARCH_SCHEMA
       || output.serverRecord?.executedWith?.answerContract !== "limited" || output.serverRecord.marketEvidence?.status !== "unavailable") return null;
     if (kind === "research_planning") return Object.keys(value).length === 1 ? { kind } : null;
-    const { rationaleRemoved } = value as Record<string, unknown>;
-    return Object.keys(value).length === 2 && Object.hasOwn(value, "rationaleRemoved") && typeof rationaleRemoved === "boolean"
-      && output.serverRecord.executedWith.checksVersion === AUTO_CREATION_CHECKS_V21
-      && Array.isArray(output.hypotheses) && output.hypotheses.length < 8
-      ? { kind, rationaleRemoved } : null;
+    const { rationaleRemoved, hypothesisRemoved } = value as Record<string, unknown>;
+    if (!Object.hasOwn(value, "rationaleRemoved") || typeof rationaleRemoved !== "boolean") return null;
+    const version = output.serverRecord.executedWith.checksVersion;
+    const canHaveRemovedHypothesis = Array.isArray(output.hypotheses) && output.hypotheses.length < 8;
+    if (kind === "research_age_removed") {
+      const lists = [output.audience?.viewingNeeds, output.audience?.emotionalAppeals];
+      return version === AUTO_CREATION_CHECKS_V22 && Object.keys(value).length === 3
+        && Object.hasOwn(value, "hypothesisRemoved") && typeof hypothesisRemoved === "boolean"
+        && (!hypothesisRemoved || canHaveRemovedHypothesis)
+        && lists.every((list) => Array.isArray(list) && list.length > 0 && list.length <= 5) && lists.some((list) => list.length < 5)
+        ? { kind, rationaleRemoved, hypothesisRemoved } : null;
+    }
+    return Object.keys(value).length === 2 && canHaveRemovedHypothesis
+      && (version === AUTO_CREATION_CHECKS_V21 || version === AUTO_CREATION_CHECKS_V22) ? { kind, rationaleRemoved } : null;
   }
   const episodeNo = autoStageEpisodeNo(stageKey);
   if (kind !== "asset_needs_compacted" || Object.keys(value).length !== 2 || !Object.hasOwn(value, "sceneNos")
@@ -1589,6 +1606,8 @@ export interface AutoCreationRunView {
   projectId: string;
   inputVersion: typeof AUTO_CREATION_INPUT_SCHEMA;
   promptVersion: string;
+  /** Frozen on creation. Older API responses may omit it. */
+  checksVersion?: AutoCreationChecksVersion;
   idea: string;
   constraints: AutoCreationConstraints;
   episodeCount: number;

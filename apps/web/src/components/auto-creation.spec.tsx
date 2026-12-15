@@ -2,7 +2,7 @@
 // "AI 自动创作" start card and run page. Simulated interface tests: fetch is mocked; no browser, API or model.
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AutoCreationOptionsView, AutoCreationRunView } from "@ai-drama/contracts";
+import { AUTO_CREATION_CHECKS_V21, AUTO_CREATION_CHECKS_VERSION, type AutoCreationOptionsView, type AutoCreationRunView } from "@ai-drama/contracts";
 import { fixtureAutoBible, fixtureAutoEpisode, fixtureAutoOutline } from "@ai-drama/providers/title-writing-fixtures";
 import { AutoCreationStatus } from "./auto-creation-status";
 import { AutoCreationStart } from "./auto-creation-start";
@@ -1021,6 +1021,60 @@ describe("AI 自动创作 run page", () => {
     expect(note).toContain("新的计费调用");
     expect(screen.getByTestId("auto-quality").textContent).toContain("未完成");
     expect(document.body.textContent).not.toContain("认证失败");
+  });
+
+  it.each([
+    [AUTO_CREATION_CHECKS_V21, true],
+    [AUTO_CREATION_CHECKS_VERSION, false],
+    [undefined, false],
+  ] as const)("explains one audience-age stop and only offers a fresh start for a known older run (%s)", async (checksVersion, restart) => {
+    const failed = run({
+      ...(checksVersion ? { checksVersion } : {}),
+      idea: "80后当爹 画面比例9:16。", state: "failed", errorCode: "unsourced_number", quality: "pending", storySave: "pending",
+      storyRevisionId: null, packageStatus: "incomplete", callsUsed: 1, openIssues: [],
+      stages: [run().stages[0]!, {
+        stageKey: "research", kind: "research", state: "rejected", attemptNo: 1,
+        errorCode: "unsourced_number@audience.viewingNeeds[1]:digits+market_statistic+audience_age",
+        output: null, upstreamChanged: false, supersededBy: null, scriptSave: null, scriptRevisionId: null,
+      }],
+    });
+    const calls = server(options(), () => json({ run: failed }));
+    render(<AutoCreationRun projectId={P1} />);
+    const panel = await screen.findByRole("region", { name: "研究与受众分析未通过" });
+    expect(within(panel).getByRole("status").textContent).toContain("第 2 条观看需求中的数字当作观众年龄");
+    expect(panel.textContent).toContain("后续阶段尚未发送");
+    expect(panel.textContent).not.toContain("80后");
+    expect(panel.textContent).toContain("新的计费调用");
+    expect(within(panel).getByRole("button", { name: "从已保存的阶段继续" })).toBeTruthy();
+    const back = within(panel).queryByRole("link", { name: "返回创作页" });
+    expect(back?.getAttribute("href")).toBe(restart ? "/create" : undefined);
+    expect(panel.textContent?.includes("继续会沿用旧检查规则")).toBe(restart);
+    expect(panel.textContent?.includes("新任务也可能产生费用")).toBe(restart);
+    expect(screen.getByTestId("auto-download-md").textContent).toContain("下载当前进度");
+    const toggle = screen.getByText("查看检查详情");
+    const details = toggle.closest("details")!;
+    expect(details.open).toBe(false);
+    fireEvent.click(toggle);
+    expect(details.open).toBe(true);
+    expect(details.textContent).toContain("audience.viewingNeeds[1]");
+    expect(details.textContent).toContain("受众年龄或年龄段");
+    expect(document.body.textContent?.match(/数量或排名缺少可核实的依据/gu)).toHaveLength(1);
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
+  });
+
+  it("retains separate run-level warnings and never hides a blocked stage's details behind a missing resume", async () => {
+    const blocked = run({
+      state: "needs_attention", errorCode: "prompt_too_large", resumeBlock: "prompt_too_large", packageStatus: "incomplete",
+      quality: "pending", storySave: "pending", storyRevisionId: null, openIssues: [], stages: [{
+        stageKey: "research", kind: "research", state: "rejected", attemptNo: 1, output: null, upstreamChanged: false,
+        supersededBy: null, scriptSave: null, scriptRevisionId: null, errorCode: "unsourced_number@limitations[0]:digits",
+      }],
+    });
+    server(options(), () => json({ run: blocked }));
+    render(<AutoCreationRun projectId={P1} />);
+    expect((await screen.findByTestId("auto-status")).textContent).toContain("超过了输入长度上限");
+    expect(screen.getByTestId("auto-stages").textContent).toContain("limitations[0]");
+    expect(screen.queryByRole("button", { name: "从已保存的阶段继续" })).toBeNull();
   });
 
   it("checks v3: a refusal says what the number was taken for and the sub-rule, never blames the model or the key outright", async () => {
