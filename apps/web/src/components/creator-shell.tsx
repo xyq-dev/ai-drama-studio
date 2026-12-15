@@ -36,10 +36,11 @@ type CreatorShellProps = {
   /** Full-width production workspaces share this shell without the works/category sidebar. */
   navigationMode?: "sidebar" | "top";
   topNavigation?: ReactNode;
+  workbenchHeader?: ReactNode;
 };
 
 /** Presentation frame only. The existing editors own all project state and business actions. */
-export function CreatorShell({ children, activePath, workspaceNavigation, headerContent, navigationMode = "sidebar", topNavigation }: CreatorShellProps) {
+export function CreatorShell({ children, activePath, workspaceNavigation, headerContent, navigationMode = "sidebar", topNavigation, workbenchHeader }: CreatorShellProps) {
   const [open, setOpen] = useState(false);
   const [wide, setWide] = useState(true);
   const [collapsed, setCollapsed] = useState(false);
@@ -107,7 +108,7 @@ export function CreatorShell({ children, activePath, workspaceNavigation, header
 
   if (navigationMode === "top") return <div className={`creator-app ${styles.shell} ${styles.topShell}`} data-ui="hongguo" data-navigation="top">
     <a className={styles.skip} href="#main">跳到正文</a>
-    <header className={styles.productionHeader} aria-label="工作区页眉">
+    {workbenchHeader ?? <header className={styles.productionHeader} aria-label="工作区页眉">
       <div className={styles.productionIdentity}><a className={styles.productionBrand} href="/studio" aria-label="红果，返回我的作品">红果</a>
         {selectedPath !== "/" && <a className={styles.backToWorks} href="/studio"><span aria-hidden="true">←</span>返回作品</a>}
       </div>
@@ -115,7 +116,7 @@ export function CreatorShell({ children, activePath, workspaceNavigation, header
       <details ref={account} className={styles.productionAccount} onKeyDown={(event) => { if (event.key === "Escape" && account.current) { account.current.open = false; account.current.querySelector("summary")?.focus(); } }}>
         <summary>我的账号</summary><div className={styles.accountMenu}><AccountControl variant="drawer" /><a href="/account">打开账号与用量</a></div>
       </details>
-    </header>
+    </header>}
     {topNavigation ? <div className={styles.productionNavigation}>{topNavigation}</div> : null}
     <div id="main" tabIndex={-1}>{children}</div>
   </div>;

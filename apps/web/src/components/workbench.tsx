@@ -237,6 +237,7 @@ function focusQuery(focus: Focus): string {
   params.set("focus", focus.kind);
   if ("episodeNo" in focus) params.set("episode", String(focus.episodeNo));
   if ("sceneId" in focus) params.set("scene", focus.sceneId);
+  if (focus.kind === "character" && focus.characterId) params.set("character", focus.characterId);
   if ("shotId" in focus) params.set("shot", focus.shotId);
   return params.toString();
 }
@@ -309,7 +310,10 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
     else if (kind === "episode-compose") setFocus({ kind, episodeNo });
     else if (kind === "scene" && sceneId) setFocus({ kind, episodeNo, sceneId });
     else if (kind === "shot" && sceneId && shotId) setFocus({ kind, episodeNo, sceneId, shotId });
-    else if (kind === "character" || kind === "location" || kind === "story") setFocus({ kind });
+    else if (kind === "character") {
+      const id = params.get("character") ?? "";
+      setFocus(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? { kind, characterId: id } : { kind });
+    } else if (kind === "location" || kind === "story") setFocus({ kind });
     setFocusInitialized(true);
   }, []);
 
@@ -389,6 +393,7 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
             <EntityPane
               project={project}
               kind={focus.kind}
+              focus={focus.kind === "character" && focus.characterId ? { entityId: focus.characterId, nonce: 1 } : null}
               page={focus.kind === "character" ? characters : locations}
               episodes={episodes}
               onMore={() => void more(focus.kind === "character" ? "characters" : "locations")}

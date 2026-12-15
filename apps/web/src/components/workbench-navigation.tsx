@@ -10,7 +10,7 @@ export type WorkbenchFocus =
   | { kind: "story" }
   | { kind: "script"; episodeNo: number }
   | { kind: "episode-compose"; episodeNo: number }
-  | { kind: "character" }
+  | { kind: "character"; characterId?: string }
   | { kind: "location" }
   | { kind: "scene"; episodeNo: number; sceneId: string }
   | { kind: "shot"; episodeNo: number; sceneId: string; shotId: string };

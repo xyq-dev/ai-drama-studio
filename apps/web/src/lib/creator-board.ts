@@ -18,11 +18,16 @@ export interface BoardLine {
   status: "ready" | "stale" | "missing" | "unassigned" | "generating" | "failed";
 }
 
+type StorageProvider = "mock-object-store" | "s3";
+
 export interface BoardShot {
   shotRevisionId: string;
   shotId: string;
   episodeId: string;
   episodeNo: number;
+  sceneId?: string;
+  sceneNo?: number;
+  plannedDurationMs?: number | null;
   sceneHeading: string;
   ordinal: number;
   label: string;
@@ -35,9 +40,10 @@ export interface BoardShot {
   scenePrompt: string;
   videoPrompt: string;
   imageAssetId: string | null;
+  imageStorage?: StorageProvider;
   imageStatus: "ready" | "pending" | "failed" | "missing";
   characters: string[];
-  characterOptions?: Array<{ id: string; name: string }>;
+  characterOptions?: Array<{ id: string; name: string; assetId?: string | null }>;
   location: string | null;
   lines: BoardLine[];
 }
@@ -55,6 +61,7 @@ export interface CreatorBoard {
   voiceNote: string | null;
   shots: BoardShot[];
   voices: CatalogVoiceChoice[];
+  voiceNames?: Record<string, string>;
 }
 
 export interface Playback {
@@ -74,8 +81,8 @@ export interface EpisodeVoiceChoice {
 const VOICE_KEY = "ads.episode-voice.v1";
 const REGEN_KEY = "ads.board.regen.v1";
 
-export function assetContentUrl(assetId: string): string {
-  return `/api/v1/assets/${encodeURIComponent(assetId)}/content`;
+export function assetContentUrl(assetId: string, storage: StorageProvider = "s3"): string {
+  return `/api/v1/${storage === "s3" ? "real-media/" : ""}assets/${encodeURIComponent(assetId)}/content`;
 }
 
 export function formatSpeechSeconds(ms: number): string {
@@ -141,7 +148,7 @@ export function durationLabel(ms: number | null | undefined, hint: string | null
 }
 
 export function shotLabel(action: string, shotType: string, ordinal: number): string {
-  const text = action.trim().replace(/\s+/g, " ");
+  const text = action.trim().replace(/\s+/g, " ").split(/[，。！？]/u)[0] || action.trim();
   if (text) return text.length > 12 ? `${text.slice(0, 12)}…` : text;
   return shotType.trim() || `镜头 ${String(ordinal)}`;
 }
@@ -266,8 +273,8 @@ interface StoryboardSource {
   videoPrompt?: string | null;
   sourceScene: string;
   location: string | null;
-  characters: Array<{ id: string; name: string }>;
-  candidates: Array<{ kind: string; status: string }>;
+  characters: Array<{ id: string; name: string; assetId?: string | null }>;
+  candidates: Array<{ id?: string; kind: string; status: string; storageProvider?: StorageProvider }>;
   selectedAssetId: string | null;
 }
 
@@ -279,7 +286,7 @@ export interface ShotSource {
   storyboard?: StoryboardSource;
 }
 
-function speakerOf(binding: SpeechBinding | undefined, characters: Array<{ id: string; name: string }>, catalog: SpeechVoice[]) {
+function speakerOf(binding: SpeechBinding | undefined, characters: Array<{ id: string; name: string; assetId?: string | null }>, catalog: SpeechVoice[]) {
   if (!binding) return { speakerId: "", speakerName: "对白" };
   const { speakerId, currentRevision: voice } = binding;
   const speakerName = speakerId === "narrator" ? "旁白" : characters.find((item) => item.id === speakerId)?.name ?? "角色";
@@ -311,7 +318,7 @@ export function assembleShot(
       const binding = bindings.find((item) => item.currentRevision.id === line.speakerBindingRevisionId);
       const speaker = speakerOf(binding, view?.characters ?? [], catalog);
       lines.push({
-        key: line.lineId,
+        key: `${shotRevisionId}:${line.lineId}`,
         lineId: line.lineId,
         lineInputRevisionId: line.lineInputRevisionId,
         shotRevisionId,
@@ -344,6 +351,7 @@ export function assembleShot(
   const videoPrompt = view?.videoPrompt?.trim() ?? "";
   return {
     shotRevisionId,
+    plannedDurationMs: view?.plannedDurationMs ?? null,
     shotId: source.shotId ?? source.entityId,
     episodeId: episode.id,
     episodeNo: episode.episodeNo,
@@ -362,6 +370,7 @@ export function assembleShot(
     characterOptions: view?.characters ?? [],
     location: view?.location ?? null,
     lines,
+    imageStorage: view?.candidates.find(item => item.kind === "IMAGE" && item.id === view.selectedAssetId)?.storageProvider,
     ...image,
   };
 }
@@ -409,7 +418,8 @@ export async function loadBoard(loaders: BoardLoaders): Promise<CreatorBoard> {
   let incomplete = false;
   for (const episode of episodePage.items) {
     const scenes = await collect((cursor) => loaders.scenes(episode.id, cursor));
-    for (const scene of scenes) {
+    let ordinal = 0;
+    for (const [sceneIndex, scene] of scenes.entries()) {
       const sceneId = idOf(scene);
       if (!sceneId) continue;
       const page = await collect((cursor) => loaders.shots(episode.id, sceneId, cursor));
@@ -426,7 +436,11 @@ export async function loadBoard(loaders: BoardLoaders): Promise<CreatorBoard> {
             incomplete = true;
           }
         }
-        shots.push(assembleShot(episode, source, bindings, plan, takes, capabilities?.voices));
+        // A shot ordinal can restart in each scene. Number the episode once for both display and export.
+        shots.push({
+          ...assembleShot(episode, source, bindings, plan, takes, capabilities?.voices),
+          sceneId, sceneNo: sceneIndex + 1, ordinal: ++ordinal,
+        });
       }
     }
   }
@@ -436,5 +450,6 @@ export async function loadBoard(loaders: BoardLoaders): Promise<CreatorBoard> {
     voiceNote: [unavailable, incomplete ? "部分对白的配音状态没有读到，对白和剧本仍在。" : null].filter(Boolean).join(" ") || null,
     shots,
     voices,
+    voiceNames: Object.fromEntries(bindings.map(({ speakerId, currentRevision }) => [speakerId, currentRevision.name])),
   };
 }

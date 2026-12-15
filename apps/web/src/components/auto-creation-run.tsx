@@ -267,8 +267,10 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
         <header className={styles.runHeader}>
           <p className={styles.eyebrow}>AI 自动创作</p>
           <h1 className={styles.heading} data-testid="auto-headline">{autoHeadline(run)}</h1>
-          <a className={styles.textLink} href={`/projects/${projectId}/film`}>打开自动制作工作台</a>
-          <a className={styles.textLink} href={`/projects/${projectId}/board`}>查看分镜与配音</a>
+          <nav className="flex flex-wrap items-center gap-x-5" aria-label="创作入口">
+            <a className={styles.textLink} href={`/projects/${projectId}/board`}>创作工作台 · 查看分镜与配音</a>
+            <a className={styles.textLink} href={`/projects/${projectId}/film`}>打开自动制作工作台</a>
+          </nav>
           <ul className={autoStyles.list}>
             <li>模型：{PROVIDER_LABELS[run.providerKey] ?? run.providerKey} · {run.model}（冻结，不会改用其他服务）</li>
             <li data-testid="auto-call-count">调用：已用 {run.callsUsed} / 预算 {run.callCap} 次（正常 {run.budget.normalCalls}，最坏 {run.budget.worstCalls}）；修改轮次 {run.revisionRoundsUsed} / {run.budget.revisionRounds}；{formatAutoCreationBudgetBillingNote(run.budget.billing)}</li>

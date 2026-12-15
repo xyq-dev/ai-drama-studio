@@ -5,6 +5,7 @@ import type {
   SpeechBinding, SpeechCapabilities, SpeechMixPreflight, SpeechPlanLineInput, SpeechPlanView,
   SpeechQuote, SpeechTakesPage,
 } from "@ai-drama/contracts";
+import { assetContentUrl } from "../lib/creator-board";
 import { ApiError } from "../lib/studio-client";
 import { clearSpeechPending, createSpeechClient, readSpeechPending, SpeechJournalError, writeSpeechPending,
   type SpeechClient, type SpeechPendingSubmission, type SpeechVoiceImpact } from "../lib/speech-api";
@@ -448,7 +449,7 @@ function SpeechPanelScope(props: SpeechPanelProps & { submissions: Map<string, S
     const audio = player.current;
     if (!audio) return;
     audio.pause();
-    audio.src = `/api/v1/assets/${encodeURIComponent(assetId)}/content`;
+    audio.src = assetContentUrl(assetId);
     setListening(assetId);
     void audio.play().catch(() => { if (mounted.current) setError("声音暂时无法播放，请重试试听"); });
   }
