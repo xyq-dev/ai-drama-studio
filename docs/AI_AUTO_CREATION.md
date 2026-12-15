@@ -6,6 +6,12 @@
 
 资料整理 → 研究与受众分析 → 原创选题比较与规则选择 → 故事与结局、人物关系、地点道具 → 故事正文及分集大纲 → 逐集改编剧本 → 程序检查 + 独立 AI 审阅 → 最多两轮定向修改 → 保存为「AI 自动生成草稿」并导出成品剧本包。
 
+**当前剧本交付范围**（2026-12-15）　常规生成结果页和下载的 Markdown 剧本包不再展示资料清单、市场分析、创作假设、验证计划及研究核验记录。新旧作品均按此规则显示，已有作品无需重新生成。保留生成阶段的进度、失败原因、剧本审核状态和与选题直接相关的提醒。
+
+续写工作台的「原作研究」链接（`#auto-research-title`）仍可打开研究详情。结构化 JSON 继续保存原始资料和分析。下文历史版本中的研究展示规则适用于主动查看研究记录的场景。生成、校验、模型调用和预算均不变。
+
+使用模拟编剧结果检查了[桌面端 1440 × 960](design/creator-script-cleanup/desktop.png)和[手机端 390 × 844](design/creator-script-cleanup/mobile.png)。常规结果页从生成进度直接进入已选方向。
+
 结果页可独立展开「故事正文」阅读全文。正文和大纲由 `outline` 的同一次调用写入既有阶段 JSON。编剧、修订和审阅使用同一份冻结正文。阶段、调用次数与预算沿用原计划。
 
 本功能交付的是**自动生成的剧本包与生产准备包**：故事以「AI 自动生成草稿」保存，分集剧本要写入作品，仍须先由人在作品中审核通过故事（机器质量检查不代替人工审核，本功能不会自动写 APPROVED）；写作过程本身不自动生成图片、语音或视频；分镜图是剧本写完后的可选项，必须先由人审核故事和分集剧本、写入作品、镜头就绪，并确认费用后才会生成。视频成片仍是未开始。「剧本包完成」与「视频成片完成」是两个状态，后者在本功能里永远是「未开始」。
@@ -514,7 +520,7 @@ contentStructure: [{ reference: { sourceId, quote } | null, application: { patte
 | GET | `.../:runId/storyboards` | 按集读取可出图状态、镜头进度和当前保留图片 |
 | PUT | `.../:runId/storyboards/:shotRevisionId/selection` | 人工保留当前镜头的图片草稿（比对原选用结果） |
 | POST | `/api/v1/projects/:projectId/shot-revisions/:shotRevisionId/real-media/quote` | 既有报价入口，`{capability: "image.generate", autoStoryboardRunId}` 限定本次短剧任务，之后仍走原单次授权与提交接口 |
-| GET | `.../:runId/package?format=markdown\|json` | 成品剧本包下载（人读 / 机读） |
+| GET | `.../:runId/package?format=markdown\|json` | Markdown 剧本包省略研究详情，JSON 保留完整记录 |
 
 首页 `/` 和 `/create` 默认使用「AI 自动创作」。任务运行页为 `/projects/:projectId/auto`。
 

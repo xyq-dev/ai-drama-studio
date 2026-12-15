@@ -70,6 +70,7 @@ function server(current: AutoCreationOptionsView, handler: (call: Call) => Respo
 beforeEach(() => window.sessionStorage.clear());
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
 });
 
@@ -1119,6 +1120,7 @@ describe("AI 自动创作 run page", () => {
       { stageKey: "research", kind: "research", state: "completed", attemptNo: 1, errorCode: null, output: research as never, upstreamChanged: false, supersededBy: null, scriptSave: null, scriptRevisionId: null },
     ] });
     vi.stubGlobal("fetch", vi.fn(async (input: string) => input.endsWith("/auto-runs/latest") ? json({ run: done }) : json(options())));
+    window.history.replaceState(null, "", "#auto-research-title");
     render(<AutoCreationRun projectId={P1} />);
     const limited = await screen.findByTestId("auto-research-limited");
     expect(limited.textContent).toContain("待验证的创作假设");
@@ -1155,6 +1157,7 @@ describe("AI 自动创作 run page", () => {
       { stageKey: "research", kind: "research", state: "completed", attemptNo: 1, errorCode: null, output: research as never, upstreamChanged: false, supersededBy: null, scriptSave: null, scriptRevisionId: null },
     ] });
     vi.stubGlobal("fetch", vi.fn(async (input: string) => input.endsWith("/auto-runs/latest") ? json({ run: done }) : json(options())));
+    window.history.replaceState(null, "", "#auto-research-title");
     render(<AutoCreationRun projectId={P1} />);
     await screen.findByTestId("auto-structure");
     expect(screen.getAllByTestId("auto-structure-reference").map((item) => item.textContent)).toEqual([
@@ -1196,6 +1199,7 @@ describe("AI 自动创作 run page", () => {
       { stageKey: "directions", kind: "directions", state: "completed", attemptNo: 1, errorCode: null, output: directions as never, upstreamChanged: false, supersededBy: null, scriptSave: null, scriptRevisionId: null },
     ] });
     vi.stubGlobal("fetch", vi.fn(async (input: string) => input.endsWith("/auto-runs/latest") ? json({ run: done }) : json(options())));
+    window.history.replaceState(null, "", "#auto-research-title");
     render(<AutoCreationRun projectId={P1} />);
     const record = await screen.findByTestId("auto-server-record");
     expect(record.textContent).toContain("用户设定｜出场人物上限：最多 3 人");
@@ -1240,30 +1244,42 @@ describe("AI 自动创作 run page", () => {
       unverified: [],
     };
     const done = run({ researchMode: mode, stages: [
-      { stageKey: "sources", kind: "sources", state: "completed", attemptNo: 0, errorCode: null, output: null, upstreamChanged: false, supersededBy: null, scriptSave: null, scriptRevisionId: null },
+      { stageKey: "sources", kind: "sources", state: "completed", attemptNo: 0, errorCode: null, output: { sources: [], notes: ["测试快照缺失提示"], researchMode: mode } as never, upstreamChanged: false, supersededBy: null, scriptSave: null, scriptRevisionId: null },
       { stageKey: "research", kind: "research", state: "completed", attemptNo: 1, errorCode: null, output: research as never, upstreamChanged: false, supersededBy: null, scriptSave: null, scriptRevisionId: null },
     ] });
     vi.stubGlobal("fetch", vi.fn(async (input: string) => input.endsWith("/auto-runs/latest") ? json({ run: done }) : json(options())));
     render(<AutoCreationRun projectId={P1} />);
+    await screen.findByTestId("auto-headline");
+    expect(screen.queryByTestId("auto-sources")).toBeNull();
+    expect(screen.queryByTestId("auto-research-detail")).toBeNull();
+    expect(screen.queryByTestId("auto-research")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/测试快照缺失提示|AI 创作策划|用户设定与资料记录|AI 创作假设与验证计划|参考方法原文/u);
+    // Only the sequel workbench's explicit 原作研究 link should reveal these records.
+    window.history.replaceState(null, "", "#auto-research-title");
+    fireEvent(window, new Event("hashchange"));
+    expect((await screen.findByTestId("auto-sources")).textContent).toContain("测试快照缺失提示");
     const detail = await screen.findByTestId("auto-research-detail");
     expect(screen.getByTestId("auto-server-market").textContent).toContain(limitedMode ? "市场证据：不可用" : "市场证据：可用");
     // The method reference stays a method reference in both modes.
     expect(screen.getByTestId("auto-structure-reference").textContent).toBe("参考方法原文：S-KB-CRAFT「关键结果来自主角的选择和行动」");
     if (limitedMode) {
-      expect(screen.getByTestId("auto-research").textContent).toContain("AI 创作策划（受众待验证，市场证据不可用");
       expect(detail.querySelector("h2")!.textContent).toBe("AI 创作策划");
       expect(screen.getByTestId("auto-market-evidence").textContent).toContain("市场证据：不可用（服务端记录）");
       expect(screen.queryByTestId("auto-facts")).toBeNull();
       expect(screen.getByTestId("auto-audience").textContent).toContain("受众待验证");
       expect(screen.getByTestId("auto-research-limited").textContent).toContain("方法引用只是写作方法，不是市场证据");
     } else {
-      expect(screen.getByTestId("auto-research").textContent).toContain("有可读取的市场资料");
+      expect(detail.querySelector("h2")!.textContent).toBe("研究与受众分析");
       expect(screen.queryByTestId("auto-market-evidence")).toBeNull();
       expect(screen.getByTestId("auto-facts").textContent).toContain("合成样本：写作方法要求主角主动。");
       expect(screen.queryByTestId("auto-research-limited")).toBeNull();
     }
     expect(screen.queryByTestId("auto-legacy-limitations")).toBeNull();
     expect(document.body.textContent).not.toMatch(/市场验证(已)?完成|已完成市场验证|已核实/u);
+    window.history.replaceState(null, "", "#auto-episodes-title");
+    fireEvent(window, new Event("hashchange"));
+    expect(screen.queryByTestId("auto-research-detail")).toBeNull();
+    expect(screen.queryByTestId("auto-sources")).toBeNull();
   });
 
   it("checks v7: a duration notice is listed with its own note beside an older no_role one; the text stays as written and nothing reads as verified", async () => {
@@ -1288,6 +1304,7 @@ describe("AI 自动创作 run page", () => {
       { stageKey: "research", kind: "research", state: "completed", attemptNo: 1, errorCode: null, output: research as never, upstreamChanged: false, supersededBy: null, scriptSave: null, scriptRevisionId: null },
     ] });
     vi.stubGlobal("fetch", vi.fn(async (input: string) => input.endsWith("/auto-runs/latest") ? json({ run: done }) : json(options())));
+    window.history.replaceState(null, "", "#auto-research-title");
     render(<AutoCreationRun projectId={P1} />);
     await screen.findByTestId("auto-research-detail");
     expect(screen.getByTestId("auto-hypotheses").textContent).toContain("H1 假设：待验证：观众能否在60秒内理解人物冲突。（含未核实数字）");
@@ -1322,6 +1339,7 @@ describe("AI 自动创作 run page", () => {
       { stageKey: "research", kind: "research", state: "completed", attemptNo: 1, errorCode: null, output: research as never, upstreamChanged: false, supersededBy: null, scriptSave: null, scriptRevisionId: null },
     ] });
     vi.stubGlobal("fetch", vi.fn(async (input: string) => input.endsWith("/auto-runs/latest") ? json({ run: done }) : json(options())));
+    window.history.replaceState(null, "", "#auto-research-title");
     render(<AutoCreationRun projectId={P1} />);
     await screen.findByTestId("auto-research-detail");
     expect(screen.getByTestId("auto-hypotheses").textContent).toContain(`验证计划：${plan}（含未核实数字）`);

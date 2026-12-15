@@ -691,7 +691,7 @@ export class AutoCreationService {
       callCap: run.callCap, revisionRoundsUsed: run.revisionRoundsUsed, storySave: run.storySave, generatedAt: this.now().toISOString() };
     const stem = `ai-auto-creation-${run.id.slice(0, 8)}`;
     if (format === "markdown") {
-      return { status: 200, body: null, download: { contentType: "text/markdown; charset=utf-8", fileName: `${stem}.md`, text: autoPackageMarkdown(meta, bundle.stages) } };
+      return { status: 200, body: null, download: { contentType: "text/markdown; charset=utf-8", fileName: `${stem}.md`, text: autoPackageMarkdown(meta, bundle.stages, { includeResearch: false }) } };
     }
     if (format === "json") {
       return { status: 200, body: null, download: { contentType: "application/json; charset=utf-8", fileName: `${stem}.json`,

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   TITLE_WRITING_PROVIDER_LABELS,
   autoStageEpisodeNo,
@@ -69,6 +69,13 @@ const defaultClient = new AutoCreationClient();
 const PROVIDER_LABELS: Readonly<Record<string, string>> = TITLE_WRITING_PROVIDER_LABELS;
 const REFERENCE_HEADINGS = new Set(["auto-episodes-title", "auto-research-title", "auto-direction-title", "auto-bible-title"]);
 
+// The sequel workbench explicitly links to the original research. Ordinary runs show the script.
+function watchReference(changed: () => void) {
+  window.addEventListener("hashchange", changed);
+  return () => window.removeEventListener("hashchange", changed);
+}
+const researchRequested = () => window.location.hash === "#auto-research-title";
+
 /** Progress and results of a specific run, or the latest automatic creation run of a work. */
 export function AutoCreationRun({ projectId, client = defaultClient, selectedRunId }: {
   projectId: string; client?: AutoCreationClient; selectedRunId?: string;
@@ -93,6 +100,7 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
   const [reviseConfirm, setReviseConfirm] = useState(false);
   const reading = useRef(false);
   const acting = useRef(false);
+  const showResearch = useSyncExternalStore(watchReference, researchRequested, () => false);
   const openedEpisodeList = useRef(false);
   // The resume whose answer has not arrived, for this work and run only (restored after a reload).
   const [pendingResume, setPendingResume] = useState<PendingAutoResume | null>(null);
@@ -161,7 +169,7 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
     if (!heading) return;
     openedEpisodeList.current = true;
     heading.scrollIntoView({ block: "start" });
-  }, [run]);
+  }, [run, showResearch]);
 
   async function act(work: () => Promise<AutoCreationRunView>, fallback: string) {
     if (acting.current) return;
@@ -195,9 +203,9 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
     );
   }
 
-  const sources = stageOf(run, "sources")?.output as AutoSourcesOutput | null | undefined;
+  const sources = showResearch ? stageOf(run, "sources")?.output as AutoSourcesOutput | null | undefined : null;
   const researchStage = stageOf(run, "research");
-  const research = researchStage?.output as AutoStoredResearch | null | undefined;
+  const research = showResearch ? researchStage?.output as AutoStoredResearch | null | undefined : null;
   const researchRejectionDiagnostic = researchStage ? autoResearchRejectionDiagnosticOf(researchStage) : null;
   const directions = stageOf(run, "directions")?.output as AutoDirectionsOutput | null | undefined;
   const bible = (stageOf(run, "bible")?.output as AutoBible | null | undefined) ?? undefined;
@@ -265,7 +273,6 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
             <li>模型：{PROVIDER_LABELS[run.providerKey] ?? run.providerKey} · {run.model}（冻结，不会改用其他服务）</li>
             <li data-testid="auto-call-count">调用：已用 {run.callsUsed} / 预算 {run.callCap} 次（正常 {run.budget.normalCalls}，最坏 {run.budget.worstCalls}）；修改轮次 {run.revisionRoundsUsed} / {run.budget.revisionRounds}；{formatAutoCreationBudgetBillingNote(run.budget.billing)}</li>
             <li>规模：{run.episodeCount} 集 · 每集目标约 {run.episodeSeconds} 秒（写作目标，不是成片实测）</li>
-            <li data-testid="auto-research">研究：{run.researchMode === "limited" ? "AI 创作策划（受众待验证，市场证据不可用；不是实时市场验证）" : run.researchMode === "sourced" ? "有可读取的市场资料" : "尚未整理"}</li>
             {run.idea ? <li>你的想法：{run.idea}</li> : <li>你没有提供想法，由 AI 自主策划。</li>}
           </ul>
         </header>

@@ -282,7 +282,9 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     expect(await page.getByTestId("auto-quality").textContent()).toContain("不是人工审核");
     expect(await page.getByTestId("auto-video-status").textContent()).toContain("未开始");
     expect(await page.getByTestId("auto-call-count").textContent()).toContain("已用 6 / 预算 12 次");
-    expect(await page.getByTestId("auto-research").textContent()).toContain("AI 创作策划（受众待验证，市场证据不可用");
+    expect(await page.getByTestId("auto-research").count()).toBe(0);
+    expect(await page.getByTestId("auto-sources").count()).toBe(0);
+    expect(await page.getByTestId("auto-research-detail").count()).toBe(0);
     await page.getByTestId("auto-direction").getByText("午夜工资单").first().waitFor();
     await viewports("02-auto-run-done", page.getByTestId("auto-status"), page.getByTestId("auto-download-md"));
     const episodes = page.getByTestId("auto-episodes");
@@ -307,6 +309,9 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     const [markdown] = await Promise.all([page.waitForEvent("download"), page.getByTestId("auto-download-md").click()]);
     const markdownPath = join(shotsDir ?? ROOT, "auto-package.md");
     await markdown.saveAs(markdownPath);
+    const scriptPackage = await readFile(markdownPath, "utf8");
+    expect(scriptPackage).toContain("## 逐集剧本");
+    expect(scriptPackage).not.toMatch(/## 研究资料与限制|## AI 创作策划|## 受众与市场分析|用户设定与资料记录/u);
     const response = await page.request.get(`${WEB}/api/v1/projects/${firstProject}/auto-runs/${(await q<{ id: string }>("SELECT id FROM auto_creation_run WHERE project_id = $1", [firstProject]))[0]!.id}/package?format=json`);
     expect(response.headers()["content-disposition"]).toContain("attachment");
     const json = await response.json() as { status: Record<string, string>; episodes: unknown[]; research: { sources: { researchMode: string } } };
@@ -609,6 +614,8 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     await expect.poll(async () => await headline().textContent(), { timeout: 30_000 }).toBe("剧本包已完成（机器检查通过，仍需人工审核）");
     expect(seen.length - before).toBe(6);
     expect((await q<{ review_status: string }>("SELECT review_status FROM story_revision WHERE project_id = $1", [projectId]))).toEqual([{ review_status: "DRAFT" }]);
+    expect(await page.getByTestId("auto-research-detail").count()).toBe(0);
+    await page.goto(`${WEB}/projects/${projectId}/auto#auto-research-title`);
     // Limited research is shown as such: facts, hypotheses and their unexecuted plans apart; no market validation claimed.
     const limited = page.getByTestId("auto-research-limited");
     await limited.waitFor({ timeout: 30_000 });
@@ -643,11 +650,8 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     const packagePath = join(shotsDir ?? ROOT, "auto-package-creative.md");
     await download.saveAs(packagePath);
     const text = await readFile(packagePath, "utf8");
-    expect(text).toContain("验证计划：计划上线后观察七天");
-    expect(text).toContain("  - 参考方法原文：S-KB-CRAFT「关键结果来自主角的选择和行动，不靠旁人突然解围。」");
-    expect(text).toContain("  - 本剧应用设计：模型替身样例：计划用两次反转推动主角主动选择。");
-    expect(text).toContain("AI 创作策划：没有符合条件的近期市场资料，市场证据不可用");
-    expect(text).toContain("**市场证据**：不可用（服务端记录）");
+    expect(text).toContain("## 逐集剧本");
+    expect(text).not.toMatch(/验证计划：计划上线后观察七天|参考方法原文|本剧应用设计|## AI 创作策划|市场证据不可用/u);
     // The JSON download is the stored research as it is, and reads back the same after a reload.
     const stored = (await q<{ output_json: unknown }>(
       "SELECT s.output_json FROM auto_creation_stage s JOIN auto_creation_run r ON r.id = s.run_id WHERE r.project_id = $1 AND s.stage_key = 'research'", [projectId]))[0]!.output_json;
@@ -739,6 +743,8 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     expect(seen.length - before).toBe(6);
     expect(await page.getByTestId("auto-call-count").textContent()).toContain("已用 6 / 预算 6 次");
     expect((await q<{ review_status: string }>("SELECT review_status FROM story_revision WHERE project_id = $1", [projectId]))).toEqual([{ review_status: "DRAFT" }]);
+    expect(await page.getByTestId("auto-research-detail").count()).toBe(0);
+    await page.goto(`${WEB}/projects/${projectId}/auto#auto-research-title`);
     const notices = page.getByTestId("auto-unverified");
     await notices.waitFor({ timeout: 30_000 });
     const listed = await notices.locator("li").allTextContents();
@@ -767,9 +773,8 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     const packagePath = join(shotsDir ?? ROOT, "auto-package-unverified.md");
     await download.saveAs(packagePath);
     const text = await readFile(packagePath, "utf8");
-    expect(text).toContain("**未核实提示**（程序未能判定数字含义，未核实");
-    expect(text).toContain("- 第2条机会中的「五十元」：程序未能判定数字含义，未核实");
-    expect(text).toContain("**用户设定与资料记录**（来自用户设定和服务端记录，不是 AI 调研结论）");
+    expect(text).not.toMatch(/第2条机会中的「五十元」|用户设定与资料记录|\*\*未核实提示\*\*/u);
+    expect(text).toContain("## 逐集剧本");
     // Read back after a reload: the same notices, nothing sent.
     const sent = seen.length;
     await page.reload({ waitUntil: "domcontentloaded" });

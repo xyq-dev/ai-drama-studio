@@ -122,6 +122,24 @@ function asStoredBy(store: InMemoryAutoCreationStore, runId: string, version: "v
 const errorCode = (body: unknown) => (body as { error?: { code?: string } }).error?.code;
 
 describe("automatic creation API", () => {
+  it("keeps the repaired research explanation in JSON and the revised scene assets in the script download", async () => {
+    const assets = ["手写单", "长桌", "签字笔", "考勤屏", "手机"];
+    const { service, settle, seen } = setup({ fixture: {
+      unplacedQuantities: true, viewingDurationBoundary: "choice", review: { highIssueRounds: [1] }, revisionScene4Assets: assets,
+    } });
+    const started = await service.start(P1, { revisionRounds: 1, callBudget: 8 }, TOKEN, CONTEXT("export-recovery"));
+    const runId = (started.body as { run: AutoCreationRunView }).run.runId;
+    await settle();
+    const markdown = (await service.package(P1, runId, "markdown")).download!.text;
+    const json = (await service.package(P1, runId, "json")).download!.text;
+    const safeWhy = "本项仅用于叙事设计，实际观众反馈待验证。";
+    expect(json).toContain(safeWhy);
+    expect(markdown).not.toContain(safeWhy);
+    expect(markdown).toContain("## 自动处理记录");
+    expect(markdown).toContain(assets.join("、"));
+    expect(seen).toHaveLength(8);
+  });
+
   it("recovers only this account's exact start receipt with zero quota and no new writes or dispatch", async () => {
     const member = await oneWritingUnit(WS);
     const key = "lost-receipt";
@@ -530,8 +548,14 @@ describe("automatic creation API", () => {
     const markdown = await service.package(P1, runId, "markdown");
     expect(markdown.download?.contentType).toContain("text/markdown");
     expect(markdown.download?.text).toContain("视频成片：未开始");
+    expect(markdown.download?.text).toContain("## 逐集剧本");
+    expect(markdown.download?.text).toContain("## 故事、人物、地点与分集大纲");
+    expect(markdown.download?.text).not.toMatch(/研究资料与限制|## AI 创作策划|## 受众与市场分析|用户设定与资料记录|验证计划|S-OE-1/u);
     const json = await service.package(P1, runId, "json");
-    expect(JSON.parse(json.download!.text)).toMatchObject({ schema: "ads.auto-creation.package.v1", status: { video: "not_started" } });
+    expect(JSON.parse(json.download!.text)).toMatchObject({
+      schema: "ads.auto-creation.package.v1", status: { video: "not_started" },
+      research: { sources: { researchMode: "limited" }, analysis: { schema: "ads.auto-creation.research.v4" } },
+    });
     expect((await service.package(P1, runId, "pdf")).status).toBe(400);
   });
 
