@@ -1,5 +1,6 @@
 import {
   AUTO_CREATION_CHECKS_V21,
+  AUTO_CREATION_CHECKS_V22,
   AUTO_CREATION_EPISODE_SCHEMA,
   AUTO_CREATION_RESEARCH_SCHEMA,
   readAutoStageRecovery,
@@ -19,11 +20,19 @@ describe("Postgres automatic creation recovery", () => {
   const limited = { schema: AUTO_CREATION_RESEARCH_SCHEMA, hypotheses: [], serverRecord: {
     executedWith: { answerContract: "limited", checksVersion: AUTO_CREATION_CHECKS_V21 }, marketEvidence: { status: "unavailable" },
   } } as AutoStageOutput;
+  const ageOutput = { schema: AUTO_CREATION_RESEARCH_SCHEMA, hypotheses: [], audience: {
+    viewingNeeds: ["看到父女和解"], emotionalAppeals: ["亲情"],
+  }, serverRecord: {
+    executedWith: { answerContract: "limited", checksVersion: AUTO_CREATION_CHECKS_V22 }, marketEvidence: { status: "unavailable" },
+  } } as AutoStageOutput;
+  const ageRecovery: AutoStageRecovery = { kind: "research_age_removed", hypothesisRemoved: false, rationaleRemoved: false };
   const compact: AutoStageRecovery = { kind: "asset_needs_compacted", sceneNos: [1, 2] };
   const cases: { stageKey: string; output: AutoStageOutput; recovery: AutoStageRecovery }[] = [
     { stageKey: "research", output: research, recovery: { kind: "research_planning" } },
     { stageKey: "research", output: limited, recovery: { kind: "research_hypotheses_removed", rationaleRemoved: false } },
     { stageKey: "research", output: limited, recovery: { kind: "research_hypotheses_removed", rationaleRemoved: true } },
+    { stageKey: "research", output: ageOutput, recovery: ageRecovery },
+    { stageKey: "research", output: ageOutput, recovery: { kind: "research_age_removed", hypothesisRemoved: true, rationaleRemoved: true } },
     { stageKey: "episode:1", output: episode, recovery: compact },
     { stageKey: "revise:1:episode:1", output: episode, recovery: compact },
   ];
@@ -83,6 +92,9 @@ describe("Postgres automatic creation recovery", () => {
       executedWith: { answerContract: "sourced" }, marketEvidence: { status: "available" },
     } } as AutoStageOutput;
     expect(readAutoStageRecovery("research", "completed", sourced, { kind: "research_planning" })).toBeNull();
+    expect(readAutoStageRecovery("research", "completed", limited, ageRecovery)).toBeNull();
+    expect(readAutoStageRecovery("research", "completed", sourced, ageRecovery)).toBeNull();
+    expect(readAutoStageRecovery("research", "completed", ageOutput, { ...ageRecovery, hypothesisRemoved: "false" })).toBeNull();
     const dropped = { kind: "research_hypotheses_removed", rationaleRemoved: false };
     expect(readAutoStageRecovery("research", "completed", sourced, dropped)).toBeNull();
     expect(readAutoStageRecovery("research", "completed", research, dropped)).toBeNull();

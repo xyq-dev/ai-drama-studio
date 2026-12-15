@@ -2,8 +2,7 @@ import { repairAutoEpisodeAssetNeeds } from "./auto-creation-asset-repair";
 import {
   AUTO_CREATION_BIBLE_SCHEMA,
   AUTO_CREATION_CHECKS_V17,
-  AUTO_CREATION_CHECKS_V20,
-  AUTO_CREATION_CHECKS_V21,
+  AUTO_CREATION_CHECKS_V22,
   autoRecoveryNote,
   readAutoStageRecovery,
   type AutoStageRecovery,
@@ -83,7 +82,8 @@ import {
   type AutoViewingDurationReason,
 } from "@ai-drama/contracts";
 import {
-  frozenAudiencePhrase, hasAutoEpisodeTotalConflict, numberKind, numberTokens, settledMarketClaim, uncitedNumberReading, type AutoNumberFinding, type AutoNumberFrame,
+  frozenAudiencePhrase, hasAutoEpisodeTotalConflict, isolatedAudienceAge, numberKind, numberTokens, settledMarketClaim, storyGenerations,
+  uncitedNumberReading, type AutoNumberFinding, type AutoNumberFrame,
 } from "./auto-creation-numbers";
 import {
   autoMapLimitedResearchAnswer, autoMapResearchAnswer, autoReferenceCatalogOf, quotedWhole, withoutWhitespace as normalize,
@@ -586,6 +586,10 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
     ? [`题材已锁定为「${input.constraints.genre}」。研究聚焦该题材的叙事方法；所有候选和成稿都让它参与主要冲突、人物行动和结局，不能只把它当作标签或背景。`]
     : [];
   const head = [`提示版本：${executedPromptVersion(input)}`, ideaLine(input), ...constraintLines(input), ...genreRule];
+  if ((kind === "research" || kind === "directions") && executedChecksVersion(input) === AUTO_CREATION_CHECKS_V22
+    && storyGenerations(input.idea).size) {
+    head.push("区分角色与观众。想法中的年代可以作为故事设定，写明是剧中人物。描述观众、观看需求和情绪诉求时只写生活情境和希望看到的情节，勿从题材推断观众的出生年代或年龄段。");
+  }
   let lines: string[];
   let revisionReferences: AutoRevisionReferences | undefined;
   if (kind === "research") {
@@ -596,7 +600,7 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
   } else if (kind === "directions") {
     const ids = researchIds(context.research!);
     // A locally dropped hypothesis can leave H2 as the first surviving id. Never suggest a missing H1.
-    const exampleId = executedChecksVersion(input) === AUTO_CREATION_CHECKS_V21 && context.sources?.researchMode === "limited"
+    const exampleId = checksRevision(executedChecksVersion(input)) >= 21 && context.sources?.researchMode === "limited"
       ? ids[0] ?? "H1" : "H1";
     lines = [
       ...head,
@@ -879,6 +883,7 @@ function numberFrame(input: AutoCreationFrozenInput): AutoNumberFrame {
       ...(maxLocations === null ? [] : [[maxLocations, "地点上限"] as const]),
     ],
     frozenAudience: frozenAudiencePhrase(input.constraints.audience),
+    ...(executedChecksVersion(input) === AUTO_CREATION_CHECKS_V22 ? { storyGenerations: storyGenerations(input.idea) } : {}),
     episodeCount: input.episodeCount,
     episodeSeconds: input.episodeSeconds,
     maxCharacters,
@@ -1501,12 +1506,21 @@ function unsupportedAudienceHypothesis(result: AutoValidation): number | null {
   return match ? Number(match[1]) : null;
 }
 
+/** An unsupported age in one extra need or appeal is disposable. Never synthesize a replacement,
+ * delete the only item, or discard a second quantity, a measured claim or a conflicting constraint. */
+function unsupportedAgeItem(result: AutoValidation): { key: "viewingNeeds" | "emotionalAppeals"; index: number } | null {
+  if (result.ok || result.code !== "unsourced_number" || result.semantic !== "market_statistic" || result.rule !== "audience_age") return null;
+  const match = /^audience\.(viewingNeeds|emotionalAppeals)\[(\d+)\]$/u.exec(result.field ?? "");
+  if (!match || (match[1] !== "viewingNeeds" && match[1] !== "emotionalAppeals")) return null;
+  return { key: match[1], index: Number(match[2]) };
+}
+
 /** Only the automatic engine opts in. Never resend a response or accept any change without the full checks. */
 export function validateAutoStageOutputWithRecovery(stageKey: string, content: string, input: AutoCreationFrozenInput,
   context: AutoCreationContext): AutoValidation {
   const original = validateAutoStageOutput(stageKey, content, input, context);
   const version = executedChecksVersion(input);
-  if (original.ok || (version !== AUTO_CREATION_CHECKS_V20 && version !== AUTO_CREATION_CHECKS_V21)) return original;
+  if (original.ok || checksRevision(version) < 20) return original;
   const kind = autoStageKind(stageKey);
   if ((kind === "episode" || kind === "revise") && original.code === "invalid_output"
     && original.category === "too_big" && /^scenes\[\d+\]\.assetNeeds$/u.test(original.field ?? "")) {
@@ -1516,21 +1530,33 @@ export function validateAutoStageOutputWithRecovery(stageKey: string, content: s
     return checked.ok ? { ...checked, recovery: { kind: "asset_needs_compacted", sceneNos: repairs.map((r) => r.sceneNo) } } : checked;
   }
 
-  const mayDropHypotheses = version === AUTO_CREATION_CHECKS_V21;
-  if (stageKey !== "research" || autoResearchModeOf(context.sources) !== "limited"
-    || (recoverableRationaleIndex(original) === null && !(mayDropHypotheses && unsupportedAudienceHypothesis(original) !== null))) return original;
-  // The schema bounds the work (six rationales and eight optional hypotheses). The strict pass
-  // above has already checked all catalog IDs. Never edit references, patterns, audience or facts.
+  const mayDropHypotheses = checksRevision(version) >= 21;
+  const mayDropAgeItem = version === AUTO_CREATION_CHECKS_V22;
+  const recoverable = recoverableRationaleIndex(original) !== null
+    || (mayDropHypotheses && unsupportedAudienceHypothesis(original) !== null)
+    || (mayDropAgeItem && unsupportedAgeItem(original) !== null);
+  if (stageKey !== "research" || !recoverable || autoResearchModeOf(context.sources) !== "limited") return original;
+  // Only the bounded arrays from a schema-valid answer can be edited. The strict pass above
+  // has already checked all catalog IDs. Never edit references, patterns, primary audience or facts.
   const parsed = autoLimitedResearchSchemaFor(input.promptVersion).safeParse(parseJson(content));
   if (!parsed.success) return original;
   let checked: AutoValidation = original;
-  const { contentStructure, hypotheses } = parsed.data;
-  const limit = contentStructure.length + (mayDropHypotheses ? hypotheses.length : 0);
+  const { contentStructure, hypotheses, audience } = parsed.data;
+  const limit = contentStructure.length + (mayDropHypotheses ? hypotheses.length : 0)
+    + (mayDropAgeItem ? audience.viewingNeeds.length + audience.emotionalAppeals.length - 2 : 0);
+  let ageItemRemoved = false;
   let rationaleRemoved = false;
   let hypothesisRemoved = false;
   for (let i = 0; i < limit; i += 1) {
     const index = recoverableRationaleIndex(checked);
-    if (index !== null) {
+    const age = mayDropAgeItem ? unsupportedAgeItem(checked) : null;
+    if (age) {
+      const list = audience[age.key];
+      const item = list[age.index];
+      if (!item || list.length <= 1 || !isolatedAudienceAge(item) || hasAutoEpisodeTotalConflict(item, input.episodeCount)) return checked;
+      list.splice(age.index, 1);
+      ageItemRemoved = true;
+    } else if (index !== null) {
       const application = contentStructure[index]?.application;
       if (!application || settledMarketClaim(application.why) || numberTokens(application.why).length !== 1
         || hasAutoEpisodeTotalConflict(application.why, input.episodeCount)) return checked;
@@ -1544,6 +1570,7 @@ export function validateAutoStageOutputWithRecovery(stageKey: string, content: s
       hypothesisRemoved = true;
     }
     checked = validateAutoStageOutput(stageKey, JSON.stringify(parsed.data), input, context);
+    if (checked.ok && ageItemRemoved) return { ...checked, recovery: { kind: "research_age_removed", rationaleRemoved, hypothesisRemoved } };
     if (checked.ok) return { ...checked, recovery: hypothesisRemoved
       ? { kind: "research_hypotheses_removed", rationaleRemoved } : { kind: "research_planning" } };
   }

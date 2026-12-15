@@ -53,6 +53,8 @@ export interface AutoNumberFrame {
   singleEpisodeResearch?: boolean;
   /** v19 research distinguishes lexical ordinals and uncategorized ordering from a market rank. */
   contextualOrdinals?: boolean;
+  /** Decades explicitly named in the user's story idea (checks v22). Never a source about viewers. */
+  storyGenerations?: ReadonlySet<string>;
   maxCharacters: number | null;
   maxLocations: number | null;
 }
@@ -995,6 +997,44 @@ function givenVerdict(clause: string): boolean {
   return false;
 }
 
+const GENERATION = /(?<![\d.〇零一二三四五六七八九])(?:\d0|[〇零一二三四五六七八九][零〇])后/gu;
+
+function generationKey(text: string): string {
+  return text.normalize("NFKC").replace(/[〇零一二三四五六七八九]/gu, (ch) => String(CN_VALUES[ch]));
+}
+
+export function storyGenerations(idea: string): ReadonlySet<string> {
+  const matches = idea.normalize("NFKC").replace(INVISIBLE, "").replace(/\s+/gu, "").match(GENERATION) ?? [];
+  return new Set(matches.map(generationKey));
+}
+
+// Called only after an audience_age refusal. Mask one conventional decade/age or age interval to
+// check for competing claims. This masked string is never persisted or used as model input.
+export function isolatedAudienceAge(text: string): boolean {
+  const compact = text.normalize("NFKC").replace(INVISIBLE, "").replace(/\s+/gu, "");
+  const rest = compact.replace(/(?<![\d.〇零一二三四五六七八九])(?:\d0后|[〇零一二三四五六七八九][零〇]后|(?:\d{1,2}[-–~])?\d{1,2}(?:多|余|来)?周?岁)/u, GAP);
+  return rest !== compact && !RESULT.test(compact) && !SETTLED.test(compact) && !PROPORTION_WORDS.test(compact)
+    && !RANK_MARKERS.test(compact) && !AUDIENCE_SOURCE.test(compact) && !AUDIENCE_PROFILE.test(compact)
+    && clausesOf(rest, []).every((clause) => !hitsOf(clause, true).length);
+}
+
+// Never exempt the numeral globally: the same sentence can use it for both a character and the audience.
+function storyGeneration(hit: NumberHit, clause: string, sentence: string, frame: AutoNumberFrame): boolean {
+  if (!frame.storyGenerations?.size || !frame.storyGenerations.has(generationKey(clause.slice(hit.start, hit.numeralEnd + 1)))) return false;
+  const before = clause.slice(0, hit.start);
+  const after = clause.slice(hit.numeralEnd + 1);
+  if (RESULT.test(sentence) || SETTLED.test(sentence) || AUDIENCE_PROFILE.test(sentence) || AUDIENCE_SOURCE.test(sentence)
+    || /(?:面向|针对|吸引|反映出|年龄|受众|群体|人群|观众|用户|粉丝|占|比例|[-–~]|[\d０-９零〇后][至到])(?:是|为|以|的|中|属于|来自|集中在)?$/u.test(before)
+    || /^(?:的)?(?:一代|以上|以下|至|到|[-–~])/u.test(after)
+    || /(?:观众|用户|受众|人群|粉丝|看客|主力|群体|观看|在看|追剧|占比|比例|播放|完播|转化|留存)/u.test(after)
+    || preference(after) || VERDICT.test(after)) return false;
+  return CHARACTER_BEFORE.test(before)
+    || /^(?:的)?(?:当(?:爹|爸|妈|父亲|母亲)|为人父|为人母|初为人[父母]|主角|男主|女主|主人公|角色)/u.test(after)
+    || (/^(?:的)?(?:父亲|爸爸|老爸|奶爸|母亲|妈妈|宝妈|父母|夫妻|家庭|单亲爸爸|单亲妈妈)/u.test(after)
+      && (/(?:讲述|饰演|扮演|描写|塑造|刻画|看到|看见|呈现|感受|理解|展现|见证|聚焦|关于|剧中|一位|一个|一名|《)$/u.test(before)
+        || /(?:故事|情节|剧情|角色|人物|处境|困境|日常|经历|成长|挣扎|冲突|艰辛|压力|辛酸|不易|选择|逆袭|烦恼|无奈|》)/u.test(after)));
+}
+
 function roleOf(hit: NumberHit, clause: string, clauses: readonly string[], market: boolean, frame: AutoNumberFrame, verificationPlan = false,
   structureDesign = false): Role {
   const sentence = clauses.join("");
@@ -1003,7 +1043,9 @@ function roleOf(hit: NumberHit, clause: string, clauses: readonly string[], mark
   const tail = clause.slice(hit.numeralEnd);
   if (kind === "percent" || /^(?:多|余)?(?:%|成|分之)/u.test(tail)) return refuse("market_statistic", "proportion");
   if (/^(?:多|余|来)?(?:[十百千]?[万亿]|倍|人次)/u.test(tail) || /[万亿倍]$/u.test(hit.token)) return refuse("market_statistic", "magnitude");
-  if (/^后/u.test(tail)) return refuse("market_statistic", "audience_age");
+  if (/^后/u.test(tail)) {
+    return storyGeneration(hit, clause, sentence, frame) ? { allowed: true, rule: "story_age" } : refuse("market_statistic", "audience_age");
+  }
   if (RESULT.test(sentence)) return refuse("result_claim", "measured_result");
   const before = clause.slice(0, hit.start);
   if (market && RATE.test(rateText(clause, before, tail))) return refuse("market_statistic", "rate_or_average");

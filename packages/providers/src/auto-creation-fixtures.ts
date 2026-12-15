@@ -523,6 +523,8 @@ export interface AutoFixturePlan {
   creativeQuantities?: boolean;
   /** Like creativeQuantities, with an unsourced share hidden in a verification plan (refused). */
   hiddenStatistic?: boolean;
+  /** Synthetic second viewing need. The real rejected text was never stored. */
+  secondViewingNeed?: string;
   /** Like creativeQuantities, with story quantities the checks cannot place (五十元, 三块拼图): unverified notices, not refusals. */
   unplacedQuantities?: boolean;
   /** Like unplacedQuantities, with 七成观众偏爱反转 after 五十元 in the same opportunity (refused: the notice opens nothing). */
@@ -653,6 +655,7 @@ export function autoFixtureAnswer(user: string, plan: AutoFixturePlan = {}): unk
       ...(plan.extraHypothesisField ? { hypotheses: [...research.hypotheses, ...FIXTURE_MORE_HYPOTHESES.filter((item) => !research.hypotheses.some((own) => own.id === item.id))].slice(0, 4)
         .map((item, index) => index === 3 ? { ...item, extra: "模型替身样例：合成多余字段" } : item) } : {}),
     };
+    if (plan.secondViewingNeed) adjusted.audience.viewingNeeds.push(plan.secondViewingNeed);
     if (plan.verificationSample) {
       adjusted.hypotheses = adjusted.hypotheses.map((item, index) => index === 0 ? { ...item, howToVerify: FIXTURE_SAMPLE_PLANS[plan.verificationSample!] } : item);
     }

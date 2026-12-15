@@ -264,6 +264,7 @@ export function autoRunView(bundle: AutoRunBundle, options: { researchFetch?: bo
     projectId: run.projectId,
     inputVersion: input.schema,
     promptVersion: input.promptVersion,
+    checksVersion: input.checksVersion,
     idea: input.idea,
     constraints: input.constraints,
     episodeCount: input.episodeCount,

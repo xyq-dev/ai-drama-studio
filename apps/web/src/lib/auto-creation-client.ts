@@ -370,6 +370,16 @@ export function autoOutputRefused(stored: string | null): boolean {
   return stored !== null && OUTPUT_CHECK_CODES.has(autoErrorParts(stored).code);
 }
 
+/** The stored rule tells us how the check read a number, never the rejected words or a viewer's actual age. */
+export function autoResearchAgeRefusal(stage: AutoCreationStageView): string | null {
+  if (stage.stageKey !== "research" || stage.state !== "rejected" || !stage.errorCode) return null;
+  const { code, semantic, rule, field } = autoErrorParts(stage.errorCode);
+  if (code !== "unsourced_number" || semantic !== "market_statistic" || rule !== "audience_age") return null;
+  const need = /^audience\.viewingNeeds\[(\d+)\]$/u.exec(field ?? "");
+  const location = need ? `第 ${Number(need[1]) + 1} 条观看需求` : "回答";
+  return `系统把${location}中的数字当作观众年龄，现有资料无法核实。后续阶段尚未发送。`;
+}
+
 export function autoResearchRejectionDiagnosticOf(stage: AutoCreationStageView) {
   return isAutoResearchRankingRejection(stage.stageKey, stage.state, stage.errorCode)
     ? readAutoResearchRejectionDiagnostic(stage.rejectionDiagnostic) : null;
