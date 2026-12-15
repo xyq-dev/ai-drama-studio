@@ -109,7 +109,7 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   const editor = useRef<HTMLDivElement>(null);
   useModalKeyboard(settingsOpen, settingsPanel, () => setSettingsOpen(false));
   const [promptTab, setPromptTab] = useState<"dialogue" | "scene" | "video">("dialogue");
-  const [editorLine, setEditorLine] = useState<string | null>(null);
+  const [editorLine, setEditorLine] = useState<{ revision: string; key: string } | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [confirmLine, setConfirmLine] = useState<string | null>(null);
   const [speakerId, setSpeakerId] = useState("");
@@ -290,6 +290,7 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
 
   function stopAudio() {
     playRequest.current++;
+    editor.current?.querySelector("audio")?.pause();
     const audio = audioRef.current;
     audio?.pause();
     if (audio?.src) audio.currentTime = 0;
@@ -300,6 +301,7 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   function playAsset(line: BoardLine, next: Playback) {
     const audio = audioRef.current;
     if (!audio || !line.assetId || !playable(line)) return;
+    editor.current?.querySelector("audio")?.pause();
     const request = ++playRequest.current;
     if (audio.src && playbackRef.current.lineKey !== line.key) {
       audio.pause();
@@ -402,14 +404,17 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   }
 
   function openEditor(lineKey: string) {
+    if (!selected) return;
     stopAudio();
     setSettingsOpen(false);
     setConfirmLine(null);
     setPromptTab("dialogue");
-    setEditorLine(lineKey);
+    setEditorLine({ revision: selected.shotRevisionId, key: lineKey });
   }
 
-  const activeLine = selected?.lines.find(line => line.key === editorLine);
+  // Saving a dialogue plan replaces provisional line IDs. Keep its editor on the same shot revision only.
+  const activeLine = selected && editorLine?.revision === selected.shotRevisionId
+    ? selected.lines.find(line => line.key === editorLine.key) ?? selected.lines[0] : undefined;
   const firstRecording = selected?.lines.find(playable);
   const editorQuery = selected && selected.sceneId ? new URLSearchParams({
     focus: "shot", episode: String(selected.episodeNo), scene: selected.sceneId, shot: selected.shotId,
@@ -504,7 +509,7 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
                 const confirm = () => { stopAudio(); setConfirmLine(line.key); setEditorLine(null); };
                 return <article key={line.key} className={styles.line} data-playing={playing}>
                   <div className={styles.speaker}>
-                    <span aria-hidden="true">{avatar ? <img src={assetContentUrl(avatar)} alt="" /> : line.speakerName.slice(0, 1)}</span>
+                    <span aria-hidden="true">{avatar ? <img src={assetContentUrl(avatar, "mock-object-store")} alt="" /> : line.speakerName.slice(0, 1)}</span>
                     <div><h3>{line.speakerName}</h3><p>{[voice, line.delivery].filter(Boolean).join(" · ")}</p></div>
                   </div>
                   <p className={styles.quote}>{line.text}</p>

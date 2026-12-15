@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SpeechBinding, SpeechPlanView, SpeechTakesPage, SpeechVoice } from "@ai-drama/contracts";
 import {
   assembleShot,
+  assetContentUrl,
   clearEpisodeVoices,
   ensureRegenKey,
   ideaWithFrame,
@@ -97,6 +98,23 @@ describe("creator board voice matching", () => {
     expect(scriptExport(board.title, board.shots)).toContain("第1集 镜头2");
   });
 
+  it("routes the chosen frame by its own storage and reads speech from authenticated real media", () => {
+    for (const storageProvider of ["mock-object-store", "s3"] as const) {
+      const shot = assembleShot({ id: EPISODE, episodeNo: 1 }, { entityId: SHOT, storyboard: {
+        ordinal: 1, shotType: "近景", camera: "固定", action: "", dialogue: null, durationHint: null,
+        plannedDurationMs: null, promptText: "", sourceScene: "", location: null, characters: [],
+        candidates: [
+          { id: ASSET_A, kind: "IMAGE", status: "ACTIVE", storageProvider: "mock-object-store" },
+          { id: ASSET_B, kind: "IMAGE", status: "ACTIVE", storageProvider },
+        ], selectedAssetId: ASSET_B,
+      } }, [], null, null);
+      expect(shot.imageStorage).toBe(storageProvider);
+      expect(assetContentUrl(shot.imageAssetId!, shot.imageStorage)).toBe(storageProvider === "s3"
+        ? `/api/v1/real-media/assets/${ASSET_B}/content` : `/api/v1/assets/${ASSET_B}/content`);
+    }
+    expect(assetContentUrl(ASSET_A)).toBe(`/api/v1/real-media/assets/${ASSET_A}/content`);
+  });
+
   it("keeps the shot when the voice plan cannot be read", async () => {
     const board = await loadBoard({
       project: async () => ({ title: "末班车暗号" }),
@@ -135,14 +153,18 @@ describe("creator board voice matching", () => {
       items: [{ assetId: ASSET_B, lineId: LINE_B, lineInputRevisionId: INPUT_B, durationMs: 1, selectable: true }, { assetId: ASSET_A, lineId: LINE_A, lineInputRevisionId: INPUT_A, durationMs: 2900, selectable: true }],
       selected: [{ lineId: LINE_A, takeAssetId: ASSET_A, lineInputRevisionId: INPUT_A }],
     } as SpeechTakesPage;
-    const assemble = (voice: SpeechVoice) => assembleShot({ id: EPISODE, episodeNo: 1 }, {
-      entityId: SHOT, currentRevisionId: REVISION, storyboard: {
+    const assemble = (voice: SpeechVoice, revision = REVISION) => assembleShot({ id: EPISODE, episodeNo: 1 }, {
+      entityId: SHOT, currentRevisionId: revision, storyboard: {
         ordinal: 2, shotType: "近景", camera: "固定", action: "她打开红色信封", dialogue: "旧文本",
         durationHint: null, plannedDurationMs: 10000, promptText: "雨夜车厢", sourceScene: "雨夜上车",
         location: "末班车", characters: [{ id: CHARACTER, name: "林夏" }], candidates: [], selectedAssetId: null,
       },
     }, [binding], plan, takes, [voice]);
     const shot = assemble(catalog);
+    const next = assemble(catalog, OTHER);
+    const lineKey = shot.lines[0]!.key;
+    expect(next.lines[0]!.key).not.toBe(lineKey);
+    expect(nextPlayable([...shot.lines, ...next.lines], { lineKey, paused: false, scope: "episode" })).toBe(next.lines[0]!.key);
     expect(shot.shotRevisionId).toBe(REVISION);
     expect(shot.shotId).toBe(SHOT);
     expect(shot.characterOptions).toEqual([{ id: CHARACTER, name: "林夏" }]);

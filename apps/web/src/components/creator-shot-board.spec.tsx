@@ -115,11 +115,29 @@ describe("creator shot board", () => {
     expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
   });
 
+  it("keeps the editor after saving a new plan but never carries it across shot revisions", async () => {
+    const unassigned = spoken({ key: "unassigned:" + SHOT1, episodeId: EP1, shotRevisionId: SHOT1, status: "unassigned", speakerId: "" });
+    const display = (shots: BoardShot[]) => createElement(CreatorShotBoard, {
+      projectId: PROJECT,
+      load: async () => ({ ...board, shots }),
+      renderVoiceEditor: (_shot: BoardShot, line: BoardLine) => createElement("p", null, "配音编辑 " + line.key),
+    });
+    const current = board.shots[0]!;
+    const ui = render(display([{ ...current, lines: [unassigned] }]));
+    fireEvent.click(await screen.findByRole("button", { name: "整理对白" }));
+    expect(screen.getByText("配音编辑 " + unassigned.key)).toBeTruthy();
+    ui.rerender(display([current]));
+    expect(await screen.findByText("配音编辑 " + LINE1)).toBeTruthy();
+    ui.rerender(display([{ ...current, shotRevisionId: SHOT2, label: "新版镜头" }]));
+    await screen.findByRole("heading", { name: "新版镜头" });
+    expect(screen.queryByText(/^配音编辑 /)).toBeNull();
+  });
+
   it("plays an existing line, pauses it, and stops it when another line starts", async () => {
     renderBoard();
     const audio = screen.getByLabelText("对白播放器") as HTMLAudioElement;
     fireEvent.click(screen.getByRole("button", { name: "播放 2.9 秒" }));
-    expect(audio.getAttribute("src")).toBe(`/api/v1/assets/${ASSET1}/content`);
+    expect(audio.getAttribute("src")).toBe(`/api/v1/real-media/assets/${ASSET1}/content`);
     await waitFor(() => expect(screen.getByRole("button", { name: "暂停 2.9 秒" }).getAttribute("aria-pressed")).toBe("true"));
     fireEvent.click(screen.getByRole("button", { name: "暂停 2.9 秒" }));
     expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
@@ -127,7 +145,7 @@ describe("creator shot board", () => {
     expect(screen.getByRole("button", { name: "语音已失效" }).hasAttribute("disabled")).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: /03/ }));
     fireEvent.click(screen.getByRole("button", { name: "播放 2.9 秒" }));
-    expect(audio.getAttribute("src")).toBe(`/api/v1/assets/${ASSET2}/content`);
+    expect(audio.getAttribute("src")).toBe(`/api/v1/real-media/assets/${ASSET2}/content`);
     expect(screen.queryByText("配音确认")).toBeNull();
   });
 
@@ -194,7 +212,7 @@ describe("creator shot board", () => {
     fireEvent.change(dialog.getByRole("slider"), { target: { value: "1.2" } });
     fireEvent.click(dialog.getByRole("button", { name: "试听" }));
     await dialog.findByRole("button", { name: "停止试听" });
-    expect(audio.getAttribute("src")).toBe(`/api/v1/assets/${ASSET1}/content`);
+    expect(audio.getAttribute("src")).toBe(`/api/v1/real-media/assets/${ASSET1}/content`);
     expect(audio.playbackRate).toBe(1.2);
     vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
     fireEvent.click(dialog.getByRole("button", { name: "低沉男声" }));

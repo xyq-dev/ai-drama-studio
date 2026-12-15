@@ -72,7 +72,7 @@ const twoDigits = (n: number) => String(n).padStart(2, "0");
 function ShotImage({ shot, small = false }: { shot: BoardShot; small?: boolean }) {
   const [failed, setFailed] = useState(false);
   if (shot.imageAssetId && !failed) {
-    return <img src={assetContentUrl(shot.imageAssetId)} alt={small ? "" : `${shot.label}的剧情图片`} loading={small ? "lazy" : "eager"} onError={() => setFailed(true)} />;
+    return <img src={assetContentUrl(shot.imageAssetId, shot.imageStorage)} alt={small ? "" : `${shot.label}的剧情图片`} loading={small ? "lazy" : "eager"} onError={() => setFailed(true)} />;
   }
   return <span className={styles.placeholder}>
     <BoardIcon name="image" size={small ? 24 : 42} />
@@ -151,7 +151,7 @@ export function BoardFrames({ shots, selected, onSelect }: {
         <button type="button" className={styles.secondary} disabled={!previous} onClick={() => previous && onSelect(previous.shotRevisionId)}><BoardIcon name="left" size={16} />上一镜</button>
         <span>{index + 1} / {episode.length}</span>
         <button type="button" className={styles.secondary} disabled={!next} onClick={() => next && onSelect(next.shotRevisionId)}>下一镜<BoardIcon name="right" size={16} /></button>
-        {selected.imageAssetId ? <a className={styles.secondary} href={assetContentUrl(selected.imageAssetId)} download aria-label="下载图片"><BoardIcon name="download" /><span>下载图片</span></a>
+        {selected.imageAssetId ? <a className={styles.secondary} href={assetContentUrl(selected.imageAssetId, selected.imageStorage)} download aria-label="下载图片"><BoardIcon name="download" /><span>下载图片</span></a>
           : <button className={styles.secondary} type="button" aria-label="下载图片" disabled><BoardIcon name="download" /><span>下载图片</span></button>}
       </div>
       {expanded && <div className={styles.dialog} role="presentation" onClick={() => setExpanded(false)}>

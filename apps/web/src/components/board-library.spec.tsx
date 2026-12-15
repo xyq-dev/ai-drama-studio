@@ -164,7 +164,7 @@ describe("board library", () => {
     await act(async () => complete(Response.json({ aggregate: first, items: [{ id: "a", content: { text: "第一位陈默" } }] })));
     expect(document.body.textContent).not.toMatch(/错误版本|第一位陈默/);
     expect(screen.getByRole("button", { name: "试听台词" }).hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("link", { name: "编辑角色" }).getAttribute("href")).toBe(path + "?focus=character");
+    expect(screen.getByRole("link", { name: "编辑角色" }).getAttribute("href")).toBe(path + "?focus=character&character=double");
   });
 
   it("fails closed and retries a snapshot of a different project", async () => {

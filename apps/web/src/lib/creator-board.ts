@@ -18,6 +18,8 @@ export interface BoardLine {
   status: "ready" | "stale" | "missing" | "unassigned" | "generating" | "failed";
 }
 
+type StorageProvider = "mock-object-store" | "s3";
+
 export interface BoardShot {
   shotRevisionId: string;
   shotId: string;
@@ -38,6 +40,7 @@ export interface BoardShot {
   scenePrompt: string;
   videoPrompt: string;
   imageAssetId: string | null;
+  imageStorage?: StorageProvider;
   imageStatus: "ready" | "pending" | "failed" | "missing";
   characters: string[];
   characterOptions?: Array<{ id: string; name: string; assetId?: string | null }>;
@@ -78,8 +81,8 @@ export interface EpisodeVoiceChoice {
 const VOICE_KEY = "ads.episode-voice.v1";
 const REGEN_KEY = "ads.board.regen.v1";
 
-export function assetContentUrl(assetId: string): string {
-  return `/api/v1/assets/${encodeURIComponent(assetId)}/content`;
+export function assetContentUrl(assetId: string, storage: StorageProvider = "s3"): string {
+  return `/api/v1/${storage === "s3" ? "real-media/" : ""}assets/${encodeURIComponent(assetId)}/content`;
 }
 
 export function formatSpeechSeconds(ms: number): string {
@@ -271,7 +274,7 @@ interface StoryboardSource {
   sourceScene: string;
   location: string | null;
   characters: Array<{ id: string; name: string; assetId?: string | null }>;
-  candidates: Array<{ kind: string; status: string }>;
+  candidates: Array<{ id?: string; kind: string; status: string; storageProvider?: StorageProvider }>;
   selectedAssetId: string | null;
 }
 
@@ -315,7 +318,7 @@ export function assembleShot(
       const binding = bindings.find((item) => item.currentRevision.id === line.speakerBindingRevisionId);
       const speaker = speakerOf(binding, view?.characters ?? [], catalog);
       lines.push({
-        key: line.lineId,
+        key: `${shotRevisionId}:${line.lineId}`,
         lineId: line.lineId,
         lineInputRevisionId: line.lineInputRevisionId,
         shotRevisionId,
@@ -367,6 +370,7 @@ export function assembleShot(
     characterOptions: view?.characters ?? [],
     location: view?.location ?? null,
     lines,
+    imageStorage: view?.candidates.find(item => item.kind === "IMAGE" && item.id === view.selectedAssetId)?.storageProvider,
     ...image,
   };
 }

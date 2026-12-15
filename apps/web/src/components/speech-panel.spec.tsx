@@ -167,7 +167,7 @@ describe("speech panel", () => {
     expect(screen.getByRole("button", { name: "再试一版：先查看费用" }).hasAttribute("disabled")).toBe(true);
     expect(screen.queryByRole("button", { name: "确认费用并生成本句" })).toBeNull();
     fireEvent.click(audition);
-    expect(screen.getByLabelText("配音试听播放器").getAttribute("src")).toBe(`/api/v1/assets/${OLD_TAKE}/content`);
+    expect(screen.getByLabelText("配音试听播放器").getAttribute("src")).toBe(`/api/v1/real-media/assets/${OLD_TAKE}/content`);
     const mix = screen.getByRole("button", { name: "检查声音与字幕" });
     expect(mix.hasAttribute("disabled")).toBe(false);
     fireEvent.click(mix);
@@ -414,9 +414,9 @@ describe("speech panel", () => {
     });
     render(createElement(SpeechPanel, { projectId: PROJECT, shotRevisionId: SHOT, client, characters: CHARACTERS }));
     fireEvent.click(await screen.findByRole("button", { name: "试听第 1 句已选配音" }));
-    expect(screen.getByLabelText("配音试听播放器").getAttribute("src")).toBe(`/api/v1/assets/${OLD_TAKE}/content`);
+    expect(screen.getByLabelText("配音试听播放器").getAttribute("src")).toBe(`/api/v1/real-media/assets/${OLD_TAKE}/content`);
     fireEvent.click(screen.getByRole("button", { name: "试听第 1 句候选 1" }));
-    expect(screen.getByLabelText("配音试听播放器").getAttribute("src")).toBe(`/api/v1/assets/${TAKE}/content`);
+    expect(screen.getByLabelText("配音试听播放器").getAttribute("src")).toBe(`/api/v1/real-media/assets/${TAKE}/content`);
     expect(document.querySelectorAll("audio").length).toBe(1);
     expect(play).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("button", { name: "使用第 1 句候选 1" }));
@@ -499,7 +499,7 @@ describe("speech panel", () => {
     expect(await screen.findByText("历史选用已失效，请重新确认")).toBeTruthy();
     expect(screen.queryByText("已选用此句配音")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "试听第 1 句已选配音" }));
-    expect(screen.getByLabelText("配音试听播放器").getAttribute("src")).toBe(`/api/v1/assets/${OLD_TAKE}/content`);
+    expect(screen.getByLabelText("配音试听播放器").getAttribute("src")).toBe(`/api/v1/real-media/assets/${OLD_TAKE}/content`);
   });
 
   it("saves faithful source spans and presents voice replacement impact before writing", async () => {

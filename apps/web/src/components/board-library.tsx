@@ -125,7 +125,8 @@ function Cast({ projectId, path, data, board, selected, onShot, onVoice, retry }
     role.lines.some(line => line.catalogVoiceId === item.catalogVoiceId))?.name;
   const source = { story: "剧本设定", project: "已保存角色", auto: "自动创作稿", shot: "分镜角色" }[role.source];
   const fromAuto = role.source === "auto" && data.runUrl;
-  const url = fromAuto ? `${data.runUrl}#auto-bible-title` : role.source === "story" ? `${path}/script` : edit;
+  const url = fromAuto ? `${data.runUrl}#auto-bible-title` : role.source === "story" ? `${path}/script`
+    : role.source === "project" || role.source === "shot" ? `${edit}&character=${encodeURIComponent(role.id)}` : edit;
   return <>
     <Panel title="角色列表" action={<small>共 {roles.length} 人</small>}>
       <div className={styles.list}>
