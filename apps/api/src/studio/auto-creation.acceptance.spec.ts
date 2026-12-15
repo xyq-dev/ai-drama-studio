@@ -212,7 +212,8 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     expect((await q<{ review_status: string }>("SELECT review_status FROM story_revision WHERE project_id = $1", [id]))).toEqual([{ review_status: "DRAFT" }]);
     const markdown = await svc.package(id, run.runId, "markdown");
     expect(markdown.status).toBe(200);
-    expect(markdown.download?.text).toContain("AI 创作策划（市场证据不可用");
+    expect(markdown.download?.text).toContain("## 逐集剧本");
+    expect(markdown.download?.text).not.toMatch(/## 研究资料与限制|## AI 创作策划|## 受众与市场分析|用户设定与资料记录/u);
     expect(markdown.download?.text).toContain("AI 自动创作草稿");
     expect((await svc.package(id, run.runId, "json")).status).toBe(200);
     evidence.zeroRounds = { runId: run.runId, calls: run.callsUsed, callCap: run.callCap };
@@ -415,12 +416,8 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     ]);
     expect((await q<{ review_status: string }>("SELECT review_status FROM story_revision WHERE project_id = $1", [id]))).toEqual([{ review_status: "DRAFT" }]);
     const markdown = (await svc.package(id, runId, "markdown")).download!.text;
-    expect(markdown).toContain("  - 参考方法原文：S-KB-CRAFT「关键结果来自主角的选择和行动，不靠旁人突然解围。」");
-    expect(markdown).toContain("  - 本剧应用设计：模型替身样例：计划用两次反转推动主角主动选择。：这是本作品的创作设计。");
-    expect(markdown).toContain("  - 参考方法原文：无（自主创作设计）");
-    expect(markdown).toContain("AI 创作策划：没有符合条件的近期市场资料，市场证据不可用");
-    expect(markdown).toContain("验证计划：计划上线后观察七天");
-    expect(markdown).toContain("不是平台真实用户画像");
+    expect(markdown).not.toMatch(/参考方法原文|本剧应用设计|验证计划：计划上线后观察七天|平台真实用户画像|## AI 创作策划/u);
+    expect(markdown).toContain("## 逐集剧本");
     expect(markdown).not.toMatch(/市场验证(已)?完成|已完成市场验证/u);
     const json = JSON.parse((await svc.package(id, runId, "json")).download!.text) as { research: { analysis: { hypotheses: unknown[]; contentStructure: unknown[] } } };
     expect(json.research.analysis.hypotheses).toHaveLength(2);
@@ -553,25 +550,9 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     const view = runOf((await svc.get(id, runId)).body);
     expect(view.stages.find((stage) => stage.stageKey === "research")!.output).toEqual(stored);
     const markdown = (await svc.package(id, runId, "markdown")).download!.text;
-    if (shape === "v1") {
-      expect(markdown).toContain("- 结构 1（历史版本，未区分参考原文与本剧应用）：主角主动选择推动结果：知识库要求关键结果来自主角的行动。（S-KB-CRAFT）");
-      expect(markdown).not.toContain("参考方法原文：");
-    } else {
-      expect(markdown).toContain("  - 参考方法原文：S-KB-CRAFT「关键结果来自主角的选择和行动」");
-    }
-    if (shape === "v3") {
-      // research v3 kept the server's record apart: shown as the server's, never as the AI's history; no market evidence made up.
-      expect(markdown).toContain("**用户设定与资料记录**（来自用户设定和服务端记录，不是 AI 调研结论）");
-      expect(markdown).toContain("- 已读取：S-KB-CRAFT「短剧写作方法（项目知识库，改编自 drama-skills MIT 版本）」（full_text）");
-      expect(markdown).toContain("**有来源的事实**");
-      expect(markdown).not.toContain("**局限**");
-      expect(markdown).not.toContain("- 市场证据：");
-    } else {
-      // The model's own limits and constraints of that version, shown as history; no server record is made up for it.
-      expect(markdown).toContain("**局限**（AI 填写，历史版本）：官方入口页面没有读到正文，受众判断都是假设。");
-      expect(markdown).toContain("**采用的约束**（AI 复述，历史版本）：单集、约一分钟");
-      expect(markdown).not.toContain("**用户设定与资料记录**");
-    }
+    // All saved versions keep their original analysis in JSON, outside the readable script.
+    expect(markdown).not.toMatch(/## 研究资料与限制|## 受众与市场分析|## AI 创作策划|用户设定与资料记录|参考方法原文|未区分参考原文与本剧应用|AI 填写，历史版本/u);
+    expect(markdown).toContain("## 逐集剧本");
     const json = JSON.parse((await svc.package(id, runId, "json")).download!.text) as { research: { analysis: unknown } };
     expect(json.research.analysis).toEqual(stored);
     const replay = await svc.start(id, request, TOKEN, ctx(`${shape}-research-history`));
@@ -605,8 +586,8 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     expect(seen.slice(before)[1]!.user).toContain(notice);
     expect((await q<{ review_status: string }>("SELECT review_status FROM story_revision WHERE project_id = $1", [id]))).toEqual([{ review_status: "DRAFT" }]);
     const markdown = (await svc.package(id, runId, "markdown")).download!.text;
-    expect(markdown).toContain(`- ${notice}`);
-    expect(markdown).toContain("**未核实提示**（程序未能判定数字或时长含义，未核实；");
+    expect(markdown).not.toContain(notice);
+    expect(markdown).not.toContain("**未核实提示**");
     expect(markdown).not.toContain("**有来源的事实**");
     expect(markdown.replaceAll("或已验证的市场结论", "")).not.toMatch(/已验证|已核实|市场验证(已)?完成/u);
     const json = (await svc.package(id, runId, "json")).download!.text;
@@ -650,11 +631,8 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     expect(seen.slice(before)[2]!.user).toContain("<<<选定方向的未核实提示（只属于创作设计，不是事实）");
     expect((await q<{ review_status: string }>("SELECT review_status FROM story_revision WHERE project_id = $1", [id]))).toEqual([{ review_status: "DRAFT" }]);
     const markdown = (await svc.package(id, runId, "markdown")).download!.text;
-    expect(markdown).toContain("**用户设定与资料记录**（来自用户设定和服务端记录，不是 AI 调研结论）");
-    expect(markdown).toContain("- 用户设定｜出场人物上限：最多 3 人");
-    expect(markdown).toContain("- 第2条机会中的「五十元」：程序未能判定数字含义，未核实");
+    expect(markdown).not.toMatch(/用户设定与资料记录|用户设定｜出场人物上限|第2条机会中的「五十元」|## AI 创作策划/u);
     expect(markdown).toContain("- 未核实提示：方向 D1 的差异点中的「三块」");
-    expect(markdown).toContain("AI 创作策划：没有符合条件的近期市场资料，市场证据不可用");
     expect(markdown.replaceAll("或已验证的市场结论", "")).not.toMatch(/已验证|已核实|市场验证(已)?完成/u);
     const json = (await svc.package(id, runId, "json")).download!.text;
     expect((JSON.parse(json) as { research: { analysis: unknown } }).research.analysis).toEqual(research);
@@ -770,7 +748,7 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
       expect(packed.join("、")).toBe(assets.join("、"));
       expect(markdown).toContain("## 自动处理记录");
       expect(markdown).toContain("处理这些问题未额外调用模型");
-      expect(markdown).toContain(safeWhy);
+      expect(markdown).not.toContain(safeWhy);
       expect(markdown).toContain(assets.join("、"));
       expect(await q("SELECT review_status FROM story_revision WHERE project_id = $1", [id])).toEqual([{ review_status: "DRAFT" }]);
       const rows = [await q("SELECT * FROM auto_creation_stage WHERE run_id = $1", [runId]), await q("SELECT * FROM auto_creation_call WHERE run_id = $1", [runId]),

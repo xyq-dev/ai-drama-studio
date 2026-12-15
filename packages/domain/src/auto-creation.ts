@@ -1785,8 +1785,8 @@ export function autoPackageJson(meta: AutoPackageMeta, stages: readonly AutoStag
   };
 }
 
-/** The human-readable package (Markdown). */
-export function autoPackageMarkdown(meta: AutoPackageMeta, stages: readonly AutoStageRecord[]): string {
+/** Full Markdown by default for existing consumers. Script downloads omit the research appendix only. */
+export function autoPackageMarkdown(meta: AutoPackageMeta, stages: readonly AutoStageRecord[], options: { includeResearch?: boolean } = {}): string {
   const context = autoContextFromStages(stages);
   const out: string[] = [];
   const push = (...lines: string[]) => out.push(...lines);
@@ -1807,14 +1807,14 @@ export function autoPackageMarkdown(meta: AutoPackageMeta, stages: readonly Auto
     }
     push("");
   }
-  if (context.sources) {
+  if (options.includeResearch !== false && context.sources) {
     push("## 研究资料与限制", "", `研究模式：${context.sources.researchMode === "limited" ? "AI 创作策划（市场证据不可用，不是实时市场验证）" : "有可读取的市场资料"}`, "");
     for (const source of context.sources.sources) {
       push(`- ${source.sourceId}｜${source.title}｜${source.locator}｜获取 ${source.fetchedAt.slice(0, 10)}${source.publishedAt ? `｜发布 ${source.publishedAt.slice(0, 10)}` : ""}｜读取：${source.readScope}｜状态：${source.status}｜局限：${source.limitations}`);
     }
     push("", ...context.sources.notes.map((note) => `> ${note}`), "");
   }
-  if (context.research) {
+  if (options.includeResearch !== false && context.research) {
     const research = context.research;
     const market = autoResearchMarketEvidence(research);
     push(market?.status === "unavailable" ? "## AI 创作策划（受众待验证·市场证据不可用）" : "## 受众与市场分析", "");
