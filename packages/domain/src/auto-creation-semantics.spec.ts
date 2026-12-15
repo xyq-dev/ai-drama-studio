@@ -109,6 +109,16 @@ describe("checks v22: a story generation is not evidence of viewer demographics"
     expect(result).toMatchObject({ ok: false, code: "unsourced_number", field: "audience.viewingNeeds[1]" });
   });
 
+  it.each([
+    "目标观众包括80后当爹的新手爸爸", "观众群体中有不少八零后当爸的男性", "拟面向一位８０后父亲",
+    "主要受众包括80后父亲和有相同经历的家长", "80后当爹的新手父亲", "观众包括80后当爹的爸爸，主角也是父亲",
+  ])("requires positive story context for an age in the primary audience: %s", (primary) => {
+    const content = limited({ audience: { ...needs(story), primary } });
+    expect(validateAutoStageOutputWithRecovery("research", content, run, context(run))).toMatchObject({
+      ok: false, code: "unsourced_number", field: "audience.primary", rule: "audience_age",
+    });
+  });
+
   it("keeps strict evidence requirements for citations and for ideas without that story setting", () => {
     for (const idea of ["", "1980后", "父女和解 画面比例9:16。"]) {
       const other = { ...run, idea };
