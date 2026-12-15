@@ -493,6 +493,7 @@ export function MyWorks({ trashAccess = "personal" }: { trashAccess?: ProjectTra
                     <a className={styles.advanced} href={item.script?.destination === "auto" ? `${projectPath}/auto` : `${projectPath}/create`}>查看进度</a>
                     <details className={styles.more}>
                       <summary>更多操作</summary>
+                      <a href={`${projectPath}/board`}>创作工作台</a>
                       <a href={projectPath}>高级编辑</a>
                       <a href={`${projectPath}/script`}>剧本工作台</a>
                       <a href={`${projectPath}/film`}>自动制作</a>

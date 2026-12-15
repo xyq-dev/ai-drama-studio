@@ -2,6 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CreatorShell } from "./creator-shell";
+import { BoardLibrary } from "./board-library";
+import { BoardFrames, BoardHeader, BoardIcon, type BoardView } from "./board-navigation";
+import { BoardScriptActions } from "./board-script-actions";
+import { RecordingProgress } from "./board-recording";
 import { SpeechPanel } from "./speech-panel";
 import { loadCreatorBoard } from "../lib/creator-board-load";
 import { ApiError, StudioClient } from "../lib/studio-client";
@@ -18,7 +22,6 @@ import {
   readEpisodeVoices,
   saveEpisodeVoices,
   type EpisodeVoiceChoice,
-  scriptExport,
   startScope,
   type BoardLine,
   type BoardShot,
@@ -27,7 +30,6 @@ import {
 } from "../lib/creator-board";
 import styles from "./creator-shot-board.module.css";
 
-const IMAGE_STATUS = { ready: "已生成", pending: "待确认", failed: "生成失败", missing: "剧情图待补" } as const;
 const NO_VOICES: EpisodeVoiceChoice[] = [];
 
 /** A sample is an existing selected take, never a request to synthesize a new one. */
@@ -96,14 +98,17 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   const fillingLock = useRef(new Set<string>());
   const confirmedPrompts = useRef(new Map<string, string>());
   const refreshSeq = useRef(0);
-  const [scriptOpen, setScriptOpen] = useState(false);
+  const [view, setView] = useState<BoardView>("shots");
+  const [progress, setProgress] = useState(0);
+  const playRequest = useRef(0);
+  const inspector = useRef<HTMLElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
   const settingsPanel = useRef<HTMLDivElement>(null);
   const settingsTrigger = useRef<HTMLButtonElement>(null);
   const editor = useRef<HTMLDivElement>(null);
   useModalKeyboard(settingsOpen, settingsPanel, () => setSettingsOpen(false));
-  const [promptTab, setPromptTab] = useState<"scene" | "video">("scene");
+  const [promptTab, setPromptTab] = useState<"dialogue" | "scene" | "video">("dialogue");
   const [editorLine, setEditorLine] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [confirmLine, setConfirmLine] = useState<string | null>(null);
@@ -115,6 +120,20 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   const playbackRef = useRef(playback);
   playbackRef.current = playback;
 
+  useEffect(() => {
+    if (initial) return;
+    const params = new URLSearchParams(window.location.search);
+    const page = params.get("view");
+    if (page === "script" || page === "cast") setView(page);
+    setSelectedId(params.get("shot") ?? "");
+  }, [initial]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
   useEffect(() => { setVoices(readEpisodeVoices(window.sessionStorage, projectId)); }, [projectId]);
 
   useEffect(() => {
@@ -123,7 +142,8 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
     const read = load ?? loadCreatorBoard;
     read(projectId).then((value) => {
       if (!alive) return;
-      setBoard(value);
+      setError(null);
+      setBoard(mergeConfirmed(value));
       setSelectedId((current) => current || value.shots[0]?.shotRevisionId || "");
     }).catch(() => {
       if (alive) setError("分镜暂时没有载入。已保存的剧本不会因此被删除。");
@@ -133,6 +153,20 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
 
   const shots = board?.shots ?? [];
   const selected = shots.find((shot) => shot.shotRevisionId === selectedId) ?? shots[0] ?? null;
+
+  useEffect(() => {
+    if (!board || initial) return;
+    const url = new URL(window.location.href);
+    if (selected) url.searchParams.set("shot", selected.shotRevisionId);
+    else url.searchParams.delete("shot");
+    if (view === "shots") url.searchParams.delete("view");
+    else url.searchParams.set("view", view);
+    if (url.href !== window.location.href) window.history.replaceState(null, "", url);
+  }, [board, selected, view, initial]);
+
+  useEffect(() => {
+    if (inspector.current) inspector.current.scrollTop = 0;
+  }, [selected?.shotRevisionId]);
 
   function rememberPrompt(shotRevisionId: string, prompt: string) {
     confirmedPrompts.current.set(shotRevisionId, prompt);
@@ -224,7 +258,7 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   }, [episodeLines]);
   const activeVoice = board?.voices.find((voice) => voice.catalogVoiceId === catalogVoiceId);
   const matching = episodeLines.filter((line) => activeVoice && line.catalogVoiceId === activeVoice.catalogVoiceId && playable(line));
-  const sample = matching.find((line) => line.speakerId === speakerId) ?? matching[0];
+  const sample = matching.find((line) => line.speakerId === speakerId);
   const speedMin = activeVoice?.speedMin ?? 0.8;
   const speedMax = activeVoice?.speedMax ?? 1.2;
   const previewSpeed = clampSpeed(speed, speedMin, speedMax);
@@ -255,23 +289,30 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   }, [selected?.episodeId, speakerId, episodeVoices, board?.voices, assignedVoice, settingsOpen]);
 
   function stopAudio() {
-    audioRef.current?.pause();
+    playRequest.current++;
+    const audio = audioRef.current;
+    audio?.pause();
+    if (audio?.src) audio.currentTime = 0;
+    setProgress(0);
     setPlayback(idlePlayback);
   }
 
   function playAsset(line: BoardLine, next: Playback) {
     const audio = audioRef.current;
     if (!audio || !line.assetId || !playable(line)) return;
-    if (audio.src && playbackRef.current.lineKey !== line.key) audio.pause();
-    const url = assetContentUrl(line.assetId);
-    if (!audio.src.endsWith(encodeURIComponent(line.assetId) + "/content") && audio.getAttribute("src") !== url) audio.src = url;
-    audio.playbackRate = 1;
-    if (next.paused) {
+    const request = ++playRequest.current;
+    if (audio.src && playbackRef.current.lineKey !== line.key) {
       audio.pause();
-      setPlayback(next);
-      return;
+      audio.currentTime = 0;
+      setProgress(0);
     }
-    void audio.play().then(() => setPlayback(next)).catch(() => {
+    const url = assetContentUrl(line.assetId);
+    if (audio.getAttribute("src") !== url) audio.src = url;
+    audio.playbackRate = 1;
+    void audio.play().then(() => {
+      if (request === playRequest.current) setPlayback(next);
+    }).catch(() => {
+      if (request !== playRequest.current) return;
       audio.pause();
       setPlayback(idlePlayback);
       setNotice("这一句暂时无法播放");
@@ -282,6 +323,7 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
     if (!playable(line)) return;
     const next = pressLine(playbackRef.current, line.key);
     if (next.paused) {
+      playRequest.current++;
       audioRef.current?.pause();
       setPlayback(next);
       return;
@@ -297,6 +339,9 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
       return;
     }
     const shot = shots.find((item) => item.shotRevisionId === first.shotRevisionId);
+    setConfirmLine(null);
+    setEditorLine(null);
+    setPromptTab("dialogue");
     if (shot) setSelectedId(shot.shotRevisionId);
     playAsset(first, startScope(first.key, scope));
   }
@@ -315,6 +360,9 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
   }
 
   function selectShot(shotRevisionId: string) {
+    setView("shots");
+    setNotice(null);
+    if (selected?.shotRevisionId === shotRevisionId && view === "shots") return;
     setSelectedId(shotRevisionId);
     stopAudio();
     setEditorLine(null);
@@ -328,17 +376,6 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
     } catch {
       setNotice("复制没有完成，请手动选择文字");
     }
-  }
-
-  function exportScript() {
-    if (!board) return;
-    const file = new File([scriptExport(board.title, shots)], `${board.title}.txt`, { type: "text/plain" });
-    const url = URL.createObjectURL(file);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = file.name;
-    link.click();
-    URL.revokeObjectURL(url);
   }
 
   function applyVoices() {
@@ -368,167 +405,172 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
     stopAudio();
     setSettingsOpen(false);
     setConfirmLine(null);
+    setPromptTab("dialogue");
     setEditorLine(lineKey);
   }
 
-  const groups = new Map<string, BoardShot[]>();
-  for (const shot of shots) {
-    const key = `${String(shot.episodeNo)}:${shot.sceneHeading}`;
-    groups.set(key, [...(groups.get(key) ?? []), shot]);
+  const activeLine = selected?.lines.find(line => line.key === editorLine);
+  const firstRecording = selected?.lines.find(playable);
+  const editorQuery = selected && selected.sceneId ? new URLSearchParams({
+    focus: "shot", episode: String(selected.episodeNo), scene: selected.sceneId, shot: selected.shotId,
+  }) : null;
+
+  function changeView(next: BoardView) {
+    if (next === view) return;
+    stopAudio();
+    setNotice(null);
+    setView(next);
+  }
+
+  function openSettings() {
+    stopAudio();
+    setSpeakerId(selected?.lines.find(line => line.speakerId)?.speakerId || speakers[0]?.[0] || "");
+    setSettingsNotice(null);
+    setSettingsOpen(true);
   }
 
   return (
-    <CreatorShell navigationMode="top" headerContent={<span>{board?.title ?? "分镜"}</span>} topNavigation={
-      <nav aria-label="创作导航" className={styles.nav}>
-        <a className={styles.back} href="/">创作中心</a>
-        <a className={styles.back} href="/studio">我的作品</a>
-        {board ? <a className={styles.back} href={`/projects/${projectId}/auto`}>创作进度</a> : null}
-      </nav>
+    <CreatorShell navigationMode="top" workbenchHeader={
+      <BoardHeader projectId={projectId} title={board?.title ?? "创作工作台"} view={view} onView={changeView}
+        actions={<BoardScriptActions projectId={projectId} board={board} onOpen={stopAudio} />} />
     }>
-      <main className={styles.page} data-testid="creator-shot-board">
-        <audio ref={audioRef} aria-label="对白播放器" onEnded={ended} />
-        <header className={styles.header}>
-          <div>
-            <a className={styles.back} href={`/projects/${projectId}/auto`}>返回进度</a>
-            <h1 className={styles.title}>{board?.title ?? "分镜与配音"}</h1>
-          </div>
-          <div className={styles.header}>
-            <button ref={settingsTrigger} className={styles.secondary} type="button" disabled={!selected}
-              onClick={() => { stopAudio(); setSettingsNotice(null); setSettingsOpen(true); }}>配音设置</button>
-            <button className={styles.secondary} type="button" onClick={() => setScriptOpen(true)} disabled={shots.length === 0}>完整剧本</button>
-            <button className={styles.secondary} type="button" onClick={exportScript} disabled={shots.length === 0}>导出剧本</button>
-          </div>
-        </header>
-        {error ? <p role="alert">{error}</p> : null}
-        {!board && !error ? <p role="status">正在读取分镜和对白</p> : null}
-        {board && !selected ? (
+      <main className={styles.page} data-testid="creator-shot-board" aria-label="创作工作台">
+        <audio ref={audioRef} aria-label="对白播放器" onEnded={ended} onTimeUpdate={(event) => {
+          const player = event.currentTarget;
+          setProgress(player.duration > 0 ? Math.min(1, player.currentTime / player.duration) : 0);
+        }} />
+        {notice && <p className={styles.toast} role="status">{notice}</p>}
+        {view !== "shots" && <BoardLibrary projectId={projectId} view={view} board={board} selected={selected}
+          onShot={selectShot} onVoice={(revision, id) => {
+            const line = shots.find(shot => shot.shotRevisionId === revision)?.lines.find(item => item.speakerId === id && playable(item));
+            selectShot(revision);
+            setPromptTab("dialogue");
+            if (line) playAsset(line, pressLine(idlePlayback, line.key));
+            else setNotice("本句暂无可用录音");
+          }} />}
+        {view === "shots" && error && !board && <div className={styles.empty} role="alert">
+          <p>{error}</p><button type="button" className={styles.secondary} onClick={() => { setError(null); setReloadKey(k => k + 1); }}>重新读取</button>
+        </div>}
+        {view === "shots" && !board && !error && <p role="status">正在读取分镜和对白</p>}
+        {view === "shots" && board && !selected && (
           <section className={styles.empty} role="status">
             <h2>还没有分镜</h2>
-            <p>下一步：故事还是草稿时，先人工审核故事；审核通过后写入分集；分集写好后再生成分镜。已完成的剧本还在。</p>
-            <a className={styles.primary} href={`/projects/${projectId}/auto`}>查看创作进度</a>
+            <p>先审核故事并写入分集，再生成分镜。已完成的剧本可以在这里查看。</p>
+            <button className={styles.primary} type="button" onClick={() => changeView("script")}>查看剧本</button>
+            <a className={styles.secondary} href={`/projects/${projectId}/auto`}>查看创作进度</a>
+            <button type="button" className={styles.secondary} disabled>配音设置</button>
           </section>
-        ) : null}
-        {selected && board?.voiceNote ? <p className={styles.voiceNote} role="status">{board.voiceNote}</p> : null}
-        {notice ? <p role="status">{notice}</p> : null}
-        {selected ? (
-          <div className={styles.layout}>
-            <aside className={`${styles.column} ${styles.directory}`} aria-label="分镜目录">
-              {[...groups.entries()].map(([key, group]) => (
-                <div key={key}>
-                  <p className={styles.scene}>第{group[0]?.episodeNo}集 · {group[0]?.sceneHeading}</p>
-                  {group.map((shot) => (
-                    <button className={styles.shotButton} key={shot.shotRevisionId} type="button" aria-current={shot.shotRevisionId === selected.shotRevisionId} onClick={() => selectShot(shot.shotRevisionId)}>
-                      <strong>{String(shot.ordinal).padStart(2, "0")} {shot.label}</strong>
-                      <span className={styles.shotMeta}>{shot.shotType} · {shot.durationLabel}</span>
-                    </button>
-                  ))}
-                </div>
-              ))}
-            </aside>
-            <section className={styles.column} aria-label="剧情图片">
-              <div className={styles.shotHead}>
-                <h2>剧情图片</h2>
-                <span className={styles.status}>{IMAGE_STATUS[selected.imageStatus]}</span>
-                {selected.imageAssetId ? <a className={styles.secondary} href={assetContentUrl(selected.imageAssetId)} download>下载图片</a> : <button className={styles.secondary} type="button" disabled>下载图片</button>}
+        )}
+        {selected && board && <div className={styles.layout} hidden={view !== "shots"}>
+          <BoardFrames shots={shots} selected={selected} onSelect={selectShot} />
+          <section ref={inspector} className={`${styles.column} ${styles.inspector}`} aria-label="对白与提示词">
+            <div className={styles.shotHead}>
+              <h1>{selected.label}</h1>
+              {editorQuery && <a aria-label="编辑本镜" title="编辑本镜" href={`/projects/${projectId}?${editorQuery.toString()}`}>
+                <BoardIcon name="edit" /></a>}
+            </div>
+            <div className={styles.tags}><span>{selected.shotType}</span><span>{selected.camera}</span><span>{selected.durationLabel}</span></div>
+            <p className={styles.action}>{selected.action}</p>
+            <div className={styles.tabs} role="group" aria-label="镜头详情">
+              {([["dialogue", "对白配音"], ["scene", "场景提示词"], ["video", "视频提示词"]] as const).map(([key, label]) =>
+                <button key={key} type="button" aria-pressed={promptTab === key} onClick={() => setPromptTab(key)}>{label}</button>)}
+            </div>
+            <section className={styles.section} data-hidden={promptTab !== "dialogue"}>
+              <div className={styles.sectionHead}>
+                <h2><BoardIcon name="mic" size={24} />对白与配音</h2>
+                <details className={styles.tools} onKeyDown={(event) => {
+                  if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus(); }
+                }} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}>
+                  <summary aria-label="更多对白操作">•••</summary>
+                  <div onClick={(event) => event.currentTarget.closest("details")?.removeAttribute("open")}>
+                    <button type="button" onClick={() => playScope("shot")}>本镜连播</button>
+                    <button type="button" onClick={() => playScope("episode")}>本集连播</button>
+                    <button type="button" disabled={!selected.lines.length} onClick={() => void copy(selected.lines.map(line => `${line.speakerName}：${line.text}`).join("\n"), "对白已复制")}>复制对白</button>
+                    <p>{selected.sceneDescription}</p>
+                    <p>人物 {selected.characters.join("、") || "未标注"}</p>
+                  </div>
+                </details>
+                <button ref={settingsTrigger} type="button" onClick={() => openSettings()}><BoardIcon name="sliders" size={18} />配音设置</button>
               </div>
-              <div className={styles.frame}>
-                {selected.imageAssetId ? <img src={assetContentUrl(selected.imageAssetId)} alt={`${selected.label}的剧情图片`} /> : <p>{IMAGE_STATUS[selected.imageStatus]}。剧本和对白仍保留，这里不会用示例图代替。</p>}
-              </div>
-              <div className={styles.playerBar}>
-                <button className={styles.secondary} type="button" onClick={() => { const index = shots.findIndex((shot) => shot.shotRevisionId === selected.shotRevisionId); const previous = shots[index - 1]; if (previous) selectShot(previous.shotRevisionId); }} disabled={shots[0]?.shotRevisionId === selected.shotRevisionId}>上一镜</button>
-                <span>{shots.findIndex((shot) => shot.shotRevisionId === selected.shotRevisionId) + 1}/{shots.length}</span>
-                <button className={styles.secondary} type="button" onClick={() => { const index = shots.findIndex((shot) => shot.shotRevisionId === selected.shotRevisionId); const next = shots[index + 1]; if (next) selectShot(next.shotRevisionId); }} disabled={shots.at(-1)?.shotRevisionId === selected.shotRevisionId}>下一镜</button>
-              </div>
-            </section>
-            <section className={styles.column} aria-label="对白与提示词">
-              <div className={styles.shotHead}>
-                <h2>镜头 {String(selected.ordinal).padStart(2, "0")} {selected.label}</h2>
-                <span className={styles.muted}>{selected.durationLabel}</span>
-              </div>
-              <p>{selected.sceneDescription}</p>
-              <p>角色动作：{selected.action}</p>
-              <p>景别与运镜：{selected.shotType} · {selected.camera}</p>
-              <p className={styles.muted}>人物：{selected.characters.join("、") || "未标注"}{selected.location ? ` · 场景：${selected.location}` : ""}。服装、场景和道具沿用这一场已保存的人物与地点。</p>
-              <div className={styles.shotHead}>
-                <h3>角色对白</h3>
-                <button className={styles.textButton} type="button" onClick={() => playScope("shot")}>本镜连播</button>
-                <button className={styles.textButton} type="button" onClick={() => playScope("episode")}>本集连播</button>
-                <button className={styles.textButton} type="button" disabled={selected.lines.length === 0} onClick={() => void copy(selected.lines.map((line) => `${line.speakerName}：${line.text}`).join("\n"), "对白已复制")}>复制对白</button>
-              </div>
+              {board.voiceNote && <p className={styles.voiceNote} role="status">{board.voiceNote}</p>}
+              {error && <p role="alert">{error} <button type="button" className={styles.secondary} onClick={() => setReloadKey(k => k + 1)}>重试</button></p>}
+              {!selected.lines.length && <p className={styles.muted}>本镜没有对白</p>}
               {selected.lines.map((line) => {
                 const playing = playback.lineKey === line.key && !playback.paused;
                 const label = lineButtonLabel(line, playback);
-                return (
-                  <div className={styles.line} key={line.key} data-playing={playing ? "true" : "false"}>
-                    <p><strong>{line.speakerName}</strong>{line.delivery ? `（${line.delivery}）` : ""} {line.text}</p>
-                    <button className={styles.iconButton} type="button" disabled={line.status === "generating" || (line.status !== "failed" && !playable(line))} aria-pressed={playing}
-                      onClick={() => { if (line.status === "failed") { setConfirmLine(line.key); setEditorLine(null); return; } toggle(line); }}>{label}</button>
-                    {line.status === "unassigned" ? (
-                      <button className={styles.textButton} type="button" onClick={() => openEditor(line.key)}>整理对白</button>
-                    ) : line.status === "generating" ? (
-                      <span role="status">生成中。不会再次发起配音。</span>
-                    ) : (
-                      <button className={styles.textButton} type="button" disabled={!board?.voiceAvailable}
-                        onClick={() => { setConfirmLine(line.key); setEditorLine(null); }}>{line.status === "failed" ? "重试生成" : line.status === "missing" ? "生成这一句" : "重新生成这一句"}</button>
-                    )}
+                const voice = board.voices.find(item => item.catalogVoiceId === line.catalogVoiceId)?.name;
+                const avatar = selected.characterOptions?.find(item => item.id === line.speakerId)?.assetId;
+                const retry = line.status === "failed" ? "重试生成" : line.status === "missing" ? "生成这一句" : "重新生成这一句";
+                const confirm = () => { stopAudio(); setConfirmLine(line.key); setEditorLine(null); };
+                return <article key={line.key} className={styles.line} data-playing={playing}>
+                  <div className={styles.speaker}>
+                    <span aria-hidden="true">{avatar ? <img src={assetContentUrl(avatar)} alt="" /> : line.speakerName.slice(0, 1)}</span>
+                    <div><h3>{line.speakerName}</h3><p>{[voice, line.delivery].filter(Boolean).join(" · ")}</p></div>
                   </div>
-                );
+                  <p className={styles.quote}>{line.text}</p>
+                  <div className={styles.controls}>
+                    {playable(line) && line.assetId ? <>
+                      <button className={styles.play} type="button" aria-label={label} aria-pressed={playing} onClick={() => toggle(line)}>
+                        <BoardIcon name={playing ? "pause" : "play"} size={22} />
+                      </button>
+                      <RecordingProgress key={line.assetId} assetId={line.assetId} preview={view === "shots" && (line === firstRecording || playing)}
+                        progress={playback.lineKey === line.key ? progress : 0} />
+                      <span className={styles.muted}>{line.durationMs ? formatSpeechSeconds(line.durationMs) : "时长未知"}</span>
+                    </> : <button className={styles.unavailable} type="button" disabled>{line.status === "failed" ? "生成失败" : label}</button>}
+                    {line.status === "unassigned" ?
+                      <button className={styles.secondary} type="button" onClick={() => openEditor(line.key)}>整理对白</button>
+                      : line.status === "generating" ? <span role="status">生成中。不会再次发起配音。</span> :
+                        <button className={styles.secondary} type="button" aria-label={retry} disabled={!board.voiceAvailable} onClick={confirm}>
+                          {retry === "重新生成这一句" ? "重新配音" : retry}
+                        </button>}
+                  </div>
+                  {confirmLine === line.key && board.voiceAvailable && <div className={styles.confirm}>
+                    <p role="status">请在配音编辑中查看本句报价，确认费用后才会生成。</p>
+                    <button className={styles.primary} type="button" onClick={() => openEditor(line.key)}>继续确认费用</button>
+                    <button className={styles.textButton} type="button" onClick={() => setConfirmLine(null)}>取消</button>
+                  </div>}
+                </article>;
               })}
-              {confirmLine === selected.lines.find((line) => line.key === confirmLine)?.key ? (
-                <p role="status">请在配音编辑中查看本句报价，确认费用后才会生成。</p>
-              ) : null}
-              {confirmLine && board?.voiceAvailable ? (
-                <button className={styles.primary} type="button" onClick={() => openEditor(confirmLine)}>继续确认费用</button>
-              ) : null}
-              {editorLine ? (
-                <div ref={editor} tabIndex={-1} className={styles.editor}>
+              {activeLine && (
+                <div ref={editor} tabIndex={-1} className={styles.editor} key={selected.shotRevisionId}>
                   <p className={styles.voiceNote}>正式配音按作品绑定角色声音，换声可能影响其他集。生成前须确认费用。</p>
-                  {renderVoiceEditor ? renderVoiceEditor(selected, selected.lines.find((line) => line.key === editorLine) ?? selected.lines[0]!) : (
+                  <button type="button" className={styles.textButton} onClick={() => setEditorLine(null)}>收起配音编辑</button>
+                  {renderVoiceEditor ? renderVoiceEditor(selected, activeLine) : (
                     <SpeechPanel projectId={projectId} shotRevisionId={selected.shotRevisionId} dialogue={selected.lines.map((line) => line.text).join("\n")}
                       characters={selected.characterOptions ?? speakers.filter(([id]) => id !== "narrator").map(([id, name]) => ({ id, name }))}
                       onChanged={() => { stopAudio(); setReloadKey((value) => value + 1); }} />
                   )}
                 </div>
-              ) : null}
-              <p>环境音效：{selected.ambience ?? "这一镜没有单独的环境音。"}</p>
-              <div className={styles.tabs} role="tablist" aria-label="提示词">
-                <button className={styles.secondary} type="button" aria-pressed={promptTab === "scene"} onClick={() => setPromptTab("scene")}>场景提示词</button>
-                <button className={styles.secondary} type="button" aria-pressed={promptTab === "video"} onClick={() => setPromptTab("video")}>视频提示词</button>
-              </div>
-              <div className={styles.prompt} data-hidden={promptTab === "video" ? "true" : "false"}>
-                <div className={styles.promptHead}><h3>场景提示词</h3>
-                  <button className={styles.secondary} type="button" disabled={!selected.scenePrompt} onClick={() => void copy(selected.scenePrompt, "场景提示词已复制")}>复制场景提示词</button>
-                </div>
-                <pre>{selected.scenePrompt || "提示词还没有写入"}</pre>
-              </div>
-              <div className={styles.prompt} data-hidden={promptTab === "scene" ? "true" : "false"}>
-                <div className={styles.promptHead}><h3>视频提示词</h3><span className={styles.status}>供外部视频工具使用</span>
-                  <button className={styles.secondary} type="button" disabled={!selected.videoPrompt} onClick={() => void copy(selected.videoPrompt, "视频提示词已复制")}>复制视频提示词</button>
-                </div>
-                <pre>{selected.videoPrompt || "这一镜还没有单独的视频提示词，待生成。"}</pre>
-                {promptNotice?.shotRevisionId === selected.shotRevisionId ? <p role="status">{promptNotice.text}</p> : null}
-                {readError?.shotRevisionId === selected.shotRevisionId ? (
-                  <p role="alert">{readError.text} <button className={styles.textButton} type="button" onClick={() => void rereadBoard()}>重新读取</button></p>
-                ) : null}
-                {selected.videoPrompt ? null : (
-                  <button className={styles.secondary} type="button" disabled={fillingIds.has(selected.shotRevisionId)} onClick={() => void fillVideoPrompt()}>
-                    {fillingIds.has(selected.shotRevisionId) ? "正在补齐…" : "补齐视频提示词"}
-                  </button>
-                )}
-                <p className={styles.muted}>这一页不会发起视频生成，也不会因此扣费。</p>
-              </div>
+              )}
+              <p className={styles.ambience}><strong>环境音效</strong>{selected.ambience || "本镜未设置"}</p>
             </section>
-          </div>
-        ) : null}
-        {scriptOpen && board ? (
-          <div className={styles.dialog} role="presentation" onClick={() => setScriptOpen(false)}>
-            <div className={styles.sheet} role="dialog" aria-modal="true" aria-labelledby="board-script-title" onClick={(event) => event.stopPropagation()}>
-              <h2 id="board-script-title">完整剧本</h2>
-              <pre className={styles.script}>{scriptExport(board.title, shots)}</pre>
-              <button className={styles.primary} type="button" onClick={() => setScriptOpen(false)}>关闭</button>
-            </div>
-          </div>
-        ) : null}
+            <section className={styles.section} data-hidden={promptTab !== "scene"}>
+              <div className={styles.sectionHead}>
+                <h2><BoardIcon name="image" size={24} />场景提示词</h2>
+                <button type="button" aria-label="复制场景提示词" disabled={!selected.scenePrompt} onClick={() => void copy(selected.scenePrompt, "场景提示词已复制")}><BoardIcon name="copy" size={18} />复制</button>
+              </div>
+              <pre>{selected.scenePrompt || "提示词还没有写入"}</pre>
+            </section>
+            <section className={styles.section} data-hidden={promptTab !== "video"}>
+              <div className={styles.sectionHead}>
+                <h2><BoardIcon name="video" size={24} />视频提示词</h2>
+                <button type="button" aria-label="复制视频提示词" disabled={!selected.videoPrompt} onClick={() => void copy(selected.videoPrompt, "视频提示词已复制")}><BoardIcon name="copy" size={18} />复制</button>
+              </div>
+              <pre>{selected.videoPrompt || "这一镜还没有单独的视频提示词，待生成。"}</pre>
+              {promptNotice?.shotRevisionId === selected.shotRevisionId && <p role="status">{promptNotice.text}</p>}
+              {readError?.shotRevisionId === selected.shotRevisionId && (
+                <p role="alert">{readError.text} <button className={styles.textButton} type="button" onClick={() => void rereadBoard()}>重新读取</button></p>
+              )}
+              {!selected.videoPrompt && <>
+                <button className={styles.secondary} type="button" disabled={fillingIds.has(selected.shotRevisionId)} onClick={() => void fillVideoPrompt()}>
+                  {fillingIds.has(selected.shotRevisionId) ? "正在补齐…" : "补齐视频提示词"}
+                </button>
+                <p className={styles.muted}>供外部视频工具使用。补齐只生成文字，不会发起视频生成或扣费。</p>
+              </>}
+            </section>
+          </section>
+        </div>}
+
         {settingsOpen && selected && board ? (
           <div className={styles.dialog} role="presentation" onClick={() => setSettingsOpen(false)}>
             <div ref={settingsPanel} tabIndex={-1} className={`${styles.sheet} ${styles.voiceSheet}`} role="dialog" aria-modal="true" aria-labelledby="board-voice-title" onClick={(event) => event.stopPropagation()}>

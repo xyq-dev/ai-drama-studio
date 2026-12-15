@@ -10,6 +10,7 @@ import {
   nextPlayable,
   readEpisodeVoices,
   saveEpisodeVoices,
+  scriptExport,
   writeRegen,
   type BoardLine,
 } from "./creator-board";
@@ -82,6 +83,18 @@ describe("creator board voice matching", () => {
       [{ assetId: ASSET_A, lineId: LINE_A, lineInputRevisionId: INPUT_B, durationMs: 2900, selectable: true }],
       [{ lineId: LINE_A, takeAssetId: ASSET_A, lineInputRevisionId: INPUT_B }],
     ).status).toBe("stale");
+  });
+
+  it("keeps same-title scenes distinct, numbers the export across scenes and restarts each episode", async () => {
+    const board = await loadBoard({
+      project: async () => ({ title: "回信" }),
+      episodes: async () => ({ items: [{ id: EPISODE, episodeNo: 1 }, { id: OTHER, episodeNo: 2 }] }),
+      scenes: async (id) => ({ items: id === EPISODE ? [{ entityId: "a" }, { entityId: "b" }] : [{ entityId: "c" }] }),
+      shots: async (_episode, id) => ({ items: [{ entityId: id, currentRevisionId: "revision-" + id }] }),
+      bindings: async () => [], capabilities: async () => null, plan: async () => null, takes: async () => null,
+    });
+    expect(board.shots.map(shot => [shot.sceneId, shot.sceneNo, shot.ordinal])).toEqual([["a", 1, 1], ["b", 2, 2], ["c", 1, 1]]);
+    expect(scriptExport(board.title, board.shots)).toContain("第1集 镜头2");
   });
 
   it("keeps the shot when the voice plan cannot be read", async () => {

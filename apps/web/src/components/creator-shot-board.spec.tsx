@@ -81,6 +81,40 @@ describe("creator shot board", () => {
     vi.unstubAllGlobals();
   });
 
+  it("opens the exact scene in the editor, keeps episode boundaries and restores focus after zoom", () => {
+    const shots = board.shots.map((shot, i) => ({ ...shot, sceneNo: i + 1, sceneId: "scene-" + i, sceneHeading: "同名场" }));
+    renderBoard({ ...board, shots });
+    expect(screen.getByRole("link", { name: "视频回传" }).getAttribute("href")).toBe(`/projects/${PROJECT}/film?view=videos`);
+    expect(screen.getByRole("link", { name: "成片" }).getAttribute("href")).toBe(`/projects/${PROJECT}/film?view=delivery`);
+    const zoom = screen.getByRole("button", { name: "放大图片" });
+    fireEvent.click(zoom);
+    expect(screen.getByRole("dialog", { name: "大图预览" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.activeElement).toBe(zoom);
+    fireEvent.click(screen.getByRole("button", { name: "下一镜" }));
+    expect(screen.getByRole("link", { name: "编辑本镜" }).getAttribute("href")).toBe(
+      `/projects/${PROJECT}?focus=shot&episode=1&scene=scene-1&shot=${SHOT2}`);
+    expect(screen.getByRole("button", { name: "下一镜" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "放大图片" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("keeps the selected shot across sections and never starts a generation when reading a script", async () => {
+    const calls = vi.fn(async () => json({ project: { id: PROJECT, writingMode: "short" }, episodes: [], story: null }));
+    vi.stubGlobal("fetch", calls);
+    renderBoard();
+    fireEvent.click(screen.getByRole("button", { name: /03 红色信封/ }));
+    fireEvent.click(screen.getByRole("button", { name: "剧本" }));
+    await screen.findByText("还没有分集。");
+    fireEvent.click(screen.getByRole("button", { name: "分镜与配音" }));
+    expect(screen.getByRole("button", { name: /03 红色信封/ }).getAttribute("aria-current")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "完整剧本" }));
+    const dialog = await screen.findByRole("dialog", { name: "完整剧本" });
+    expect(dialog.textContent).toContain("第1集 镜头3 红色信封");
+    expect(dialog.textContent).toContain("视频提示词：雨夜车厢");
+    expect(calls).toHaveBeenCalledTimes(2);
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+  });
+
   it("plays an existing line, pauses it, and stops it when another line starts", async () => {
     renderBoard();
     const audio = screen.getByLabelText("对白播放器") as HTMLAudioElement;
@@ -125,7 +159,7 @@ describe("creator shot board", () => {
     fireEvent.click(screen.getByRole("button", { name: "配音设置" }));
     expect(screen.getByRole("button", { name: "低沉男声" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.keyDown(window, { key: "Escape" });
-    fireEvent.click(screen.getByRole("button", { name: /第二集|01/ }));
+    fireEvent.change(screen.getByRole("combobox", { name: "切换集数" }), { target: { value: SHOT3 } });
     fireEvent.click(screen.getByRole("button", { name: "配音设置" }));
     const next = screen.getByRole("dialog", { name: "角色配音" });
     expect(within(next).getByRole("button", { name: "低沉男声" }).getAttribute("aria-pressed")).toBe("false");
