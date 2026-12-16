@@ -4,6 +4,14 @@ import { useModalKeyboard } from "../lib/modal-keyboard";
 import styles from "./creator-shot-board.module.css";
 
 const PATHS = {
+  wave: "M3 10v4m4-9v14m5-17v20m5-16v12m4-8v4",
+  reset: "M3 4v6h6M3.5 10a9 9 0 1 1 1.7 8",
+  headphone: "M3 16v-4a9 9 0 1 1 18 0v4M3 14h5v7H5a2 2 0 0 1-2-2Zm18 0h-5v7h3a2 2 0 0 0 2-2Z",
+  upload: "M12 16V3m-6 6 6-6 6 6M3 16v5h18v-5",
+  volume: "M3 9h4l5-5v16l-5-5H3ZM16 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12",
+  spark: "m10 3 2.2 6.8L19 12l-6.8 2.2L10 21l-2.2-6.8L1 12l6.8-2.2ZM20 1v6m-3-3h6",
+  check: "m4 12 5 5L20 6",
+  close: "M5 5l14 14M5 19 19 5",
   down: "m6 9 6 6 6-6",
   download: "M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5",
   image: "M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM3 17l5-5 3 3 5-6 5 5M9 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0",
@@ -25,7 +33,7 @@ export function BoardIcon({ name, size = 20 }: { name: keyof typeof PATHS; size?
     strokeWidth={solid ? 0 : 1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={PATHS[name]} /></svg>;
 }
 
-export type BoardView = "script" | "cast" | "shots";
+export type BoardView = "script" | "cast" | "shots" | "dubbing";
 
 export function BoardHeader({ projectId, title, view, onView, actions }: {
   projectId: string; title: string; view: BoardView; onView: (view: BoardView) => void; actions: ReactNode;
@@ -57,7 +65,7 @@ export function BoardHeader({ projectId, title, view, onView, actions }: {
       </details>
     </div>
     <nav aria-label="创作导航" className={styles.nav}>
-      {([["script", "剧本"], ["cast", "角色"], ["shots", "分镜与配音"]] as const).map(([key, text]) =>
+      {([["script", "剧本"], ["cast", "角色"], ["shots", "分镜"], ["dubbing", "配音"]] as const).map(([key, text]) =>
         <button type="button" key={key} aria-current={view === key ? "page" : undefined} onClick={() => onView(key)}>{text}</button>)}
       <a href={`/projects/${projectId}/film?view=videos`}>视频回传</a>
       <a href={`/projects/${projectId}/film?view=delivery`}>成片</a>

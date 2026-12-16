@@ -13,6 +13,17 @@ const valid = {
 };
 
 describe("loadApiEnv", () => {
+  it("enables the local renderer only via process settings, independently of paid media", () => {
+    const flags = { LOCAL_SPEECH_ENABLED: "true", LOCAL_SPEECH_PYTHON: "/venv/bin/python", LOCAL_SPEECH_MODEL_DIR: "/models" };
+    const fileOnly = loadApiEnv(valid, flags);
+    expect(fileOnly.LOCAL_SPEECH_ENABLED).toBe(false);
+    expect(fileOnly.LOCAL_SPEECH_PYTHON).toBeUndefined();
+    expect(fileOnly.LOCAL_SPEECH_MODEL_DIR).toBeUndefined();
+    const active = loadApiEnv({ ...valid, ...flags });
+    expect(active).toMatchObject({ ...flags, LOCAL_SPEECH_ENABLED: true });
+    expect(active.REAL_MEDIA_ENV).toBeUndefined();
+    expect(() => loadApiEnv({ ...valid, LOCAL_SPEECH_ENABLED: "on" })).toThrow(/LOCAL_SPEECH_ENABLED/);
+  });
   it("keeps film paid-production authorization and image capabilities process-only", () => {
     const file = { FILM_PRODUCTION_ENABLED: "true", FILM_PRODUCTION_ALLOW_PRODUCTION: "true",
       FILM_VISION_MODELS: "openai:fixture-vision", FILM_MEDIA_WORKER_ROOT: "/untrusted-release-worker" };

@@ -15,7 +15,7 @@ type Context = { actorId: string; traceId: string; idempotencyKey: string };
 export interface SpeechImpact { inputHash: string; affectedLines: number; affectedShots: number; affectedAssets: number }
 export interface SpeechPersistence {
   storageReady(): Promise<boolean>;
-  requireProject(workspaceId: string, projectId: string): Promise<void>;
+  requireProject(workspaceId: string, projectId: string, requireOwner?: boolean): Promise<void>;
   bindings(workspaceId: string, projectId: string): Promise<{ items: SpeechBinding[] }>;
   bindingImpact(workspaceId: string, projectId: string, speakerId: string): Promise<SpeechImpact>;
   putBinding(workspaceId: string, projectId: string, speakerId: string, voice: SpeechVoice,
@@ -36,10 +36,11 @@ const TABLES = ["speech_voice_binding", "speech_voice_revision", "speech_plan", 
 
 /**
  * Project lookup with owner filtering (phase-4). Cross-account reads are opaque NOT_FOUND.
- * When owner_account_id is absent (migration not applied) or access is open/ops, the filter is a no-op.
+ * Local rendering always requires an effective owner predicate. Older media routes keep their legacy access rules.
  */
-async function project(client: PoolClient, workspaceId: string, projectId: string, lock = false): Promise<void> {
+async function project(client: PoolClient, workspaceId: string, projectId: string, lock = false, requireOwner = false): Promise<void> {
   const owner = await ownedProjectBind(client, undefined, 3, "p");
+  if (requireOwner && !owner.params.length) fail("NOT_FOUND", "Project not found");
   const row = await client.query(
     `SELECT p.id FROM project p WHERE p.id = $1 AND p.workspace_id = $2 AND p.archived_at IS NULL ${owner.sql}`
       + (lock ? " FOR UPDATE" : ""),
@@ -246,7 +247,9 @@ export class PostgresSpeechStore implements SpeechPersistence {
       return row.rows[0]?.version === SPEECH_STORAGE_VERSION && Number(row.rows[0]?.tables) === TABLES.length && Number(row.rows[0]?.guards) === 8 && Number(row.rows[0]?.pointers) === 3;
     });
   }
-  async requireProject(workspaceId: string, projectId: string): Promise<void> { return this.read((c) => project(c, workspaceId, projectId)); }
+  async requireProject(workspaceId: string, projectId: string, requireOwner = false): Promise<void> {
+    return this.read((c) => project(c, workspaceId, projectId, false, requireOwner));
+  }
   private async write<T>(workspaceId: string, route: string, body: unknown, context: Context, work: (client: PoolClient) => Promise<T>): Promise<T> {
     const result = await this.jobs.runIdempotent({ workspaceId, actorId: context.actorId, httpMethod: "PUT", routeKey: route,
       key: context.idempotencyKey, requestHash: speechExactHash(body), expiresAt: new Date("9999-12-31T00:00:00Z") }, 200, work);

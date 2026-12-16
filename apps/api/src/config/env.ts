@@ -3,6 +3,7 @@ import { loadMediaArchiveEnvironment, RealMediaEnvironmentError, type RealMediaE
 
 const apiEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  LOCAL_SPEECH_ENABLED: z.enum(["true", "false"]).default("false"),
   BIND_HOST: z.string().min(1).default("127.0.0.1"),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   DATABASE_URL: z.string().min(1),
@@ -57,6 +58,10 @@ export class EnvValidationError extends Error {
 }
 
 export interface ApiEnv {
+  /** Optional, process-only local speech renderer. Never enables a paid channel. */
+  LOCAL_SPEECH_ENABLED?: boolean;
+  LOCAL_SPEECH_PYTHON?: string;
+  LOCAL_SPEECH_MODEL_DIR?: string;
   STORAGE_SETTINGS_ENABLED?: string;
   STORAGE_SETTINGS_KEY?: string;
   STORAGE_SETTINGS_ALLOWED_ENDPOINTS?: string;
@@ -152,6 +157,7 @@ export interface ApiEnv {
  * never used again.
  */
 const PROCESS_ONLY_KEYS = [
+  "LOCAL_SPEECH_PYTHON", "LOCAL_SPEECH_MODEL_DIR",
   "FILM_VISION_MODELS", "FILM_MEDIA_WORK_DIR", "FILM_MEDIA_WORKER_ROOT",
   "STORAGE_SETTINGS_ENABLED", "STORAGE_SETTINGS_KEY", "STORAGE_SETTINGS_ALLOWED_ENDPOINTS",
   "OPENAI_API_KEY",
@@ -244,6 +250,7 @@ export function loadApiEnv(
 ): ApiEnv {
   const parsed = apiEnvSchema.safeParse({
     ...pickEnv(processEnv, fileEnv),
+    LOCAL_SPEECH_ENABLED: processEnv.LOCAL_SPEECH_ENABLED,
     // A release directory's .env must never authorize paid production execution.
     TITLE_WRITING_ALLOW_PRODUCTION: processEnv.TITLE_WRITING_ALLOW_PRODUCTION,
     VIMAX_ALLOW_PRODUCTION: processEnv.VIMAX_ALLOW_PRODUCTION,
@@ -276,6 +283,7 @@ export function loadApiEnv(
     ...(defaultProvider === "openai" || defaultProvider === "anthropic" || defaultProvider === "deepseek" ? { TITLE_WRITING_DEFAULT_PROVIDER: defaultProvider } : {}),
     ...(defaultProvider === "qwen" ? { TITLE_WRITING_RETIRED_DEFAULT_PROVIDER: defaultProvider } : {}),
     ...processOnly,
+    LOCAL_SPEECH_ENABLED: parsed.data.LOCAL_SPEECH_ENABLED === "true",
     S3_FORCE_PATH_STYLE: parsed.data.S3_FORCE_PATH_STYLE === "true",
     M3_MOCK_IMAGE_ENABLED: parsed.data.M3_MOCK_IMAGE_ENABLED === "true",
     M3_MOCK_AV_ENABLED: parsed.data.M3_MOCK_AV_ENABLED === "true",
