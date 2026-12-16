@@ -1,5 +1,7 @@
 # 红果后台 · 阿里云百炼
 
+> 历史版本说明。当前仅保留 [FF API 和 DeepSeek](../../design/ffapi-deepseek-only/README.md)。请勿按本页启用其他渠道、执行迁移或发起在线测试。
+
 2026-12-16 · 「AI 大模型 → 阿里云百炼」沿用 `/admin/ai-models/bailian`。侧栏和「渠道与密钥」中的供应商名也可进入。只对有相应权限的管理员开放，创作者无需接触密钥。
 
 ## 如何配置
@@ -38,4 +40,4 @@
 
 另查 [320 像素窄屏](bound-320.png)。测试覆盖导航、空状态、套餐密钥拦截、保存重读、四项权限查询、三项草稿的费用确认与手动启用、媒体分开计价、敏感信息不回显。检查无横向滚动，按钮不裁切，四个图标均留在对应功能行内。
 
-复现时先构建 API 和 Web。使用独立临时目录、随机测试口令与临时主密钥，设置 `ADMIN_AI_MODELS_ISOLATED=local-temporary-storage`、`ADMIN_AI_MODELS_RUNTIME_DIR`、`ADMIN_MODELS_TEST_PASSWORD` 和 `MODEL_ADMIN_MASTER_KEY`。运行 `scripts/admin-ai-models-isolated-server.mjs`，将 `ADMIN_AI_MODELS_API_PORT` 对齐 Web 构建时的 API 端口。Web 仅监听 `127.0.0.1:3822`。用相同隔离环境运行 `node scripts/admin-bailian-browser.mjs`，按需传 `CHROMIUM_PATH` 及截图目录 `ADMIN_AI_MODELS_REVIEW_DIR`。隔离 API 禁止出站请求，浏览器脚本写入前检查隔离标记。退出后停止两端进程并移除本次临时配置。
+原版复现步骤见 [PR #188 固定版本](https://github.com/xyq-dev/ai-drama-studio/tree/1d2c2df93a30bf87149947fb7198bff4ff5520b8/docs/design/bailian-model-studio)。

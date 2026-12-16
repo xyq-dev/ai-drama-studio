@@ -552,25 +552,6 @@ export function exportSpeech(project, { jobId, outDir }) {
   return manifest;
 }
 
-export function createFetchTransport(apiKey, baseUrl = MINIMAX_TTS_DEFAULT_BASE_URL) {
-  const key = resolveMiniMaxApiKey({ MINIMAX_API_KEY: apiKey });
-  const expected = `${canonicalMiniMaxBaseUrl(baseUrl)}/v1/t2a_v2`;
-  return async (request) => {
-    if (request?.method !== "POST" || request.url !== expected || !String(request.url).endsWith("/v1/t2a_v2")) throw new Error("MINIMAX_TTS_URL_MISMATCH");
-    if (/elevenlabs|text-to-dialogue|dashscope|qwen/i.test(request.url)) throw new Error("MINIMAX_TTS_URL_MISMATCH");
-    const parsed = JSON.parse(request.body);
-    if (parsed.model !== "speech-2.8-hd") throw new Error("MINIMAX_TTS_MODEL_MISMATCH");
-    const response = await fetch(request.url, {
-      method: "POST",
-      headers: { ...request.headers, Authorization: `Bearer ${key}` },
-      body: request.body,
-      redirect: "error",
-    });
-    const bytes = Buffer.from(await response.arrayBuffer());
-    return { status: response.status, headers: Object.fromEntries(response.headers.entries()), bytes };
-  };
-}
-
 function latestQuote(project) {
   return Object.values(bucket(project).quotes).at(-1) || null;
 }
@@ -613,18 +594,10 @@ export async function handleMiniMaxCommand(command, values, project, env, { asse
   }
   if (command === "mm-tts-generate") {
     const quoteId = values["quote-id"] || latestQuote(project)?.quoteId;
-    let transport;
-    let settlement = "ESTIMATED_EXTERNAL";
-    if (values.mock) {
-      if (values.execute) throw new Error("MINIMAX_TTS_SUBMIT_REFUSED: --mock cannot be combined with --execute");
-      if (env.MINIMAX_API_KEY) throw new Error("MINIMAX_TTS_MOCK_REFUSED: unset MINIMAX_API_KEY before --mock");
-      settlement = "UNPAID_MOCK";
-      transport = async (request) => mockT2aResponse(JSON.parse(request.body));
-    } else {
-      if (!values.execute) throw new Error("MINIMAX_TTS_SUBMIT_REFUSED: pass --mock for an unpaid fixture or --execute with MINIMAX_API_KEY");
-      const settings = resolveMiniMaxSettings(env);
-      transport = createFetchTransport(resolveMiniMaxApiKey(env), settings.baseUrl);
-    }
+    if (!values.mock || values.execute) throw new Error("MINIMAX_TTS_CHANNEL_RETIRED: only --mock is available");
+    if (env.MINIMAX_API_KEY) throw new Error("MINIMAX_TTS_MOCK_REFUSED: unset MINIMAX_API_KEY before --mock");
+    const settlement = "UNPAID_MOCK";
+    const transport = async (request) => mockT2aResponse(JSON.parse(request.body));
     const result = await generateSpeech(project, {
       quoteId, idempotencyKey: values["idempotency-key"], transport, assetDir, settlement, persist,
     });
@@ -632,7 +605,7 @@ export async function handleMiniMaxCommand(command, values, project, env, { asse
       save: true,
       output: {
         job: publicJob(result.job), reused: result.reused, submitted: result.submitted,
-        paidCalls: settlement === "UNPAID_MOCK" ? 0 : result.submitted ? 1 : 0,
+        paidCalls: 0,
       },
     };
   }

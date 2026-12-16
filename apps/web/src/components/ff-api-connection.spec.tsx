@@ -250,17 +250,11 @@ it("does not mount FF settings for a creator", async () => {
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
-it("finds FF and MiniMax under channel management while existing direct settings remain independent", async () => {
-  const mini = "/api/v1/admin/models/minimax";
-  let miniState = { revision: 0, keyConfigured: false };
+it("retains FF setup when direct settings fail to load and sends the key to FF only", async () => {
   let ffState = initial;
   const writes: unknown[] = [];
-  const fetch = install((url, init) => {
+  install((url, init) => {
     if (init?.method === "PUT") writes.push([url, JSON.parse(String(init.body))]);
-    if (url === mini) {
-      if (init?.method === "PUT") miniState = { revision: 1, keyConfigured: true };
-      return Response.json(miniState);
-    }
     if (url === ff) {
       if (init?.method === "PUT") ffState = stored;
       return Response.json(ffState);
@@ -268,14 +262,7 @@ it("finds FF and MiniMax under channel management while existing direct settings
     return Response.json({}, { status: 503 });
   });
   const catalog = render(<AiModelCatalog />);
-  const miniRow = within((await screen.findByRole("link", { name: "MiniMax" })).closest("li")!);
-  await miniRow.findByText("待添加密钥");
-  fireEvent.click(miniRow.getByRole("button", { name: "添加密钥" }));
-  expect(screen.getByRole("dialog", { name: "MiniMax 渠道密钥" })).toBeDefined();
-  enter();
-  fireEvent.click(button("保存密钥"));
-  await miniRow.findByText("密钥已保存");
-  const link = screen.getByRole("link", { name: "FF API 接入设置" });
+  const link = await screen.findByRole("link", { name: "FF API 接入设置" });
   expect(link.getAttribute("href")).toBe("/admin/ai-models/ff-api");
   expect(within(link.closest("li")!).queryByRole("button", { name: "添加密钥" })).toBeNull();
   catalog.unmount();
@@ -285,34 +272,30 @@ it("finds FF and MiniMax under channel management while existing direct settings
   enter();
   fireEvent.click(button("保存密钥"));
   await screen.findByText("密钥已保存 · 待同步");
-  expect(writes).toEqual([
-    [mini, { expectedRevision: 0, apiKey: secret }],
-    [ff, { expectedRevision: 0, secretAction: "replace", apiKey: secret }],
-  ]);
+  expect(writes).toEqual([[ff, { expectedRevision: 0, secretAction: "replace", apiKey: secret }]]);
   expect(screen.queryByDisplayValue(secret)).toBeNull();
-  expect(fetch).toHaveBeenCalledTimes(8);
 });
 
-it("can save the OpenAI channel credential from the list without a model or a successful FF settings read", async () => {
+it("can save the DeepSeek channel credential from the list without a model or a successful FF settings read", async () => {
   const vendor = {
-    vendor: "openai",
+    vendor: "deepseek",
     revision: 2,
-    channel: "openai-direct",
+    channel: "deepseek-direct",
     keyConfigured: false,
     model: null,
     models: [],
   };
   const writes: unknown[] = [];
   install((url, init) => {
-    if (url.endsWith("/openai")) {
+    if (url.endsWith("/deepseek")) {
+      if (init?.method !== "PUT") return Response.json(vendor);
       writes.push(JSON.parse(String(init?.body)));
       return Response.json({ ...vendor, revision: 3, keyConfigured: true });
     }
-    if (url.endsWith("vendors")) return Response.json([vendor]);
     return Response.json({}, { status: 503 });
   });
   render(<AiModelCatalog />);
-  const row = within((await screen.findByRole("link", { name: "OpenAI" })).closest("li")!);
+  const row = within((await screen.findByRole("link", { name: "DeepSeek" })).closest("li")!);
   await row.findByText("待添加密钥");
   fireEvent.click(row.getByRole("button", { name: "添加密钥" }));
   expect(screen.queryByRole("combobox")).toBeNull();
@@ -323,7 +306,7 @@ it("can save the OpenAI channel credential from the list without a model or a su
   expect(writes).toEqual([
     {
       expectedRevision: 2,
-      channel: "openai-direct",
+      channel: "deepseek-direct",
       model: null,
       secretAction: "replace",
       apiKey: secret,

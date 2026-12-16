@@ -97,8 +97,8 @@ describe("production title writing authorization through StudioRuntime.open", ()
   ] as const)("%s", async (_label, overrides, enabled) => {
     const runtime = await open(overrides);
     expect((await runtime.titleWriting!.options()).body).toMatchObject({
-      enabled, code: enabled ? "TITLE_WRITING_READY" : "TITLE_WRITING_DISABLED",
-      defaultProvider: "openai", storageReady: true, episodePlanReady: true,
+      enabled, code: enabled ? "TITLE_WRITING_PROVIDER_UNCONFIGURED" : "TITLE_WRITING_DISABLED",
+      defaultProvider: null, providers: [{ providerKey: "deepseek", ready: false }], storageReady: true, episodePlanReady: true,
       maxCallsPerDay: 3, maxActiveRuns: 1,
     });
     expect((await runtime.scriptBreakdown!.options()).body).toMatchObject({ enabled: false, code: "TITLE_WRITING_DISABLED" });
@@ -128,7 +128,7 @@ describe("production title writing authorization through StudioRuntime.open", ()
     const service = runtime.autoCreation!;
     const { body } = await service.options(false, { includeDisabledReasons: true });
     if (reasons.length === 0) {
-      expect(body).toMatchObject({ enabled: true, code: "AUTO_CREATION_READY", defaultProvider: "openai" });
+      expect(body).toMatchObject({ enabled: true, code: "AUTO_CREATION_PROVIDER_UNCONFIGURED", defaultProvider: null, providers: [{ providerKey: "deepseek", ready: false }] });
       expect(body).not.toHaveProperty("disabledReasons");
     } else {
       expect(body).toMatchObject({ enabled: false, code: "AUTO_CREATION_DISABLED", disabledReasons: reasons });
@@ -244,7 +244,7 @@ describe("production title writing authorization through StudioRuntime.open", ()
       ["false", { SCRIPT_BREAKDOWN_ENABLED: "false" }],
     ] as const)("offers only title writing when the breakdown switch is %s", async (_label, overrides) => {
       const runtime = await open({ ...local, ...overrides });
-      expect((await runtime.titleWriting!.options()).body).toMatchObject({ enabled: true, code: "TITLE_WRITING_READY" });
+      expect((await runtime.titleWriting!.options()).body).toMatchObject({ enabled: true, code: "TITLE_WRITING_PROVIDER_UNCONFIGURED" });
       expect((await runtime.scriptBreakdown!.options()).body).toMatchObject({ enabled: false, code: "TITLE_WRITING_DISABLED" });
       expect(await runtime.scriptBreakdown!.start(PROJECT, EPISODE, {}, TOKEN,
         { actorId: "owner", traceId: "test", idempotencyKey: "breakdown-start" }))

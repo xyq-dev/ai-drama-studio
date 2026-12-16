@@ -29,7 +29,7 @@ export interface StoryboardShot extends Aggregate {
 const REVIEW: Record<string, string> = { DRAFT: "草稿", IN_REVIEW: "审核中", IN_REVIEW_PENDING: "待审核", APPROVED: "已审核", REJECTED: "已退回" };
 const normalize = (value: string) => value.trim().toLocaleLowerCase();
 
-export function StoryboardRows({ projectId, items, currentId, loading, hasMore, onMore, onOpen, onArchive, onDispatched, createForm, compact = false, loadFailed = false }: {
+export function StoryboardRows({ projectId, items, currentId, loading, hasMore, onMore, onOpen, onArchive, onDispatched, createForm, compact = false, loadFailed = false, allowBatchGeneration = false }: {
   projectId: string;
   items: readonly StoryboardShot[];
   currentId: string | null;
@@ -42,6 +42,7 @@ export function StoryboardRows({ projectId, items, currentId, loading, hasMore, 
   createForm?: ReactNode;
   compact?: boolean;
   loadFailed?: boolean;
+  allowBatchGeneration?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
@@ -144,7 +145,7 @@ export function StoryboardRows({ projectId, items, currentId, loading, hasMore, 
     <ul className={styles.list}>
       {visible.map(shot => <li key={shot.entityId}>
         <ShotRow shot={shot} grid={grid} active={currentId === shot.entityId} compact={compact}
-          select={(!currentId || compact) && canBatch(shot) ? {
+          select={allowBatchGeneration && (!currentId || compact) && canBatch(shot) ? {
             checked: selection.has(shot.currentRevisionId), toggle: () => setSelection(previous => {
               const next = new Set(previous);
               if (next.has(shot.currentRevisionId)) next.delete(shot.currentRevisionId);
@@ -159,10 +160,10 @@ export function StoryboardRows({ projectId, items, currentId, loading, hasMore, 
       </li>)}
     </ul>
     {(!currentId || compact) && items.length > 0 ? <div className={`${styles.batch} ${compact ? styles.compactBatch : ""}`}>
-      {(!compact || selectedShots.length > 0) && <span>已选 {selectedShots.length} 个分镜</span>}
+      {allowBatchGeneration && (!compact || selectedShots.length > 0) && <span>已选 {selectedShots.length} 个分镜</span>}
       <div className={styles.actions}>
         {selectedShots.length ? <button type="button" onClick={() => setSelection(new Set())}>取消选择</button> : null}
-        <StoryboardImageBatch projectId={projectId} shots={selectedShots} onDispatched={onDispatched} hideEmptyAction={compact} />
+        <StoryboardImageBatch historyOnly={!allowBatchGeneration} projectId={projectId} shots={selectedShots} onDispatched={onDispatched} hideEmptyAction={compact} />
       </div>
     </div> : null}
     {hasMore && (compact || !currentId || visible.length === 0) ? <button className={styles.more} type="button" disabled={paging} onClick={() => void more()}>

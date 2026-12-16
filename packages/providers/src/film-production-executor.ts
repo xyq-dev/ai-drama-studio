@@ -165,6 +165,20 @@ function answer(artifacts: FilmArtifactDraft[], completeStage = false, extra: Pa
 /** Eight professional stages, with separately accounted, resumable image/vision/voice sub-operations. */
 export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
   constructor(private readonly models: FilmModelPort, private readonly media: FilmMediaPort) {}
+
+  /** Keeps manual artifact validation without constructing any provider, even for historical polling. */
+  static archiveOnly(): FilmProductionExecutor {
+    const unavailable = async (): Promise<never> => {
+      throw new FilmNotSentError("FILM_DISABLED", "当前渠道不支持自动成片，已有成果仍可查看。");
+    };
+    return {
+      ready: async () => ({ ready: false, blockers: [] }),
+      plan: unavailable,
+      execute: unavailable,
+      validateArtifact: DefaultFilmProductionExecutor.validateLocalArtifact,
+    };
+  }
+
   async ready(): Promise<{ ready: boolean; blockers: FilmBlocker[] }> {
     const results = await Promise.all([this.models.ready(), this.media.ready()]);
     return { ready: results.every(r => r.ready), blockers: results.flatMap(r => r.blockers) };
@@ -362,7 +376,7 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
     const kind = action === "review" ? "screenplay_review" : stage === "screenplay" ? "screenplay_candidate" : stage === "assets" ? "asset_catalog" : stage === "cinedance" ? "shot_plan" : stage;
     const key = kind === "screenplay_candidate" ? `${kind}:${episodeNo}:${request.call.id}`
       : kind === "screenplay_review" ? `${kind}:${candidate!.id}` : episodeNo ? `${kind}:${episodeNo}` : kind;
-    const validation = this.validateContent(run, kind, content, episodeNo);
+    const validation = DefaultFilmProductionExecutor.validateContent(run, kind, content, episodeNo);
     const result = draft(key, kind, content, inputs.map(ref), episodeNo);
     result.validation = validation;
     if (run.rework && episodeNo && (run.rework.scope.sceneIds.length || run.rework.scope.shotIds.length)) result.scope = { ...run.rework.scope, episodeNos: [episodeNo] };
@@ -425,7 +439,7 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
     return outputs;
   }
 
-  private validateContent(run: FilmProductionRun, kind: string, content: Record<string, unknown>, episodeNo?: number, preserveAuthorText = true): FilmValidation {
+  private static validateContent(run: FilmProductionRun, kind: string, content: Record<string, unknown>, episodeNo?: number, preserveAuthorText = true): FilmValidation {
     const checks: FilmValidation["checks"] = [];
     const check = (code: string, ok: boolean, message: string) => checks.push({ code, passed: ok, message });
     const characters = filmFindArtifact(run, "characters");
@@ -545,7 +559,11 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
     return { status: checks.every(c => c.passed) ? "passed" : "failed", checks: checks.length ? checks : passed().checks };
   }
 
-  async validateArtifact(context: FilmExecutionContext, artifact: FilmArtifactDraft): Promise<FilmValidation> {
+  validateArtifact(context: FilmExecutionContext, artifact: FilmArtifactDraft): Promise<FilmValidation> {
+    return DefaultFilmProductionExecutor.validateLocalArtifact(context, artifact);
+  }
+
+  private static async validateLocalArtifact(context: FilmExecutionContext, artifact: FilmArtifactDraft): Promise<FilmValidation> {
     try {
       const kind = artifact.kind;
       const schema = kind === "screenplay" || kind === "screenplay_candidate" ? filmScreenplaySchema
@@ -562,7 +580,7 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       const previous = filmFindArtifact(context.run, artifact.key)
         ?? context.run.artifacts.filter(a => a.kind === kind && a.key === artifact.key).at(-1);
       // Explicit manual edits of an already generated derivative do not rewrite the immutable author-script input.
-      const validation = this.validateContent(context.run, kind, artifact.content, artifact.scope?.episodeNos[0], previous?.source !== "generated");
+      const validation = DefaultFilmProductionExecutor.validateContent(context.run, kind, artifact.content, artifact.scope?.episodeNos[0], previous?.source !== "generated");
       if (kind === "screenplay" || kind === "screenplay_candidate") {
         if (previous && previous.content.body !== artifact.content.body
           && filmCanonical(previous.content.scenes) === filmCanonical(artifact.content.scenes)) {

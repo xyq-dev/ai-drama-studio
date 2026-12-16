@@ -227,6 +227,8 @@ await test("cli mock director flow stays unpaid", async () => {
   assert(exported.output.manifest.dryDialogue === true && exported.output.manifest.denoised === false && exported.output.manifest.speedAdjusted === false, "export");
   const vtt = readFileSync(join(dir, "out/dialogue.vtt"), "utf8");
   assert(vtt.includes(FIXED[3]) && !vtt.includes("short phrases"), "exported cues");
+  const retired = await run(["tts-generate", "--execute", "--idempotency-key", "retired"]);
+  assert(!retired.ok && String(retired.output.error).includes("TTS_CHANNEL_RETIRED"), "live transport removed");
   const live = await runCli(["tts-generate", "--live", "--mock", "--idempotency-key", "nope"], {
     env: { ...env, ADS_SESSION_COOKIE: "session=fake", ADS_CSRF_TOKEN: "csrf-fake", ADS_ORIGIN: "https://drama.playhubs.cn" },
   });

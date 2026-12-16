@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ffApiKeySchema, minimaxChannelSaveSchema } from "@ai-drama/contracts";
+import { ffApiKeySchema } from "@ai-drama/contracts";
 import { SAVED_SECRET_MASK } from "../lib/ai-model-vendors";
 import { AdminApiError } from "../lib/admin-models-client";
 import { useModalKeyboard } from "../lib/modal-keyboard";
@@ -89,7 +89,7 @@ export function ChannelSecretEditor({
 }: {
   name: string;
   configured: boolean;
-  baseUrl?: string;
+  baseUrl: string;
   onSave: (key: string) => Promise<void>;
   onClose: () => void;
   onReload: () => void;
@@ -111,8 +111,7 @@ export function ChannelSecretEditor({
   async function save() {
     const secret = key.trim();
     if (locked.current || !replacing || error?.reread) return;
-    const schema = baseUrl ? ffApiKeySchema : minimaxChannelSaveSchema.shape.apiKey;
-    if (!schema.safeParse(secret).success) {
+    if (!ffApiKeySchema.safeParse(secret).success) {
       setError({ message: "请填写 " + name + " 签发的完整密钥。" });
       return;
     }
@@ -135,8 +134,8 @@ export function ChannelSecretEditor({
   }
   return (
     <ChannelDrawer
-      title={baseUrl ? name + " 接入设置" : name + " 渠道密钥"}
-      caption={baseUrl ? "统一接入" : "官方直连 · 角色配音"}
+      title={name + " 接入设置"}
+      caption="统一接入"
       busy={saving}
       onClose={cancel}
       footer={
@@ -170,12 +169,10 @@ export function ChannelSecretEditor({
         </>
       }
     >
-      {baseUrl && (
-        <label className={ui.field}>
-          服务地址
-          <input readOnly value={baseUrl} />
-        </label>
-      )}
+      <label className={ui.field}>
+        服务地址
+        <input readOnly value={baseUrl} />
+      </label>
       <div className={ui.field}>
         <label htmlFor={replacing ? id : undefined}>API Key</label>
         {replacing ? (
@@ -203,9 +200,7 @@ export function ChannelSecretEditor({
             </button>
           </div>
         )}
-        {configured && replacing && (
-          <small>{baseUrl ? "更换后需要重新同步模型。" : "保存后将替换现有密钥。"}</small>
-        )}
+        {configured && replacing && <small>更换后需要重新同步模型。</small>}
         {error && (
           <p id={id + "-error"} role="alert" className={ui.error}>
             {error.message}

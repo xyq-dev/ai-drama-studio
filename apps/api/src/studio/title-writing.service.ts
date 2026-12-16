@@ -1,3 +1,4 @@
+import { offeredWritingProviders, retiredChannel } from "./writing-channels";
 import { z } from "zod";
 import {
   TITLE_WRITING_DEFAULT_EPISODE_COUNT,
@@ -5,8 +6,6 @@ import {
   TITLE_WRITING_EPISODE_SECONDS_CHOICES,
   TITLE_WRITING_MAX_EPISODES,
   TITLE_WRITING_MIN_EPISODES,
-  TITLE_WRITING_PROVIDER_KEYS,
-  TITLE_WRITING_PROVIDER_LABELS,
   storedTitleWritingProviderLabel,
   TITLE_WRITING_PROVIDER_PREFERENCE,
   BAILIAN_WRITING_PROVIDER_KEY,
@@ -14,9 +13,6 @@ import {
   ffApiKeySchema,
   ffApiModelIdSchema,
   type FrozenWritingProviderAdapter,
-  isBailianWritingKey,
-  isBailianWritingModel,
-  BAILIAN_AI_SDK_ADAPTER,
   isActiveTitleWritingProvider,
   sdkWritingKind,
   isLegacyDeepseekRun,
@@ -30,7 +26,7 @@ import {
   type TitleWritingStart,
   type TitleWritingStore,
 } from "@ai-drama/contracts";
-import { BAILIAN_WRITING_MIGRATION, type RuntimeStore } from "@ai-drama/database";
+import type { RuntimeStore } from "@ai-drama/database";
 import {
   TITLE_WRITING_CALL_CAP_PER_RUN,
   WRITING_ADAPTERS,
@@ -175,7 +171,6 @@ export class TitleWritingService {
 
   /**
    * The enabled feature-config binding new tasks will use, once storage can accept that provider.
-   * Bailian keeps its own storage check. DeepSeek and the other process providers use providerStorageReady.
    * The API key stays on the lock and is never copied into the options response.
    */
   private async enabledWritingBinding(locked: WritingBinding): Promise<{
@@ -183,11 +178,7 @@ export class TitleWritingService {
     model: string;
   } | null> {
     if (!locked?.apiKey || !locked.model) return null;
-    if (locked.providerKey === BAILIAN_WRITING_PROVIDER_KEY) {
-      if (locked.modelUnavailable || !isBailianWritingKey(locked.apiKey) || !isBailianWritingModel(locked.model)
-        || locked.providerAdapter !== BAILIAN_AI_SDK_ADAPTER || !locked.credentialRef || !this.deps.featureWritingCommit) return null;
-      return await this.deps.store.bailianStorageReady?.() ? { providerKey: locked.providerKey, model: locked.model } : null;
-    }
+    if (locked.modelUnavailable || retiredChannel(this.deps.providers, locked.providerKey)) return null;
     if (!isActiveTitleWritingProvider(locked.providerKey)) return null;
     return await this.deps.store.providerStorageReady(locked.providerKey)
       ? { providerKey: locked.providerKey, model: locked.model }
@@ -210,15 +201,17 @@ export class TitleWritingService {
     const ffIssue = locked?.providerKey === "ff-api" ? await this.ffApiIssue(locked) : null;
     const binding = !storageReady || ffIssue ? null
       : locked?.providerKey === "ff-api" ? { providerKey: locked.providerKey, model: locked.model } : await this.enabledWritingBinding(locked);
-    const featureOnly = locked?.providerKey === "ff-api" || locked?.providerKey === BAILIAN_WRITING_PROVIDER_KEY;
-    const providers: TitleWritingOptionsView["providers"] = featureOnly ? [{
+    const blocked = retiredChannel(this.deps.providers, locked?.providerKey)
+      || (locked?.providerKey === "deepseek" && (locked.modelUnavailable || !locked.apiKey));
+    const featureOnly = locked?.providerKey === "ff-api";
+    const providers: TitleWritingOptionsView["providers"] = blocked ? [] : featureOnly ? [{
       providerKey: locked.providerKey,
       label: storedTitleWritingProviderLabel(locked.providerKey),
       ready: binding !== null,
       models: [locked.model],
       defaultModel: locked.model,
       missing: [],
-    }] : await Promise.all(TITLE_WRITING_PROVIDER_KEYS.map(async (providerKey) => {
+    }] : await Promise.all(offeredWritingProviders(this.deps.providers).map(async (providerKey) => {
       const config = this.deps.providers[providerKey];
       // A provider whose runs the database cannot store yet (Claude before its migration) is not offered as ready.
       const stored = storageReady && await this.deps.store.providerStorageReady(providerKey);
@@ -239,13 +232,12 @@ export class TitleWritingService {
         missing,
       };
     }));
-    // Without a ready configured default, Claude is offered first (TITLE_WRITING_PROVIDER_PREFERENCE).
     const firstReady = TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => providers.find((item) => item.providerKey === key)?.ready) ?? null;
-    // An enabled binding (Bailian or a process provider such as DeepSeek) is enough to submit. Storage must already
+    // An enabled binding is enough to submit. Storage must already
     // accept that key. An unready process default is not reported while the binding will serve new tasks: the page
     // would select it, mark the target blocked, and never reach start().
     const configuredDefault = this.deps.defaultProvider ?? null;
-    const reportedDefault = featureOnly ? locked.providerKey : binding?.providerKey ?? configuredDefault ?? firstReady;
+    const reportedDefault = blocked ? null : featureOnly ? locked.providerKey : binding?.providerKey ?? configuredDefault ?? firstReady;
     const code = !this.active() ? "TITLE_WRITING_DISABLED"
       : !operatorConfigured(this.deps) ? "TITLE_WRITING_FORBIDDEN"
         : !storageReady ? "TITLE_WRITING_STORAGE_UNAVAILABLE"
@@ -323,15 +315,19 @@ export class TitleWritingService {
     // A replay compares the stored effective provider and model. The client's original choice is not applied again.
     const providerKey = previous
       ? (replayed?.providerKey ?? this.deps.defaultProvider
-        ?? TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => this.deps.providers[key].ok) ?? TITLE_WRITING_PROVIDER_PREFERENCE[0]!)
+        ?? TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => this.deps.providers[key].ok) ?? offeredWritingProviders(this.deps.providers)[0]!)
       : (locked?.providerKey ?? parsed.data.providerKey ?? replayed?.providerKey ?? this.deps.defaultProvider
-        ?? TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => this.deps.providers[key].ok) ?? TITLE_WRITING_PROVIDER_PREFERENCE[0]!);
+        ?? TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => this.deps.providers[key].ok) ?? offeredWritingProviders(this.deps.providers)[0]!);
     let model = previous ? (replayed?.model ?? parsed.data.model) : (locked?.model ?? parsed.data.model ?? replayed?.model);
     if (!previous) {
-      // New requests only: a retired provider is refused here, never moved to another provider.
-      // Bailian is a new stored key and is not in the process-provider table.
-      if ((locked?.providerKey === "ff-api" || parsed.data.providerKey === "ff-api"
-        || locked?.providerKey === BAILIAN_WRITING_PROVIDER_KEY || parsed.data.providerKey === BAILIAN_WRITING_PROVIDER_KEY)
+      const unavailable = [parsed.data.providerKey, providerKey].find(key => retiredChannel(this.deps.providers, key));
+      if (unavailable) {
+        return failure(409, "TITLE_WRITING_PROVIDER_RETIRED", { providerKey: unavailable, label: storedTitleWritingProviderLabel(unavailable) });
+      }
+      if (locked?.providerKey === "deepseek" && (locked.modelUnavailable || !locked.apiKey)) {
+        return failure(409, "TITLE_WRITING_MODEL_UNAVAILABLE", { providerKey });
+      }
+      if ((locked?.providerKey === "ff-api" || parsed.data.providerKey === "ff-api")
         && ((parsed.data.providerKey && parsed.data.providerKey !== locked?.providerKey)
           || (parsed.data.model && parsed.data.model !== locked?.model))) {
         return failure(409, "TITLE_WRITING_MODEL_UNAVAILABLE", { message: "编剧配置已更新，请刷新后确认模型。" });
@@ -345,17 +341,8 @@ export class TitleWritingService {
           return failure(503, issue, { providerKey, message: "编剧存储尚未就绪，请联系运维" });
         }
         if (issue) return failure(503, issue, { providerKey });
-      } else if (providerKey === BAILIAN_WRITING_PROVIDER_KEY) {
-        if (!isBailianWritingKey(locked?.apiKey) || !locked.credentialRef
-          || locked.providerAdapter !== BAILIAN_AI_SDK_ADAPTER || !this.deps.featureWritingCommit) {
-          return failure(503, "TITLE_WRITING_PROVIDER_UNCONFIGURED", { providerKey, missing: ["FEATURE_WRITING_KEY"] });
-        }
-        if (locked.modelUnavailable || !isBailianWritingModel(model)) return failure(400, "TITLE_WRITING_MODEL_UNAVAILABLE", { providerKey });
-        if (!await this.deps.store.bailianStorageReady?.()) {
-          return failure(503, "TITLE_WRITING_PROVIDER_STORAGE_UNAVAILABLE", { providerKey, missing: [BAILIAN_WRITING_MIGRATION] });
-        }
       } else if (!isActiveTitleWritingProvider(providerKey)) {
-        return failure(409, "TITLE_WRITING_PROVIDER_RETIRED", { providerKey, label: TITLE_WRITING_PROVIDER_LABELS[providerKey] });
+        return failure(409, "TITLE_WRITING_PROVIDER_RETIRED", { providerKey, label: storedTitleWritingProviderLabel(providerKey) });
       } else {
         const provider = this.deps.providers[providerKey];
         const featureKey = Boolean(locked?.apiKey);
@@ -529,9 +516,7 @@ export class TitleWritingService {
     const ffApiReady = runProvider === "ff-api" && "providerAdapter" in existing.run.input
       && existing.run.input.providerAdapter === FF_API_WRITING_ADAPTER && await this.deps.store.ffApiStorageReady?.() === true;
     const sdk = sdkWritingKind(runProvider, "providerAdapter" in existing.run.input ? existing.run.input.providerAdapter : undefined);
-    const sdkReady = sdk === "bailian"
-      ? isBailianWritingModel(existing.run.input.model) && await this.deps.store.bailianStorageReady?.() === true
-      : sdk !== null;
+    const sdkReady = sdk === "deepseek";
     const confirmed = parsed.data.confirmUncertainCallIds;
     const quota = writingResumeQuotaCheck(this.deps.creatorMembership ?? installedCreatorMembership()?.store, existing.run, "title-writing");
     const prepared = await this.deps.store.prepareResume(this.deps.workspaceId, projectId, runId, {
@@ -556,6 +541,9 @@ export class TitleWritingService {
       if (prepared.kind === "stale_confirmation") return failure(409, "TITLE_WRITING_CONFIRMATION_STALE");
       if (prepared.kind === "key_conflict") return failure(409, "IDEMPOTENCY_KEY_REUSED");
       if (prepared.kind === "provider_unconfigured") {
+        if (retiredChannel(this.deps.providers, runProvider)) return failure(409, "TITLE_WRITING_PROVIDER_RETIRED", {
+          providerKey: runProvider, label: storedTitleWritingProviderLabel(runProvider),
+        });
         if (legacy) return failure(409, "TITLE_WRITING_LEGACY_RUN", { providerKey: runProvider, model: existing.run.input.model });
         if (provider?.ok && !provider.models.includes(existing.run.input.model)) {
           return failure(409, "TITLE_WRITING_RUN_MODEL_UNAVAILABLE", { providerKey: runProvider, model: existing.run.input.model });

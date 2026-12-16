@@ -1,6 +1,7 @@
 import {
   type TitleWritingStartProviderKey,
   currentUncertainCallIds,
+  isActiveModelChannel,
   type TitleWritingOptionsView,
   type TitleWritingRunView,
   type TitleWritingStepKey,
@@ -157,17 +158,12 @@ export function normalizeOptions(value: unknown): TitleWritingOptionsView | null
   if (!value || typeof value !== "object") return null;
   const record = value as Partial<TitleWritingOptionsView>;
   if (typeof record.code !== "string" || !Array.isArray(record.providers) || typeof record.enabled !== "boolean") return null;
-  return record as TitleWritingOptionsView;
+  return { ...record, providers: record.providers.filter((item) => isActiveModelChannel(item?.providerKey)) } as TitleWritingOptionsView;
 }
 
 const GAP_TEXT: Readonly<Record<string, string>> = {
   WRITING_PROVIDER_MIGRATION: "数据库迁移 20261016000100_writing_provider_anthropic 尚未执行（需由服务器部署流程单独执行）",
   WRITING_CANDIDATE_DEEPSEEK_MIGRATION: "数据库迁移 20261017000100_writing_candidate_deepseek 尚未执行（需由服务器部署流程单独执行）",
-  ANTHROPIC_API_KEY: "尚未配置 Claude API Key",
-  ANTHROPIC_WORKSPACE_ID: "Claude Workspace ID 格式不正确",
-  TITLE_WRITING_ANTHROPIC_MODELS: "尚未配置 Claude 模型",
-  OPENAI_API_KEY: "尚未配置 OpenAI API Key",
-  TITLE_WRITING_OPENAI_MODELS: "尚未配置 OpenAI 模型",
   DEEPSEEK_API_KEY: "尚未配置 DeepSeek API Key（只能在模型后台填写）",
   TITLE_WRITING_DEEPSEEK_MODELS: "尚未配置 DeepSeek 模型",
 };
@@ -200,7 +196,7 @@ export function providerTarget<T extends { providerKey: string; label: string; r
 
 export function optionsUnavailableReason(options: TitleWritingOptionsView | null): string | null {
   if (!options) return "没能读取 AI 创作的服务端配置。可以稍后重试，或先手动创作。";
-  if (options.code === "TITLE_WRITING_READY") return null;
+  if (options.code === "TITLE_WRITING_READY") return options.providers.length ? null : WRITING_MODEL_UNAVAILABLE;
   if (options.code === "TITLE_WRITING_DISABLED") return "AI 一键创作没有在服务端开启（TITLE_WRITING_ENABLED）。可以先手动创作。";
   if (options.code === "TITLE_WRITING_FORBIDDEN") return "服务端还没有可用的调用授权（未启用站点登录，也没有设置 TITLE_WRITING_OPERATOR_TOKEN）。可以先手动创作。";
   if (options.code === "TITLE_WRITING_STORAGE_UNAVAILABLE") return "创作任务的数据库表还没有创建（服务器尚未执行数据库迁移）。可以先手动创作。";
@@ -209,7 +205,7 @@ export function optionsUnavailableReason(options: TitleWritingOptionsView | null
   if (options.code === "TITLE_WRITING_PROVIDER_UNCONFIGURED") {
     const missing = options.providers.map((item) => `${item.label}：${item.missing.map(gapText).join("、")}`).join("；");
     const pending = options.configurationPending ? "后台已保存新的模型配置，需要服务器重启 API 后才会生效。" : "";
-    return `${pending}还没有可用的模型服务。缺少的服务端配置：${missing}。可以先手动创作。`;
+    return `${pending}还没有可用的模型服务。${missing ? `缺少的服务端配置：${missing}。` : ""}可以先手动创作。`;
   }
   return "AI 一键创作暂不可用。可以先手动创作。";
 }
@@ -279,7 +275,7 @@ export function runHeadline(run: TitleWritingRunView): string {
 const ERRORS: Record<string, string> = {
   auth: "模型服务认证失败（401）：密钥无效、已停用、已过期或被删除。请在后台重新填写可用的 API Key。",
   permission: "模型服务拒绝了这次请求（403）：密钥所属账号或服务账号没有该工作区或该模型的使用权限。",
-  workspace_required: "这个 Claude API Key 没有限定 Workspace，需要在后台高级设置填写 Workspace ID，或改用限定 Workspace 的密钥。",
+  workspace_required: "原模型服务已下线，已保存的结果和用量记录仍可查看。",
   workspace_invalid: "配置的 Workspace ID 无效、不存在，或密钥所属账号无权访问该 Workspace。请在后台核对 Workspace ID。",
   quota: "模型账户的余额或额度不足。",
   rate_limited: "请求太频繁，被模型服务限流了。",
@@ -323,6 +319,7 @@ export function uncertainCallIds(run: TitleWritingRunView): string[] {
 
 export function canResume(run: TitleWritingRunView): boolean {
   if (run.state === "running" || run.state === "completed") return false;
+  if (!isActiveModelChannel(run.providerKey) && run.steps.some((step) => step.state !== "completed")) return false;
   if (run.storySave === "conflict" && run.steps.every((step) => step.state === "completed")) return false;
   return true;
 }

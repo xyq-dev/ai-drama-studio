@@ -514,16 +514,6 @@
 .glyph[data-icon="writing"] {
   background: #edf0ff;
 }
-.glyph[data-icon="storyboard"] {
-  background: #e0f6f1;
-}
-.glyph[data-icon="video"] {
-  background: #fff2df;
-}
-.glyph[data-icon="voice"] {
-  background: #f3eafd;
-  color: #8551bb;
-}
 .channel,
 .modelId {
   min-width: 0;
@@ -702,7 +692,7 @@
   }
   .modelTabs {
     display: grid;
-    grid-template-columns: 1fr 1.2fr 1.2fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0;
     margin-top: 8px;
   }

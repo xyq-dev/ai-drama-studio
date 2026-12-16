@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { loadRealMediaEnvironment, RealMediaEnvironmentError, type RealMediaEnvironment } from "@ai-drama/providers";
+import { loadMediaArchiveEnvironment, RealMediaEnvironmentError, type RealMediaEnvironment } from "@ai-drama/providers";
 
 const apiEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -265,7 +265,7 @@ export function loadApiEnv(
   // site login refuses access for it instead of treating it as switched off. Other variables keep dropping "".
   if (processEnv.SITE_AUTH_ENABLED === "") processOnly.SITE_AUTH_ENABLED = "";
   let mediaEnvironment: RealMediaEnvironment;
-  try { mediaEnvironment = loadRealMediaEnvironment(processEnv, fileEnv); }
+  try { mediaEnvironment = loadMediaArchiveEnvironment(processEnv); }
   catch (error) {
     if (error instanceof RealMediaEnvironmentError) throw new EnvValidationError(error.fields.slice());
     throw error;

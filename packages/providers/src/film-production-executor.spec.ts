@@ -22,6 +22,16 @@ function harness(kind: FilmOperationPlan["kind"], checkpoint: Record<string, unk
 }
 
 describe("film executor receipt dispatch", () => {
+  it("keeps local validation while the archive has neither paid execution nor polling", async () => {
+    const archived = DefaultFilmProductionExecutor.archiveOnly();
+    const h = harness("image", { schema: "ads.film-provider-receipt.v1", kind: "image" });
+    expect(await archived.ready()).toMatchObject({ ready: false });
+    expect(archived.poll).toBeUndefined();
+    await expect(archived.plan(h.request)).rejects.toMatchObject({ code: "FILM_DISABLED" });
+    await expect(archived.execute(h.request)).rejects.toMatchObject({ code: "FILM_DISABLED" });
+    const invalid: FilmArtifactDraft = { key: "screenplay:1", kind: "screenplay", content: {}, validation: { status: "not_checked", checks: [] } };
+    await expect(archived.validateArtifact!(h.request, invalid)).resolves.toMatchObject({ status: "failed" });
+  });
   it.each(["text", "vision", "local", "compose"] as const)("preserves an unsupported %s request as UNKNOWN even when it carries a media-looking checkpoint", async (kind) => {
     const h = harness(kind, { schema: "ads.film-provider-receipt.v1", kind: "image" });
     await expect(h.executor.poll(h.request)).resolves.toMatchObject({ outcome: "unknown", code: "FILM_RECEIPT_QUERY_UNAVAILABLE", providerRequestId: "original-request" });

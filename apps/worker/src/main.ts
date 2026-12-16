@@ -9,9 +9,8 @@ import { findRepoRoot, readEnvFile } from "./config/env-file";
 import { SafeExceptionFilter } from "./http/safe-exception.filter";
 import { startQueueRuntime } from "./runtime/start-runtime";
 import { WORKER_BOOT_LOGS } from "./version";
-import { applyManagedMediaKeys, ServerRealMediaRuntime } from "@ai-drama/providers";
+import { createRealMediaReceiptCipher } from "@ai-drama/providers";
 import { workerComposePolicy } from "./runtime/media-runtime-policy";
-import { openWorkerMediaKeyVault } from "./runtime/media-key-reload";
 
 async function bootstrap(): Promise<void> {
   const logger = new Logger("Worker");
@@ -26,22 +25,15 @@ async function bootstrap(): Promise<void> {
   const composeObjectDir = env.M4_COMPOSE_OBJECT_DIR && isAbsolute(env.M4_COMPOSE_OBJECT_DIR) ? env.M4_COMPOSE_OBJECT_DIR : undefined;
   const realAccessAllowed=realMediaAccessAllowed({nodeEnv:env.NODE_ENV,siteAuthConfigured:env.REAL_MEDIA_SITE_AUTH_CONFIGURED,
     allowProduction:env.REAL_MEDIA_ENV?.REAL_MEDIA_ALLOW_PRODUCTION==="true"});
-  // Same encrypted sibling file as the API; unmanaged slots still fall back to process env.
-  const mediaKeyVault = await openWorkerMediaKeyVault(process.env);
-  const processMediaEnv = env.REAL_MEDIA_ENV ?? {};
-  const managedMedia = mediaKeyVault ? (await mediaKeyVault.read()).saved : null;
-  const effectiveMediaEnv = applyManagedMediaKeys(processMediaEnv, managedMedia);
-  const realRuntime = env.REAL_MEDIA_WORKSPACE_ID && env.REAL_MEDIA_ENV
-    ? new ServerRealMediaRuntime(env.REAL_MEDIA_WORKSPACE_ID, effectiveMediaEnv,
-      realAccessAllowed) : undefined;
+  // Local composition can read archived objects without opening any model credentials.
+  const receiptReady = Boolean(env.REAL_MEDIA_WORKSPACE_ID && createRealMediaReceiptCipher(env.REAL_MEDIA_ENV ?? {}));
   const composePolicy=workerComposePolicy({production:env.NODE_ENV==="production",localEnabled:env.M4_LOCAL_COMPOSE_ENABLED,
     episodeEnabled:env.M4_LOCAL_EPISODE_COMPOSE_ENABLED,mockDirectoryReady:directoryReady,workDirectoryReady:Boolean(composeWorkDir),
-    objectDirectoryReady:Boolean(composeObjectDir),realAccessAllowed,receiptReady:Boolean(realRuntime?.receiptCipher),s3Ready:Boolean(env.REAL_MEDIA_S3)});
+    objectDirectoryReady:Boolean(composeObjectDir),realAccessAllowed,receiptReady,s3Ready:Boolean(env.REAL_MEDIA_S3)});
   const composeAllowed=composePolicy.mockCompose;
   const realComposeAllowed=composePolicy.realCompose;
   if (env.M4_VOICE_COMPOSE_FONT_PATH && !isAbsolute(env.M4_VOICE_COMPOSE_FONT_PATH)) throw new EnvValidationError(["M4_VOICE_COMPOSE_FONT_PATH"]);
   const runtime = await startQueueRuntime({
-    characterReferenceGate:env.M3_CHARACTER_REFERENCE_GATE,
     nodeEnv:env.NODE_ENV,realMediaSiteAuthConfigured:env.REAL_MEDIA_SITE_AUTH_CONFIGURED,
     realMediaAllowProduction:env.REAL_MEDIA_ENV?.REAL_MEDIA_ALLOW_PRODUCTION==="true",
     databaseUrl: env.DATABASE_URL, redisUrl: env.REDIS_URL, mockObjectDir,
@@ -62,13 +54,16 @@ async function bootstrap(): Promise<void> {
     composeHoldBeforeCommitMs: composeAllowed ? env.M4_COMPOSE_HOLD_BEFORE_COMMIT_MS : 0,
     composeLeaseMs: composeAllowed ? env.M4_COMPOSE_LEASE_MS : 30_000,
     composeFailInsideCommit: composeAllowed && env.M4_COMPOSE_FAIL_INSIDE_COMMIT,
-    ...(realRuntime ? { realMediaRuntime: realRuntime } : {}),
+    receiptReady,
     ...(env.REAL_MEDIA_S3 ? { realMediaS3: env.REAL_MEDIA_S3 } : {}),
-    storageSettingsEnvironment: env,
+    storageSettingsEnvironment: {
+      STORAGE_SETTINGS_ENABLED: env.STORAGE_SETTINGS_ENABLED,
+      STORAGE_SETTINGS_KEY: env.STORAGE_SETTINGS_KEY,
+      STORAGE_SETTINGS_ALLOWED_ENDPOINTS: env.STORAGE_SETTINGS_ALLOWED_ENDPOINTS,
+    },
     ...(env.REAL_MEDIA_WORKSPACE_ID ? { storageWorkspaceId: env.REAL_MEDIA_WORKSPACE_ID } : {}),
     voiceComposeEnabled: realComposeAllowed,
     ...(env.M4_VOICE_COMPOSE_FONT_PATH ? { voiceComposeFontPath: env.M4_VOICE_COMPOSE_FONT_PATH } : {}),
-    ...(mediaKeyVault && realRuntime ? { mediaKeyVault, processMediaEnv } : {}),
   });
   const app = await NestFactory.create(AppModule.register(env, runtime.status), {
     logger: ["error", "warn", "log"],

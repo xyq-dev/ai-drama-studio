@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { isActiveModelChannel } from "@ai-drama/contracts";
 import type {
   TitleWritingProviderKey,
   WritingCandidateEpisodeRequest,
@@ -314,6 +315,7 @@ export function OnlineCandidatePanel(props: {
   const needsToken = tokenRequired(options);
   const unavailable = unavailableText(options, optionsFailed);
   const unconfirmed = record !== null && record.requestId === null;
+  const retired = unconfirmed && !isActiveModelChannel(record.body?.providerKey);
   const open = record?.requestId && (record.state === "reserved" || record.state === "submitted");
   const blocked = props.reviewDisabled || !chosen || !options || unavailable !== null || sending || Boolean(open)
     || (needsToken && token.trim().length === 0) || (!unconfirmed && uncertainId !== null && !confirmUncertain);
@@ -349,7 +351,7 @@ export function OnlineCandidatePanel(props: {
   }
 
   async function generate(): Promise<void> {
-    if (sendingRef.current) return;
+    if (sendingRef.current || retired) return;
     const mine = epoch.current;
     const forIdentity = identity;
     if (unconfirmed && record) {
@@ -437,6 +439,7 @@ export function OnlineCandidatePanel(props: {
                 setProviderExplicit(true);
                 setModel(readyProviders.find((item) => item.providerKey === next)?.defaultModel ?? "");
               }}>
+              {target.kind === "none" ? <option value={providerKey} disabled>请选择可用的模型服务</option> : null}
               {target.kind === "blocked" ? <option value={providerKey} disabled>{options.providers.find((item) => item.providerKey === providerKey)?.label}（暂不可用）</option> : null}
               {readyProviders.map((item) => <option key={item.providerKey} value={item.providerKey}>{item.label}</option>)}
             </select>
@@ -463,14 +466,14 @@ export function OnlineCandidatePanel(props: {
       ) : null}
       {unconfirmed ? (
         <div className="mt-2 text-sm" role="status">
-          <p>上次的在线生成请求还没有确认是否被受理。再次点击会原样重放它（同一个请求标识），服务端不会重复发送。</p>
+          {retired ? <p>上次请求的模型服务已下线或未指定，无法重试。请先核对下方记录。</p> : <p>上次的在线生成请求还没有确认是否被受理。再次点击会原样重放它（同一个请求标识），服务端不会重复发送。</p>}
           <button className="underline" type="button" disabled={sending} onClick={abandon}>放弃上次请求</button>
         </div>
       ) : null}
       {props.onReview && !unconfirmed && !unavailable && chosen && <p>将发送正文和相关故事资料，使用写作额度，可能产生模型费用。审核由你决定。</p>}
       {props.agentWrite && !unconfirmed && !unavailable && chosen && <p className="mt-2 text-sm">确认后会使用本集的写作额度，并可能产生模型费用。</p>}
       <button data-review-start={props.onReview ? "true" : undefined} className="mt-2 rounded bg-neutral-900 px-3 py-1 text-sm text-white disabled:opacity-50" type="button"
-        disabled={unconfirmed ? sending || (needsToken && token.trim().length === 0) : blocked} onClick={() => void generate()}>
+        disabled={unconfirmed ? retired || sending || (needsToken && token.trim().length === 0) : blocked} onClick={() => void generate()}>
         {sending ? "正在生成…" : unconfirmed ? "确认上次请求" : props.onReview ? "确认并开始审稿" : props.mode === "story" ? "在线生成故事候选" : props.agentWrite ? "确认并生成剧本候选" : "在线生成本集候选"}
       </button>
       {message ? <p className="mt-2 text-sm [overflow-wrap:anywhere]" role="status" data-testid="online-message">{message}</p> : null}

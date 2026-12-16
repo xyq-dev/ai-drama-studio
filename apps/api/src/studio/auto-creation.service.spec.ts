@@ -1,16 +1,16 @@
+import { studioWritingProviders } from "./writing-channels";
 import { describe, expect, it, vi } from "vitest";
 import { oneWritingUnit, verifyRefundedWritingResume } from "../../test/writing-resume-membership";
 import type { MemoryMembershipStore } from "../membership/membership-store";
 import { AUTO_CREATION_CHECKS_VERSION, AUTO_CREATION_PROMPT_VERSION, autoCreationHardCap, autoCreationNormalCalls, type AutoCreationOptionsView, type AutoCreationRunView, type TitleWritingProviderKey } from "@ai-drama/contracts";
 import { PersistenceError } from "@ai-drama/database";
-import type { AutoOfficialVideoProbe, AutoOfficialVoiceProbe, AutoStoryboardImageProbe, FetchedPage } from "@ai-drama/domain";
+import type { FetchedPage } from "@ai-drama/domain";
 import { AutoCreationEngine, InMemoryAutoCreationStore, hashAutoCreationInput, titleWritingProviderConfigs, type TitleWritingProviderEnv } from "@ai-drama/providers";
-import { autoFixtureAnswer, autoFixtureTransport, type AutoFixtureExchange, type AutoFixturePlan } from "@ai-drama/providers/title-writing-fixtures";
+import { autoFixtureTransport, type AutoFixtureExchange, type AutoFixturePlan } from "@ai-drama/providers/title-writing-fixtures";
 import { hashPassword } from "../auth/password-hash";
 import { SiteAuth } from "../auth/site-auth";
 import { AutoCreationController } from "./auto-creation.controller";
 import { AutoCreationService, type AutoCreationDependencies } from "./auto-creation.service";
-import type { RealMediaConfiguration } from "@ai-drama/contracts";
 
 /** The automatic creation API boundary against the in-process store and the model double (no network, no database). */
 const WS = "11111111-1111-4111-8111-111111111111";
@@ -36,22 +36,11 @@ interface Setup {
   /** The page reader the engine has (the runtime wires one exactly when fetchEnabled). */
   fetchPages?: (urls: readonly string[]) => Promise<FetchedPage[]>;
   seen?: AutoFixtureExchange[];
-  mediaImageProbe?: () => Promise<AutoStoryboardImageProbe>;
-  mediaVoiceProbe?: () => Promise<AutoOfficialVoiceProbe>;
-  mediaVideoProbe?: () => Promise<AutoOfficialVideoProbe>;
+  studioChannels?: boolean;
   featureWritingLock?: AutoCreationDependencies["featureWritingLock"];
   sdkFetch?: typeof fetch;
   featureWritingCommit?: (input: { runId: string }) => Promise<void>;
   featureCredential?: (run: { id: string; providerKey: string; model: string }) => Promise<{ apiKey: string; url: string; models: readonly string[] } | null>;
-}
-
-function sunburstConfig(overrides: Partial<RealMediaConfiguration> = {}): RealMediaConfiguration {
-  return {
-    id: "11111111-1111-4111-8111-111111111111", version: "v1", providerKey: "openai-media", capability: "image.generate",
-    model: "gpt-image-2.5-sunburst", region: "image.example.test", credentialRef: "env:openai-media", credentialVersion: "v1",
-    enabled: true, queryAllowed: true, priceVersion: "fixture-v1", currency: "USD", unitPrice: "0.04", unitType: "image",
-    parameters: { baseUrl: "https://image.example.test", quality: "max", size: "1024x1536" }, ...overrides,
-  };
 }
 
 function setup(options: Setup = {}) {
@@ -59,7 +48,8 @@ function setup(options: Setup = {}) {
   const plan = options.plan ?? { episodeCount: 1, targetEpisodeSeconds: 60 };
   if (!options.store) store.addProject(WS, P1, plan.episodeCount);
   const seen: AutoFixtureExchange[] = options.seen ?? [];
-  const providers = titleWritingProviderConfigs(options.env ?? BOTH);
+  const inputs = titleWritingProviderConfigs(options.env ?? BOTH);
+  const providers = options.studioChannels ? studioWritingProviders(inputs) : inputs;
   const maxCallsPerDay = options.maxCallsPerDay ?? 30;
   const engine = new AutoCreationEngine({ workspaceId: WS, store, providers, transport: autoFixtureTransport({ seen, plan: options.fixture }), maxCallsPerDay,
     onMembershipSignal: options.creatorMembership?.noteRun.bind(options.creatorMembership),
@@ -81,9 +71,6 @@ function setup(options: Setup = {}) {
     maxCallsPerDay, maxActiveRuns: 1,
     research: { fetchEnabled: options.fetchEnabled ?? false, allowedHosts: ["support.oceanengine.com"] },
     schedule: (work) => { pending.push(work); },
-    ...(options.mediaImageProbe ? { mediaImageProbe: options.mediaImageProbe } : {}),
-    ...(options.mediaVoiceProbe ? { mediaVoiceProbe: options.mediaVoiceProbe } : {}),
-    ...(options.mediaVideoProbe ? { mediaVideoProbe: options.mediaVideoProbe } : {}),
     ...(options.featureWritingLock ? { featureWritingLock: options.featureWritingLock, featureWritingCommit: options.featureWritingCommit ?? (async () => undefined) } : {}),
     ...(options.featureCredential ? { featureCredential: options.featureCredential } : {}),
   });
@@ -123,92 +110,38 @@ function asStoredBy(store: InMemoryAutoCreationStore, runId: string, version: "v
 
 const errorCode = (body: unknown) => (body as { error?: { code?: string } }).error?.code;
 
-describe("automatic creation with explicitly enabled Bailian writing", () => {
-  const lock = {
-    providerKey: "bailian", model: "qwen4-max", providerAdapter: "bailian.ai-sdk.v1", apiKey: "sk-fake-bailian-sentinel",
-    credentialRef: "fc_bailian", configVersion: "ver_bailian",
-  } as const;
-  const url = "https://dashscope.aliyuncs.com/compatible-mode/v1";
-  const request = { idea: "80后当爹", providerKey: "bailian", model: lock.model };
-
-  it.each(["qwen-plus", "qwen4-max", "qwen3.6-flash"])("uses frozen %s for all six stages and never sends on replay", async (model) => {
-    const sdkFetch = vi.fn<typeof fetch>(async (_url, init) => {
-      const body = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: string | Array<{ text: string }> }> };
-      const content = body.messages.find((message) => message.role === "user")!.content;
-      const user = typeof content === "string" ? content : content.map((part) => part.text).join("\n");
-      return Response.json({
-        id: "chatcmpl-fixture", model,
-        choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify(autoFixtureAnswer(user)) }, finish_reason: "stop" }],
-        usage: { prompt_tokens: 3, completion_tokens: 4, total_tokens: 7 },
-      });
-    });
-    const frozen = new Set<string>();
-    const { service, store, settle, seen } = setup({
-      sdkFetch, defaultProvider: "anthropic",
-      featureWritingLock: async () => ({ ...lock, model }),
-      featureWritingCommit: async ({ runId }) => { frozen.add(runId); },
-      featureCredential: async (run) => frozen.has(run.id) && run.providerKey === "bailian" && run.model === model
-        ? { apiKey: lock.apiKey, url, models: [model] } : null,
-    });
-    const options = (await service.options()).body;
-    expect(options).toMatchObject({ code: "AUTO_CREATION_READY", defaultProvider: "bailian",
-      providers: [{ providerKey: "bailian", ready: true, models: [model], defaultModel: model }] });
-    const staleModel = model === "qwen-plus" ? "qwen4-max" : "qwen-plus";
-    expect((await service.start(P1, { ...request, model: staleModel }, TOKEN, CONTEXT("stale"))).status).toBe(409);
-    expect((await service.start(P1, { ...request, model, callBudget: 5 }, TOKEN, CONTEXT("low"))).status).toBe(400);
+describe("studio channel policy", () => {
+  const env = { ...BOTH, DEEPSEEK_API_KEY: "fake-deepseek-api-local-fixture" };
+  it.each(["bailian", "openai", "anthropic"] as const)("blocks retired %s even with an active DeepSeek key", async (providerKey) => {
+    const sdkFetch = vi.fn<typeof fetch>();
+    const binding = { providerKey, model: "old-model", apiKey: "fixture-retired-key", configVersion: "v1", credentialRef: "old" };
+    const { service, store, pending } = setup({ env, studioChannels: true, sdkFetch });
+    const options = (await service.options()).body as AutoCreationOptionsView;
+    expect(options.providers.map(p => p.providerKey)).toEqual(["deepseek"]);
+    expect(options.defaultProvider).toBe("deepseek");
+    expect(options.media.imageProviders).toEqual([]);
+    expect(errorCode((await service.start(P1, { providerKey }, TOKEN, CONTEXT("retired"))).body)).toBe("AUTO_CREATION_PROVIDER_RETIRED");
     expect(store.runs).toHaveLength(0);
-    const started = await service.start(P1, { ...request, model }, TOKEN, CONTEXT("bailian"));
+    expect(pending).toHaveLength(0);
+    const blocked = setup({ env, studioChannels: true, sdkFetch, featureWritingLock: async () => binding });
+    expect((await blocked.service.options()).body).toMatchObject({ code: "AUTO_CREATION_MODEL_UNAVAILABLE", defaultProvider: null });
+    expect((await blocked.service.start(P1, {}, TOKEN, CONTEXT("stale-binding"))).status).toBe(409);
+    expect(blocked.store.runs).toHaveLength(0);
+    expect(sdkFetch).not.toHaveBeenCalled();
+  });
+  it("does not send a frozen direct-channel run after the new policy is installed", async () => {
+    const old = setup({ env, defaultProvider: "openai" });
+    const context = CONTEXT("before-retirement");
+    const started = await old.service.start(P1, { idea: "旧稿" }, TOKEN, context);
     expect(started.status).toBe(201);
-    await settle();
-    expect(store.runs[0]).toMatchObject({ state: "completed", input: {
-      providerKey: "bailian", providerAdapter: lock.providerAdapter, model, writingCredential: "feature",
-    } });
-    expect(store.calls).toHaveLength(6);
-    for (const call of store.calls) {
-      expect(call).toMatchObject({ model, providerKey: "bailian", responseModel: model, state: "completed", usage: { totalTokens: 7 } });
-    }
-    const replay = setup({ sdkFetch, store, featureWritingLock: async () => ({ ...lock, model: staleModel }) });
-    expect((await replay.service.start(P1, { ...request, model }, TOKEN, CONTEXT("bailian"))).status).toBe(200);
-    await replay.settle();
-    expect(sdkFetch).toHaveBeenCalledTimes(6);
-    for (const [input, init] of sdkFetch.mock.calls) {
-      expect(String(input)).toBe(url + "/chat/completions");
-      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + lock.apiKey);
-      expect(JSON.parse(String(init?.body))).toMatchObject({ model, response_format: { type: "json_object" }, enable_thinking: false });
-    }
-    expect([...seen, ...replay.seen]).toHaveLength(0);
-    expect(JSON.stringify([store.runs, store.calls, options, started.body])).not.toContain(lock.apiKey);
-  });
-
-  it("refuses unbound, mismatched, nonpublic, plan and unmigrated configurations without a fallback", async () => {
-    const sdkFetch = vi.fn<typeof fetch>();
-    for (const binding of [null, { ...lock, credentialRef: "" }, { ...lock, providerAdapter: undefined },
-      { ...lock, apiKey: "tooShort key" }, { ...lock, apiKey: "short" },
-      { ...lock, apiKey: "sk-sp-fictional-plan" }, { ...lock, model: "qwen4-max-preview" }, lock]) {
-      const { service, store, settle, seen } = setup({
-        sdkFetch, featureWritingLock: async () => binding, featureCredential: async () => null,
-      });
-      if (binding === lock) vi.spyOn(store, "providerStorageReady").mockResolvedValue(false);
-      const result = await service.start(P1, { ...request, model: binding?.model ?? lock.model }, TOKEN, CONTEXT("blocked"));
-      expect(result.status).toBe(503);
-      await settle();
-      expect(store.runs).toHaveLength(0);
-      expect(seen).toHaveLength(0);
-    }
-    expect(sdkFetch).not.toHaveBeenCalled();
-  });
-
-  it("halts before the first reservation when a frozen credential cannot be read", async () => {
-    const sdkFetch = vi.fn<typeof fetch>();
-    const { service, store, settle, seen } = setup({
-      sdkFetch, featureWritingLock: async () => lock, featureCredential: async () => null,
-    });
-    expect((await service.start(P1, request, TOKEN, CONTEXT("missing"))).status).toBe(201);
-    await settle();
-    expect(store.runs[0]).toMatchObject({ state: "needs_attention", errorCode: "provider_unconfigured" });
-    expect(store.calls).toHaveLength(0);
-    expect(sdkFetch).not.toHaveBeenCalled();
-    expect(seen).toHaveLength(0);
+    const runId = old.store.runs[0]!.id;
+    const next = setup({ env, store: old.store, studioChannels: true });
+    expect((await next.service.start(P1, { idea: "旧稿" }, TOKEN, context)).status).toBe(200);
+    expect((await next.run(runId)).providerKey).toBe("openai");
+    await next.service.maintain();
+    expect(next.seen).toHaveLength(0);
+    expect(next.store.calls).toHaveLength(0);
+    expect(next.store.runs).toHaveLength(1);
   });
 });
 
@@ -363,17 +296,18 @@ describe("automatic creation API", () => {
     expect(JSON.stringify({ stages: store.stages, calls: store.calls })).not.toContain(syntheticKey);
   });
 
-  it("validates and freezes the quote preference without granting media authorization on start or replay", async () => {
+  it("rejects stale paid storyboard choices before persisting, and starts new stories in upload mode", async () => {
     const { service, store, pending } = setup();
     expect((await service.start(P1, { autoStoryboardAfterScripts: "true" }, TOKEN, CONTEXT("invalid"))).status).toBe(400);
+    for (const request of [{ autoStoryboardAfterScripts: true }, { storyboardSource: "model" },
+      { storyboardImageProvider: "openai-media" }, { storyboardImageProvider: "dashscope-media" }]) {
+      expect((await service.start(P1, request, TOKEN, CONTEXT("removed"))).status).toBe(409);
+    }
     expect(store.runs).toHaveLength(0);
-    const context = CONTEXT("storyboards");
-    const started = await service.start(P1, { autoStoryboardAfterScripts: true }, TOKEN, context);
-    expect(started.status).toBe(201);
-    expect(started.body).toMatchObject({ run: { autoStoryboardAfterScripts: true, state: "running" } });
-    expect(store.runs[0]?.input.autoStoryboardAfterScripts).toBe(true);
-    expect((await service.start(P1, { autoStoryboardAfterScripts: true }, TOKEN, context)).status).toBe(200);
-    expect(errorCode((await service.start(P1, {}, TOKEN, context)).body)).toBe("IDEMPOTENCY_KEY_REUSED");
+    const context = CONTEXT("upload");
+    expect((await service.start(P1, {}, TOKEN, context)).status).toBe(201);
+    expect(store.runs[0]?.input).toMatchObject({ storyboardSource: "upload", autoStoryboardAfterScripts: false });
+    expect((await service.start(P1, {}, TOKEN, context)).status).toBe(200);
     expect(pending).toHaveLength(1);
     expect(store.calls).toHaveLength(0);
   });
@@ -386,125 +320,6 @@ describe("automatic creation API", () => {
     expect(options.research).toMatchObject({ fetchEnabled: false, readableMarketSources: 0, expectedMode: "limited", visualAnalysis: false });
     expect(options.media).toMatchObject({ realProviders: [], mockOnly: true });
     expect(options.media.missing.some((item) => item.includes("OpenAI 生图未接通") || item.includes("正式配音") || item.includes("真实视频"))).toBe(true);
-  });
-
-  it("options report OpenAI image connected only for openai-media + enabled sunburst, never via writing OPENAI_API_KEY", async () => {
-    const disconnected = (await setup({
-      mediaImageProbe: async () => ({
-        imageProvider: undefined, mediaApiKeyPresent: false, configuration: null,
-      }),
-    }).service.options()).body as AutoCreationOptionsView;
-    expect(disconnected.media).toMatchObject({ realProviders: [], mockOnly: true });
-    expect(disconnected.media.missing.some((item) => item.includes("OPENAI_MEDIA_API_KEY"))).toBe(true);
-    expect(disconnected.media.missing.join("\n")).toContain("不是写作 OPENAI_API_KEY");
-    expect(JSON.stringify(disconnected.media)).not.toMatch(/sk-[a-z0-9-]+/i);
-
-    const writingKeyOnly = (await setup({
-      env: BOTH,
-      mediaImageProbe: async () => ({
-        // Writing key is present in env, but the probe must not treat it as media authorization.
-        imageProvider: "openai-media", mediaApiKeyPresent: false, configuration: null,
-      }),
-    }).service.options()).body as AutoCreationOptionsView;
-    expect(writingKeyOnly.media.realProviders).toEqual([]);
-    expect(writingKeyOnly.media.mockOnly).toBe(true);
-
-    const connected = (await setup({
-      mediaImageProbe: async () => ({
-        imageProvider: "openai-media", mediaApiKeyPresent: true, configuration: sunburstConfig(),
-      }),
-    }).service.options()).body as AutoCreationOptionsView;
-    expect(connected.media).toMatchObject({ realProviders: ["openai-media"], mockOnly: false });
-    expect(connected.media.missing.some((item) => item.includes("正式配音") || item.includes("语音"))).toBe(true);
-    expect(connected.media.missing.some((item) => item.includes("真实视频") || item.includes("成片"))).toBe(true);
-    expect(connected.media.missing.every((item) => !item.includes("OpenAI 生图未接通"))).toBe(true);
-
-    const wrongModel = (await setup({
-      mediaImageProbe: async () => ({
-        imageProvider: "openai-media", mediaApiKeyPresent: true, configuration: sunburstConfig({ model: "dall-e-3" }),
-      }),
-    }).service.options()).body as AutoCreationOptionsView;
-    expect(wrongModel.media).toMatchObject({ realProviders: [], mockOnly: true });
-
-    const budgetTooLow = (await setup({
-      mediaImageProbe: async () => ({
-        imageProvider: "openai-media", mediaApiKeyPresent: true,
-        configuration: sunburstConfig({ unitPrice: "0.04", maximumOperationAmount: "0.01" }),
-      }),
-    }).service.options()).body as AutoCreationOptionsView;
-    expect(budgetTooLow.media).toMatchObject({ realProviders: [], mockOnly: true });
-    expect(budgetTooLow.media.missing.some((item) => item.includes("单次费用上限"))).toBe(true);
-  });
-
-  it("options report MiniMax voice and wan2.6 video from probes, never via ElevenLabs/Bailian/writing keys", async () => {
-    const minimaxConfig = (): RealMediaConfiguration => ({
-      id: "22222222-2222-4222-8222-222222222222", version: "mm-v1", providerKey: "minimax-tts", capability: "audio.tts",
-      model: "speech-2.8-hd", region: "api.minimaxi.com", credentialRef: "env:minimax-tts", credentialVersion: "v1",
-      enabled: true, queryAllowed: true, priceVersion: "fixture-v1", currency: "CNY", unitPrice: "0.0002", unitType: "character",
-      maximumOperationAmount: "10", parameters: { baseUrl: "https://api.minimaxi.com", outputFormat: "wav", sampleRate: 44100 },
-    });
-    const videoConfig = (): RealMediaConfiguration => ({
-      id: "33333333-3333-4333-8333-333333333333", version: "video-v1", providerKey: "dashscope-media", capability: "video.generate",
-      model: "wan2.6-i2v-flash", region: "beijing", credentialRef: "env:dashscope-media", credentialVersion: "v1",
-      enabled: true, queryAllowed: true, priceVersion: "fixture-v1", currency: "CNY", unitPrice: "0.05", unitType: "second",
-      maximumOperationAmount: "10", parameters: { duration: 5 },
-    });
-
-    const voiceOnly = (await setup({
-      mediaVoiceProbe: async () => ({
-        minimaxApiKeyPresent: true, unitPricePresent: true, priceVersionPresent: true, baseUrlCompliant: true,
-        configuration: minimaxConfig(), webPathAcceptsMinimax: true,
-      }),
-    }).service.options()).body as AutoCreationOptionsView;
-    expect(voiceOnly.media.realProviders).toEqual(["minimax-tts"]);
-    expect(voiceOnly.media.mockOnly).toBe(false);
-    expect(voiceOnly.media.missing.some((item) => item.includes("正式配音未接通"))).toBe(false);
-    expect(voiceOnly.media.missing.some((item) => item.includes("真实视频") || item.includes("成片"))).toBe(true);
-
-    const rejectedPath = (await setup({
-      mediaVoiceProbe: async () => ({
-        minimaxApiKeyPresent: true, unitPricePresent: true, priceVersionPresent: true, baseUrlCompliant: true,
-        configuration: minimaxConfig(), webPathAcceptsMinimax: false,
-      }),
-    }).service.options()).body as AutoCreationOptionsView;
-    expect(rejectedPath.media.realProviders).toEqual([]);
-    expect(rejectedPath.media.missing.some((item) => item.includes("网页主路径仍拒绝 minimax-tts"))).toBe(true);
-
-    const qwenImage = (): RealMediaConfiguration => ({
-      id: "44444444-4444-4444-8444-444444444444", version: "qwen-v1", providerKey: "dashscope-media",
-      capability: "image.generate", model: "qwen-image-3.0", region: "beijing",
-      credentialRef: "env:dashscope-media", credentialVersion: "v1", enabled: true, queryAllowed: true,
-      priceVersion: "fixture-v1", currency: "CNY", unitPrice: "0.18", unitType: "image",
-      maximumOperationAmount: "10", parameters: {},
-    });
-    const all = (await setup({
-      mediaImageProbe: async () => ({
-        processImageProvider: "openai-media",
-        openai: {
-          providerKey: "openai-media", mediaApiKeyPresent: true, unitPricePresent: true,
-          priceVersionPresent: true, configuration: sunburstConfig(),
-        },
-        dashscope: {
-          providerKey: "dashscope-media", mediaApiKeyPresent: true, unitPricePresent: true,
-          priceVersionPresent: true, configuration: qwenImage(),
-        },
-      }),
-      mediaVoiceProbe: async () => ({
-        minimaxApiKeyPresent: true, unitPricePresent: true, priceVersionPresent: true, baseUrlCompliant: true,
-        configuration: minimaxConfig(), webPathAcceptsMinimax: true,
-      }),
-      mediaVideoProbe: async () => ({
-        dashscopeApiKeyPresent: true, unitPricePresent: true, priceVersionPresent: true, configuration: videoConfig(),
-        chinesePromptGateReady: true, characterReferenceGate: "legacy",
-        shotComposeEnabled: true, episodeComposeEnabled: true,
-      }),
-    }).service.options()).body as AutoCreationOptionsView;
-    expect(all.media.realProviders).toEqual(["openai-media", "minimax-tts", "dashscope-media"]);
-    expect(all.media.imageProviders.every((item) => item.connected)).toBe(true);
-    expect(all.media.mockOnly).toBe(false);
-    expect(all.media.missing).toEqual(["剧本拆解功能（服务端关闭，不会写入分镜生产数据）"]);
-    expect(JSON.stringify(all.media)).not.toMatch(/sk-|api[_-]?key\s*=/i);
-    expect(all.media.missing.every((item) => !item.includes("当前只有演示素材"))).toBe(true);
   });
 
   it("an empty body runs the whole default flow once; replaying the key returns the same run and sends nothing", async () => {

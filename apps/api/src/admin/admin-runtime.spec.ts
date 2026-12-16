@@ -19,7 +19,7 @@ vi.mock("@ai-drama/database", async (importOriginal) => {
 const WORKSPACE = "11111111-1111-4111-8111-111111111111";
 const STORAGE_SCHEMA_PROBE = "SELECT to_regclass('storage_settings_state') IS NOT NULL AS present";
 const LEGACY_KEY = "sk-ant-api03-test-environment-claude-secret";
-const SAVED_KEY = "sk-test-managed-openai-secret";
+const SAVED_KEY = "sk-test-managed-provider-secret";
 const BASE = {
   NODE_ENV: "test",
   DATABASE_URL: "postgresql://unused:unused@127.0.0.1:1/no-database",
@@ -182,15 +182,15 @@ describe.skipIf(process.platform === "win32")("StudioRuntime managed model start
 
   async function savePending(env: ApiEnv) {
     const current = await open(env);
-    await current.adminModels!.updateProvider("openai", {
-      expectedRevision: 0, models: ["managed-openai-model"], secretAction: "replace", apiKey: SAVED_KEY,
+    await current.adminModels!.updateProvider("deepseek", {
+      expectedRevision: 0, models: ["deepseek-flash"], secretAction: "replace", apiKey: SAVED_KEY,
     });
     await current.adminModels!.updateLimits({
-      expectedRevision: 1, defaultProvider: "openai", maxCallsPerDay: 8, maxActiveRuns: 2,
+      expectedRevision: 1, defaultProvider: "deepseek", maxCallsPerDay: 8, maxActiveRuns: 2,
     });
     // Saving must not mutate the already-instantiated service or execution engine's provider/caps.
-    expect(await options(current)).toMatchObject({ defaultProvider: "anthropic", maxCallsPerDay: 30, maxActiveRuns: 1 });
-    expect((await options(current)).providers.find((provider) => provider.providerKey === "openai")?.ready).toBe(false);
+    expect(await options(current)).toMatchObject({ defaultProvider: null, maxCallsPerDay: 30, maxActiveRuns: 1 });
+    expect((await options(current)).providers.find((provider) => provider.providerKey === "deepseek")?.ready).toBe(false);
     await close(current);
   }
 
@@ -246,9 +246,9 @@ describe.skipIf(process.platform === "win32")("StudioRuntime managed model start
     running = true;
     const restarted = await open(env);
     const view = await options(restarted);
-    expect(view).toMatchObject({ enabled: true, defaultProvider: "anthropic", maxCallsPerDay: 30, maxActiveRuns: 1 });
-    expect(view.providers.find((provider) => provider.providerKey === "anthropic")?.models).toEqual(["environment-claude-model"]);
-    expect(view.providers.find((provider) => provider.providerKey === "openai")?.ready).toBe(false);
+    expect(view).toMatchObject({ enabled: true, defaultProvider: null, maxCallsPerDay: 30, maxActiveRuns: 1 });
+    expect(view.providers.map(provider => provider.providerKey)).toEqual(["deepseek"]);
+    expect(view.providers.find((provider) => provider.providerKey === "deepseek")?.ready).toBe(false);
     expect(await restarted.adminModels!.view()).toMatchObject({
       pendingRestart: true, activationDeferred: true, activeRevision: 0, savedRevision: 2,
     });
@@ -266,8 +266,8 @@ describe.skipIf(process.platform === "win32")("StudioRuntime managed model start
     running = false;
     const idle = await open(env);
     const view = await options(idle);
-    expect(view).toMatchObject({ enabled: true, defaultProvider: "openai", maxCallsPerDay: 8, maxActiveRuns: 2 });
-    expect(view.providers.find((provider) => provider.providerKey === "openai")).toMatchObject({ ready: true, models: ["managed-openai-model"] });
+    expect(view).toMatchObject({ enabled: true, defaultProvider: "deepseek", maxCallsPerDay: 8, maxActiveRuns: 2 });
+    expect(view.providers.find((provider) => provider.providerKey === "deepseek")).toMatchObject({ ready: true, models: ["deepseek-flash"] });
     expect(await idle.adminModels!.view()).toMatchObject({ pendingRestart: false, activationDeferred: false, activeRevision: 2, savedRevision: 2 });
   });
 
@@ -278,7 +278,7 @@ describe.skipIf(process.platform === "win32")("StudioRuntime managed model start
     expect(runtime.adminConsoleEnabled).toBe(false);
     expect(runtime.adminModels).not.toBeNull();
     expect(await options(runtime)).toMatchObject({
-      enabled: false, code: "TITLE_WRITING_DISABLED", defaultProvider: "openai", maxCallsPerDay: 8, maxActiveRuns: 2,
+      enabled: false, code: "TITLE_WRITING_DISABLED", defaultProvider: "deepseek", maxCallsPerDay: 8, maxActiveRuns: 2,
     });
   });
 
@@ -293,16 +293,16 @@ describe.skipIf(process.platform === "win32")("StudioRuntime managed model start
       const runtime = await open({ ...env, NODE_ENV: "production", TITLE_WRITING_ALLOW_PRODUCTION: allowProduction,
         TITLE_WRITING_ENABLED: enabledSwitch === "true", SITE_AUTH_ENABLED: siteLogin, SITE_AUTH_PASSWORD_HASH: passwordHash,
         SITE_AUTH_PUBLIC_ORIGIN: "https://drama.example.test" });
-      expect(await options(runtime)).toMatchObject({ enabled, code: enabled ? "TITLE_WRITING_READY" : "TITLE_WRITING_DISABLED" });
+      expect(await options(runtime)).toMatchObject({ enabled, code: enabled ? "TITLE_WRITING_PROVIDER_UNCONFIGURED" : "TITLE_WRITING_DISABLED" });
       // siteOperator: the site login (when valid) makes the signed-in administrator the operator.
       expect((await runtime.adminModels!.view()).titleWriting).toEqual({ enabled, productionBlocked, operatorConfigured: true, siteOperator: siteLogin === "true" });
     });
 
-  it("leaves legacy environment configuration unchanged when admin bootstrap is absent", async () => {
+  it("ignores retired environment credentials and defaults when admin bootstrap is absent", async () => {
     const runtime = await open(loadApiEnv(BASE));
     expect(runtime.adminConsoleEnabled).toBe(false);
     expect(runtime.adminModels).toBeNull();
-    expect(await options(runtime)).toMatchObject({ defaultProvider: "anthropic", maxCallsPerDay: 30, maxActiveRuns: 1 });
+    expect(await options(runtime)).toMatchObject({ defaultProvider: null, maxCallsPerDay: 30, maxActiveRuns: 1 });
     expect(pools.at(-1)!.query).toHaveBeenCalledExactlyOnceWith(STORAGE_SCHEMA_PROBE);
   });
 
@@ -326,7 +326,7 @@ describe.skipIf(process.platform === "win32")("StudioRuntime managed model start
     queryFailure = undefined;
     running = true;
     const restarted = await open(env);
-    expect(await options(restarted)).toMatchObject({ defaultProvider: "anthropic", maxCallsPerDay: 30 });
+    expect(await options(restarted)).toMatchObject({ defaultProvider: null, maxCallsPerDay: 30 });
     expect((await restarted.adminModels!.view()).activeRevision).toBe(0);
   });
 
@@ -347,7 +347,7 @@ describe.skipIf(process.platform === "win32")("StudioRuntime managed model start
     metadataFailure = undefined;
     running = true;
     const recovered = await open(env);
-    expect(await options(recovered)).toMatchObject({ defaultProvider: "anthropic", maxCallsPerDay: 30, maxActiveRuns: 1 });
+    expect(await options(recovered)).toMatchObject({ defaultProvider: null, maxCallsPerDay: 30, maxActiveRuns: 1 });
     expect(await recovered.adminModels!.view()).toMatchObject({ activeRevision: 0, savedRevision: 2, activationDeferred: true });
   });
 
@@ -357,7 +357,7 @@ describe.skipIf(process.platform === "win32")("StudioRuntime managed model start
     tableMissing = true;
     vi.mocked(PostgresTitleWritingStore.prototype.storageReady).mockResolvedValue(false);
     const runtime = await open(env);
-    expect(await options(runtime)).toMatchObject({ storageReady: false, defaultProvider: "openai", maxCallsPerDay: 8, maxActiveRuns: 2 });
+    expect(await options(runtime)).toMatchObject({ storageReady: false, defaultProvider: "deepseek", maxCallsPerDay: 8, maxActiveRuns: 2 });
     expect(await runtime.adminModels!.view()).toMatchObject({ pendingRestart: false, activationDeferred: false, activeRevision: 2 });
     expect(pools.at(-1)!.query).toHaveBeenCalledTimes(2);
     expect(pools.at(-1)!.query).toHaveBeenNthCalledWith(1, STORAGE_SCHEMA_PROBE);
@@ -395,7 +395,7 @@ describe.skipIf(process.platform === "win32")("StudioRuntime managed model start
     seriesRunning = true;
     const deferred = await open(env);
     expect(await deferred.adminModels!.view()).toMatchObject({ pendingRestart: true, activationDeferred: true, activeRevision: 0 });
-    expect(await options(deferred)).toMatchObject({ defaultProvider: "anthropic", maxCallsPerDay: 30, maxActiveRuns: 1 });
+    expect(await options(deferred)).toMatchObject({ defaultProvider: null, maxCallsPerDay: 30, maxActiveRuns: 1 });
     expect(pools.at(-1)!.query.mock.calls.find(([sql]) => sql.includes("FROM series_writing_run"))?.[1]).toEqual([WORKSPACE]);
     await close(deferred);
     // The series job is done, but an automatic creation run still sends with the active configuration.
@@ -408,7 +408,7 @@ describe.skipIf(process.platform === "win32")("StudioRuntime managed model start
     autoRunning = false;
     const applied = await open(env);
     expect(await applied.adminModels!.view()).toMatchObject({ pendingRestart: false, activationDeferred: false, activeRevision: 2 });
-    expect(await options(applied)).toMatchObject({ defaultProvider: "openai", maxCallsPerDay: 8, maxActiveRuns: 2 });
+    expect(await options(applied)).toMatchObject({ defaultProvider: "deepseek", maxCallsPerDay: 8, maxActiveRuns: 2 });
   });
 
   it("activates on a database without the series writing table, never reading it", async () => {
@@ -448,7 +448,7 @@ describe.skipIf(process.platform === "win32")("StudioRuntime managed model start
     expect(pools.at(-1)!.end).toHaveBeenCalledExactlyOnceWith();
   });
 
-  it("starts on a vault saved by the released three-provider console: only OpenAI and Claude, no retired default, nothing sent", async () => {
+  it("starts on a vault saved by the released three-provider console: only DeepSeek, no retired default, nothing sent", async () => {
     const env = await environment();
     const path = env.MODEL_ADMIN_CONFIG_PATH!;
     const masterKey = Buffer.from(env.MODEL_ADMIN_MASTER_KEY!, "hex");
@@ -469,15 +469,13 @@ describe.skipIf(process.platform === "win32")("StudioRuntime managed model start
     await writeFile(`${path}.initialized`, "ai-drama-studio.admin-model-vault.v1.initialized\n", { mode: 0o600 });
     const runtime = await open(env);
     const view = await options(runtime);
-    expect(view.providers.map((provider) => provider.providerKey)).toEqual(["openai", "anthropic", "deepseek"]);
+    expect(view.providers.map((provider) => provider.providerKey)).toEqual(["deepseek"]);
     // DeepSeek is active again but its v1 key is never carried over: it waits for a new key from the console.
     expect(view.providers.find((provider) => provider.providerKey === "deepseek")).toMatchObject({ ready: false, missing: ["DEEPSEEK_API_KEY"] });
-    // The retired default is not used, and nothing switches to it; the first ready active provider is offered instead.
-    expect(view).toMatchObject({ defaultProvider: "openai", maxCallsPerDay: 9 });
-    expect(view.providers.find((provider) => provider.providerKey === "anthropic")).toMatchObject({ ready: false, missing: ["ANTHROPIC_API_KEY"] });
+    expect(view).toMatchObject({ defaultProvider: null, maxCallsPerDay: 9 });
     const admin = await runtime.adminModels!.view();
     expect(admin.retired).toEqual({ providers: ["qwen"], retiredDefault: "qwen", backupKept: false });
-    expect(admin.saved.providers.map((provider) => provider.providerKey)).toEqual(["openai", "anthropic", "deepseek"]);
+    expect(admin.saved.providers.map((provider) => provider.providerKey)).toEqual(["deepseek"]);
     expect(JSON.stringify(admin)).not.toContain("sk-retired-qwen-secret");
     expect(JSON.stringify(admin)).not.toContain(SAVED_KEY);
   });
@@ -488,7 +486,7 @@ describe.skipIf(process.platform === "win32")("StudioRuntime managed model start
     candidateOpen = true;
     const busy = await open(env);
     expect(await busy.adminModels!.view()).toMatchObject({ pendingRestart: true, activationDeferred: true, activeRevision: 0 });
-    expect(await options(busy)).toMatchObject({ defaultProvider: "anthropic", maxCallsPerDay: 30 });
+    expect(await options(busy)).toMatchObject({ defaultProvider: null, maxCallsPerDay: 30 });
     await close(busy);
     candidateOpen = false;
     const idle = await open(env);
@@ -516,12 +514,11 @@ describe.skipIf(process.platform === "win32")("StudioRuntime managed model start
     await close(current);
     const restarted = await open(env);
     const view = await options(restarted);
-    expect(view.defaultProvider).toBe(before.defaultProvider);
+    expect((await restarted.adminModels!.view()).active.defaultProvider).toBeNull();
     expect(view.providers.find((provider) => provider.providerKey === "deepseek")).toMatchObject({
       ready: true, models: ["deepseek-flash", "deepseek-v4-pro"], missing: [],
     });
-    // Claude from the environment seed is kept as it was.
-    expect(view.providers.find((provider) => provider.providerKey === "anthropic")).toMatchObject({ ready: true, models: ["environment-claude-model"] });
+    expect(view.providers.map(provider => provider.providerKey)).toEqual(["deepseek"]);
     expect(JSON.stringify(view)).not.toContain("fake-deepseek-runtime-key");
   });
 

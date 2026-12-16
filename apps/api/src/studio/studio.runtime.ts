@@ -20,10 +20,9 @@ import {
   openStorageSettingsStore, storageSettingsOptions,
   type PostgresPool,
 } from "@ai-drama/database";
+import { studioWritingProviders } from "./writing-channels";
 import { writingFeatureBinding } from "./feature-writing-binding";
-import { CreatorSpeechRoute } from "./creator-speech-route";
-import { storyboardImageBinding } from "./feature-storyboard-binding";
-import { sampleVideoGenerationEnabled, realMediaAccessAllowed, filmMediaObjectSchema, type AutoCreationOptionsView, type FilmProductionRun, type ComfyUiAdminCheck, type TitleRunKind } from "@ai-drama/contracts";
+import { sampleVideoGenerationEnabled, realMediaAccessAllowed, filmMediaObjectSchema, type AutoCreationOptionsView, type TitleRunKind } from "@ai-drama/contracts";
 import {
   AutoCreationEngine, SeriesWritingEngine, TitleWritingEngine, WritingCandidateExecutor, DefaultFilmProductionExecutor, createFetchTransport, createResearchFetcher, titleWritingProviderConfigs,
 } from "@ai-drama/providers";
@@ -42,7 +41,6 @@ import { writingWorkspaceIdle } from "./writing-activation";
 import { WritingCandidateService } from "./writing-candidate.service";
 import { adminBootstrap } from "../admin/admin-bootstrap";
 import { AdminModelsService, managedProviderConfigs } from "../admin/admin-models.service";
-import { AdminMediaKeysService } from "../admin/admin-media-keys.service";
 import { FeatureConfigService } from "../admin/feature-config.service";
 import { featureWritingProbe, featureProbeBlockReason } from "../admin/feature-writing-probe";
 import { FeatureConfigVault, featureVaultPath } from "../admin/feature-config-vault";
@@ -54,7 +52,7 @@ import {
   PostgresVimaxPlanningStore, RealMediaStore, PostgresSpeechStore, PostgresSpeechBatchStore, PostgresVoiceComposeStore,
   UploadSessionStore,
 } from "@ai-drama/database";
-import { VimaxPlanningExecutor, ServerRealMediaRuntime, MediaS3Client, ManagedStorageRouter, readVerifiedS3MediaObject, readVerifiedUploadObject, applyManagedMediaKeys } from "@ai-drama/providers";
+import { VimaxPlanningExecutor, createRealMediaReceiptCipher, MediaS3Client, ManagedStorageRouter, readVerifiedS3MediaObject, readVerifiedUploadObject } from "@ai-drama/providers";
 import { StorageSettingsService } from "../admin/storage-settings.service";
 import { VimaxPlanningService } from "./vimax-planning.service";
 import { RealMediaService } from "./real-media.service";
@@ -62,21 +60,12 @@ import { SpeechService } from "./speech.service";
 import { VoiceComposeService } from "./voice-compose.service";
 import { AssetUploadService } from "./asset-upload.service";
 import { FilmProductionService } from "./film-production.service";
-import { FilmModelGateway } from "./film-model-gateway";
 import { FilmMediaService } from "./film-media.service";
 import { PostgresFilmMediaStore } from "./film-media-store";
-import { createFilmMediaProduction } from "./film-media-production";
-import { openCreatorHold, requireWritingForNewProject } from "../membership/creator-task-guard";
+import { requireWritingForNewProject } from "../membership/creator-task-guard";
 
 /** Title writing recovery pass. Only expired leases are fenced, so a live run is never touched. */
 const TITLE_WRITING_MAINTENANCE_MS = 15_000;
-
-function mediaSlotFor(feature: string, vendor: string) {
-  if (feature === "storyboard" && vendor === "bailian") return "DASHSCOPE_MEDIA_API_KEY" as const;
-  if (feature === "storyboard" && vendor === "openai") return "OPENAI_MEDIA_API_KEY" as const;
-  if (feature === "voice" && vendor === "minimax") return "MINIMAX_API_KEY" as const;
-  return null;
-}
 
 @Injectable()
 export class StudioRuntime implements OnModuleDestroy {
@@ -96,8 +85,6 @@ export class StudioRuntime implements OnModuleDestroy {
     store: RuntimeStore,
     titleWriting: TitleWritingService | null = null,
     readonly adminModels: AdminModelsService | null = null,
-    /** Media-key console (sibling vault); same MODEL_ADMIN_* bootstrap as writing models. */
-    readonly adminMediaKeys: AdminMediaKeysService | null = null,
     /** Whether the model console routes are open (MODEL_ADMIN_ENABLED); access itself needs the site login. */
     readonly adminConsoleEnabled = false,
     /** Script breakdown: same switch, token, providers, quota and engine as title writing. */
@@ -118,7 +105,6 @@ export class StudioRuntime implements OnModuleDestroy {
     readonly voiceCompose: VoiceComposeService | null = null,
     private readonly closeMediaStorage: (() => void) | null = null,
     readonly storageSettings: StorageSettingsService | null = null,
-    readonly checkComfyUi: (() => Promise<ComfyUiAdminCheck>) | null = null,
     readonly shortSequelAi: ShortSequelAiService | null = null,
     /** Image uploads for storyboard/source; uses object storage without image-provider keys. */
     readonly assetUpload: AssetUploadService | null = null,
@@ -188,27 +174,8 @@ export class StudioRuntime implements OnModuleDestroy {
     const siteLoginValid = siteAuthFromEnv(env).kind === "enabled";
     const realAccessAllowed=realMediaAccessAllowed({nodeEnv:env.NODE_ENV,siteAuthConfigured:siteLoginValid,
       allowProduction:env.REAL_MEDIA_ENV?.REAL_MEDIA_ALLOW_PRODUCTION==="true"});
-    const processMediaEnv = env.REAL_MEDIA_ENV ?? {};
-    const realRuntime = new ServerRealMediaRuntime(workspaceId, processMediaEnv, realAccessAllowed);
-    // Media keys share MODEL_ADMIN path/master; open before probes so a saved vault key is already effective.
-    let adminMediaKeys: AdminMediaKeysService | null = null;
-    if (admin) {
-      try {
-        adminMediaKeys = await AdminMediaKeysService.open(admin, processMediaEnv, realRuntime);
-      } catch (error) {
-        await closePostgresPool(pool);
-        throw error;
-      }
-    }
-    const checkComfyUi = async (): Promise<ComfyUiAdminCheck> => {
-      const health = await realRuntime.probeComfyUi();
-      return {
-        status: health.status,
-        generationEnabled: realRuntime.comfyUiConfiguration()?.enabled === true,
-        missingNodeCount: health.missingNodes.length,
-        missingModelCount: health.missingModels.length,
-      };
-    };
+    // Retain encrypted receipts for existing assets. Neither current channel has a paid media adapter.
+    const receiptCipher = createRealMediaReceiptCipher(env.REAL_MEDIA_ENV ?? {});
     const titleWritingAllowProduction = env.TITLE_WRITING_ALLOW_PRODUCTION && siteLoginValid;
     const titleWritingEnabled = env.TITLE_WRITING_ENABLED && (nonProduction || titleWritingAllowProduction);
     // Script breakdown has its own switch: turning on title writing never starts or resumes a breakdown.
@@ -216,7 +183,7 @@ export class StudioRuntime implements OnModuleDestroy {
     const mockImageEnabled = nonProduction && env.M3_MOCK_IMAGE_ENABLED && Boolean(absoluteDir);
     const mockAvEnabled = nonProduction && env.M3_MOCK_AV_ENABLED && Boolean(absoluteDir);
     const mockSmEnabled = nonProduction && env.M3_MOCK_SUBTITLE_MUSIC_ENABLED && Boolean(absoluteDir);
-    const realComposeAllowed = realAccessAllowed && Boolean(realRuntime.receiptCipher);
+    const realComposeAllowed = realAccessAllowed && Boolean(receiptCipher);
     const configuredComposeDir = env.M4_COMPOSE_OBJECT_DIR;
     const composeObjectDir = (nonProduction || realComposeAllowed) && configuredComposeDir && isAbsolute(configuredComposeDir)
       ? configuredComposeDir : null;
@@ -240,20 +207,7 @@ export class StudioRuntime implements OnModuleDestroy {
       await closePostgresPool(pool);
       throw error;
     }
-    const legacySnapshots = async () => {
-      const settings = adminModels?.runtimeSettings() ?? null;
-      const managedKeys = adminMediaKeys ? await adminMediaKeys.runtimeSettings() : null;
-      const effective = applyManagedMediaKeys(processMediaEnv, managedKeys);
-      const present = (value: string | undefined) => typeof value === "string" && value.length >= 8 && value.length <= 512 && !/\s/.test(value) ? value : null;
-      return {
-        models: settings ? { defaultProvider: settings.defaultProvider, providers: settings.providers } : null,
-        media: {
-          dashscopeApiKey: present(effective.DASHSCOPE_MEDIA_API_KEY),
-          openaiMediaApiKey: present(effective.OPENAI_MEDIA_API_KEY),
-          minimaxApiKey: present(effective.MINIMAX_API_KEY),
-        },
-      };
-    };
+    const legacyModels = () => adminModels?.runtimeSettings() ?? null;
     let featureConfig: FeatureConfigService | null = null;
     if (admin) {
       try {
@@ -264,63 +218,17 @@ export class StudioRuntime implements OnModuleDestroy {
           directoryFetch: globalThis.fetch,
           homeWorkspaceId: workspaceId,
           legacy: {
-            live: async () => {
-              const snapshot = await legacySnapshots();
-              return {
-                writing: legacyLiveFor("writing", snapshot.models, snapshot.media),
-                storyboard: legacyLiveFor("storyboard", snapshot.models, snapshot.media),
-                voice: legacyLiveFor("voice", snapshot.models, snapshot.media),
-              };
-            },
-            secret: async (feature, vendor) => {
-              const snapshot = await legacySnapshots();
-              return legacySecretFor(feature, vendor, snapshot.models, snapshot.media);
-            },
-            vendorSecret: async (feature, vendor) => {
-              if (feature === "writing" && adminModels && (vendor === "openai" || vendor === "deepseek" || vendor === "bailian" || vendor === "anthropic")) {
-                return adminModels.vendorSecret(vendor);
-              }
-              if (vendor === "bailian" && (feature === "storyboard" || feature === "voice")) {
-                return (await adminMediaKeys?.bailianCredential(feature))?.apiKey ?? null;
-              }
-              if ((feature === "storyboard" && vendor === "openai") || (feature === "voice" && vendor === "minimax")) {
-                const saved = await adminModels?.savedChannelSecret(vendor);
-                if (saved !== undefined) return saved;
-              }
-              const snapshot = await legacySnapshots();
-              return legacySecretFor(feature, vendor, snapshot.models, snapshot.media);
-            },
+            live: async () => ({
+              writing: legacyLiveFor("writing", legacyModels()), storyboard: null, voice: null,
+            }),
+            secret: async (feature, vendor) => legacySecretFor(feature, vendor, legacyModels()),
+            vendorSecret: async (feature, vendor) =>
+              feature === "writing" && vendor === "deepseek" ? adminModels?.vendorSecret(vendor) ?? null : null,
           },
           policy: {
             readSkillRuns: () => readSkillRuns(pool, workspaceId),
             ffApiWritingStorageReady: () => titleStore.ffApiStorageReady(),
             probeBlockReason: featureProbeBlockReason,
-            bailianMedia: async (feature) => {
-              const credential = await adminMediaKeys?.bailianCredential(feature);
-              return {
-                apiKey: credential?.apiKey ?? null,
-                workspaceId: credential?.workspaceId ?? null,
-                speechSelected: processMediaEnv.REAL_MEDIA_VOICE_PROVIDER === "dashscope-media",
-              };
-            },
-            bailianWritingStorageReady: async () => await titleStore.bailianStorageReady()
-              && (!env.AUTO_CREATION_ENABLED || await autoStore.providerStorageReady("bailian")),
-            writingAllowlist: async (vendor) => {
-              const settings = adminModels?.runtimeSettings();
-              return settings && vendor === "openai" ? settings.providers.openai.models : null;
-            },
-            classifyEnabledMediaKey: async ({ feature, vendor, secret }) => {
-              if (!adminMediaKeys) return "skipped";
-              const slot = mediaSlotFor(feature, vendor);
-              if (!slot) return "skipped";
-              return adminMediaKeys.classifyFeatureKey(slot, secret);
-            },
-            publishEnabledMediaKey: async ({ feature, vendor, secret }) => {
-              if (!adminMediaKeys) return "skipped";
-              const slot = mediaSlotFor(feature, vendor);
-              if (!slot) return "skipped";
-              return adminMediaKeys.publishFromFeature(slot, secret);
-            },
           },
         });
       } catch (error) {
@@ -328,18 +236,8 @@ export class StudioRuntime implements OnModuleDestroy {
         throw error;
       }
     }
-    if (featureConfig && adminMediaKeys) {
-      try {
-        for (const feature of ["storyboard", "voice"] as const) {
-          const binding = await featureConfig.readBinding(feature);
-          if (binding?.source !== "enabled") continue;
-          const slot = mediaSlotFor(feature, binding.vendor);
-          if (slot) await adminMediaKeys.publishFromFeature(slot, binding.secret);
-        }
-      } catch { /* A media vault that cannot be read must not stop writing. */ }
-    }
     const managed = adminModels?.runtimeSettings();
-    const titleProviders = managed ? managedProviderConfigs(managed) : titleWritingProviderConfigs(env);
+    const titleProviders = managed ? managedProviderConfigs(managed) : studioWritingProviders(titleWritingProviderConfigs({}));
     const maxCallsPerDay = managed?.maxCallsPerDay ?? env.TITLE_WRITING_MAX_CALLS_PER_DAY;
     const maxActiveRuns = managed?.maxActiveRuns ?? env.TITLE_WRITING_MAX_ACTIVE_RUNS;
     // The shared recovery engine must enforce the same authorization as the HTTP services, for each run kind.
@@ -389,7 +287,8 @@ export class StudioRuntime implements OnModuleDestroy {
         },
       } : {}),
     });
-    const defaultProvider = managed ? managed.defaultProvider : env.TITLE_WRITING_DEFAULT_PROVIDER ?? null;
+    const configuredDefault = managed ? managed.defaultProvider : env.TITLE_WRITING_DEFAULT_PROVIDER;
+    const defaultProvider = configuredDefault === "deepseek" ? configuredDefault : null;
     // Options say when the console holds saved settings this API has not applied yet (never a value, never a gate).
     const configurationPending = adminModels ? async () => await adminModels!.pendingRestart() : undefined;
     const titleWriting = new TitleWritingService({
@@ -460,11 +359,6 @@ export class StudioRuntime implements OnModuleDestroy {
       ...writingBinding.engine,
       ...(env.AUTO_CREATION_RESEARCH_FETCH ? { fetchPages: createResearchFetcher({ allowedHosts }), defaultResearchUrls: [...OCEAN_ENGINE_ENTRY_URLS] } : {}),
     });
-    // Shared with RealMediaService so a storyboard quote uses the same profile as its availability probe.
-    const mediaStore = new RealMediaStore(pool, realRuntime.receiptCipher ? { receiptCipher: realRuntime.receiptCipher } : {});
-    const speechStore = new PostgresSpeechStore(pool, jobs);
-    const creatorSpeech = new CreatorSpeechRoute(realRuntime, featureConfig, mediaStore, speechStore);
-    const storyboard = storyboardImageBinding(featureConfig, realRuntime, mediaStore);
     const autoCreation = new AutoCreationService({
       workspaceId,
       creatorMembership: membership,
@@ -483,28 +377,6 @@ export class StudioRuntime implements OnModuleDestroy {
       ...(configurationPending ? { configurationPending } : {}),
       ...writingBinding.service,
       ...(writingBinding.engine.featureCredential ? { featureCredential: writingBinding.engine.featureCredential } : {}),
-      mediaImageProbe: storyboard.mediaImageProbe,
-      mediaVoiceProbe: () => creatorSpeech.probe(),
-      mediaVideoProbe: async () => {
-        const mediaEnv = realRuntime.mediaEnvironment();
-        let configuration;
-        try {
-          const resolved = await realRuntime.configurationFor("video.generate");
-          configuration = resolved && await mediaStore.configurationStillEnabled(resolved) ? resolved : null;
-        } catch {
-          configuration = null;
-        }
-        return {
-          dashscopeApiKeyPresent: Boolean(mediaEnv.DASHSCOPE_MEDIA_API_KEY),
-          unitPricePresent: Boolean(mediaEnv.DASHSCOPE_MEDIA_PRICE_VIDEO_SECOND),
-          priceVersionPresent: Boolean(mediaEnv.REAL_MEDIA_PRICE_VERSION),
-          configuration,
-          chinesePromptGateReady: true,
-          characterReferenceGate: env.M3_CHARACTER_REFERENCE_GATE,
-          shotComposeEnabled: localComposeEnabled && (mockAvEnabled || realComposeAllowed),
-          episodeComposeEnabled,
-        };
-      },
     });
     const shortSequelAi = new ShortSequelAiService({ workspaceId, enabled: autoCreationEnabled,
       operatorToken: env.TITLE_WRITING_OPERATOR_TOKEN ?? null, siteOperator: siteLoginValid, defaultProvider,
@@ -547,91 +419,36 @@ export class StudioRuntime implements OnModuleDestroy {
         transport: createFetchTransport() }), maxCallsPerDay, maxActiveRuns });
 
     const mediaAssets = new MediaAssetStore(pool);
-    // Object store is independent of image-provider keys / receipt cipher so uploads work without openai/dashscope.
+    const mediaStore = new RealMediaStore(pool, receiptCipher ? { receiptCipher } : {});
+    const speechStore = new PostgresSpeechStore(pool, jobs);
     const objectStore = storageAuthority
       ? new ManagedStorageRouter(storageAuthority, storageOptions)
       : new MediaS3Client(legacyStorage);
-    const mediaClient = realRuntime.receiptCipher ? objectStore : null;
+    const mediaClient = receiptCipher ? objectStore : null;
     const assetUpload = new AssetUploadService({
       workspaceId,
       store: new UploadSessionStore(pool),
       objects: objectStore,
     });
-    const realMedia = new RealMediaService({ workspaceId, enabled: realRuntime.enabled, readEnabled:realAccessAllowed, characterReferenceGate:env.M3_CHARACTER_REFERENCE_GATE, store: mediaStore, jobs, assets: mediaAssets,
-      configurationFor: async (capability, client) => {
-        if (capability === "audio.tts") return creatorSpeech.legacyShotConfiguration(client);
-        const configuration = await realRuntime.configurationFor(capability);
-        return configuration && await mediaStore.configurationStillEnabled(configuration, client) ? configuration : null;
-      },
-      configurationForImageProvider: storyboard.configurationForImageProvider,
-      featureImageProvider: storyboard.featureImageProvider,
-      comfyUiConfigurationFor: async client => {
-        const configuration = realRuntime.comfyUiConfiguration();
-        return configuration?.enabled && await mediaStore.configurationStillEnabled(configuration, client) ? configuration : null;
-      },
-      comfyUiReadiness: () => realRuntime.checkComfyUi(),
-      ...(featureConfig ? {
-        onFeatureMediaTask: async (input) => {
-          const execution = await mediaStore.loadExecution(workspaceId, input.jobId);
-          const capability = execution?.inputSnapshot.capability;
-          const feature = capability === "image.generate" ? "storyboard" as const : capability === "audio.tts" ? "voice" as const : null;
-          if (!feature) return;
-          const binding = await featureConfig!.readBinding(feature);
-          if (!binding || binding.source !== "enabled") return;
-          const found = await pool.query(
-            `SELECT e.id AS episode_id, e.episode_no
-               FROM shot_revision r
-               JOIN shot sh ON sh.id = r.shot_id AND sh.workspace_id = r.workspace_id
-               JOIN episode e ON e.id = sh.episode_id AND e.workspace_id = sh.workspace_id
-              WHERE r.id = $1 AND r.workspace_id = $2 AND r.project_id = $3`,
-            [input.shotRevisionId, workspaceId, input.projectId],
-          ) as { rows: Array<{ episode_id: string }> };
-          const episode = found.rows[0];
-          await featureConfig!.rememberLock({
-            workspaceId,
-            taskId: input.jobId,
-            feature,
-            versionId: binding.configVersion,
-            credentialRef: binding.credentialRef,
-            vendor: binding.vendor,
-            model: binding.model,
-            projectId: input.projectId,
-            episodeId: episode?.episode_id ?? null,
-          });
-        },
-      } : {}),
-      speechConfigurationFor: client => creatorSpeech.configuration(client),
-      speechCatalog: () => creatorSpeech.catalog(),
-      ...(objectStore ? { objects: {
-        // Generated media reads still prefer the receipt-gated client; uploads work without image keys / receipt cipher.
+    // Legacy quotes cannot be activated by old credentials, paid-media flags, or a client-supplied provider.
+    const realMedia = new RealMediaService({
+      workspaceId, enabled: false, readEnabled: realAccessAllowed, characterReferenceGate: env.M3_CHARACTER_REFERENCE_GATE,
+      store: mediaStore, jobs, assets: mediaAssets, configurationFor: async () => null,
+      objects: {
+        // Generated media reads require receipt protection. Uploaded sources have their own content verification.
         readVerified: mediaClient
           ? (asset, scope) => readVerifiedS3MediaObject(mediaClient, asset, scope)
           : async () => { throw new Error("MEDIA_OBJECT_CONTENT_INVALID"); },
         readUpload: (asset, scope) => readVerifiedUploadObject(objectStore, asset, scope),
-      } } : {}) });
-    const speech = new SpeechService({ workspaceId, store: speechStore, batchStore: new PostgresSpeechBatchStore(pool, jobs), generation: realMedia.speechPort() });
+      },
+    });
+    const speech = new SpeechService({ workspaceId, store: speechStore, batchStore: new PostgresSpeechBatchStore(pool, jobs), generation: null });
     const voiceCompose = new VoiceComposeService({ workspaceId,
       enabled: realComposeAllowed && env.M4_LOCAL_COMPOSE_ENABLED && Boolean(composeObjectDir), jobs,
       store: new PostgresVoiceComposeStore(pool, jobs), speech: speechStore });
-    const filmEnabled = () => Boolean(env.FILM_PRODUCTION_ENABLED)
-      && (nonProduction || (siteLoginValid && Boolean(env.FILM_PRODUCTION_ALLOW_PRODUCTION)));
-    const authorizeFilmOperation = async (run: FilmProductionRun, kind: "text" | "vision" | "image" | "tts", operationKey: string) => {
-      if (!filmEnabled()) throw new PersistenceError("FILM_DISABLED", "创作流程已关闭，未发起新调用。");
-      const feature = kind === "image" ? "image" : kind === "tts" ? "voice" : "writing";
-      const hold = await openCreatorHold(membership, workspaceId, { actorId: run.actorId, idempotencyKey: operationKey }, feature,
-        run.projectId, `film-${kind}`);
-      if (hold.denied) throw new PersistenceError(hold.denied.code, hold.denied.message);
-      hold.keep();
-    };
     const filmWorkDir = env.FILM_MEDIA_WORK_DIR ?? "/tmp/ai-drama-film-media";
-    const filmModels = new FilmModelGateway({ workspaceId, config: featureConfig, enabled: filmEnabled,
-      visionModels: (env.FILM_VISION_MODELS ?? "").split(",").map(v => v.trim()).filter(Boolean),
-      authorizeOperation: authorizeFilmOperation });
-    const filmMediaPort = createFilmMediaProduction({ workspaceId, objects: objectStore, mediaRuntime: realRuntime,
-      workDir: filmWorkDir, ...(env.FILM_MEDIA_WORKER_ROOT ? { mediaWorkerRoot: env.FILM_MEDIA_WORKER_ROOT } : {}),
-      featureConfig, authorizeOperation: authorizeFilmOperation });
     const filmProduction = new FilmProductionService({ workspaceId, store: new PostgresFilmProductionStore(pool),
-      executor: new DefaultFilmProductionExecutor(filmModels, filmMediaPort), enabled: filmEnabled,
+      executor: DefaultFilmProductionExecutor.archiveOnly(), enabled: false,
       limits: { maxActiveRuns: env.FILM_PRODUCTION_MAX_ACTIVE_RUNS ?? 1, maxCallsPerDay: env.FILM_PRODUCTION_MAX_CALLS_PER_DAY ?? 200 },
       authorizeStart: async (_projectId, _input, context) => { await requireWritingForNewProject(workspaceId, context.actorId, undefined, membership); } });
     const filmMedia = new FilmMediaService({ core: filmProduction, workspaceId, store: new PostgresFilmMediaStore(pool), objects: objectStore,
@@ -660,10 +477,10 @@ export class StudioRuntime implements OnModuleDestroy {
         new CharacterReferenceStore(pool),
         env.M3_CHARACTER_REFERENCE_GATE, realComposeAllowed && localComposeEnabled, !nonProduction,
         featureConfig ? () => featureConfig.skillEnabled("qc-skill") : undefined), store, titleWriting,
-      adminModels, adminMediaKeys, admin?.enabled ?? false, scriptBreakdown, writingCandidates, autoCreation, seriesWriting,
+      adminModels, admin?.enabled ?? false, scriptBreakdown, writingCandidates, autoCreation, seriesWriting,
       new VimaxPreviewService({ workspaceId, nodeEnv: env.NODE_ENV, allowProduction: vimaxProductionAllowed, source: new VimaxPreviewSourceStore(pool) }),
       new VimaxCandidateService({ workspaceId, nodeEnv: env.NODE_ENV, allowProduction: vimaxProductionAllowed, store: new VimaxCandidateStore(pool, textChain) }),
-      vimaxPlanning, realMedia, speech, voiceCompose, () => objectStore.destroy(), storageSettings, checkComfyUi,
+      vimaxPlanning, realMedia, speech, voiceCompose, () => objectStore.destroy(), storageSettings,
       shortSequelAi, assetUpload, featureConfig, filmProduction, filmMedia);
   }
 

@@ -1,3 +1,4 @@
+import { studioWritingProviders } from "./writing-channels";
 import { describe, expect, it, vi } from "vitest";
 import { oneWritingUnit, verifyRefundedWritingResume } from "../../test/writing-resume-membership";
 import type { MemoryMembershipStore } from "../membership/membership-store";
@@ -28,6 +29,7 @@ const CONTEXT = (key?: string) => ({ actorId: "server-owner", traceId: "t", ...(
 function setup(options: {
   creatorMembership?: MemoryMembershipStore;
   enabled?: boolean;
+  studioChannels?: boolean;
   allowProduction?: boolean;
   nodeEnv?: "development" | "test" | "production";
   env?: TitleWritingProviderEnv;
@@ -50,7 +52,8 @@ function setup(options: {
   store.addProject(WS, P1, plans[P1]?.episodeCount ?? 3);
   store.addProject(WS, P2, plans[P2]?.episodeCount ?? 3);
   const seen: FixtureExchange[] = [];
-  const providers = titleWritingProviderConfigs(options.env ?? CONFIGURED);
+  const inputs = titleWritingProviderConfigs(options.env ?? CONFIGURED);
+  const providers = options.studioChannels ? studioWritingProviders(inputs) : inputs;
   const transport: WritingTransport = fixtureChatTransport("夜班证词", { seen, ...(options.override ? { override: options.override } : {}) });
   const engine = new TitleWritingEngine({ workspaceId: WS, store, providers, transport, maxCallsPerDay: 30, timeoutMs: 20,
     onMembershipSignal: options.creatorMembership?.noteRun.bind(options.creatorMembership),
@@ -100,7 +103,7 @@ describe("title writing options", () => {
     const result = await service.options();
     const body = result.body as { code: string; providers: Array<{ providerKey: string; ready: boolean; models: string[]; missing: string[] }> };
     expect(body.code).toBe("TITLE_WRITING_READY");
-    // Exactly the three active providers, in their fixed order; no retired provider is ever offered.
+    // This fixture injects all three test adapters. Studio configuration filters retired channels below.
     expect(body.providers).toEqual([
       expect.objectContaining({ providerKey: "openai", label: "OpenAI", ready: false, models: ["d-1"], missing: ["OPENAI_API_KEY"] }),
       expect.objectContaining({ providerKey: "anthropic", label: "Claude", ready: true, models: ["q-1", "q-2"], missing: [] }),
@@ -115,34 +118,39 @@ describe("title writing options", () => {
     expect((await setup({ nodeEnv: "production" }).service.options()).body).toMatchObject({ code: "TITLE_WRITING_DISABLED" });
     expect((await setup({ storageReady: false }).service.options()).body).toMatchObject({ code: "TITLE_WRITING_STORAGE_UNAVAILABLE" });
     expect((await setup({ env: {} }).service.options()).body).toMatchObject({ code: "TITLE_WRITING_PROVIDER_UNCONFIGURED", defaultProvider: null });
-    const waiting = setup({
-      env: {},
-      featureWritingCommit: async () => undefined,
+  });
+
+  it.each(["bailian", "openai", "anthropic"] as const)("never advertises or sends a retired %s binding", async (providerKey) => {
+    const env = { ...CONFIGURED, DEEPSEEK_API_KEY: "fake-deepseek-api-local-fixture" };
+    const current = setup({ env, studioChannels: true });
+    expect((await current.service.options()).body).toMatchObject({ defaultProvider: "deepseek", providers: [{ providerKey: "deepseek" }] });
+    expect((await current.service.start(P1, { title: "夜班证词", providerKey }, TOKEN, CONTEXT("removed"))).status).toBe(409);
+    expect(current.store.runs).toHaveLength(0);
+    const stale = setup({
+      env, studioChannels: true,
+      featureWritingLock: async () => ({ providerKey, model: "old", configVersion: "old", apiKey: "unused-credential" }),
+    });
+    const body = (await stale.service.options()).body;
+    expect(body).toMatchObject({ code: "TITLE_WRITING_PROVIDER_UNCONFIGURED", defaultProvider: null, providers: [] });
+    expect(JSON.stringify(body)).not.toContain("unused-credential");
+    const refused = await stale.service.start(P1, { title: "旧稿" }, TOKEN, CONTEXT("blocked"));
+    expect(errorCode(refused.body)).toBe("TITLE_WRITING_PROVIDER_RETIRED");
+    expect(stale.store.runs).toHaveLength(0);
+    expect(stale.seen).toHaveLength(0);
+  });
+
+  it("does not substitute a process credential for an unavailable enabled DeepSeek model", async () => {
+    const stale = setup({
+      studioChannels: true, env: { DEEPSEEK_API_KEY: "fake-deepseek-api-local-fixture" },
       featureWritingLock: async () => ({
-        providerKey: "bailian", model: "qwen-plus", configVersion: "ver_bailian", apiKey: "synthetic-bailian-key-zzzz",
-        providerAdapter: "bailian.ai-sdk.v1", credentialRef: "fc_bailian",
+        providerKey: "deepseek", model: "deepseek-v4-pro", configVersion: "old", apiKey: "", modelUnavailable: true,
       }),
     });
-    waiting.store.bailianReady = false;
-    expect((await waiting.service.options()).body).toMatchObject({ code: "TITLE_WRITING_PROVIDER_UNCONFIGURED" });
-    waiting.store.bailianReady = true;
-    const ready = await waiting.service.options();
-    expect(ready.body).toMatchObject({ code: "TITLE_WRITING_READY", defaultProvider: "bailian" });
-    expect(JSON.stringify(ready.body)).not.toContain("synthetic-bailian-key-zzzz");
-    expect(ready.body).toMatchObject({ providers: [{ providerKey: "bailian", ready: true, models: ["qwen-plus"], defaultModel: "qwen-plus" }] });
-    const leftover = setup({
-      env: {},
-      defaultProvider: "anthropic",
-      featureWritingCommit: async () => undefined,
-      featureWritingLock: async () => ({
-        providerKey: "bailian", model: "qwen-plus", configVersion: "ver_bailian", apiKey: "synthetic-bailian-key-zzzz",
-        providerAdapter: "bailian.ai-sdk.v1", credentialRef: "fc_bailian",
-      }),
-    });
-    leftover.store.bailianReady = true;
-    const withDefault = await leftover.service.options();
-    expect(withDefault.body).toMatchObject({ code: "TITLE_WRITING_READY", defaultProvider: "bailian" });
-    expect(JSON.stringify(withDefault.body)).not.toContain("synthetic-bailian-key-zzzz");
+    expect((await stale.service.options()).body).toMatchObject({ defaultProvider: null, providers: [] });
+    const refused = await stale.service.start(P1, { title: "旧稿" }, TOKEN, CONTEXT("unavailable"));
+    expect(errorCode(refused.body)).toBe("TITLE_WRITING_MODEL_UNAVAILABLE");
+    expect(stale.store.runs).toHaveLength(0);
+    expect(stale.seen).toHaveLength(0);
   });
 
   it("treats an enabled DeepSeek binding as ready when no process provider is", async () => {
@@ -351,45 +359,6 @@ describe("starting a run", () => {
     expect(seen.some((item) => item.body.model === "q-1")).toBe(false);
     const replay = await service.start(P1, { title: "夜班证词", providerKey: "anthropic", model: "q-1" }, TOKEN, CONTEXT("feature-key"));
     expect(replay.status).toBe(200);
-  });
-
-  it.each(["qwen-plus", "qwen4-max", "qwen3.6-flash"])("replays a Bailian %s start with the frozen adapter", async (model) => {
-    const { service, store } = setup({
-      env: {},
-      featureWritingCommit: async () => undefined,
-      featureWritingLock: async () => ({
-        providerKey: "bailian", model, configVersion: "ver_bailian", credentialRef: "fc_bailian",
-        apiKey: "synthetic-bailian-key-zzzz", providerAdapter: "bailian.ai-sdk.v1",
-      }),
-    });
-    store.bailianReady = true;
-    const staleModel = model === "qwen-plus" ? "qwen4-max" : "qwen-plus";
-    expect((await service.start(P1, { title: "夜班证词", providerKey: "bailian", model: staleModel }, TOKEN, CONTEXT("stale"))).status).toBe(409);
-    expect(store.runs).toHaveLength(0);
-    const started = await service.start(P1, { title: "夜班证词", providerKey: "bailian", model }, TOKEN, CONTEXT("bailian-replay"));
-    expect(started.status).toBe(201);
-    expect(store.runs[0]?.input).toMatchObject({ providerKey: "bailian", model, providerAdapter: "bailian.ai-sdk.v1" });
-    const replay = await service.start(P1, { title: "夜班证词", providerKey: "anthropic" }, TOKEN, CONTEXT("bailian-replay"));
-    expect(replay.status).toBe(200);
-    expect(store.runs).toHaveLength(1);
-    expect(JSON.stringify(store.runs)).not.toContain("synthetic-bailian-key-zzzz");
-  });
-
-  it("refuses a historical subscription key even when another writing provider is ready", async () => {
-    const apiKey = "sk-sp-previous-subscription";
-    const { service, store, seen } = setup({
-      defaultProvider: "openai",
-      featureWritingCommit: async () => undefined,
-      featureWritingLock: async () => ({
-        providerKey: "bailian", model: "qwen-plus", configVersion: "v1", apiKey, credentialRef: "fc_bailian", providerAdapter: "bailian.ai-sdk.v1",
-      }),
-    });
-    store.bailianReady = true;
-    const result = await service.start(P1, { title: "夜班证词" }, TOKEN, CONTEXT("subscription"));
-    expect(result.status).toBe(503);
-    expect(store.runs).toHaveLength(0);
-    expect(seen).toHaveLength(0);
-    expect(JSON.stringify(result.body)).not.toContain(apiKey);
   });
 
   it("uses the enabled writing configuration and ignores a client provider", async () => {

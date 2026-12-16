@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Opt-in, single-shot DashScope pilot. `plan` is entirely offline.
+"""Offline preview of the archived media pilot. Online runs and resume are disabled.
 
-Only the Python standard library is required. Paid submissions are never retried.
-This is an isolated acceptance tool, not a production provider or billing ledger.
+Only the Python standard library is required. Historical provider contracts are
+retained for offline tests with injected fixtures.
 """
 from __future__ import annotations
 
@@ -174,11 +174,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class DashScopeTransport:
     def __init__(self, key, opener=None):
         self._key = key
-        self._opener = opener or urllib.request.build_opener(NoRedirect())
+        self._opener = opener  # Fixture injection only. Never create a network client.
 
     def check_ready(self):
         if not self._key or not self._key.strip() or "\n" in self._key or "\r" in self._key:
             raise PilotError("DASHSCOPE_API_KEY_REQUIRED")
+        if self._opener is None:
+            raise PilotError("ONLINE_MEDIA_RETIRED")
 
     def api(self, method, path, body=None):
         if path not in {IMAGE_PATH, VIDEO_PATH, TTS_PATH} and not (
@@ -205,6 +207,8 @@ class DashScopeTransport:
             raise PilotError("API_REQUEST_FAILED_RESPONSE_NOT_RECORDED") from None
 
     def download(self, url, destination, maximum):
+        if self._opener is None:
+            raise PilotError("ONLINE_MEDIA_RETIRED")
         url = safe_download_url(url)
         # A fresh request carries NO DashScope authorization headers.
         request = urllib.request.Request(url, headers={"Accept": "application/octet-stream"}, method="GET")
@@ -543,48 +547,23 @@ class Runner:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", nargs="?", choices=("plan", "run", "resume"), default="plan")
-    parser.add_argument("--output", type=Path)
-    parser.add_argument("--allow-paid", action="store_true")
-    parser.add_argument("--max-estimated-cny")
+    parser.add_argument("command", nargs="?", choices=("plan", "run", "resume"), default="plan", metavar="plan")
+    parser.add_argument("--output", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--allow-paid", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--max-estimated-cny", help=argparse.SUPPRESS)
     parser.add_argument("--image-prompt", default=DEFAULT_IMAGE)
     parser.add_argument("--video-prompt", default=DEFAULT_VIDEO)
     parser.add_argument("--narration", default=DEFAULT_NARRATION)
     args = parser.parse_args(argv)
     try:
+        if args.command != "plan":
+            raise PilotError("ONLINE_MEDIA_RETIRED")
         config = make_config(args.image_prompt, args.video_prompt, args.narration)
-        if args.command == "plan":
-            print(json.dumps({"mode": "offline_plan", "estimatedCost": estimate(config), "config": config,
-                              "paidRequests": 0}, ensure_ascii=False, indent=2))
-            return 0
-        if args.output is None:
-            raise PilotError("OUTPUT_DIRECTORY_REQUIRED")
-        root = output_path(args.output)
-        if args.command == "run":
-            check_paid_gate(config, args.allow_paid, args.max_estimated_cny)
-            DashScopeTransport(os.environ.get("DASHSCOPE_API_KEY", "")).check_ready()
-            if root.exists():
-                raise PilotError("RUN_REQUIRES_NEW_OUTPUT_DIRECTORY")
-        elif not root.is_dir():
-            raise PilotError("RESUME_DIRECTORY_NOT_FOUND")
-        preflight()
-        if args.command == "run":
-            root.mkdir(parents=True, exist_ok=False, mode=0o700)
-        with run_lock(root):
-            runner = Runner(root, config, DashScopeTransport(os.environ.get("DASHSCOPE_API_KEY", "")),
-                            resume=args.command == "resume", allow_paid=args.allow_paid,
-                            maximum=args.max_estimated_cny)
-            runner.run()
-        print("TECHNICAL_PROBE_PASSED; visualReview=pending; voiceReview=pending; actualCost=unknown")
+        print(json.dumps({"mode": "offline_plan", "estimatedCost": estimate(config), "config": config,
+                          "paidRequests": 0}, ensure_ascii=False, indent=2))
         return 0
     except PilotError as error:
         print(str(error), file=sys.stderr)
-        return 2
-    except KeyboardInterrupt:
-        print("INTERRUPTED_USE_RESUME_NEVER_REPEAT_UNKNOWN_SUBMISSION", file=sys.stderr)
-        return 130
-    except Exception:
-        print("UNEXPECTED_LOCAL_FAILURE_CHECK_STATE_NO_AUTOMATIC_RESUBMISSION", file=sys.stderr)
         return 2
 
 

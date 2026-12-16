@@ -376,6 +376,7 @@ export class FilmProductionService {
     return { run, stage, artifacts: filmCurrentArtifacts(run), instruction: run.rework?.instruction ?? null };
   }
   async maintain(): Promise<void> {
+    if (!this.enabled() && !this.deps.executor.poll) return;
     if (!await this.deps.store.storageReady().catch(() => false)) return;
     const scopes = await this.deps.store.runnable(this.now(), 10);
     for (const scope of scopes) {

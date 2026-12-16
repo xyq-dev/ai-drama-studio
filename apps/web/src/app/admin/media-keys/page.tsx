@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
+import { AI_MODELS_CATALOG_HREF } from "../../../lib/ai-model-vendors";
 
-/** Old media-key entry. Storyboard configuration replaces it. */
 export default function AdminMediaKeysPage() {
-  redirect("/admin/features?feature=storyboard");
+  redirect(AI_MODELS_CATALOG_HREF);
 }

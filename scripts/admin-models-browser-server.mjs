@@ -58,7 +58,7 @@ const featureConfig = await FeatureConfigService.open({
     live: async () => ({ writing: null, storyboard: null, voice: null }),
     secret: async () => null,
     vendorSecret: async (feature, vendor) =>
-      feature === "voice" && vendor === "minimax" ? (await backend.savedChannelSecret(vendor) ?? null) : null,
+      feature === "writing" && vendor === "deepseek" ? backend.vendorSecret(vendor) : null,
   },
   policy: { ffApiWritingStorageReady: async () => true, probeBlockReason: featureProbeBlockReason },
   usage: new FeatureUsageStore(join(directory, "feature-usage.json")),
@@ -72,8 +72,23 @@ const siteAuth = {
     { allowHttpLoopback: true, publicRegistrationEnabled: false },
   ),
 };
+// Exercise the same preflight as the home page using the real saved binding.
+// Provide only the read method to the controller. No generation engine or database is connected.
+const { AutoCreationController } = require(join(root, "apps/api/dist/studio/auto-creation.controller.js"));
+const { AutoCreationService } = require(join(root, "apps/api/dist/studio/auto-creation.service.js"));
+const { AUTO_CREATION_SERVICE } = require(join(root, "apps/api/dist/studio/tokens.js"));
+const { writingFeatureBinding } = require(join(root, "apps/api/dist/studio/feature-writing-binding.js"));
+const { managedProviderConfigs } = require(join(root, "apps/api/dist/admin/admin-models.service.js"));
+const auto = new AutoCreationService({
+  workspaceId: env.APP_WORKSPACE_ID, engine: { workspaceId: env.APP_WORKSPACE_ID },
+  enabled: true, siteOperator: true, maxCallsPerDay: 12, maxActiveRuns: 1, research: { fetchEnabled: false },
+  projects: { episodePlanReady: async () => true }, store: { storageReady: async () => true },
+  providers: managedProviderConfigs(backend.runtimeSettings()),
+  ...writingFeatureBinding(featureConfig, env.APP_WORKSPACE_ID).service,
+});
 class AcceptanceModule {}
-Module({ imports: [AuthModule.register(env, siteAuth)], controllers: [AdminModelsController, FeatureConfigController], providers: [
+Module({ imports: [AuthModule.register(env, siteAuth)], controllers: [AdminModelsController, FeatureConfigController, AutoCreationController], providers: [
+  { provide: AUTO_CREATION_SERVICE, useValue: { options: auto.options.bind(auto) } },
   { provide: ADMIN_MODELS_SERVICE, useValue: backend },
   { provide: FEATURE_CONFIG_SERVICE, useValue: featureConfig },
 ] })(AcceptanceModule);

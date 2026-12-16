@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import {
   AUTO_CREATION_CHECKS_VERSION,
   storedTitleWritingProviderLabel,
+  isActiveModelChannel,
   autoErrorParts,
   autoStageEpisodeNo,
   autoRecoveryNote,
@@ -28,7 +29,6 @@ import {
   formatAutoCreationCallRecord,
   formatAutoCreationReviseQuoteBillingNote,
 } from "@ai-drama/domain/auto-creation-cost-display";
-import { formatAutoCreationVideoStatusNote } from "@ai-drama/domain/auto-creation-media-capability";
 import { formatUnreviewedDraftNotPublishableNote } from "@ai-drama/domain/commercial-web-robustness";
 import { TitleWritingError, tokenRequired } from "../lib/title-writing-client";
 import {
@@ -55,7 +55,6 @@ import {
   normalizeAutoOptions,
   scriptPlacement,
   stageOf,
-  type AutoCreationOptionsView,
   type AutoCreationRunView,
   type PendingAutoResume,
   type PendingAutoUserRevise,
@@ -92,7 +91,6 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
   const [storyChanged, setStoryChanged] = useState(false);
   const [acceptStoryChanged, setAcceptStoryChanged] = useState(false);
   const [needsToken, setNeedsToken] = useState(false);
-  const [mediaOptions, setMediaOptions] = useState<AutoCreationOptionsView["media"] | null>(null);
   const [token, setToken] = useState("");
   const [selectedFindings, setSelectedFindings] = useState<string[]>([]);
   const [reviseInstruction, setReviseInstruction] = useState("");
@@ -154,7 +152,6 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
       const normalized = normalizeAutoOptions(value);
       if (!normalized) return;
       setNeedsToken(tokenRequired(normalized));
-      setMediaOptions(normalized.media);
     }).catch(() => undefined);
   }, [client, read]);
 
@@ -225,7 +222,8 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
     ? <span className={styles.warning} data-testid="auto-unverified-mark">（含未核实数字）</span> : null;
   const chosenIndex = directions && chosen ? directions.candidates.indexOf(chosen) : -1;
   const directionNotices = autoUnverifiedOf(directions).filter((item) => item.field.startsWith(`candidates[${String(chosenIndex)}].`));
-  const canResume = autoCanResume(run);
+  const activeProvider = isActiveModelChannel(run.providerKey);
+  const canResume = activeProvider && autoCanResume(run);
   const stopped = canResume ? run.stages.find((stage) => stage.state === "rejected" || stage.state === "unknown") : undefined;
   // A run stores the bare rule. Show it once, with the stage's details, without swallowing an independent run error.
   const runError = stopped?.errorCode && autoErrorParts(stopped.errorCode).code === run.errorCode ? null : autoErrorText(run.errorCode);
@@ -344,13 +342,14 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
                 : run.storySave === "saved" ? "故事已存为「AI 自动生成草稿」，请在作品中由人审核"
                 : run.storySave === "conflict" ? "作品已有故事，未覆盖"
                   : "尚未保存"}</li>
-            <li data-testid="auto-video-status">{formatAutoCreationVideoStatusNote(mediaOptions)}</li>
+            <li data-testid="auto-video-status">正式生图、视频和配音已暂停。已有素材仍可查看。</li>
           </ul>
           <p className={styles.helper} data-testid="auto-publish-gate">{formatUnreviewedDraftNotPublishableNote()}</p>
           {!placementDone && run.stages.some((stage) => stage.kind === "episode" && stage.state === "completed" && stage.scriptSave !== "saved" && stage.output) ? (
             <p className={styles.helper} data-testid="auto-generated-not-drafted">任务已经生成分集正文，但还没有写入作品分集草稿。下面是这次任务的真实结果，不会因此再发起一次生成。</p>
           ) : null}
           <AutoRecoverySummary stages={run.stages} />
+          {!activeProvider ? <p role="status">原编剧渠道已下线。已有剧本和调用记录已保留，无法继续调用或改稿。</p> : null}
           {runError ? <p className={run.state === "completed" ? styles.warning : styles.error} role="status">{runError}</p> : null}
           {run.openIssues.length > 0 ? (
             <ul className={autoStyles.list} data-testid="auto-open-issues">
@@ -377,7 +376,7 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
           {canOfferPlaceScripts ? <a className={styles.textLink} href={`/projects/${projectId}/create?step=story`} data-testid="auto-review-story-link">去作品中人工审核故事</a> : null}
         </div>
 
-        {autoCanUserRevise(run) || pendingUserRevise ? (
+        {activeProvider && (autoCanUserRevise(run) || pendingUserRevise) ? (
           <section className={autoStyles.section} aria-labelledby="auto-user-revise-title" data-testid="auto-user-revise">
             <h2 id="auto-user-revise-title" className={styles.sectionTitle}>按意见再改一稿</h2>
             <p className={styles.helper}>
@@ -554,10 +553,7 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
 
         {Object.keys(run.currentEpisodes).length > 0 ? (
           <AutoEpisodeStoryboards key={run.runId} projectId={projectId} runId={run.runId}
-            autoQuote={run.storyboardSource !== "upload"
-              && run.autoStoryboardAfterScripts === true && run.packageStatus === "ready"}
-            storyboardSource={run.storyboardSource === "upload" ? "upload" : "model"}
-            storyboardImageProvider={run.storyboardImageProvider === "dashscope-media" ? "dashscope-media" : "openai-media"}
+            autoQuote={false} storyboardSource={run.storyboardSource === "upload" ? "upload" : "history"}
             refreshKey={run.updatedAt}>
             {(storyboards) => <AutoEpisodeList run={run} bible={bible} outline={outline} storyboards={storyboards}
               continuation={run.state === "completed"

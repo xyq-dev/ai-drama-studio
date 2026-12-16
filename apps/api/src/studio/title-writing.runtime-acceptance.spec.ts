@@ -16,10 +16,11 @@
  * expires; the test only waits for it with bounded polling.
  */
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -40,7 +41,10 @@ import {
   SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION,
   verifyTitleWritingAcceptanceDatabase,
 } from "@ai-drama/database";
-import { messagesAnswer, fixtureConcept, fixtureEpisode, fixtureOutline, fixtureStepOf, type FixtureStep } from "@ai-drama/providers/title-writing-fixtures";
+import { initialModelSettings } from "../admin/admin-models.service";
+import { ModelConfigVault } from "../admin/model-config-vault";
+import { loadApiEnv } from "../config/env";
+import { chatCompletionsAnswer, fixtureConcept, fixtureEpisode, fixtureOutline, fixtureStepOf, type FixtureStep } from "@ai-drama/providers/title-writing-fixtures";
 
 // Refuse before any connection is opened.
 const decision = checkTitleWritingAcceptanceEnv(process.env);
@@ -56,8 +60,10 @@ const API = `http://127.0.0.1:${String(API_PORT)}/api/v1`;
 // Generated per run, held in memory, given only to the API child's environment; never printed or written to evidence.
 const OPERATOR_TOKEN = `acceptance-${randomUUID()}`;
 // Not a key of any provider account; it only lets the stub check that the API sent its configured key.
-const FAKE_KEY = `sk-ant-api03-stub-not-a-provider-key-${randomUUID()}`;
-const STUB_MODEL = "claude-acceptance-stub";
+const FAKE_KEY = `stub-deepseek-not-a-provider-key-${randomUUID()}`;
+const STUB_MODEL = "deepseek-flash";
+const MASTER_KEY = randomBytes(32).toString("hex");
+let configDirectory: string | undefined;
 const PRODUCT_LEASE_MS = 240_000;
 const MAINTENANCE_MS = 15_000;
 
@@ -71,7 +77,7 @@ const checks = evidence.checks as Record<string, unknown>;
 const scenarios = evidence.scenarios as Record<string, unknown>;
 
 function redact(text: string): string {
-  return text.split(OPERATOR_TOKEN).join("[token]").split(FAKE_KEY).join("[stub-key]").split(acceptanceUrl).join("[database-url]");
+  return text.split(OPERATOR_TOKEN).join("[token]").split(FAKE_KEY).join("[stub-key]").split(MASTER_KEY).join("[master-key]").split(acceptanceUrl).join("[database-url]");
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -104,21 +110,21 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
   const raw = await readBody(request);
   if (request.method === "POST" && url.pathname.startsWith("/model/")) {
-    const body = JSON.parse(raw) as { messages?: Array<{ role: string; content: string }>; input?: string };
-    const user = body.messages?.find((message) => message.role === "user")?.content ?? body.input ?? "";
+    const body = JSON.parse(raw) as { model?: string; messages?: Array<{ role: string; content: string }> };
+    const user = body.messages?.find((message) => message.role === "user")?.content ?? "";
     const title = /剧名：(.+)/.exec(user)?.[1]?.trim() ?? "";
     const step = fixtureStepOf(user);
     const key = `${title}|${step}`;
     const attempt = (attempts.get(key) ?? 0) + 1;
     attempts.set(key, attempt);
-    sent.push({ title, step, attempt, endpoint: url.pathname.slice("/model/".length), keyMatches: request.headers["x-api-key"] === FAKE_KEY || request.headers.authorization === `Bearer ${FAKE_KEY}`,
+    sent.push({ title, step, attempt, endpoint: url.pathname.slice("/model/".length), keyMatches: request.headers.authorization === `Bearer ${FAKE_KEY}` && body.model === STUB_MODEL,
       at: new Date().toISOString() });
     const plan = plans.get(title)?.(step, attempt);
     if (plan === "hold") {
       held.push(response);
       return;
     }
-    const answer = plan ?? { status: 200, body: messagesAnswer(step === "concept" ? fixtureConcept(title)
+    const answer = plan ?? { status: 200, body: chatCompletionsAnswer(step === "concept" ? fixtureConcept(title)
       : step === "outline" ? fixtureOutline() : fixtureEpisode(Number(step.slice(-1)) as 1 | 2 | 3)) };
     response.writeHead(answer.status, { "content-type": "application/json", "request-id": `stub-${step}-${String(attempt)}` });
     response.end(JSON.stringify(answer.body));
@@ -169,6 +175,7 @@ function apiEnv(label: string, overrides: Record<string, string | undefined>): N
     S3_ACCESS_KEY_ID: "test",
     S3_SECRET_ACCESS_KEY: "test",
     APP_WORKSPACE_ID: WORKSPACE,
+    ...(configDirectory ? { MODEL_ADMIN_CONFIG_PATH: join(configDirectory, "models.enc"), MODEL_ADMIN_MASTER_KEY: MASTER_KEY } : {}),
     // Names this child's database sessions, so their end can be checked after a kill.
     PGAPPNAME: `title-runtime-${label}`,
     TITLE_WRITING_ACCEPTANCE_AUTHORIZED: "true",
@@ -186,11 +193,9 @@ function apiEnv(label: string, overrides: Record<string, string | undefined>): N
 const ENABLED: Record<string, string> = {
   TITLE_WRITING_ENABLED: "true",
   TITLE_WRITING_OPERATOR_TOKEN: OPERATOR_TOKEN,
-  TITLE_WRITING_DEFAULT_PROVIDER: "anthropic",
   // Configuration, not rules: room for the parallel crash scenarios. Lease, recovery and caps per run are unchanged.
   TITLE_WRITING_MAX_CALLS_PER_DAY: "100",
   TITLE_WRITING_MAX_ACTIVE_RUNS: "5",
-  ANTHROPIC_API_KEY: FAKE_KEY, TITLE_WRITING_ANTHROPIC_MODELS: STUB_MODEL,
 };
 
 async function startApi(label: string, purpose: string, overrides: Record<string, string | undefined>): Promise<Generation> {
@@ -357,6 +362,13 @@ beforeAll(async () => {
     [host, (await lookup(host).catch(() => ({ address: "unresolved" }))).address] as const));
   evidence.providerHostsResolveTo = Object.fromEntries(resolved);
   expect(resolved.every(([, address]) => address === "127.0.0.1" || address === "::1" || address === "unresolved")).toBe(true);
+  // Both API generations must recover the same managed key, without exposing it through the process environment.
+  configDirectory = await mkdtemp(join(tmpdir(), "title-runtime-"));
+  const initial = initialModelSettings(loadApiEnv(apiEnv("seed", ENABLED)));
+  initial.defaultProvider = "deepseek";
+  initial.providers.deepseek = { ...initial.providers.deepseek, apiKey: FAKE_KEY, models: [STUB_MODEL] };
+  await ModelConfigVault.open({ path: join(configDirectory, "models.enc"), masterKey: Buffer.from(MASTER_KEY, "hex"), initial });
+
   // The released schema: every migration before the title writing one, as on a server before this release.
   evidence.migrationsApplied = (await runMigrations(pool, undefined, { before: TITLE_WRITING_MIGRATION })).applied;
   await q("INSERT INTO workspace (id, name, status) VALUES ($1, 'title-runtime-acceptance', 'ACTIVE')", [WORKSPACE]);
@@ -380,6 +392,7 @@ afterAll(async () => {
     if (generation.child.exitCode === null && generation.child.signalCode === null) await attempt(`stop ${generation.label}`, () => stopApi(generation, "SIGTERM"));
     if (alive(generation.pid)) await attempt(`kill ${generation.label}`, () => stopApi(generation, "SIGKILL"));
   }
+  if (configDirectory) await attempt("remove temporary vault", () => rm(configDirectory!, { recursive: true, force: true }));
   for (const response of held) response.destroy();
   server?.closeAllConnections();
   await attempt("control server", () => new Promise<void>((resolve, reject) => {
@@ -399,7 +412,7 @@ afterAll(async () => {
     await attempt("evidence", async () => {
       await mkdir(dir, { recursive: true });
       const text = `${JSON.stringify(evidence, null, 2)}\n`;
-      if (text.includes(OPERATOR_TOKEN) || text.includes(FAKE_KEY) || text.includes(acceptanceUrl)) throw new Error("secret in the evidence");
+      if (text.includes(OPERATOR_TOKEN) || text.includes(FAKE_KEY) || text.includes(MASTER_KEY) || text.includes(acceptanceUrl)) throw new Error("secret in the evidence");
       await writeFile(join(dir, "title-writing-runtime-acceptance.json"), text, "utf8");
     });
   }
@@ -411,8 +424,7 @@ describe("title writing on the real runtime, killed and restarted, model stubbed
   it("refuses as configured, through the normal entry point, before anything is sent", async () => {
     const results: Record<string, unknown> = {};
     // Off by default: the title writing variables are simply absent.
-    let api = await startApi("off-by-default", "TITLE_WRITING_ENABLED unset", { ANTHROPIC_API_KEY: FAKE_KEY, TITLE_WRITING_ANTHROPIC_MODELS: STUB_MODEL,
-      TITLE_WRITING_OPERATOR_TOKEN: OPERATOR_TOKEN });
+    let api = await startApi("off-by-default", "TITLE_WRITING_ENABLED unset", { TITLE_WRITING_OPERATOR_TOKEN: OPERATOR_TOKEN });
     let projectId = await createProject("运行时默认关闭");
     let refused = await start(projectId, "运行时默认关闭");
     expect([refused.status, refused.body.error?.code]).toEqual([404, "TITLE_WRITING_DISABLED"]);
@@ -446,7 +458,7 @@ describe("title writing on the real runtime, killed and restarted, model stubbed
     evidence.migration = { upgradeApplied: upgrade.applied, redeployApplied: again.applied };
 
     // After the migration the feature is still off by default, and the API starts and refuses as before.
-    api = await startApi("off-after-migration", "TITLE_WRITING_ENABLED unset, after the migration", { ANTHROPIC_API_KEY: FAKE_KEY, TITLE_WRITING_ANTHROPIC_MODELS: STUB_MODEL, TITLE_WRITING_OPERATOR_TOKEN: OPERATOR_TOKEN });
+    api = await startApi("off-after-migration", "TITLE_WRITING_ENABLED unset, after the migration", { TITLE_WRITING_OPERATOR_TOKEN: OPERATOR_TOKEN });
     projectId = await createProject("运行时迁移后默认关闭");
     refused = await start(projectId, "运行时迁移后默认关闭");
     expect([refused.status, refused.body.error?.code]).toEqual([404, "TITLE_WRITING_DISABLED"]);
@@ -461,8 +473,12 @@ describe("title writing on the real runtime, killed and restarted, model stubbed
     results.serverTokenMissing = refused.status;
     await stopApi(api, "SIGTERM");
 
-    // Provider configuration missing.
-    api = await startApi("no-provider", "enabled, ANTHROPIC_API_KEY unset", { ...ENABLED, ANTHROPIC_API_KEY: undefined });
+    // Even complete legacy process credentials must not activate a retired channel when no managed key exists.
+    api = await startApi("no-provider", "enabled, no managed provider", {
+      ...ENABLED, MODEL_ADMIN_CONFIG_PATH: undefined, MODEL_ADMIN_MASTER_KEY: undefined,
+      ANTHROPIC_API_KEY: "sk-ant-api03-legacy-stub-not-a-real-key", TITLE_WRITING_ANTHROPIC_MODELS: "claude-opus-5-5",
+      OPENAI_API_KEY: "legacy-stub-not-a-real-key", TITLE_WRITING_OPENAI_MODELS: "gpt-6-astra",
+    });
     projectId = await createProject("运行时缺供应商配置");
     refused = await start(projectId, "运行时缺供应商配置");
     expect([refused.status, refused.body.error?.code]).toEqual([503, "TITLE_WRITING_PROVIDER_UNCONFIGURED"]);
@@ -476,6 +492,10 @@ describe("title writing on the real runtime, killed and restarted, model stubbed
 
   it("on the valid configuration, a request without or with a wrong token is refused and a run is driven by the runtime", async () => {
     const api = await startApi("g1", "valid configuration; later killed", ENABLED);
+    const options = await http("GET", "/writing/title-runs/options");
+    expect(options.body).toMatchObject({
+      defaultProvider: "deepseek", providers: [{ providerKey: "deepseek", ready: true, models: [STUB_MODEL] }],
+    });
     const projectId = await createProject("模型替身样例·运行时正常");
     const noToken = await start(projectId, "模型替身样例·运行时正常", { "idempotency-key": randomUUID() });
     const wrongToken = await start(projectId, "模型替身样例·运行时正常", { "x-operator-token": `wrong-${randomUUID()}`, "idempotency-key": randomUUID() });
@@ -666,6 +686,6 @@ describe("title writing on the real runtime, killed and restarted, model stubbed
     // A normal stop of the restarted API ends the run of this file.
     await stopApi(current!, "SIGTERM");
     expect(sent.every((item) => item.keyMatches)).toBe(true);
-    expect(new Set(sent.map((item) => item.endpoint))).toEqual(new Set(["api.anthropic.com/v1/messages"]));
+    expect(new Set(sent.map((item) => item.endpoint))).toEqual(new Set(["api.deepseek.com/chat/completions"]));
   }, 120_000);
 });

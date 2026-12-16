@@ -53,6 +53,7 @@ interface Props {
   onDispatched?: () => void;
   client?: Pick<RealMediaClient, "capabilities" | "quote" | "authorize" | "generate">;
   hideEmptyAction?: boolean;
+  historyOnly?: boolean;
 }
 type ReportRow = Pick<BatchShot, "shotRevisionId" | "label"> & {
   status: keyof typeof statuses;
@@ -115,7 +116,7 @@ export function StoryboardImageBatch(props: Props) {
   return <BatchScope key={props.projectId} {...props} />;
 }
 
-function BatchScope({ projectId, shots, onDispatched, client, hideEmptyAction }: Props) {
+function BatchScope({ projectId, shots, onDispatched, client, hideEmptyAction, historyOnly }: Props) {
   const fallback = useRef<RealMediaClient | null>(null);
   if (!fallback.current) fallback.current = createRealMediaClient();
   const api = client ?? fallback.current;
@@ -207,7 +208,7 @@ function BatchScope({ projectId, shots, onDispatched, client, hideEmptyAction }:
   }
 
   async function start(trigger: HTMLElement) {
-    if (busyRef.current || !shots.length || shots.length > LIMIT || hasUnsettled) return;
+    if (historyOnly || busyRef.current || !shots.length || shots.length > LIMIT || hasUnsettled) return;
     const unique = [...new Map(shots.map((shot) => [shot.shotRevisionId, shot])).values()];
     if (unique.length !== shots.length || unique.some((shot) => !UUID.test(shot.shotRevisionId)))
       return;
@@ -225,6 +226,7 @@ function BatchScope({ projectId, shots, onDispatched, client, hideEmptyAction }:
     try {
       const capabilities = await api.capabilities(projectId);
       if (!live.current) return;
+      if (!capabilities.available) { setMessage("正式生图已暂停。"); return; }
       const comfy = capabilities.comfyui;
       if (comfy?.status !== "available") {
         setMessage(comfyUiAvailability[comfy?.status ?? "unconfigured"]);
@@ -293,6 +295,7 @@ function BatchScope({ projectId, shots, onDispatched, client, hideEmptyAction }:
   }
 
   async function dispatch(initial: RealMediaPending): Promise<void> {
+    if (historyOnly) return;
     let request = initial;
     rememberRealMediaPending(request);
     try {
@@ -457,7 +460,7 @@ function BatchScope({ projectId, shots, onDispatched, client, hideEmptyAction }:
 
   return (
     <>
-      {(!hideEmptyAction || shots.length > 0) && <button
+      {!historyOnly && (!hideEmptyAction || shots.length > 0) && <button
         className={styles.primary}
         type="button"
         disabled={!shots.length || shots.length > LIMIT || hasUnsettled}
@@ -637,7 +640,7 @@ function BatchScope({ projectId, shots, onDispatched, client, hideEmptyAction }:
                 ) : null}
                 {phase === "report" ? (
                   <>
-                    <p>已受理的任务由后台继续执行。未发送的镜头可重新报价。</p>
+                    <p>{historyOnly ? "正式生图已暂停，历史任务仅供查看。" : "已受理的任务由后台继续执行。未发送的镜头可重新报价。"}</p>
                     {busy ? <p role="status">正在逐镜提交或核对原请求…</p> : null}
                     <ul className={styles.rows}>
                       {report.map((row) => (
@@ -646,7 +649,7 @@ function BatchScope({ projectId, shots, onDispatched, client, hideEmptyAction }:
                           <span>{statuses[row.status]}</span>
                           {row.jobId ? <code className={styles.jobId}>{row.jobId}</code> : null}
                           {row.detail ? <span className={styles.detail}>{row.detail}</span> : null}
-                          {row.requestKey &&
+                          {!historyOnly && row.requestKey &&
                           (row.status === "pending" || row.status === "refused") ? (
                             <button
                               className={styles.secondary}

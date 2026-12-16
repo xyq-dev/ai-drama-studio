@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { mediaSiteAuthenticationConfigured } from "@ai-drama/contracts";
-import { loadRealMediaEnvironment, RealMediaEnvironmentError, type RealMediaEnvironment, type MediaS3Configuration } from "@ai-drama/providers";
+import { loadMediaArchiveEnvironment, RealMediaEnvironmentError, type RealMediaEnvironment, type MediaS3Configuration } from "@ai-drama/providers";
 
 const workerEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -123,7 +123,7 @@ export function loadWorkerEnv(
   assertProtocol("DATABASE_URL", parsed.data.DATABASE_URL, ["postgresql:", "postgres:"]);
   assertProtocol("REDIS_URL", parsed.data.REDIS_URL, ["redis:", "rediss:"]);
   let mediaEnvironment: RealMediaEnvironment;
-  try { mediaEnvironment = loadRealMediaEnvironment(processEnv, fileEnv); }
+  try { mediaEnvironment = loadMediaArchiveEnvironment(processEnv); }
   catch (error) {
     if (error instanceof RealMediaEnvironmentError) throw new EnvValidationError(error.fields.slice());
     throw error;
@@ -131,8 +131,9 @@ export function loadWorkerEnv(
   const hasMedia = Object.keys(mediaEnvironment).length > 0;
   const read = (name: string): string | undefined => processEnv[name] !== undefined ? processEnv[name] : fileEnv[name];
   let mediaS3: MediaS3Configuration | undefined;
-  const workspaceId = hasMedia ? read("APP_WORKSPACE_ID") : undefined;
-  if (hasMedia && (mediaEnvironment.REAL_MEDIA_ENABLED === "true" || mediaEnvironment.REAL_MEDIA_RECEIPT_KEY)) {
+  const storageRequired = Boolean(mediaEnvironment.REAL_MEDIA_RECEIPT_KEY || processEnv.STORAGE_SETTINGS_ENABLED === "true" || processEnv.STORAGE_SETTINGS_KEY);
+  const workspaceId = hasMedia || storageRequired ? read("APP_WORKSPACE_ID") : undefined;
+  if (storageRequired) {
     const required = ["APP_WORKSPACE_ID", "S3_ENDPOINT", "S3_REGION", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"];
     const missing = required.filter(name => !read(name));
     if (missing.length) throw new EnvValidationError(missing);
@@ -156,7 +157,8 @@ export function loadWorkerEnv(
     M4_LOCAL_COMPOSE_ENABLED: parsed.data.M4_LOCAL_COMPOSE_ENABLED === "true",
     M4_LOCAL_EPISODE_COMPOSE_ENABLED: parsed.data.M4_LOCAL_EPISODE_COMPOSE_ENABLED === "true",
     M4_COMPOSE_FAIL_INSIDE_COMMIT: parsed.data.M4_COMPOSE_FAIL_INSIDE_COMMIT === "true",
-    ...(hasMedia ? { REAL_MEDIA_ENV: mediaEnvironment, REAL_MEDIA_WORKSPACE_ID: workspaceId } : {}),
+    ...(hasMedia ? { REAL_MEDIA_ENV: mediaEnvironment } : {}),
+    ...(workspaceId ? { REAL_MEDIA_WORKSPACE_ID: workspaceId } : {}),
     ...(mediaS3 ? { REAL_MEDIA_S3: mediaS3 } : {}),
   };
 }

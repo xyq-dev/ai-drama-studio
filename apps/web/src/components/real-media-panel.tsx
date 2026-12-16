@@ -95,13 +95,15 @@ function MediaScope(props: Props) {
   const comfy = capabilities?.comfyui;
   const comfySupported = Boolean(comfy);
   const canReadShotMedia = comfySupported || capabilities?.readAvailable === true;
-  const comfyAvailable = !checkComfyError && comfy?.status === "available" && comfy.workflows.length > 0;
-  const defaultImageAvailable = capabilities?.capabilities.includes("image.generate") ?? false;
+  const comfyAvailable = capabilities?.available && !checkComfyError && comfy?.status === "available" && comfy.workflows.length > 0;
+  const defaultImageAvailable = capabilities?.available && capabilities.capabilities.includes("image.generate");
   // Upload reuses object storage only — it must stay reachable when image Provider keys are empty.
   const uploadAvailable = capabilities?.readAvailable === true;
-  const resolvedSource: StoryboardSourceChoice = storyboardSource
+  const resolvedSource: StoryboardSourceChoice = !capabilities?.available && uploadAvailable ? "upload" : storyboardSource
     ?? (imageProvider === "comfyui" || (imageProvider === null && comfyAvailable && !defaultImageAvailable) ? "comfyui"
       : (!defaultImageAvailable && !comfyAvailable && uploadAvailable ? "upload" : "model"));
+  // A paused, unconfirmed model request remains in storage. It does not use the upload path.
+  const pendingGeneration = Boolean(pending && capabilities?.available);
   const useUpload = capability === "image.generate" && resolvedSource === "upload";
   const useComfy = capability === "image.generate" && resolvedSource === "comfyui";
   const comfyWorkflow = comfy?.workflows.find(item => item.id === comfyInput?.workflowId) ?? comfy?.workflows[0];
@@ -150,7 +152,7 @@ function MediaScope(props: Props) {
         const offered: RealMediaCapability[] = offerImage && !caps.capabilities.includes("image.generate")
           ? ["image.generate", ...caps.capabilities]
           : caps.capabilities;
-        setCapability(previous => imagesOnly ? "image.generate" : offered.includes(previous) && previous !== "audio.tts" ? previous
+        setCapability(previous => !caps.available || imagesOnly ? "image.generate" : offered.includes(previous) && previous !== "audio.tts" ? previous
           : offered.find(c => c !== "audio.tts") ?? "image.generate");
         const loadAssets = async () => {
           const first = await api.assets(props.shotRevisionId, undefined, controller.signal);
@@ -235,7 +237,7 @@ function MediaScope(props: Props) {
     resetQuote();
   }
   async function uploadWorkbenchImage(file: File | null) {
-    if (!useUpload || !file || !props.usable || props.approved === false || pending || writeBusy.current) return;
+    if (!useUpload || !file || !props.usable || props.approved === false || pendingGeneration || writeBusy.current) return;
     const mimeType = file.type;
     if (!(ASSET_UPLOAD_MIME_TYPES as readonly string[]).includes(mimeType)) {
       setError("仅支持 PNG、JPEG 或 WebP 图片。");
@@ -299,7 +301,7 @@ function MediaScope(props: Props) {
     finally { if (mounted.current) setBusy(false); }
   }
   async function submit() {
-    if (writeBusy.current || storageError || pending?.autoStoryboard) return;
+    if (!capabilities?.available || writeBusy.current || storageError || pending?.autoStoryboard) return;
     if (!pending && (!sourceReady || !imageReady)) return;
     const frozen = pending ?? (quote && confirmed && (!(quote.uncertainJobIds?.length) || uncertainConfirmed) ? {
       schema: "ads.real-media.pending.v1" as const, projectId: props.projectId, shotRevisionId: props.shotRevisionId,
@@ -400,7 +402,7 @@ function MediaScope(props: Props) {
   const active = assets.filter(a => a.status === "ACTIVE"), images = active.filter(a => a.kind === "IMAGE"), videos = active.filter(a => a.kind === "VIDEO");
   const usableComfyJobs = new Set(comfyShot?.jobs.filter(item => item.state === "SUCCEEDED").map(item => item.jobId));
   const offeredCapabilities = (["image.generate", "video.generate", "audio.music"] as const)
-    .filter(item => capabilities?.capabilities.includes(item)
+    .filter(item => (capabilities?.available && capabilities.capabilities.includes(item))
       || (item === "image.generate" && (comfyAvailable || uploadAvailable)));
   const workbenchControlsOpen = (Boolean(capabilities?.available) || uploadAvailable) && offeredCapabilities.length > 0;
   const estimated = quote ? amount(quote.estimatedAmount) : null, cap = amount(maximum), serverCap = quote ? amount(quote.maximumAmount) : null;
@@ -413,15 +415,15 @@ function MediaScope(props: Props) {
     {open ? <div className={styles.body}>
       {readError ? <div role="alert" className={styles.error}>{readError} <button type="button" onClick={() => setReadTick(tick => tick + 1)}>重新读取制作选项</button></div>
         : !capabilities ? <p role="status">正在读取制作选项…</p> : null}
-      {!imagesOnly && <p>每次生成单独确认费用，成功素材保留历史版本。</p>}
+      {!imagesOnly && capabilities?.available && <p>每次生成单独确认费用，成功素材保留历史版本。</p>}
       {storageError ? <p role="alert" className={styles.error}>{storageError}</p> : null}
-      {capabilities && !capabilities.available ? <p role="status">媒体服务尚未配置完整，当前不会提交模型调用。请先完成服务端配置与数据库启用。{capabilities.readAvailable ? "已有素材仍可查看、本地合成，也可自己上传分镜图。" : ""}</p> : null}
-      {comfy || checkComfyError ? <div className={styles.comfyConnection}>
+      {capabilities && !capabilities.available ? <p role="status">正式生图、视频和配音已暂停。{capabilities.readAvailable ? "已有素材仍可查看、本地合成，也可自己上传分镜图。" : ""}</p> : null}
+      {capabilities?.available && (comfy || checkComfyError) ? <div className={styles.comfyConnection}>
         <p role="status">{checkingComfy ? "正在检测 ComfyUI 连接与依赖。" : checkComfyError ? "暂时无法读取 ComfyUI 连接状态。" : comfy ? comfyUiAvailability[comfy.status] : null}</p>
         <button type="button" disabled={checkingComfy || busy} onClick={() => void checkComfyConnection()}>检测 ComfyUI 连接</button>
       </div> : null}
       {pending ? <div className={styles.warning}>
-        {imagesOnly && pending.quote.capability !== "image.generate" ? <p>请在“图片、视频与角色配音”中核对上次制作请求。</p> : pending.autoStoryboard ? <p>分镜图请求待核实。请返回自动创作结果页刷新任务状态。</p> : <>
+        {!capabilities?.available ? <p>上次制作请求的结果尚未确认。原记录已保留，服务暂停期间不会重发。</p> : imagesOnly && pending.quote.capability !== "image.generate" ? <p>请在“图片、视频与角色配音”中核对上次制作请求。</p> : pending.autoStoryboard ? <p>分镜图请求待核实。请返回自动创作结果页刷新任务状态。</p> : <>
         <p>原{LABEL[pending.quote.capability]}请求尚未确认，请先用原请求查回任务。</p>
         <button type="button" disabled={busy || Boolean(storageError)} onClick={() => void submit()}>继续确认原媒体请求</button>
         {refused ? <button type="button" onClick={() => {
@@ -443,15 +445,14 @@ function MediaScope(props: Props) {
         {workbenchControlsOpen && (!imagesOnly || offeredCapabilities.includes("image.generate")) ? <>
         <div className={styles.fields}>
           {!imagesOnly && <label>本次制作
-            <select value={capability} disabled={Boolean(pending) || busy} onChange={e => { setCapability(e.target.value as RealMediaCapability); resetQuote(); }}>
+            <select value={capability} disabled={pendingGeneration || busy} onChange={e => { setCapability(e.target.value as RealMediaCapability); resetQuote(); }}>
               {offeredCapabilities.map(c => <option key={c} value={c}>{LABEL[c]}</option>)}
             </select>
           </label>}
-          {capability === "image.generate" ? <fieldset data-testid="workbench-storyboard-source" disabled={Boolean(pending) || busy}>
+          {capability === "image.generate" ? <fieldset data-testid="workbench-storyboard-source" disabled={pendingGeneration || busy}>
             <legend>分镜来源</legend>
-            <label><input type="radio" name="workbench-storyboard-source" checked={resolvedSource === "model"}
-              disabled={!defaultImageAvailable && resolvedSource !== "model"}
-              onChange={() => chooseStoryboardSource("model")} />用模型生成</label>
+            {defaultImageAvailable ? <label><input type="radio" name="workbench-storyboard-source" checked={resolvedSource === "model"}
+              onChange={() => chooseStoryboardSource("model")} />用模型生成</label> : null}
             <label><input type="radio" name="workbench-storyboard-source" checked={resolvedSource === "upload"}
               disabled={!uploadAvailable}
               onChange={() => chooseStoryboardSource("upload")} />自己上传图片</label>
@@ -460,7 +461,7 @@ function MediaScope(props: Props) {
               onChange={() => chooseStoryboardSource("comfyui")} />ComfyUI</label> : null}
           </fieldset> : null}
           {capability === "video.generate" ? <label>视频首帧
-            <select value={imageId} disabled={Boolean(pending) || busy} onChange={e => { setImageChoice(e.target.value); resetQuote(); }}>
+            <select value={imageId} disabled={pendingGeneration || busy} onChange={e => { setImageChoice(e.target.value); resetQuote(); }}>
               <option value="">请选择本镜头的 PNG 首帧（生成或上传）</option>
               {images.filter((a) => a.mimeType === "image/png" || a.mimeType === undefined).map(a => <option key={a.id} value={a.id}>{a.id === adoptedImageId ? "已采用 · " : ""}图片 {a.id.slice(0, 8)}</option>)}
             </select>
@@ -473,7 +474,7 @@ function MediaScope(props: Props) {
           <p data-testid="workbench-upload-note">{formatStoryboardUploadSourceNote()}</p>
           <p>{formatAutoStoryboardKeepIsNotReviewNote()}</p>
           <label>上传本镜图片（PNG/JPEG/WebP，最大 8 MiB）
-            <input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy || Boolean(pending) || !props.usable || props.approved === false}
+            <input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy || pendingGeneration || !props.usable || props.approved === false}
               data-testid="workbench-storyboard-upload"
               onChange={(event) => {
                 const file = event.target.files?.[0] ?? null;
@@ -484,9 +485,9 @@ function MediaScope(props: Props) {
           {uploadNotice ? <p role="status">{uploadNotice}</p> : null}
         </> : null}
         {useComfy && comfyAvailable ? <ComfyUiImageFields workflows={comfy.workflows} input={currentComfyInput} references={comfyShot?.references ?? []}
-          disabled={Boolean(pending) || busy} onChange={input => { setComfyInput(input); resetQuote(); }} /> : null}
-        {!useUpload ? <button type="button" disabled={busy || checkingComfy || Boolean(pending) || !sourceReady || !imageReady || (capability === "video.generate" && !imageId)} onClick={() => void getQuote()}>查看本次费用</button> : null}
-        {quote ? <div className={styles.quote}>
+          disabled={pendingGeneration || busy} onChange={input => { setComfyInput(input); resetQuote(); }} /> : null}
+        {capabilities?.available && !useUpload ? <button type="button" disabled={busy || checkingComfy || Boolean(pending) || !sourceReady || !imageReady || (capability === "video.generate" && !imageId)} onClick={() => void getQuote()}>查看本次费用</button> : null}
+        {capabilities?.available && quote ? <div className={styles.quote}>
           {quote.imageModel && <p>生图模型 {quote.imageModel}</p>}
           {quote.estimateBasis === "self-hosted-resource-estimate"
             ? <p>自托管资源估算 {quote.estimatedAmount} {quote.currency}，实际成本未知。</p>

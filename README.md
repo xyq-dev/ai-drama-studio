@@ -1,5 +1,7 @@
 # AI Drama Studio
 
+**当前可用渠道仅限 FF API 和 DeepSeek。** [功能范围和桌面、手机截图](docs/design/ffapi-deepseek-only/README.md)记录了可用入口、旧任务处理及发布前检查。本文及早期文档中涉及其他供应商的记录仅用于了解历史版本。
+
 ## 网页创作助手
 
 在作品创作页选中一集，输入修改要求或选择对应操作。「编写或修改剧本」生成候选稿；「拆分场景镜头」读取已确认的场景，预约前显示发送范围，结果沿用已有分镜草稿与审核流程。两项文字技能依赖本站已启用的相应功能、模型、额度和存储。识别意图本身不调用模型；创作者确认后才可提交在线请求。
@@ -12,7 +14,7 @@
 
 ViMax 保留 [E1 离线评估](docs/VIMAX_OFFLINE_EVALUATION.md)、[E2-A 只读预览](docs/VIMAX_PLATFORM_PREVIEW.md)和 [E2-B 候选/两段式保存](docs/VIMAX_CANDIDATE_PERSISTENCE.md)，新增一次规划授权、共享写作额度、永久请求身份与 UNKNOWN 保护；真实单场景模型试验仍待授权与验收。角色配音的[设计与当前实现](docs/CHARACTER_VOICE_DESIGN.md)包括声音版本、逐句计划/试听/选用、实测时长 VTT、完整人声混音和原有审核/导出；V1-D 整集补齐已有固定预算、逐句永久身份与取消/显式恢复，含 batch 的最终分支和合并后数据库 CI 已通过，真实人声仍待验收。保留[原开源调查](docs/VOICE_OPEN_SOURCE_RESEARCH.md)与[设计原型](docs/design/character-voice-preview.html)作为历史依据。
 
-管理员模型配置入口为 `/admin/models`：文本创作支持 DeepSeek、Claude（Anthropic 官方 API）与 OpenAI（千问已退役，历史记录保留可读；DeepSeek 2026-10-17 重新接入，见 [DeepSeek 重新接入](docs/DEEPSEEK_WRITING.md)），密钥加密保存、仅后台配置、API 重启后生效。见 [OpenAI 与 Claude 文本创作](docs/OPENAI_CLAUDE_WRITING.md)。首次由服务器管理员安全初始化；默认不启用，不自动调用模型。见 [管理员配置与部署说明](docs/ADMIN_MODEL_SETTINGS.md)。
+管理员从「AI 大模型」管理[渠道与密钥、编剧配置](docs/FF_API_MODEL_SETTINGS.md)。模型验证可能计费，保存密钥不触发验证。
 
 站点统一登录：启用 `SITE_AUTH_ENABLED` 后，所有页面与 `/api/v1` 接口由应用自身的账号密码会话保护（`/login`），模型后台不再使用独立令牌。见 [统一管理员登录](docs/UNIFIED_ADMIN_LOGIN.md)。
 
@@ -196,6 +198,6 @@ M1-B GitHub Actions 还会在隔离 PostgreSQL 16 上执行 Prisma validate/gene
 
 ## 当前代码与实际启用的边界
 
-真实镜头素材当前固定为百炼北京 `qwen-image-3.0`、`wan2.6-i2v-flash`；网站逐句配音仍是 `qwen3-tts-flash`；音乐为 ElevenLabs `music_v2`。GrokBot 场景对白是独立的 ElevenLabs `eleven_v4`（`ELEVENLABS_TTS_*`，整场一次 text-to-dialogue），不复用音乐密钥或单价，说明见 [ElevenLabs 场景对白](docs/ELEVENLABS_TTS.md)。另有显式 `REAL_MEDIA_IMAGE_PROVIDER=openai-media` 时，图片才改为钉死的 `gpt-image-2.5-sunburst`（`quality=max`，受保护 `OPENAI_MEDIA_API_KEY` 与 `OPENAI_BASE_URL` / `OPENAI_API_BASE`），未配置则仍走百炼。见 [docs/OPENAI_IMAGE_SUNBURST.md](docs/OPENAI_IMAGE_SUNBURST.md)。精确参数与价格由服务端冻结。不得把文本模型密钥、登录状态或功能开关当成付费授权。每次生成仍需有效报价与一次授权；无法确认的提交保留 UNKNOWN，不能自动重发。使用新声音 profile 还需 Noto Sans CJK SC，缺字或缺字体会在编码前阻断。配置、密钥轮换与三个独立空库验收入口见[运行手册](docs/REAL_MEDIA_RUNBOOK.md)。
+正式生图、视频、音乐及配音的旧渠道均已停用，保留历史素材、上传、演示及已有的本地处理能力。不要按早期运行手册开启旧渠道。
 
-ComfyUI/GPU 实际推理、真人声音克隆、口型同步、重叠对白、平台发布、支付/多租户仍未交付。系列 1–60 集只交付文本，媒体生产继续拒绝。真实模型质量、真实费用核对和服务器启用不由代码测试替代。原千问**文本**入口已退役；新增 `DASHSCOPE_MEDIA_*` 是独立媒体配置。历史报告保留原来的 Mock/本地验收口径。
+ComfyUI/GPU 实际推理、真人声音克隆、口型同步、重叠对白、平台发布、支付/多租户仍未交付。系列 1–60 集只交付文本，媒体生产继续拒绝。真实模型质量、真实费用核对和服务器启用不由代码测试替代。历史报告保留原来的 Mock/本地验收口径。

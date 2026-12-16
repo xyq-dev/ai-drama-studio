@@ -2,12 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  FEATURE_KEYS,
-  FEATURE_VENDOR_KEYS,
+  isActiveModelChannel,
   ffApiModelIdSchema,
   type FeatureCardView,
   type FeatureConfigView,
-  type FeatureKey,
   type FeatureSlotView,
   type FeatureVendor,
 } from "@ai-drama/contracts";
@@ -25,43 +23,23 @@ import {
 } from "../lib/feature-config-client";
 import styles from "./feature-config.module.css";
 
-const PAGE_LABEL: Record<FeatureKey, string> = {
-  writing: "编剧",
-  storyboard: "生图",
-  voice: "配音",
-};
-const DESCRIPTIONS: Record<FeatureKey, string> = {
-  writing: "AI 一键创作",
-  storyboard: "分镜首帧",
-  voice: "角色对白",
-};
+const feature = "writing" as const;
 
 function Icon({ name, size = 16 }: { name: string; size?: number }) {
   return <img src={`/design/tailadmin-v2/icon-${name}.svg`} width={size} height={size} alt="" />;
 }
 
-function readSelection(): {
-  feature: FeatureKey | null;
-  vendor: FeatureVendor | null;
-  model: string | null;
-} {
-  if (typeof window === "undefined") return { feature: null, vendor: null, model: null };
+function readSelection() {
+  const empty = { vendor: null, model: null };
+  if (typeof window === "undefined") return empty;
   const params = new URLSearchParams(window.location.search);
-  const featureValue = params.get("feature");
-  const feature = (FEATURE_KEYS as readonly string[]).includes(featureValue ?? "")
-    ? (featureValue as FeatureKey)
-    : null;
-  const vendorValue = params.get("vendor");
-  const vendor =
-    feature && (FEATURE_VENDOR_KEYS as readonly string[]).includes(vendorValue ?? "")
-      ? (vendorValue as FeatureVendor)
-      : null;
+  const vendor = params.get("vendor");
+  if (params.get("feature") !== feature || !isActiveModelChannel(vendor)) return empty;
   const parsed = ffApiModelIdSchema.safeParse(params.get("model"));
-  const model = feature === "writing" && vendor === "ff-api" && parsed.success ? parsed.data : null;
-  return { feature, vendor, model };
+  return { vendor, model: vendor === "ff-api" && parsed.success ? parsed.data : null };
 }
 
-function replaceSelection(feature: FeatureKey, vendor: FeatureVendor | null) {
+function replaceSelection(vendor: FeatureVendor | null) {
   const params = new URLSearchParams(window.location.search);
   params.set("feature", feature);
   params.delete("model");
@@ -113,30 +91,9 @@ function formError(caught: unknown) {
 }
 
 export function FeatureConfig() {
-  const access = useOperatorGate();
-  return <FeatureControls access={access} />;
-}
-
-export interface BailianBindings {
-  view: FeatureConfigView | null;
-  failed: boolean;
-  refresh: () => Promise<void>;
-  configure: (target: FeatureKey) => void;
-}
-
-/** The channel page reuses the standard draft, charge consent, receipt and enable flow. */
-export function FeatureControls({ access, embedded }: {
-  access: ReturnType<typeof useOperatorGate>;
-  embedded?: {
-    defaultModel: string | null;
-    editKey: (target: FeatureKey) => void;
-    render: (bindings: BailianBindings) => ReactNode;
-  };
-}) {
+  const { gate, reload } = useOperatorGate();
   const client = useMemo(() => createFeatureConfigClient(), []);
-  const { gate, reload } = access;
-  const [initial] = useState(() => embedded ? { feature: null, vendor: null, model: null } : readSelection());
-  const [chosen, setChosen] = useState<FeatureKey | null>(initial.feature);
+  const [initial] = useState(readSelection);
   const [vendor, setVendor] = useState<FeatureVendor | null>(initial.vendor);
   const [editing, setEditing] = useState(Boolean(initial.model));
   const [view, setView] = useState<FeatureConfigView | null>(null);
@@ -191,7 +148,10 @@ export function FeatureControls({ access, embedded }: {
     try {
       const next = await client.view();
       if (!Array.isArray(next?.features)) throw new Error("Invalid feature settings");
-      if (epoch === viewEpoch.current) { setFailed(false); acceptView(next); }
+      if (epoch === viewEpoch.current) {
+        setFailed(false);
+        acceptView(next);
+      }
     } catch {
       if (epoch === viewEpoch.current) setFailed(true);
     }
@@ -213,10 +173,21 @@ export function FeatureControls({ access, embedded }: {
     };
   }, [refresh, gate]);
 
-  const feature: FeatureKey =
-    chosen ?? view?.features.find((item) => item.live)?.feature ?? "writing";
-  const card = view?.features.find((item) => item.feature === feature) ?? null;
-  const slot = card?.slots.find((item) => item.connected && item.vendor === vendor) ?? null;
+  // A rolling upgrade can still return snapshots from the old multi-provider API.
+  // Keep retired live bindings and drafts out of both the summary and mutation flows.
+  const card = useMemo(() => {
+    const writing = view?.features.find((item) => item.feature === feature);
+    if (!writing) return null;
+    const live = writing.live && isActiveModelChannel(writing.live.vendor) ? writing.live : null;
+    const slots = writing.slots.filter(
+      (item) => isActiveModelChannel(item.vendor) && item.connected,
+    );
+    // Only the new API verifies that the previous version belongs to an active channel.
+    const canRollback =
+      writing.canRollback && live === writing.live && slots.length === writing.slots.length;
+    return { ...writing, live, slots, canRollback };
+  }, [view]);
+  const slot = card?.slots.find((item) => item.vendor === vendor) ?? null;
   const fieldKey = slot ? `${feature}:${slot.vendor}` : "";
   const savedModel = slot?.model ?? (card?.live?.vendor === vendor ? card?.live?.model : "") ?? "";
   const model = slot ? (editedModel ?? savedModel) : "";
@@ -235,8 +206,11 @@ export function FeatureControls({ access, embedded }: {
       ? slot.draftStatus
       : null;
   const needsTest =
-    savedStatus === "saved" || savedStatus === "failed" || savedStatus === "unknown"
-    || savedStatus === "accepted" || savedStatus === "timeout";
+    savedStatus === "saved" ||
+    savedStatus === "failed" ||
+    savedStatus === "unknown" ||
+    savedStatus === "accepted" ||
+    savedStatus === "timeout";
   const canTest = Boolean(needsTest && !busy && !slot?.probeBlockReason);
   const visibleStatus = savedStatus && busy === `test:${fieldKey}` ? "testing" : savedStatus;
   const needsEnable = Boolean(savedStatus === "passed" && card && slot && !liveMatches(card, slot));
@@ -268,15 +242,15 @@ export function FeatureControls({ access, embedded }: {
   }
 
   function selectVendor(next: FeatureVendor) {
+    if (!isActiveModelChannel(next)) return;
     selectionVersion.current++;
     setEditedModel("");
     setRebind(false);
-    setChosen(feature);
     setVendor(next);
     setEditing(true);
     setDialog(null);
     setError(null);
-    if (!embedded) replaceSelection(feature, next);
+    replaceSelection(next);
   }
 
   function cancelEdit() {
@@ -286,28 +260,22 @@ export function FeatureControls({ access, embedded }: {
     setVendor(priorVendor.current);
     setEditing(false);
     setError(null);
-    if (!embedded) replaceSelection(feature, priorVendor.current);
+    replaceSelection(priorVendor.current);
   }
 
-  function beginConfigure(target: FeatureKey) {
-    const row = view?.features.find((entry) => entry.feature === target);
-    if (!row) return;
+  function beginConfigure() {
+    if (!card) return;
     selectionVersion.current++;
-    priorVendor.current = target === feature ? vendor : null;
-    const preferred = row.slots.find(
-      (entry) => entry.connected && entry.vendor === priorVendor.current,
-    );
-    const current = row.slots.find((entry) => entry.connected && entry.vendor === row.live?.vendor);
-    const next = embedded ? "bailian" : (preferred ?? pendingDraft(row) ?? current)?.vendor ?? null;
-    setChosen(target);
+    priorVendor.current = vendor;
+    const preferred = card.slots.find((entry) => entry.vendor === priorVendor.current);
+    const current = card.slots.find((entry) => entry.vendor === card.live?.vendor);
+    const next = (preferred ?? pendingDraft(card) ?? current)?.vendor ?? null;
     setVendor(next);
     setRebind(false);
-    const channel = row.slots.find((entry) => entry.connected && entry.vendor === next);
-    const preset = target === "writing" ? embedded?.defaultModel : channel?.models[0]?.id;
-    setEditedModel(embedded && !channel?.model && preset && channel?.models.some((entry) => entry.id === preset) ? preset : null);
+    setEditedModel(null);
     setEditing(true);
     setError(null);
-    if (!embedded) replaceSelection(target, next);
+    replaceSelection(next);
   }
 
   async function save() {
@@ -326,7 +294,7 @@ export function FeatureControls({ access, embedded }: {
       acceptView(next);
       if (selectionVersion.current !== version) return;
       priorVendor.current = slot.vendor;
-      if (!embedded) replaceSelection(feature, slot.vendor);
+      replaceSelection(slot.vendor);
       setEditedModel(null);
       setRebind(false);
     } catch (caught) {
@@ -396,8 +364,6 @@ export function FeatureControls({ access, embedded }: {
     }
   }
 
-  const panel = embedded?.render({ view, failed, refresh, configure: beginConfigure });
-  if (embedded && (!view || !card)) return <>{panel}</>;
   if (gate !== "ready") {
     return (
       <AdminFrame>
@@ -406,7 +372,7 @@ export function FeatureControls({ access, embedded }: {
       </AdminFrame>
     );
   }
-  if (failed && !embedded) {
+  if (failed || (view && !card?.slots.length)) {
     return (
       <AdminFrame>
         <AiModelsHeader current="features" />
@@ -439,7 +405,7 @@ export function FeatureControls({ access, embedded }: {
             className={styles.drawer}
             role="dialog"
             aria-modal="true"
-            aria-label={`${PAGE_LABEL[feature]}配置`}
+            aria-label="编剧配置"
           >
             <Editor
               card={card}
@@ -447,7 +413,6 @@ export function FeatureControls({ access, embedded }: {
               model={model}
               rebind={rebind}
               busy={busy}
-              editChannelKey={embedded ? () => { cancelEdit(); embedded.editKey(feature); } : undefined}
               onVendor={selectVendor}
               onModel={(value) => {
                 selectionVersion.current++;
@@ -465,7 +430,10 @@ export function FeatureControls({ access, embedded }: {
               {visibleStatus && !error && (
                 <div role="status" className={styles.draftStatus} data-outcome={visibleStatus}>
                   <strong>{DRAFT_STATUS_LABEL[visibleStatus]}</strong>
-                  {(visibleStatus === "failed" || visibleStatus === "unknown" || visibleStatus === "accepted" || visibleStatus === "timeout") &&
+                  {(visibleStatus === "failed" ||
+                    visibleStatus === "unknown" ||
+                    visibleStatus === "accepted" ||
+                    visibleStatus === "timeout") &&
                     slot?.failureMessage && <p>{slot.failureMessage}</p>}
                 </div>
               )}
@@ -562,10 +530,7 @@ export function FeatureControls({ access, embedded }: {
           >
             <h2>确认启用</h2>
             <p>
-              启用后，新的
-              {card.feature === "writing"
-                ? "「AI 一键创作」"
-                : PAGE_LABEL[card.feature]}任务使用 {slot.label} ·{" "}
+              启用后，新的「AI 一键创作」任务使用 {slot.label} ·{" "}
               {slot.models.find((item) => item.id === model)?.label ?? model}
               。已提交的任务继续使用原配置。
             </p>
@@ -582,12 +547,11 @@ export function FeatureControls({ access, embedded }: {
       ) : null}
     </>
   );
-  if (embedded) return <>{panel}{dialogs}</>;
   return (
     <AdminFrame>
       <AiModelsHeader current="features" />
       <AutoCreationStatus />
-      <FeatureBindings view={view} selected={feature} onEdit={beginConfigure} />
+      <FeatureBindings card={card} onEdit={beginConfigure} />
       {dialogs}
       <AdminCreatorSkills client={client} onUpdated={refresh} />
     </AdminFrame>
@@ -596,51 +560,24 @@ export function FeatureControls({ access, embedded }: {
 
 function channelLabel(vendor: string, label: string) {
   if (vendor === "deepseek") return "DeepSeek 官方直连";
-  if (vendor === "bailian") return label.includes("百炼") ? label : "阿里云百炼";
   return label;
-}
-
-export function FeatureGlyph({ feature }: { feature: FeatureKey | "video" }) {
-  return (
-    <span className={styles.glyph} data-icon={feature} aria-hidden="true">
-      {feature === "voice" ? (
-        <svg
-          width="21"
-          height="21"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-        >
-          <rect x="9" y="2" width="6" height="12" rx="3" />
-          <path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4" />
-        </svg>
-      ) : (
-        <Icon size={21} name={{ writing: "script-manual", storyboard: "images", video: "list-video" }[feature]} />
-      )}
-    </span>
-  );
 }
 
 function channelSummary(card: FeatureCardView) {
   if (card.live) return channelLabel(card.live.vendor, card.live.vendorLabel);
-  const channels = card.slots
-    .filter((entry) => entry.connected)
-    .map(({ label, vendor }) => (vendor === "bailian" ? "百炼" : label));
-  if (!channels.length) return "—";
-  return channels.length < 3 ? `可选 ${channels.join(" / ")}` : `${channels.length} 个渠道可选`;
+  return "可选 " + card.slots.map(({ label }) => label).join(" / ");
 }
 
-function FeatureBindings({
-  view,
-  selected,
-  onEdit,
-}: {
-  view: FeatureConfigView;
-  selected: FeatureKey;
-  onEdit: (feature: FeatureKey) => void;
-}) {
+function FeatureBindings({ card, onEdit }: { card: FeatureCardView; onEdit: () => void }) {
+  const live = card.live;
+  const pending = !!pendingDraft(card);
+  const status = live?.modelUnavailable
+    ? "当前列表不可用"
+    : live
+      ? "已启用"
+      : pending
+        ? "有草稿"
+        : "待配置";
   return (
     <section className={styles.bindings} aria-label="功能绑定">
       <div role="table" aria-label="功能绑定">
@@ -651,74 +588,46 @@ function FeatureBindings({
             </span>
           ))}
         </div>
-        {FEATURE_KEYS.map((feature) => {
-          const card = view.features.find((entry) => entry.feature === feature);
-          if (!card) return null;
-          const live = card.live;
-          const pending = !!pendingDraft(card);
-          const status = live?.modelUnavailable
-            ? "当前列表不可用"
-            : live
-              ? "已启用"
-              : pending
-                ? "有草稿"
-                : "待配置";
-          return (
-            <div
-              key={feature}
-              role="row"
-              className={styles.bindingRow}
-              data-feature={feature}
-              aria-current={selected === feature || undefined}
-            >
-              <div role="rowheader" className={styles.purpose}>
-                <FeatureGlyph feature={feature} />
-                <div>
-                  <strong>{PAGE_LABEL[feature]}</strong>
-                  <small>{DESCRIPTIONS[feature]}</small>
-                </div>
-              </div>
-              <span className={styles.channel} role="cell">
-                {channelSummary(card)}
-              </span>
-              <span
-                role="cell"
-                className={styles.modelId}
-                data-empty={!live}
-                title={live?.modelLabel}
-              >
-                {live?.model ?? "—"}
-              </span>
-              <span role="cell" className={styles.bindingStatus}>
-                <span
-                  className={styles.status}
-                  data-state={
-                    live?.modelUnavailable
-                      ? "unavailable"
-                      : live
-                        ? "active"
-                        : pending
-                          ? "draft"
-                          : "idle"
-                  }
-                >
-                  {status}
-                </span>
-                {live && pending && <small>有草稿</small>}
-              </span>
-              <div role="cell" className={styles.configure}>
-                <button
-                  type="button"
-                  aria-label={`配置${PAGE_LABEL[feature]}`}
-                  onClick={() => onEdit(feature)}
-                >
-                  配置
-                  <Icon name="chevron-right" size={13} />
-                </button>
-              </div>
+        <div role="row" className={styles.bindingRow} data-feature={feature} aria-current="true">
+          <div role="rowheader" className={styles.purpose}>
+            <span className={styles.glyph} data-icon={feature} aria-hidden="true">
+              <Icon size={21} name="script-manual" />
+            </span>
+            <div>
+              <strong>编剧</strong>
+              <small>AI 一键创作</small>
             </div>
-          );
-        })}
+          </div>
+          <span className={styles.channel} role="cell">
+            {channelSummary(card)}
+          </span>
+          <span role="cell" className={styles.modelId} data-empty={!live} title={live?.modelLabel}>
+            {live?.model ?? "—"}
+          </span>
+          <span role="cell" className={styles.bindingStatus}>
+            <span
+              className={styles.status}
+              data-state={
+                live?.modelUnavailable
+                  ? "unavailable"
+                  : live
+                    ? "active"
+                    : pending
+                      ? "draft"
+                      : "idle"
+              }
+            >
+              {status}
+            </span>
+            {live && pending && <small>有草稿</small>}
+          </span>
+          <div role="cell" className={styles.configure}>
+            <button type="button" aria-label="配置编剧" onClick={onEdit}>
+              配置
+              <Icon name="chevron-right" size={13} />
+            </button>
+          </div>
+        </div>
       </div>
     </section>
   );
@@ -730,7 +639,6 @@ function Editor({
   model,
   rebind,
   busy,
-  editChannelKey,
   onVendor,
   onModel,
   onRebind,
@@ -743,7 +651,6 @@ function Editor({
   model: string;
   rebind: boolean;
   busy: string;
-  editChannelKey?: (() => void) | undefined;
   onVendor: (vendor: FeatureVendor) => void;
   onModel: (model: string) => void;
   onRebind: () => void;
@@ -755,11 +662,11 @@ function Editor({
   const isFF = slot?.vendor === "ff-api";
   const channelHref = slot ? `/admin/ai-models/${slot.vendor}` : "/admin/ai-models";
   return (
-    <section className={styles.bindingSheet} aria-label={`${PAGE_LABEL[card.feature]}草稿`}>
+    <section className={styles.bindingSheet} aria-label="编剧草稿">
       <header className={styles.sheetHead}>
         <div>
           <small>功能配置</small>
-          <h2>{PAGE_LABEL[card.feature]}配置</h2>
+          <h2>编剧配置</h2>
         </div>
         <button type="button" className={styles.close} onClick={onClose} aria-label="关闭面板">
           <Icon name="x" />
@@ -792,18 +699,16 @@ function Editor({
           <select
             value={slot?.vendor ?? ""}
             onChange={(event) => onVendor(event.target.value as FeatureVendor)}
-            disabled={Boolean(editChannelKey) || busy === "save"}
+            disabled={busy === "save"}
           >
             <option value="" disabled>
               请选择渠道
             </option>
-            {card.slots
-              .filter((item) => item.connected)
-              .map((item) => (
-                <option key={item.vendor} value={item.vendor}>
-                  {channelLabel(item.vendor, item.label)}
-                </option>
-              ))}
+            {card.slots.map((item) => (
+              <option key={item.vendor} value={item.vendor}>
+                {channelLabel(item.vendor, item.label)}
+              </option>
+            ))}
           </select>
         </label>
         <ModelSelect
@@ -841,11 +746,7 @@ function Editor({
                 ) : (
                   <span>尚未添加</span>
                 )}
-                {editChannelKey ? (
-                  <button type="button" className={styles.rebind} disabled={Boolean(busy)} onClick={editChannelKey}>
-                    {hasKey ? "管理密钥" : "配置密钥"}
-                  </button>
-                ) : <a href={channelHref}>{hasKey ? "管理密钥" : "配置密钥"}</a>}
+                <a href={channelHref}>{hasKey ? "管理密钥" : "配置密钥"}</a>
               </div>
               {slot.vendorKeyChanged && (
                 <label className={styles.useLatest}>

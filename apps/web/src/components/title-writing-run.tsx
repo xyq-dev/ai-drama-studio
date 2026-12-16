@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { TITLE_WRITING_PROMPT_VERSION_V3, TITLE_WRITING_PROMPT_VERSION_V4, TITLE_WRITING_RETIRED_PROVIDER_KEYS, storedTitleWritingProviderLabel, type EpisodeOutline, type TitleConcept } from "@ai-drama/contracts";
+import { TITLE_WRITING_PROMPT_VERSION_V3, TITLE_WRITING_PROMPT_VERSION_V4, isActiveModelChannel, storedTitleWritingProviderLabel, type EpisodeOutline, type TitleConcept } from "@ai-drama/contracts";
 import {
   TitleWritingClient,
   TitleWritingError,
@@ -32,7 +32,7 @@ const RETIRED_STOP = "这次创作使用的模型服务已经退役，不会再�
 
 /** A run of a retired provider that stopped for want of a provider is said to be retired, not misconfigured. */
 function runErrorText(run: { providerKey: string; errorCode: string | null; legacyProviderRun?: boolean }): string | null {
-  if (run.errorCode === "provider_unconfigured" && TITLE_WRITING_RETIRED_PROVIDER_KEYS.some((key) => run.providerKey === key)) return RETIRED_STOP;
+  if (run.errorCode === "provider_unconfigured" && !isActiveModelChannel(run.providerKey)) return RETIRED_STOP;
   // A DeepSeek run stopped by the retirement stays a retired run now that DeepSeek is active again (the server says so).
   if (run.errorCode === "provider_unconfigured" && run.legacyProviderRun === true) return errorText("legacy_provider_run");
   return errorText(run.errorCode);

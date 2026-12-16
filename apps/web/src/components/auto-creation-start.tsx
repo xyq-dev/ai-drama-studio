@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AUTO_CREATION_RESEND_ALLOWANCE,
+  isActiveModelChannel,
   autoCreationHardCap,
   autoCreationNormalCalls,
   autoCreationRevisionsPerRound,
@@ -10,16 +11,6 @@ import {
   type AutoCreationProviderKey,
 } from "@ai-drama/contracts";
 import { formatAutoCreationBillingAmount, formatAutoCreationStartBillingNote } from "@ai-drama/domain/auto-creation-cost-display";
-import {
-  AUTO_CREATION_DASHSCOPE_IMAGE_PROVIDER,
-  AUTO_CREATION_MINIMAX_TTS_PROVIDER,
-  AUTO_CREATION_OPENAI_IMAGE_PROVIDER,
-  AUTO_CREATION_VIDEO_PROVIDER,
-  formatAutoCreationMediaDeliveryNote,
-  formatImageUnitPrice,
-  formatStoryboardUploadSourceNote,
-} from "@ai-drama/domain/auto-creation-media-capability";
-import type { AutoStoryboardImageProviderKey } from "@ai-drama/contracts";
 import { ApiError, StudioClient } from "../lib/studio-client";
 import { LIMITS } from "../lib/studio-model";
 import { suggestTitle } from "../lib/beginner-start";
@@ -28,7 +19,6 @@ import { TitleWritingError, TitleWritingUnconfirmedError, isEntityId, providerTa
 import {
   AutoCreationClient,
   autoOptionsUnavailable,
-  type AutoCreationOptionsView,
   type AutoStartBody,
 } from "../lib/auto-creation-client";
 import { useAutoCreationOptions } from "../lib/use-auto-creation-options";
@@ -105,9 +95,6 @@ interface ShownSettings {
   idea: string;
   episodeCount: number;
   seconds: number;
-  storyboardSource: "model" | "upload";
-  storyboardImageProvider: AutoStoryboardImageProviderKey;
-  autoStoryboardAfterScripts: boolean;
   genre: string;
   audience: string;
   maxCharacters: string;
@@ -127,12 +114,8 @@ function frozenSettings(request: AutoStartBody): ShownSettings {
   // Read from browser storage: a missing part shows as empty instead of breaking the card (and its way to give up).
   const constraints: Partial<AutoStartBody["constraints"]> = request.constraints ?? {};
   const material = request.materials?.[0];
-  const storyboardSource = request.storyboardSource === "upload" ? "upload" as const : "model" as const;
   return {
     idea: request.idea ?? "", episodeCount: request.episodeCount, seconds: request.episodeSeconds,
-    storyboardSource,
-    storyboardImageProvider: request.storyboardImageProvider === "dashscope-media" ? "dashscope-media" : "openai-media",
-    autoStoryboardAfterScripts: storyboardSource === "upload" ? false : request.autoStoryboardAfterScripts === true,
     genre: constraints.genre ?? "", audience: constraints.audience ?? "",
     maxCharacters: typeof constraints.maxCharacters === "number" ? String(constraints.maxCharacters) : "",
     maxLocations: typeof constraints.maxLocations === "number" ? String(constraints.maxLocations) : "",
@@ -155,26 +138,11 @@ function startError(caught: unknown, projectCreated: boolean): string {
   return "没有确认是否已经启动（网络或服务异常）。设置已保留，重试会使用同一个请求标识，不会重复创建或重复收费。";
 }
 
-type ImageOption = AutoCreationOptionsView["media"]["imageProviders"][number];
+const MEDIA_PAUSED = "正式生图、视频和配音已暂停。分镜图片可自行上传。";
 
-function creatorFacing(text: string): string {
-  return text
-    .replace(/DASHSCOPE_TTS_API_KEY/g, "百炼配音密钥")
-    .replace(/DASHSCOPE_MEDIA_API_KEY/g, "百炼生图密钥")
-    .replace(/DASHSCOPE_TTS_WORKSPACE_ID/g, "百炼语音空间")
-    .replace(/MINIMAX_API_KEY/g, "配音密钥")
-    .replace(/OPENAI_MEDIA_API_KEY/g, "OpenAI 生图密钥")
-    .replace(/OPENAI_API_KEY/g, "写作密钥")
-    .replace(/ELEVENLABS_[A-Z0-9_]+/g, "另一套语音配置")
-    .replace(/REAL_MEDIA_[A-Z0-9_]+/g, "媒体服务配置")
-    .replace(/\b[A-Z][A-Z0-9_]{3,}\b/g, "配置项");
-}
-
-function imagePriceNote(image: ImageOption | undefined) {
-  if (!image) return "未返回生图状态";
-  const price = formatImageUnitPrice(image.unitPrice);
-  const gap = image.connected ? "" : creatorFacing(image.missing[0] ?? "后台还没有启用这个生图渠道的密钥或单价");
-  return [image.connected ? "已接通" : `暂未接通：${gap}`, price === "尚未计价" ? price : `${price} ${image.currency ?? ""} / 张`].join(" · ");
+function retiredRequest(request: AutoStartBody): boolean {
+  return !isActiveModelChannel(request.providerKey) || request.storyboardSource === "model"
+    || request.storyboardImageProvider !== undefined || request.autoStoryboardAfterScripts === true;
 }
 
 function MediaSummary({ image, voice, writing }: { image: string; voice: string; writing: string }) {
@@ -186,8 +154,8 @@ function MediaSummary({ image, voice, writing }: { image: string; voice: string;
         {rows.map(([name, status]) => (
           <div key={name}>
             <dt>{name}</dt>
-            <dd data-state={status === "暂未接通" || status === "暂不可用" ? "missing"
-              : status === "自动编写" || status === "确认费用后生成" ? "ready" : "neutral"}>{status}</dd>
+            <dd data-state={status === "已暂停" || status === "暂不可用" ? "missing"
+              : status === "自动编写" ? "ready" : "neutral"}>{status}</dd>
           </div>
         ))}
       </dl>
@@ -206,9 +174,6 @@ export function AutoCreationStart() {
   const [title, setTitle] = useState("");
   const [selectedEpisodeCount, setSelectedEpisodeCount] = useState<number | null>(null);
   const [selectedSeconds, setSelectedSeconds] = useState<number | null>(null);
-  const [storyboardSource, setStoryboardSource] = useState<"model" | "upload">("model");
-  const [imageChoice, setStoryboardImageProvider] = useState<AutoStoryboardImageProviderKey | null>(null);
-  const [quoteChoice, setAutoStoryboardAfterScripts] = useState<boolean | null>(null);
   const [genre, setGenre] = useState("");
   const [frame, setFrame] = useState("");
   const [audience, setAudience] = useState("");
@@ -236,42 +201,29 @@ export function AutoCreationStart() {
 
   const canInspect = options?.code === "AUTO_CREATION_DISABLED" && !options.viewerIsCreator
     && Array.isArray(options.disabledReasons) && options.disabledReasons.length > 0;
-  const target = options ? providerTarget(options.providers, providerKey, selectedProvider !== null) : { kind: "none" as const };
+  const providers = options?.providers.filter((item) => isActiveModelChannel(item.providerKey)) ?? [];
+  const readyProviders = providers.filter((item) => item.ready);
+  const target = options ? providerTarget(providers, providerKey, selectedProvider !== null, readyProviders.length > 0) : { kind: "none" as const };
   const unavailable = loaded ? autoOptionsUnavailable(options) ?? (target.kind === "none" && !pending
-    ? "模型服务列表已变化，请在高级设置中重新选择模型服务。" : null) : null;
+    ? (readyProviders.length > 0 ? "模型服务列表已变化，请在高级设置中重新选择模型服务。" : "自动创作尚无可用的编剧模型，请联系管理员。") : null) : null;
   const chosen = target.kind === "ready" ? target.option : null;
-  const readyProviders = options?.providers.filter((item) => item.ready) ?? [];
   const needsToken = tokenRequired(options);
   const episodeCount = selectedEpisodeCount ?? options?.episodePlan?.defaultEpisodes ?? 1;
   const seconds = selectedSeconds ?? options?.episodePlan?.defaultSeconds ?? 60;
   // While a start is pending, the card shows the request a retry replays; loaded options and defaults never change it.
-  const media = options?.media;
-  const imageProviders = media?.imageProviders ?? [];
-  const imageLock = media?.lockedImageProvider;
-  const storyboardImageProvider = imageLock ?? imageChoice ?? media?.defaultImageProvider
-    ?? imageProviders.find((item) => item.connected)?.providerKey ?? AUTO_CREATION_OPENAI_IMAGE_PROVIDER;
-  // Only open a quote when the script is approved and the shots are ready. Never authorize a charge here.
-  const autoStoryboardAfterScripts = quoteChoice ?? imageProviders.some((item) => item.providerKey === storyboardImageProvider && item.connected);
   const frozen = pending?.request ?? null;
   const shown: ShownSettings = frozen ? frozenSettings(frozen) : {
-    idea, episodeCount, seconds, storyboardSource, storyboardImageProvider,
-    autoStoryboardAfterScripts: storyboardSource === "upload" ? false : autoStoryboardAfterScripts,
+    idea, episodeCount, seconds,
     genre, audience, maxCharacters, maxLocations, forbidden, ending, rounds, budget,
     materialTitle, materialText, materialRights, providerKey,
   };
-  const openaiImage = imageProviders.find((item) => item.providerKey === AUTO_CREATION_OPENAI_IMAGE_PROVIDER);
-  const dashscopeImage = imageProviders.find((item) => item.providerKey === AUTO_CREATION_DASHSCOPE_IMAGE_PROVIDER);
-  const selectedImage = imageProviders.find((item) => item.providerKey === shown.storyboardImageProvider);
-  const imageReady = selectedImage?.connected === true && (!imageLock || imageLock === shown.storyboardImageProvider);
-  const voiceReady = media?.voiceProvider?.connected ?? media?.realProviders.includes(AUTO_CREATION_MINIMAX_TTS_PROVIDER);
-  const waiting = !loaded ? "检查中" : !media ? "未获取" : null;
-  const imageStatus = waiting ?? (shown.storyboardSource === "upload" ? "自行上传" : !imageReady ? "暂未接通"
-    : shown.autoStoryboardAfterScripts ? "确认费用后生成" : "手动报价");
-  const voiceStatus = waiting ?? (voiceReady ? "确认费用后生成" : "暂未接通");
-  const writingStatus = waiting ?? (unavailable || access.blocked || target.kind !== "ready" ? "暂不可用" : "自动编写");
+  const retired = frozen !== null && retiredRequest(frozen);
+  const imageStatus = retired ? "已暂停" : "自行上传";
+  const voiceStatus = "已暂停";
+  const writingStatus = !loaded ? "检查中" : unavailable || access.blocked || retired || target.kind !== "ready" ? "暂不可用" : "自动编写";
   const shownGenre = shown.genre.trim();
   const frozenProvider = frozen?.providerKey ? options?.providers.find((item) => item.providerKey === frozen.providerKey) ?? null : null;
-  const providerChanged = frozen?.providerKey && options
+  const providerChanged = !retired && frozen?.providerKey && options
     ? !frozenProvider?.ready || (frozen.model !== undefined && !(frozenProvider.models ?? []).includes(frozen.model)) : false;
   const normal = autoCreationNormalCalls(shown.episodeCount);
   const worst = autoCreationWorstCalls(shown.episodeCount, shown.rounds);
@@ -294,11 +246,11 @@ export function AutoCreationStart() {
   const providerText = frozen
     ? frozen.providerKey ? `${frozenProvider?.label ?? frozen.providerKey} · ${frozen.model ?? ""}` : "原请求没有指定模型服务"
     : chosen ? `${chosen.label} · ${chosen.defaultModel ?? ""}` : target.kind === "blocked" ? target.reason : "未选择";
-  // The provider select shows the request's own provider even when it is no longer among the ready ones.
-  const strayProvider = frozen ? !readyProviders.some((item) => item.providerKey === shown.providerKey) : target.kind !== "ready";
+  const strayProvider = target.kind !== "ready";
   const locked = busy || pending !== null;
 
   async function send(draft: PendingAutoStart, fresh = false) {
+    if (retiredRequest(draft.request)) return;
     const mine = {};
     operation.current = mine;
     const live = () => operation.current === mine;
@@ -369,12 +321,11 @@ export function AutoCreationStart() {
       return;
     }
     if (target.kind === "blocked") return setError(target.reason);
-    if (budgetProblem || constraintProblem) return;
+    if (!chosen || budgetProblem || constraintProblem) return;
     if (needsToken && token.trim().length === 0) return setError("请先填写操作者令牌。");
     if (materialText.trim().length > 0 && !materialRights) return setError("请确认你拥有这份资料的使用权限，或清空资料。");
     const framed = ideaWithFrame(idea, frame);
     if (!framed.ok) return setError(framed.error);
-    const source = storyboardSource === "upload" ? "upload" as const : "model" as const;
     const request: AutoStartBody = {
       idea: framed.idea,
       constraints: {
@@ -384,14 +335,10 @@ export function AutoCreationStart() {
       materials: materialText.trim().length > 0
         ? [{ title: materialTitle.trim() || "我的资料", kind: "notes", text: materialText, rightsConfirmed: true }] : [],
       episodeCount, episodeSeconds: seconds, revisionRounds: rounds, callBudget: budgetValue,
-      storyboardSource: source,
-      ...(source === "model"
-        ? {
-          storyboardImageProvider,
-          autoStoryboardAfterScripts,
-        }
-        : { autoStoryboardAfterScripts: false }),
-      ...(chosen ? { providerKey: chosen.providerKey, ...(chosen.defaultModel ? { model: chosen.defaultModel } : {}) } : {}),
+      storyboardSource: "upload",
+      autoStoryboardAfterScripts: false,
+      providerKey: chosen.providerKey,
+      ...(chosen.defaultModel ? { model: chosen.defaultModel } : {}),
     };
     const draft: PendingAutoStart = {
       version: 1,
@@ -421,9 +368,10 @@ export function AutoCreationStart() {
       <div className={`${styles.startCard} ${autoStyles.autoCard}`}>
         {pending && !busy ? (
           <div className={styles.notice} role="status">
-            {!access.blocked && <p>上次的启动请求还没有确认结果。重试会原样重放，使用同一个请求标识，不会重复创建或收费。</p>}
+            {retired ? <p>上次请求使用的服务已下线或未指定模型，无法重试。请先核对历史记录，再决定是否重新填写。</p>
+              : !access.blocked && <p>上次的启动请求还没有确认结果。重试会原样重放，使用同一个请求标识，不会重复创建或收费。</p>}
             <p className={styles.actions}>
-              {pending.projectId && access.reason ? <WritingStartReceipt key={pending.runKey} target={{ kind: "auto", projectId: pending.projectId }}
+              {pending.projectId && (access.reason || retired) ? <WritingStartReceipt key={pending.runKey} target={{ kind: "auto", projectId: pending.projectId }}
                 requestKey={pending.runKey} onRecovered={() => clearPending(pending)} /> : null}
               {pending.projectId ? <a className={styles.secondary} href={`/projects/${pending.projectId}/auto`}>查看进度</a> : null}
               <button className={styles.textLink} type="button" onClick={abandon}>放弃上次请求，重新填写</button>
@@ -511,77 +459,15 @@ export function AutoCreationStart() {
               <input type="checkbox" checked={shown.materialRights} disabled={locked} onChange={(event) => setMaterialRights(event.target.checked)} />
               我拥有这份资料的使用权限。AI 只分析结构和需求，不复制台词、人物组合或具体情节。
             </label>
-            {readyProviders.length > 1 || (strayProvider && readyProviders.length > 0) ? (
+            {!frozen && (readyProviders.length > 1 || (strayProvider && readyProviders.length > 0)) ? (
               <>
                 <label className={styles.label} htmlFor="auto-provider">模型服务</label>
                 <select id="auto-provider" className={styles.input} value={shown.providerKey} disabled={locked}
                   onChange={(event) => setSelectedProvider(event.target.value as AutoCreationProviderKey)}>
-                  {strayProvider ? <option value={shown.providerKey} disabled>{options?.providers.find((item) => item.providerKey === shown.providerKey)?.label ?? shown.providerKey}{shown.providerKey ? "（暂不可用）" : "原请求未指定"}</option> : null}
+                  {strayProvider ? <option value={shown.providerKey} disabled>请选择可用的模型服务</option> : null}
                   {readyProviders.map((item) => <option key={item.providerKey} value={item.providerKey}>{item.label}</option>)}
                 </select>
               </>
-            ) : null}
-            <h2 className={autoStyles.mediaTitle}>分镜设置</h2>
-            <fieldset className={autoStyles.source} disabled={locked} data-testid="auto-storyboard-source">
-              <legend className={styles.label}>分镜来源</legend>
-              <label className={styles.check}>
-                <input type="radio" name="auto-storyboard-source" checked={shown.storyboardSource === "model"} disabled={locked}
-                  onChange={() => setStoryboardSource("model")} />
-                用模型生成
-              </label>
-              <label className={styles.check}>
-                <input type="radio" name="auto-storyboard-source" checked={shown.storyboardSource === "upload"} disabled={locked}
-                  onChange={() => setStoryboardSource("upload")} />
-                自己上传图片
-              </label>
-            </fieldset>
-            {shown.storyboardSource === "model" ? (
-              <>
-                <fieldset className={autoStyles.providers} disabled={locked || !!imageLock} data-testid="auto-storyboard-image-provider">
-                  <legend className={styles.label}>{imageLock ? "生图模型（后台已指定）" : "生图模型"}</legend>
-                  <label className={styles.check}>
-                    <input type="radio" name="auto-storyboard-image-provider" checked={shown.storyboardImageProvider === "openai-media"}
-                      onChange={() => setStoryboardImageProvider("openai-media")} />
-                    OpenAI {openaiImage?.model}
-                  </label>
-                  <p className={styles.helper} data-testid="auto-storyboard-openai-status">{imagePriceNote(openaiImage)}</p>
-                  <label className={styles.check}>
-                    <input type="radio" name="auto-storyboard-image-provider" checked={shown.storyboardImageProvider === "dashscope-media"}
-                      onChange={() => setStoryboardImageProvider("dashscope-media")} />
-                    百炼 {dashscopeImage?.model}
-                  </label>
-                  <p className={styles.helper} data-testid="auto-storyboard-dashscope-status">{imagePriceNote(dashscopeImage)}</p>
-                </fieldset>
-                <label className={styles.check}>
-                  <input type="checkbox" checked={shown.autoStoryboardAfterScripts} disabled={locked}
-                    onChange={(event) => setAutoStoryboardAfterScripts(event.target.checked)} />
-                  分镜就绪后自动打开生图报价
-                </label>
-                <p className={styles.helper}>剧本通过审核、写入分集并备好镜头后才能报价。确认费用后才会生成图片。</p>
-              </>
-            ) : (
-              <p className={styles.helper} data-testid="auto-storyboard-upload-note">{formatStoryboardUploadSourceNote()}</p>
-            )}
-            {options ? (
-              <details className={autoStyles.serviceStatus}>
-                <summary>查看生图、配音与成片服务状态</summary>
-                <p className={styles.helper} data-testid="auto-storyboard-image-status">
-                  {shown.storyboardSource === "upload" ? "分镜图片由你上传。" : imageReady
-                    ? "生图已接通，确认费用后才生成。"
-                    : `生图暂未接通。${creatorFacing(options.media.missing.find((item) => item.includes("生图")) ?? "后台还没有启用生图模型、密钥或单价。")}仍可写剧本或自行上传图片。`}
-                </p>
-                <p className={styles.helper} data-testid="auto-voice-status">
-                  {voiceReady ? "正式配音已接通，选好音色并确认费用后才生成。"
-                    : `还没有接通正式配音。${creatorFacing(options.media.missing.find((item) => item.includes("配音") || item.includes("语音")) ?? "后台还没有启用配音模型和密钥。")}仍可查看对白。`}
-                  {media?.voiceProvider?.vendor === "bailian" ? " 当前服务为阿里云百炼。" : ""}
-                </p>
-                <p className={styles.helper} data-testid="auto-finished-video-status">
-                  {options.media.realProviders.includes(AUTO_CREATION_VIDEO_PROVIDER)
-                    ? options.media.missing.some((item) => item.includes("成片合成") || item.includes("成片导出"))
-                      ? "视频生成已接通，成片合成或导出暂不可用。" : "真实视频与成片已接通，需单独审核并确认费用。"
-                    : "还没有接通真实视频与成片，分镜就绪后可复制提示词。"}
-                </p>
-              </details>
             ) : null}
           </div>
         </details>
@@ -599,8 +485,8 @@ export function AutoCreationStart() {
             {loaded && options && !unavailable ? (
               <div className={autoStyles.usage}>
                 <div className={autoStyles.mediaLine} data-testid="mobile-media-status">
-                  <span>生图 <strong data-missing={!imageReady && shown.storyboardSource === "model"}>{imageStatus}</strong></span>
-                  <span>配音 <strong data-missing={!voiceReady}>{voiceStatus}</strong></span>
+                  <span>分镜图 <strong data-missing={retired}>{imageStatus}</strong></span>
+                  <span>配音 <strong data-missing="true">{voiceStatus}</strong></span>
                 </div>
                 <p>预计调用 <strong>{normal}</strong> 次{!budgetProblem && <>，最多 <strong>{budgetValue}</strong> 次</>}。金额{formatAutoCreationBillingAmount(options.billing)}，以服务商账单为准。</p>
                 <details className={autoStyles.usageDetails}>
@@ -616,7 +502,7 @@ export function AutoCreationStart() {
                       {research?.fetchEnabled ? `，并读取公开页面（${research.allowedHosts.join("、")}）` : "；服务端未开启公开页面读取"}；没有视频画面分析能力，只分析文字。
                       {research?.expectedMode === "limited" ? "预计为「AI 创作策划」：市场证据不可用，受众待验证；方法资料和你的资料仍可作为方法引用，不是实时市场验证。最终以开始后服务端保存的资料快照为准。" : null}</li>
                     <li>每集时长是写作目标，不代表成片长度。完成后保存为「AI 自动生成草稿」，机器质量检查不等于人工审核，也不会自动发布。</li>
-                    <li data-testid="auto-media-delivery">{creatorFacing(formatAutoCreationMediaDeliveryNote(options.media))}</li>
+                    <li data-testid="auto-media-delivery">{MEDIA_PAUSED}</li>
                   </ul>
                 </details>
               </div>
@@ -635,11 +521,11 @@ export function AutoCreationStart() {
             ) : null}
           </section>
           <div className={autoStyles.launch}>
-            <button className={`${styles.primary} ${autoStyles.start}`} type="button" disabled={busy || access.blocked || !loaded || (!pending?.projectId && unavailable !== null)} onClick={() => void start()}>
+            <button className={`${styles.primary} ${autoStyles.start}`} type="button" disabled={busy || access.blocked || retired || !loaded || (!pending?.projectId && unavailable !== null)} onClick={() => void start()}>
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
                 <path d="m10 3 2.5 7.5L20 13l-7.5 2.5L10 23l-2.5-7.5L1 13l6.5-2.5L10 3ZM19 2v6m-3-3h6" />
               </svg>
-              {busy ? "正在启动…" : pending && !access.blocked ? "重试上次请求" : "开始创作"}
+              {busy ? "正在启动…" : retired ? "原请求无法重试" : pending && !access.blocked ? "重试上次请求" : "开始创作"}
             </button>
           </div>
         </div>

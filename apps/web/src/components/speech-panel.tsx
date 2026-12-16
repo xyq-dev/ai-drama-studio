@@ -29,10 +29,10 @@ export interface SpeechPanelProps {
 const TERMINAL = new Set(["SUCCEEDED", "FAILED", "CANCELED"]);
 const JOB_LABEL: Record<string, string> = { PENDING: "等待开始", QUEUED: "等待配音", RUNNING: "正在生成本句", WAITING_EXTERNAL: "正在核实服务商结果", SUCCEEDED: "生成完成，请试听后选用", FAILED: "单次生成失败，可以重试", CANCELED: "本次任务已取消" };
 /** Platform not-enabled copy — never reuse for one-off task failures. */
-export const SPEECH_NOT_ENABLED_TITLE = "配音服务暂未启用，请联系管理员。";
-export const SPEECH_NOT_ENABLED_DETAIL = "这是服务尚未配置，不是这次任务失败，配置完成前请不要反复点击生成配音。";
+export const SPEECH_NOT_ENABLED_TITLE = "正式配音已暂停。";
+export const SPEECH_NOT_ENABLED_DETAIL = "已有配音和用量记录会保留。";
 export const SPEECH_SINGLE_FAILURE_TITLE = "单次生成失败，可以重试";
-export const SPEECH_SINGLE_FAILURE_DETAIL = "这是单次任务失败，服务仍处于可用状态。请勿将其与「配音服务暂未启用，请联系管理员。」混淆。";
+export const SPEECH_SINGLE_FAILURE_DETAIL = "这是单次任务失败，请核对任务记录。";
 const EMPTY_TAKES: SpeechTakesPage = { items: [], selected: [], jobs: [], hasMore: false, rowVersion: 0 };
 const AMOUNT = /^(0|[1-9]\d{0,7})(\.\d{1,8})?$/;
 interface SpeechCostConfirmation { lineId: string; quoteId: string; inputHash: string; maximumAmount: string; confirmed: boolean; confirmedUncertain: boolean }
@@ -345,6 +345,7 @@ function SpeechPanelScope(props: SpeechPanelProps & { submissions: Map<string, S
     let submission = pendingSubmission;
     if (submission && submission.lineId !== lineId) return;
     if (submission?.jobId) { await recoverKnownJob(submission); return; }
+    if (!capabilities?.available) return;
     if (!submission) {
       if (!plan?.currentRevision || !quote || dirty || Date.parse(quote.expiresAt) <= Date.now()
         || !costConfirmation?.confirmed || costConfirmation.lineId !== lineId || costConfirmation.quoteId !== quote.quoteId
@@ -542,7 +543,7 @@ function SpeechPanelScope(props: SpeechPanelProps & { submissions: Map<string, S
 
     <fieldset className="mt-5 space-y-3" disabled={busy || loading}>
       <legend className="font-medium">3. 逐句试听并选用</legend>
-      {pendingSubmission?.unknown ? <div className="rounded border p-3 text-sm" role="status"><p>提交结果尚未确认。请继续确认原配音任务；本次会保留原费用确认和请求标识，不新建报价。</p><p className="mt-1">原确认上限 {pendingSubmission.maximumAmount} {pendingSubmission.quote.currency}，仅限原来的一次生成。</p><button className="mt-2 rounded border px-3 py-2 disabled:opacity-50" disabled={activeJob && !pendingSubmission.jobId} type="button" onClick={() => void act(() => generateLine(pendingSubmission.lineId))}>{pendingSubmission.jobId ? "读取原配音任务" : "继续确认原配音任务"}</button></div> : null}
+      {pendingSubmission?.unknown && (capabilities?.available || pendingSubmission.jobId) ? <div className="rounded border p-3 text-sm" role="status"><p>提交结果尚未确认。请继续确认原配音任务；本次会保留原费用确认和请求标识，不新建报价。</p><p className="mt-1">原确认上限 {pendingSubmission.maximumAmount} {pendingSubmission.quote.currency}，仅限原来的一次生成。</p><button className="mt-2 rounded border px-3 py-2 disabled:opacity-50" disabled={activeJob && !pendingSubmission.jobId} type="button" onClick={() => void act(() => generateLine(pendingSubmission.lineId))}>{pendingSubmission.jobId ? "读取原配音任务" : "继续确认原配音任务"}</button></div> : null}
       {job ? <div role="status" data-testid={job.state === "FAILED" ? "speech-job-failed" : "speech-job-status"}>
         <p>{JOB_LABEL[job.state] ?? job.state}{job.state === "FAILED" && job.errorMessage ? `：${job.errorMessage}` : job.errorMessage && job.state !== "FAILED" ? `：${job.errorMessage}` : ""}</p>
         {job.state === "FAILED" ? <p className="mt-1 text-sm text-[#B42318]">{SPEECH_SINGLE_FAILURE_DETAIL}</p> : null}
@@ -563,8 +564,8 @@ function SpeechPanelScope(props: SpeechPanelProps & { submissions: Map<string, S
         return <div key={line.lineId} className="rounded-lg border p-3">
           <p className="font-medium">第 {index + 1} 句</p><p className="mt-1 whitespace-pre-wrap">{line.displayText}</p>
           {selected ? <div className="mt-2 text-sm"><p>{selected.usable === false ? "历史选用已失效，请重新确认" : "已选用此句配音"}{selected.durationMs !== undefined ? ` · ${(selected.durationMs / 1000).toFixed(2)} 秒` : ""}</p><button className="mt-1 rounded border px-3 py-2" type="button" aria-label={`试听第 ${index + 1} 句已选配音`} onClick={() => audition(selected.takeAssetId)}>试听已选配音</button></div> : <p className="mt-2 text-sm">尚未选用配音</p>}
-          <button className="mt-2 rounded border px-3 py-2 disabled:opacity-50" disabled={!capabilities?.available || activeJob || Boolean(pendingSubmission) || !journalReady} type="button" onClick={() => void act(() => quoteLine(line.lineId))}>{selected ? "再试一版：先查看费用" : "生成本句：先查看费用"}</button>
-          {quote ? <div className="mt-2 rounded bg-[#F7F6F2] p-3 text-sm">
+          {capabilities?.available ? <button className="mt-2 rounded border px-3 py-2 disabled:opacity-50" disabled={activeJob || Boolean(pendingSubmission) || !journalReady} type="button" onClick={() => void act(() => quoteLine(line.lineId))}>{selected ? "再试一版：先查看费用" : "生成本句：先查看费用"}</button> : null}
+          {capabilities?.available && quote ? <div className="mt-2 rounded bg-[#F7F6F2] p-3 text-sm">
             <p>{quote.estimatedAmount === null ? `预计费用尚不明确（${quote.currency}）` : `预计费用 ${quote.estimatedAmount} ${quote.currency}`}</p>
             <label className="mt-2 block">本句费用上限（{quote.currency}）<input aria-label={`第 ${index + 1} 句费用上限`} className="ml-2 w-28 rounded border p-1" inputMode="decimal" value={maximumAmount} disabled={Boolean(pendingSubmission)} onChange={(event) => setCostConfirmation({ lineId: line.lineId, quoteId: quote.quoteId, inputHash: quote.inputHash, maximumAmount: event.target.value.trim(), confirmed: false, confirmedUncertain: false })} /></label>
             <p className="mt-1">费用确认只授权本句的一次生成；实际费用可能需要稍后核实。</p>

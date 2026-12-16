@@ -42,6 +42,7 @@ import {
 import { AutoCreationEngine, hashAutoCreationInput, titleWritingProviderConfigs } from "@ai-drama/providers";
 import { autoFixtureTransport, type AutoFixtureExchange, type AutoFixturePlan } from "@ai-drama/providers/title-writing-fixtures";
 import { AppModule } from "../app.module";
+import { studioWritingProviders } from "./writing-channels";
 import { createWritingCreator } from "../../test/creator-browser-acceptance";
 import { hashPassword } from "../auth/password-hash";
 import { loadApiEnv } from "../config/env";
@@ -77,7 +78,7 @@ const evidence: Record<string, unknown> = { screenshots: [] as string[], layout:
 let plan: AutoFixturePlan = {};
 const seen: AutoFixtureExchange[] = [];
 const transport = autoFixtureTransport({ seen, plan: new Proxy({}, { get: (_target, key) => (plan as Record<string | symbol, unknown>)[key] }) as AutoFixturePlan });
-const providers = titleWritingProviderConfigs({ DEEPSEEK_API_KEY: DEEPSEEK_STUB_KEY });
+const providers = studioWritingProviders(titleWritingProviderConfigs({ DEEPSEEK_API_KEY: DEEPSEEK_STUB_KEY }));
 
 function autoService(runtime: StudioRuntime): AutoCreationService {
   const store = new PostgresAutoCreationStore(runtime.pool, new TextChainService(runtime.pool));
@@ -173,6 +174,9 @@ async function viewports(name: string, ready: Locator, primary?: Locator): Promi
     (evidence.layout as unknown[]).push({ name, viewport: label, overflow, primaryInView });
     if (shotsDir) {
       const file = `${name}-${label}.png`;
+      // Capture from the top after testing the action. A scrolled full-page capture can
+      // otherwise stitch the offscreen fixed skip link over the page heading.
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
       await page.screenshot({ path: join(shotsDir, file), fullPage: true });
       (evidence.screenshots as string[]).push(file);
     }
@@ -280,7 +284,7 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     const states = await page.locator("[data-testid=auto-stages] li").evaluateAll((items) => items.map((item) => `${item.getAttribute("data-stage")}=${item.getAttribute("data-state")}`));
     expect(states).toEqual(["sources=completed", "research=completed", "directions=completed", "bible=completed", "outline=completed", "episode:1=completed", "review:1=completed"]);
     expect(await page.getByTestId("auto-quality").textContent()).toContain("不是人工审核");
-    expect(await page.getByTestId("auto-video-status").textContent()).toContain("未开始");
+    expect(await page.getByTestId("auto-video-status").textContent()).toContain("正式生图、视频和配音已暂停");
     expect(await page.getByTestId("auto-call-count").textContent()).toContain("已用 6 / 预算 12 次");
     expect(await page.getByTestId("auto-research").count()).toBe(0);
     expect(await page.getByTestId("auto-sources").count()).toBe(0);

@@ -50,8 +50,8 @@ interface Props {
   projectId: string;
   runId: string;
   autoQuote: boolean;
-  /** Frozen at start; upload mode skips quote/generate and auto-queue. */
-  storyboardSource?: "model" | "upload";
+  /** Existing model-backed runs are read-only. Their stored source is never rewritten as an upload. */
+  storyboardSource?: "model" | "upload" | "history";
   /** Frozen image provider for model mode (defaults to openai-media for older runs). */
   storyboardImageProvider?: AutoStoryboardImageProviderKey;
   refreshKey?: string | number;
@@ -59,12 +59,6 @@ interface Props {
   children?: (actions: AutoEpisodeStoryboardActions) => ReactNode;
 }
 
-function imageUnavailableText(provider: AutoStoryboardImageProviderKey): string {
-  if (provider === "dashscope-media") {
-    return "还没有接通百炼生图（qwen-image-3.0），不能生成分镜头。未接通时不会把演示素材写成真实生成。";
-  }
-  return "还没有接通 OpenAI 生图（gpt-image-2.5-sunburst），不能生成分镜头。未接通时不会把演示素材写成真实生成。";
-}
 interface QuoteRow {
   episodeNo: number;
   shot: AutoStoryboardShot;
@@ -114,6 +108,7 @@ function StoryboardScope({
   storyboardImageProvider = "openai-media",
 }: Props) {
   const uploadMode = storyboardSource === "upload";
+  const generation = storyboardSource === "model";
   const imageProvider = storyboardImageProvider === "dashscope-media" ? "dashscope-media" as const : "openai-media" as const;
   const [view, setView] = useState<AutoStoryboardView | null>(null);
   const [failure, setFailure] = useState("");
@@ -134,7 +129,7 @@ function StoryboardScope({
   const headingId = useId();
   const quoteId = useId();
   // Upload mode never auto-opens quotes.
-  const allowAutoQuote = autoQuote && !uploadMode;
+  const allowAutoQuote = autoQuote && generation;
 
   useEffect(() => {
     active.current = true;
@@ -187,7 +182,7 @@ function StoryboardScope({
         setReadFailure("");
         const waiting = allowAutoQuote && !autoStarted.current && result.imageAvailable && result.selectionAvailable;
         const working = episodesIn(result, scopeEpisodeNo).some((episode) => episode.shots.some((shot) => shot.state === "queued"));
-        follow = waiting || working || local.size > 0 || tracked.size > 0;
+        follow = waiting || working || (generation && local.size > 0) || tracked.size > 0;
         if (follow) timer = setTimeout(() => void load(), 3_000);
       } catch (caught) {
         if (live()) {
@@ -201,7 +196,7 @@ function StoryboardScope({
       controller.abort();
       if (timer) clearTimeout(timer);
     };
-  }, [projectId, runId, scopeEpisodeNo, allowAutoQuote, readTick, refreshKey]);
+  }, [projectId, runId, scopeEpisodeNo, allowAutoQuote, generation, readTick, refreshKey]);
 
   const episodes = view ? episodesIn(view, scopeEpisodeNo) : [];
   const hasUndecomposed = episodes.some((episode) => episode.blocked === "shots_not_ready");
@@ -224,7 +219,7 @@ function StoryboardScope({
 
   const available = uploadMode
     ? !!(view?.selectionAvailable && !readFailure)
-    : !!(view?.imageAvailable && view.selectionAvailable && !readFailure);
+    : !!(generation && view?.imageAvailable && view.selectionAvailable && !readFailure);
   const ready = episodes.filter((episode) => !episode.blocked).flatMap((episode) => episode.shots
     .filter((shot) => shot.state === "ready" && !pending.has(shot.shotRevisionId) && !accepted.has(shot.shotRevisionId))
     .map((shot) => ({ episode, shot })));
@@ -244,7 +239,7 @@ function StoryboardScope({
   }
 
   async function requestQuotes(targets: Target[], allEpisodes = false) {
-    if (uploadMode || !available || targets.length === 0) return;
+    if (!generation || !available || targets.length === 0) return;
     const operation = begin();
     if (!operation) return;
     setQuoteReview(null);
@@ -458,14 +453,14 @@ function StoryboardScope({
   }
 
   const openQuote = (targets: Target[], allEpisodes = false) => {
-    if (uploadMode) return;
+    if (!generation) return;
     autoStarted.current = true;
     void requestQuotes(targets, allEpisodes);
   };
-  const allAction = uploadMode ? null : <button className={writing.secondary} type="button" disabled={busy || !available || !ready.length}
+  const allAction = !generation ? null : <button className={writing.secondary} type="button" disabled={busy || !available || !ready.length}
     onClick={() => openQuote(ready, true)}>为全部集生成分镜头</button>;
   const episodeAction = (episodeNo: number) => {
-    if (uploadMode) return null;
+    if (!generation) return null;
     const targets = ready.filter((row) => row.episode.episodeNo === episodeNo);
     return <button className={writing.secondary} type="button" disabled={busy || !available || !targets.length}
       onClick={() => openQuote(targets)}>生成这一集的分镜头</button>;
@@ -474,26 +469,26 @@ function StoryboardScope({
   return <>
     {children?.({ episodeAction, allAction })}
     <section className={styles.section} aria-labelledby={headingId} aria-busy={busy} data-testid="auto-episode-storyboards"
-      data-storyboard-source={uploadMode ? "upload" : "model"}
-      data-storyboard-image-provider={uploadMode ? undefined : imageProvider}>
+      data-storyboard-source={storyboardSource}
+      data-storyboard-image-provider={generation ? imageProvider : undefined}>
       <h2 id={headingId} className={writing.sectionTitle}>分镜图</h2>
       {!view && !readFailure ? <p role="status">正在读取分镜图状态…</p> : null}
       {busy ? <p role="status">正在处理当前分镜图操作…</p> : null}
       {readFailure ? <p className={writing.warning} role="alert">{readFailure}</p> : null}
       {failure ? <p className={writing.warning} role="alert">{failure}</p> : null}
       {uploadMode && view ? <p className={writing.helper} data-testid="auto-storyboard-upload-mode-note">{formatStoryboardUploadSourceNote()}</p> : null}
-      {!uploadMode && view && !view.imageAvailable ? <p data-testid="auto-storyboard-unavailable">{imageUnavailableText(imageProvider)}</p> : null}
-      {view && !view.selectionAvailable ? <p>当前未启用分镜图选用，{uploadMode ? "上传后的保留" : "生成"}暂停。</p> : null}
-      {!uploadMode && view ? <p className={writing.helper}>{view.characterReferencesAvailable
+      {!uploadMode && view && (!generation || !view.imageAvailable) ? <p data-testid="auto-storyboard-unavailable">当前暂停生成分镜图。已有图片仍可查看。</p> : null}
+      {view && !view.selectionAvailable ? <p>当前暂停选用分镜图。</p> : null}
+      {generation && view ? <p className={writing.helper}>{view.characterReferencesAvailable
         ? "建议先定好角色外形，出图时会带入人物设定文字。"
         : "定妆图暂不可用，将按人物设定文字保持一致。"}</p> : null}
       {view ? <p className={writing.helper} data-testid="auto-storyboard-keep-note">{formatAutoStoryboardKeepIsNotReviewNote()}</p> : null}
-      {!uploadMode && view ? <p className={writing.helper}>实际费用尚未核实</p> : null}
+      {generation && view ? <p className={writing.helper}>实际费用尚未核实</p> : null}
       <div className={writing.actions}>
         {!children ? allAction : null}
         {(view || readFailure) ? <button className={writing.textLink} type="button" disabled={busy} onClick={reread}>刷新分镜图状态</button> : null}
       </div>
-      {!uploadMode && quoteReview ? (
+      {generation && quoteReview ? (
         <section className={writing.config} aria-labelledby={quoteId}>
           <h3 id={quoteId} ref={quoteHeading} tabIndex={-1}>确认分镜图报价</h3>
           {payable.length
@@ -544,7 +539,7 @@ function StoryboardScope({
                 <h4>{shot.caption}</h4>
                 <p>{canRecover ? (authorizationPending ? "费用授权待核实，尚未提交出图。" : "上次出图在创建任务前被拒绝。")
                   : waiting ? "提交结果待核实" : submitted ? "任务已受理，等待核实状态" : storyboardShotStatus[shot.state]}</p>
-                {!uploadMode && canRecover ? <>
+                {generation && canRecover ? <>
                   <p className={writing.helper}>{authorizationPending
                     ? `继续后使用原报价 ${request.maximumAmount} ${request.quote.currency}，确认授权后才提交这一镜。`
                     : `继续后沿用本镜原授权，确认金额 ${request.maximumAmount} ${request.quote.currency}。`}</p>
@@ -575,9 +570,9 @@ function StoryboardScope({
                     />
                   </label>
                 ) : null}
-                {!uploadMode && eligible && shot.state === "ready" ? <button className={writing.textLink} disabled={busy} type="button"
+                {generation && eligible && shot.state === "ready" ? <button className={writing.textLink} disabled={busy} type="button"
                   onClick={() => openQuote([{ episode, shot }])}>生成本镜 {shot.caption}</button> : null}
-                {!uploadMode && eligible && shot.state === "failed" ? <button className={writing.textLink} disabled={busy} type="button"
+                {generation && eligible && shot.state === "failed" ? <button className={writing.textLink} disabled={busy} type="button"
                   onClick={() => openQuote([{ episode, shot }])}>重试本镜 {shot.caption}</button> : null}
                 {view?.selectionAvailable && !readFailure && !episode.blocked && (shot.state === "generated" || shot.state === "kept")
                   && shot.previewAssetId !== null && shot.previewAssetId !== shot.keptAssetId ? <button className={writing.textLink} disabled={busy}

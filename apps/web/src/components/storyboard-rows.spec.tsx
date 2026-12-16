@@ -32,6 +32,7 @@ describe("storyboard editing overview", () => {
     const props = { projectId: "project", items: [shot], loading: false, hasMore: false, onMore: vi.fn(), onOpen, onArchive, onDispatched: vi.fn() };
     const view = render(<StoryboardRows {...props} currentId={null} />);
     expect(screen.getByText("清晨石铺，木牌特写")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "批量生成图片" })).toBeNull();
     expect(screen.getByRole("button", { name: "陈长渡参考图" })).toBeTruthy();
     expect(screen.getByText("已选用")).toBeTruthy();
     expect(screen.getByText("我就是陈长渡。")).toBeTruthy();

@@ -1,4 +1,4 @@
-import { WRITING_MODEL_CHANNELS, featureWritingAdapter, writingProviderForVendor } from "@ai-drama/contracts";
+import { WRITING_MODEL_CHANNELS, isActiveModelChannel, featureWritingAdapter, writingProviderForVendor } from "@ai-drama/contracts";
 import type { TitleWritingEngineDeps } from "@ai-drama/providers";
 import type { FeatureConfigService } from "../admin/feature-config.service";
 import type { TitleWritingDependencies } from "./title-writing.service";
@@ -34,6 +34,7 @@ export function writingFeatureBinding(config: FeatureConfigService | null, works
     },
     engine: {
       featureCredential: async (run) => {
+        if (!isActiveModelChannel(run.providerKey)) return null;
         const locked = await config.credentialForTask("writing", workspaceId, run.id);
         const providerKey = writingProviderForVendor(locked?.vendor ?? "");
         if (!locked || !providerKey || providerKey !== run.providerKey || locked.model !== run.model) return null;

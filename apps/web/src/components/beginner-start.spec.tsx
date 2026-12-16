@@ -36,7 +36,7 @@ describe("beginner start page", () => {
     expect(screen.queryByRole("complementary", { name: "创作流程说明" })).toBeNull();
     expect(document.querySelector("#series-start, #title-start, #script-import, #manual-start, #inspiration")).toBeNull();
     expect(screen.getByText("高级设置").closest("details")?.open).toBe(false);
-    expect(screen.getByTestId("auto-storyboard-source").closest("details")?.open).toBe(false);
+    expect(screen.queryByTestId("auto-storyboard-source")).toBeNull();
     expect(await screen.findByText(/没能读取 AI 自动创作/)).toBeTruthy();
     expect((screen.getByRole("button", { name: "开始创作" }) as HTMLButtonElement).disabled).toBe(true);
     expect(request.mock.calls.flat().join(" ")).not.toMatch(/title-runs|series-runs/);

@@ -1,8 +1,8 @@
+import { offeredWritingProviders, retiredChannel } from "./writing-channels";
 import {
   SCRIPT_BREAKDOWN_CALL_CAP,
   SCRIPT_BREAKDOWN_LIMITS,
   SCRIPT_BREAKDOWN_REQUIRED_CALLS,
-  TITLE_WRITING_PROVIDER_KEYS,
   TITLE_WRITING_PROVIDER_PREFERENCE,
   TITLE_WRITING_PROVIDER_LABELS,
   storedTitleWritingProviderLabel,
@@ -149,7 +149,7 @@ export class ScriptBreakdownService {
 
   async options(): Promise<ScriptBreakdownResult> {
     const storageReady = await this.storageReady();
-    const providers = await Promise.all(TITLE_WRITING_PROVIDER_KEYS.map(async (providerKey) => {
+    const providers = await Promise.all(offeredWritingProviders(this.deps.providers).map(async (providerKey) => {
       const config = this.deps.providers[providerKey];
       const stored = storageReady && await this.deps.store.providerStorageReady(providerKey);
       return {
@@ -234,7 +234,7 @@ export class ScriptBreakdownService {
     // frozen into the run; replays (above), resumes and recovery keep them.
     // A retired provider is refused for a new request; only a replay (answered above) may still name one.
     const providerKey = parsed.data.providerKey ?? await this.readyDefault() ?? this.deps.defaultProvider ?? TITLE_WRITING_PROVIDER_PREFERENCE[0]!;
-    if (!isActiveTitleWritingProvider(providerKey)) {
+    if (!isActiveTitleWritingProvider(providerKey) || retiredChannel(this.deps.providers, providerKey)) {
       return failure(409, "TITLE_WRITING_PROVIDER_RETIRED", { providerKey, label: TITLE_WRITING_PROVIDER_LABELS[providerKey] });
     }
     const provider = this.deps.providers[providerKey];

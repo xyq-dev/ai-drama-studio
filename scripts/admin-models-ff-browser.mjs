@@ -98,6 +98,9 @@ export async function checkFfBindings(page, output, evidence) {
   assert.equal((await live()).vendor,"ff-api");
   assert.equal((await live()).model,models[0]);
   await page.locator('[data-feature="writing"]').getByText(models[0],{exact:true}).waitFor();
+  const homeStatus = page.getByRole("region", { name: "首页自动创作" });
+  await homeStatus.getByText(/首页自动创作仅支持 DeepSeek/).waitFor();
+  assert.equal(await homeStatus.getByText("配置就绪").count(), 0);
   await shot("desktop");
   const start = page.url();
   await page.setViewportSize({width:390,height:844});
@@ -113,11 +116,14 @@ export async function checkFfBindings(page, output, evidence) {
   // Navigate away without saving. Read-only browsing cannot change the live selection.
   await page.goto(start);
   await page.getByRole("link",{name:"渠道与密钥",exact:true}).click();
-  const mini = page.locator('[data-channel="minimax"]');
-  await mini.getByRole("button",{name:"添加密钥"}).click();
-  await page.getByLabel("API Key",{exact:true}).fill("fixture-not-a-voice-key");
+  const deepseek = page.locator('[data-channel="deepseek"]');
+  await deepseek.getByRole("button", {name:"添加密钥"}).waitFor();
+  const channelIds = () => page.locator("[data-channel]").evaluateAll(items => items.map(item => item.dataset.channel));
+  assert.deepEqual(await channelIds(), ["ff-api", "deepseek"]);
+  await deepseek.getByRole("button", {name:"添加密钥"}).click();
+  await page.getByLabel("API Key", {exact: true}).fill("fake-deepseek-admin-browser-key-not-real");
   await button("保存密钥").click();
-  await mini.getByText("密钥已保存",{exact:true}).waitFor();
+  await deepseek.getByText("密钥已保存", {exact:true}).waitFor();
   await shot("mobile-channels");
   await page.setViewportSize({width:1440,height:1000});
   await shot("desktop-channels");
@@ -125,18 +131,26 @@ export async function checkFfBindings(page, output, evidence) {
   await tabs.locator('a[aria-current="page"][href="/admin/features"]').waitFor();
   assert.equal((await live()).model,models[0]);
   await expectCalls(1,1);
-  await button("配置配音").click();
-  const vendor = page.getByRole("combobox",{name:"调用渠道"});
-  assert.equal(await vendor.getByRole("option",{name:"FF API"}).count(),0);
-  await vendor.selectOption("minimax");
-  await page.getByRole("combobox",{name:"模型",exact:true}).click();
-  await page.getByRole("option",{name:/speech-2.8-hd/}).click();
-  await button("保存草稿").click();
-  await button("验证草稿").waitFor();
-  // MiniMax voice drafts can be verified. Saving the draft must not send a probe by itself.
-  assert.equal(await button("验证草稿").isDisabled(), false);
-  await button("关闭").last().click();
+  assert.equal(await button("配置配音").count(), 0);
+  assert.equal(await button("配置生图").count(), 0);
+  await button("配置编剧").click();
+  const vendor = page.getByRole("combobox", {name:"调用渠道"});
+  await vendor.waitFor();
+  const values = await vendor.locator("option").evaluateAll(items => items.filter(item => !item.disabled).map(item => item.value));
+  assert.deepEqual(values.sort(), ["deepseek", "ff-api"]);
+  await vendor.selectOption("deepseek");
+  await shot("desktop-deepseek");
+  await button("关闭面板").click();
   await expectCalls(1,1);
+  const origin = new URL(start).origin;
+  for (const path of ["ai-models/openai", "ai-models/bailian", "ai-models/anthropic", "ai-models/minimax", "media-keys"]) {
+    await page.goto(origin + "/admin/" + path);
+    await page.waitForURL(origin + "/admin/ai-models");
+    await deepseek.getByRole("button", {name:"管理密钥"}).waitFor();
+    assert.deepEqual(await channelIds(), ["ff-api", "deepseek"]);
+  }
   await page.goto(start);
+  assert.equal((await live()).model, models[0]);
+  evidence.checks.channels = { visible: ["ff-api", "deepseek"], retiredLinksRedirected: true, isolatedKeys: true };
   evidence.checks.ffApi = { model: models[0], mockDirectoryCalls:1, mockWritingCalls:1, realProviderCalls:0, costCancel:true, survivesReload:true };
 }

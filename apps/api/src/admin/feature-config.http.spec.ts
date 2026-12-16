@@ -172,14 +172,38 @@ describe("feature config HTTP boundary", () => {
   it("does not call the probe when the test body is not an explicit confirmation", async () => {
     await start();
     const operator = await login("admin");
-    const response = await request("/admin/features/storyboard/test", {
+    const response = await request("/admin/features/writing/test", {
       method: "POST",
       headers: { cookie: operator.cookie, origin: ORIGIN, "content-type": "application/json", "x-csrf-token": operator.csrf },
-      body: JSON.stringify({ expectedRevision: 1, vendor: "openai", confirmCost: false, apiKey: SECRET }),
+      body: JSON.stringify({ expectedRevision: 1, vendor: "deepseek", confirmCost: false, apiKey: SECRET }),
     });
     expect(response.status).toBe(400);
     expect(store.testDraft).not.toHaveBeenCalled();
     expect(JSON.stringify(await response.json())).not.toContain(SECRET);
+  });
+
+  it("refuses retired choices even for authenticated administrators before touching a draft or probe", async () => {
+    await start();
+    const { cookie, csrf } = await login("admin");
+    const headers = { cookie, origin: ORIGIN, "content-type": "application/json", "x-csrf-token": csrf };
+    for (const [feature, vendor] of [
+      ["writing", "bailian"], ["writing", "openai"], ["writing", "minimax"], ["writing", "google"],
+      ["storyboard", "bailian"], ["storyboard", "ff-api"], ["voice", "minimax"], ["voice", "deepseek"],
+    ]) {
+      const body = { expectedRevision: 0, vendor };
+      for (const [action, data] of [
+        ["draft", { ...body, model: "qwen-plus", secretAction: "replace", apiKey: SECRET }],
+        ["test", { ...body, confirmCost: true }], ["enable", { ...body, testToken: "tt_test_token_123456" }],
+        ...feature === "writing" ? [] : [["rollback", { expectedRevision: 0 }]],
+      ] as const) {
+        const res = await request("/admin/features/" + feature + "/" + action, {
+          method: action === "draft" ? "PUT" : "POST", headers, body: JSON.stringify(data),
+        });
+        expect(res.status).toBe(400);
+        expect(await res.text()).not.toContain(SECRET);
+      }
+    }
+    for (const spy of [store.saveDraft, store.testDraft, store.enable, store.rollback]) expect(spy).not.toHaveBeenCalled();
   });
 
   it("restricts both usage reads to staff with live usage permission", async () => {
@@ -202,7 +226,7 @@ describe("feature config HTTP boundary", () => {
     const session = await login("staff");
     const headers = { cookie: session.cookie, origin: ORIGIN, "content-type": "application/json", "x-csrf-token": session.csrf };
     const draft = (secretAction: string) => request("/admin/features/writing/draft", {
-      method: "PUT", headers, body: JSON.stringify({ expectedRevision: 0, vendor: "bailian", model: "qwen-plus", secretAction,
+      method: "PUT", headers, body: JSON.stringify({ expectedRevision: 0, vendor: "deepseek", model: "deepseek-flash", secretAction,
         ...(secretAction === "replace" ? { apiKey: SECRET } : {}) }),
     });
     const rollback = () => request("/admin/features/writing/rollback", {

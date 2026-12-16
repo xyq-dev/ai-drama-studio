@@ -103,6 +103,29 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(data["estimatedCost"]["actualCost"], "unknown")
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_retired_cli_never_opens_a_transport_or_output_even_with_old_authorization(self):
+        for command in ("run", "resume"):
+            with self.subTest(command=command), patch.dict(pilot.os.environ, {"DASHSCOPE_API_KEY": "unused"}), \
+                    patch.object(pilot, "DashScopeTransport") as transport, \
+                    patch.object(pilot, "preflight") as preflight, \
+                    contextlib.redirect_stderr(io.StringIO()) as error:
+                code = pilot.main([command, "--allow-paid", "--max-estimated-cny", "5",
+                                   "--output", str(self.root / "retired")])
+                self.assertEqual(code, 2)
+                self.assertEqual(error.getvalue().strip(), "ONLINE_MEDIA_RETIRED")
+                transport.assert_not_called()
+                preflight.assert_not_called()
+                self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_transport_has_no_network_default(self):
+        with patch.object(pilot.urllib.request, "build_opener") as opener:
+            transport = pilot.DashScopeTransport("fixture-key")
+            with self.assertRaisesRegex(pilot.PilotError, "ONLINE_MEDIA_RETIRED"):
+                transport.api("POST", pilot.IMAGE_PATH, {})
+            with self.assertRaisesRegex(pilot.PilotError, "ONLINE_MEDIA_RETIRED"):
+                transport.download(URL, self.root / "retired", 10)
+            opener.assert_not_called()
+
     def test_estimate_uses_decimal_and_conservative_chinese_billing(self):
         value = pilot.estimate(self.config)
         self.assertEqual(value["ttsBilledCharactersUpperBound"], len(pilot.DEFAULT_NARRATION) * 2)

@@ -797,20 +797,6 @@ export function exportTake(project, { jobId, outDir }) {
   return manifest;
 }
 
-export function createFetchTransport(apiKey) {
-  const key = resolveTtsApiKey({ ELEVENLABS_TTS_API_KEY: apiKey });
-  return async (request) => {
-    const response = await fetch(request.url, {
-      method: "POST",
-      headers: { ...request.headers, "xi-api-key": key },
-      body: request.body,
-      redirect: "error",
-    });
-    const bytes = Buffer.from(await response.arrayBuffer());
-    return { status: response.status, headers: Object.fromEntries(response.headers.entries()), bytes };
-  };
-}
-
 function latestQuote(project) {
   return Object.values(bucket(project).quotes).at(-1) || null;
 }
@@ -844,20 +830,14 @@ export async function handleDirectorCommand(command, values, project, env, { ass
   }
   if (command === "tts-generate") {
     const quoteId = values["quote-id"] || latestQuote(project)?.quoteId;
-    let transport;
-    let settlement = "ESTIMATED_EXTERNAL";
-    if (values.mock) {
-      if (env.ELEVENLABS_TTS_API_KEY) throw new Error("TTS_MOCK_REFUSED: unset ELEVENLABS_TTS_API_KEY before --mock");
-      settlement = "UNPAID_MOCK";
-      transport = async (request) => mockDialogueResponse(JSON.parse(request.body));
-    } else {
-      if (!values.execute) throw new Error("TTS_SUBMIT_REFUSED: pass --mock for an unpaid fixture or --execute with ELEVENLABS_TTS_API_KEY");
-      transport = createFetchTransport(resolveTtsApiKey(env));
-    }
+    if (!values.mock || values.execute) throw new Error("TTS_CHANNEL_RETIRED: only --mock is available");
+    if (env.ELEVENLABS_TTS_API_KEY) throw new Error("TTS_MOCK_REFUSED: unset ELEVENLABS_TTS_API_KEY before --mock");
+    const settlement = "UNPAID_MOCK";
+    const transport = async (request) => mockDialogueResponse(JSON.parse(request.body));
     const result = await generateScene(project, {
       quoteId, idempotencyKey: values["idempotency-key"], transport, assetDir, settlement, persist,
     });
-    return { save: true, output: { job: publicJob(result.job), reused: result.reused, submitted: result.submitted, paidCalls: settlement === "UNPAID_MOCK" ? 0 : result.submitted ? 1 : 0 } };
+    return { save: true, output: { job: publicJob(result.job), reused: result.reused, submitted: result.submitted, paidCalls: 0 } };
   }
   if (command === "tts-resume") return { save: false, output: { resume: resumeTask(project, values["job-id"]) } };
   if (command === "tts-preview") return { save: false, output: { preview: previewTake(project, values["job-id"]) } };

@@ -25,7 +25,7 @@ function refuse(reason) {
 
 const NAME_PATTERN = /^ads_title_acceptance_[a-z0-9_]{6,40}$/;
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
-const PROVIDER_HOSTS = new Set(["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "api.openai.com", "api.deepseek.com", "api.anthropic.com"]);
+const MODEL_ENDPOINT = "https://api.deepseek.com/chat/completions";
 
 if (process.env.TITLE_WRITING_ACCEPTANCE_AUTHORIZED !== "true") refuse("not authorized");
 const expectedName = process.env.TITLE_WRITING_ACCEPTANCE_DATABASE_NAME ?? "";
@@ -52,7 +52,7 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = async function acceptanceFetch(input, init) {
   const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url);
   if (LOOPBACK.has(url.hostname)) return realFetch(input, init);
-  if (PROVIDER_HOSTS.has(url.hostname)) {
+  if (url.href === MODEL_ENDPOINT) {
     return realFetch(`${controlOrigin}/model/${url.hostname}${url.pathname}`, { ...init, redirect: "manual" });
   }
   throw new TypeError("outbound network is blocked in the runtime acceptance");

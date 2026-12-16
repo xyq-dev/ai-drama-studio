@@ -2,9 +2,12 @@ import { resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockMediaAdapter } from "@ai-drama/providers";
 import { startQueueRuntime, type RuntimeHandle } from "./start-runtime";
+import type { QueueMessage } from "./bullmq-queue";
 
 const harness = vi.hoisted(() => {
   const state = {
+    handle: null as null | ((message: QueueMessage) => Promise<void>),
+    dispatchMetadata: vi.fn(async () => ({ schema: "real-media.v1", kind: "MEDIA_IMAGE" })),
     rows: [] as Array<{
       workspaceId: string;
       jobId: string;
@@ -66,6 +69,7 @@ vi.mock("@ai-drama/database", async () => {
       async continueStaleRecalculation(): Promise<boolean> { return false; }
     },
     RuntimeStore: class {
+      readJobDispatchMetadata = harness.dispatchMetadata;
       listUndispatched = async () => [];
       listOrphanQueued = async () => [];
       listExpiredRunning = async () => [];
@@ -106,7 +110,10 @@ vi.mock("./bullmq-queue", () => ({
     hasDispatch = async () => false;
     close = async () => undefined;
   },
-  startBullWorker: () => ({ on: () => undefined, close: async () => undefined }),
+  startBullWorker: (_connection: unknown, _prefix: string, handle: (message: QueueMessage) => Promise<void>) => {
+    harness.handle = handle;
+    return { on: () => undefined, close: async () => undefined };
+  },
 }));
 
 vi.mock("./local-mock-objects", () => ({
@@ -119,6 +126,8 @@ vi.mock("./local-mock-objects", () => ({
 const directory = resolve("tmp-mock-av-review");
 
 function resetHarness(): void {
+  harness.handle = null;
+  harness.dispatchMetadata.mockClear();
   harness.rows = [];
   harness.referenceRows = [];
   harness.mediaFault = null;
@@ -172,6 +181,23 @@ async function boot(options: { mockObjectDir?: string; mockImageEnabled?: boolea
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+it("never reroutes a retired real-media dispatch to Mock or a real provider", async () => {
+  resetHarness();
+  const outbound = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected provider request"));
+  const mock = vi.spyOn(MockMediaAdapter.prototype, "submit");
+  const runtime = await boot({ mockObjectDir: directory, mockImageEnabled: true });
+  try {
+    await harness.handle!({ workspaceId: "workspace", jobId: "old-media", dispatchSeq: 1 });
+    expect(harness.dispatchMetadata).toHaveBeenCalledWith("workspace", "old-media");
+    expect(mock).not.toHaveBeenCalled();
+    expect(outbound).not.toHaveBeenCalled();
+    expect(harness.failJob).not.toHaveBeenCalled();
+    expect(harness.complete).not.toHaveBeenCalled();
+  } finally {
+    await runtime.shutdown();
+  }
 });
 
 it("rejects production and a relative mock directory before creating storage", async () => {

@@ -41,6 +41,7 @@ import {
 import { SeriesWritingEngine, titleWritingProviderConfigs } from "@ai-drama/providers";
 import { seriesFixtureTransport, type SeriesFixtureExchange, type SeriesFixturePlan } from "@ai-drama/providers/title-writing-fixtures";
 import { AppModule } from "../app.module";
+import { studioWritingProviders } from "./writing-channels";
 import { createWritingCreator } from "../../test/creator-browser-acceptance";
 import { hashPassword } from "../auth/password-hash";
 import { loadApiEnv } from "../config/env";
@@ -76,7 +77,7 @@ const evidence: Record<string, unknown> = { screenshots: [] as string[], layout:
 let plan: SeriesFixturePlan = {};
 const seen: SeriesFixtureExchange[] = [];
 const transport = seriesFixtureTransport({ seen, plan: () => plan });
-const providers = titleWritingProviderConfigs({ DEEPSEEK_API_KEY: DEEPSEEK_STUB_KEY });
+const providers = studioWritingProviders(titleWritingProviderConfigs({ DEEPSEEK_API_KEY: DEEPSEEK_STUB_KEY }));
 
 function seriesService(runtime: StudioRuntime): SeriesWritingService {
   const store = new PostgresSeriesWritingStore(runtime.pool, new TextChainService(runtime.pool));
@@ -256,7 +257,8 @@ beforeAll(async () => {
   // Anonymous: a paid grant is refused before anything is written.
   const anonymous = await fetch(`${WEB}/api/v1/projects/${randomUUID()}/series/grants`, { method: "POST", headers: { origin: WEB, "content-type": "application/json" }, body: "{}" });
   expect(anonymous.status).toBe(401);
-  browser = await chromium.launch({ headless: true, channel: "chrome" });
+  const executablePath = process.env.TITLE_WRITING_ACCEPTANCE_BROWSER_PATH;
+  browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : { channel: "chrome" }) });
   context = await browser.newContext({ viewport: DESKTOP, acceptDownloads: true });
   page = await context.newPage();
   page.on("pageerror", (error) => { pageErrors.push(error.message); });
@@ -520,7 +522,7 @@ describe("series writing in a real browser (site login, built web, real API, iso
     expect(pageErrors).toEqual([]);
   }, 300_000);
 
-  it("S8: a pending grant after a refresh shows only its frozen request, keeps its frozen service when that is gone, and retries the same body and key", async () => {
+  it("S8: a frozen grant retries the same body and key, then clears after a retired provider refusal without a model call", async () => {
     await page.goto(`${WEB}/projects/${sixty}/series`, { waitUntil: "domcontentloaded" });
     await page.getByTestId("series-card").waitFor({ timeout: 30_000 });
     const view = (await (await page.request.get(`${WEB}/api/v1/projects/${sixty}/series`)).json() as { series: SeriesView }).series;
@@ -539,16 +541,22 @@ describe("series writing in a real browser (site login, built web, real API, iso
     expect(await card.getByTestId("series-preset").count()).toBe(0);
     await viewports("15-series-frozen-card", card, page.getByTestId("series-grant"));
     const sends = seen.length;
-    const posted = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/series/grants"), { timeout: 30_000 });
+    expect(await page.getByRole("button", { name: "放弃这次请求" }).isEnabled()).toBe(true);
+    const refused = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/series/grants"), { timeout: 30_000 });
     await page.getByTestId("series-grant").click();
-    const request = await posted;
+    const response = await refused;
+    expect(response.status()).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "SERIES_PROVIDER_RETIRED" } });
+    const request = response.request();
     expect(request.postDataJSON()).toEqual(frozen);
     expect(request.headers()["idempotency-key"]).toBe("frozen-grant-key");
     await page.getByTestId("series-error").waitFor({ timeout: 30_000 });
     expect(seen.length).toBe(sends);
     expect(await q<{ n: number }>("SELECT count(*)::int AS n FROM series_writing_grant WHERE idempotency_key = 'frozen-grant-key'")).toEqual([{ n: 0 }]);
-    await page.getByRole("button", { name: "放弃这次请求" }).click();
+    // A definitive 409 clears the replay. A temporary outage would have left the pending request intact.
     await page.getByTestId("series-preset").waitFor({ timeout: 20_000 });
+    expect(await page.evaluate((projectId) => window.sessionStorage.getItem(`series-writing:grant:${projectId}`), sixty)).toBeNull();
+    expect(await page.getByRole("button", { name: "放弃这次请求" }).count()).toBe(0);
     expect(await page.getByTestId("series-card-config-changed").count()).toBe(0);
     (evidence.flows as Record<string, unknown>).S8 = { frozenKeyReplayed: true };
     expect(pageErrors).toEqual([]);

@@ -2,7 +2,6 @@ import {
   JobPersistenceService,
   MockTextService,
   MediaAssetStore,
-  PersistenceError,
   RuntimeStore,
   TextChainService,
   createPostgresPool,
@@ -29,13 +28,10 @@ import { runMockSmJob } from "./mock-sm-generation";
 import { MockMediaRecovery } from "./mock-media-recovery";
 import { CharacterReferenceRecovery, runMockCharacterReferenceJob } from "./mock-character-reference";
 import { describeRecoveryError, isProcessStopping, runRecoveryModules } from "./recovery-modules";
-import { RealMediaStore, PostgresVoiceComposeStore } from "@ai-drama/database";
-import { MediaS3Client, ManagedStorageRouter, type MediaKeyVault, type RealMediaEnvironment, type ServerRealMediaRuntime, type MediaS3Configuration } from "@ai-drama/providers";
-import { refreshWorkerMediaKeys } from "./media-key-reload";
+import { PostgresVoiceComposeStore } from "@ai-drama/database";
+import { MediaS3Client, ManagedStorageRouter, type MediaS3Configuration } from "@ai-drama/providers";
 import { VOICE_COMPOSE_JOB_SCHEMA, type VoiceComposeJobSnapshot } from "@ai-drama/domain";
-import { runRealMediaJob, RealMediaRecovery, type RealMediaWorkerDependencies } from "./real-media-job";
 import { S3RealMediaObjects } from "./real-media-objects";
-import { createRealMediaMaterializer, preflightRealMediaTools, validateComfyUiSourceImageDecode } from "./real-media-materializer";
 import { runVoiceComposeJob } from "./voice-compose-job";
 
 export interface QueueRuntimeStatus {
@@ -87,7 +83,6 @@ export async function startQueueRuntime(options: {
   nodeEnv?:"development"|"test"|"production";
   realMediaSiteAuthConfigured?:boolean;
   realMediaAllowProduction?:boolean;
-  characterReferenceGate?:"legacy"|"strict";
   databaseUrl: string;
   redisUrl: string;
   leaseMs?: number;
@@ -111,15 +106,12 @@ export async function startQueueRuntime(options: {
   composeFailInsideCommit?: boolean;
   /** Receives one line per failed recovery module or reconcile pass. Defaults to stderr. */
   onRecoveryError?: (message: string) => void;
-  realMediaRuntime?: ServerRealMediaRuntime;
+  receiptReady?: boolean;
   realMediaS3?: MediaS3Configuration;
   storageSettingsEnvironment?: StorageSettingsEnvironment;
   storageWorkspaceId?: string;
   voiceComposeEnabled?: boolean;
   voiceComposeFontPath?: string;
-  /** Shared media-key vault (sibling of models.enc). Re-read before each submit so UI saves take effect. */
-  mediaKeyVault?: MediaKeyVault;
-  processMediaEnv?: RealMediaEnvironment;
 }): Promise<RuntimeHandle> {
   const nodeEnv=options.nodeEnv??process.env.NODE_ENV??"development";
   const storageOptions = storageSettingsOptions(options.storageSettingsEnvironment ?? {});
@@ -133,7 +125,7 @@ export async function startQueueRuntime(options: {
     statementTimeoutMs: 10000,
     queryTimeoutMs: 10000,
   });
-  // Resolve shared routing before queue consumers can invoke a paid provider.
+  // Resolve storage before local composition reads existing media.
   let storageAuthority: Awaited<ReturnType<typeof openStorageSettingsStore>> = null;
   try {
     if (options.realMediaS3 && options.storageWorkspaceId) storageAuthority = await openStorageSettingsStore(pool,
@@ -156,30 +148,9 @@ export async function startQueueRuntime(options: {
   const assets = new MediaAssetStore(pool);
   const mockMedia = new MockMediaAdapter();
   const objects = options.mockObjectDir ? new LocalMockObjects(options.mockObjectDir) : null;
-  const realStore = new RealMediaStore(pool, options.realMediaRuntime?.receiptCipher
-    ? { receiptCipher: options.realMediaRuntime.receiptCipher } : {});
-  const realClient = options.realMediaRuntime?.receiptCipher && options.realMediaS3
+  const realClient = realAccessAllowed && options.receiptReady && options.realMediaS3
     ? (storageAuthority ? new ManagedStorageRouter(storageAuthority, storageOptions) : new MediaS3Client(options.realMediaS3)) : null;
   const realObjects = realClient ? new S3RealMediaObjects(realClient) : null;
-  const realDependencies: RealMediaWorkerDependencies | null = realObjects && options.realMediaRuntime && options.composeWorkDir
-    ? { jobs, assets, store: realStore, objects: realObjects,characterReferenceGate:options.characterReferenceGate,
-      adapterFor: async (configuration, mode) => {
-        // Hot-reload admin-saved keys from the shared vault before every submit/query.
-        await refreshWorkerMediaKeys(options.mediaKeyVault ?? null, options.processMediaEnv ?? {}, options.realMediaRuntime!);
-        return options.realMediaRuntime!.adapterFor(configuration, mode);
-      },
-      materialize: createRealMediaMaterializer({ workDir: options.composeWorkDir }),
-      preflightLocal: () => preflightRealMediaTools({ workDir: options.composeWorkDir! }),
-      preflightComfyUi: async () => {
-        const health = await options.realMediaRuntime!.probeComfyUi();
-        if (health.status !== "ready") throw new PersistenceError(
-          health.status === "missing_dependencies" ? "COMFYUI_DEPENDENCIES_MISSING" : "COMFYUI_UNAVAILABLE",
-          "ComfyUI dependencies or connectivity changed before submission",
-        );
-      },
-      validateComfyUiSourceImage: bytes => validateComfyUiSourceImageDecode(bytes,{workDir:options.composeWorkDir!}) }
-    : null;
-  const realRecovery = realDependencies ? new RealMediaRecovery(realDependencies) : null;
   const voiceStore = new PostgresVoiceComposeStore(pool, jobs);
   const mediaRecovery = new MockMediaRecovery(jobs, assets, store, mockMedia, objects, {
     mockImageEnabled: options.mockImageEnabled === true,
@@ -199,7 +170,6 @@ export async function startQueueRuntime(options: {
       await runRecoveryModules([
         { name: "mock-media", run: () => mediaRecovery.reconcileOnce() },
         { name: "character-reference", run: () => referenceRecovery.reconcileOnce() },
-        ...(realRecovery ? [{ name: "real-media", run: () => realRecovery.reconcileOnce() }] : []),
       ], {
         running: () => status.running,
         report: (module, error) => reportRecovery(describeRecoveryError(module, error)),
@@ -212,13 +182,8 @@ export async function startQueueRuntime(options: {
     async (message: QueueMessage) => {
       const dispatch = await store.readJobDispatchMetadata(message.workspaceId, message.jobId);
       const kind = dispatch?.kind ?? null;
-      if (dispatch?.schema === "real-media.v1") {
-        // Leave the authorized Job queued for configuration repair, never fall through to Mock generation.
-        if (!realAccessAllowed || !realDependencies || !options.realMediaRuntime?.enabled) return;
-        const execution = await realStore.loadExecution(message.workspaceId, message.jobId);
-        if (execution) await runRealMediaJob(execution, realDependencies);
-        return;
-      }
+      // Old provider dispatches must never be replayed or routed to a demo adapter.
+      if (dispatch?.schema === "real-media.v1") return;
       if (kind === "MEDIA_COMPOSE") {
         const compose = await store.loadComposeJob(message.workspaceId, message.jobId);
         if (!compose) throw new Error("Compose job missed its loader");
