@@ -7,7 +7,7 @@ import {
   autoCreationNormalCalls,
   autoCreationRevisionsPerRound,
   autoCreationWorstCalls,
-  type TitleWritingProviderKey,
+  type AutoCreationProviderKey,
 } from "@ai-drama/contracts";
 import { formatAutoCreationBillingAmount, formatAutoCreationStartBillingNote } from "@ai-drama/domain/auto-creation-cost-display";
 import {
@@ -221,7 +221,7 @@ export function AutoCreationStart() {
   const [materialTitle, setMaterialTitle] = useState("");
   const [materialText, setMaterialText] = useState("");
   const [materialRights, setMaterialRights] = useState(false);
-  const [selectedProvider, setSelectedProvider] = useState<TitleWritingProviderKey | null>(null);
+  const [selectedProvider, setSelectedProvider] = useState<AutoCreationProviderKey | null>(null);
   const providerKey = selectedProvider ?? options?.defaultProvider ?? "";
   const [token, setToken] = useState("");
   const [pending, setPending] = useState<PendingAutoStart | null>(null);
@@ -515,7 +515,7 @@ export function AutoCreationStart() {
               <>
                 <label className={styles.label} htmlFor="auto-provider">模型服务</label>
                 <select id="auto-provider" className={styles.input} value={shown.providerKey} disabled={locked}
-                  onChange={(event) => setSelectedProvider(event.target.value as TitleWritingProviderKey)}>
+                  onChange={(event) => setSelectedProvider(event.target.value as AutoCreationProviderKey)}>
                   {strayProvider ? <option value={shown.providerKey} disabled>{options?.providers.find((item) => item.providerKey === shown.providerKey)?.label ?? shown.providerKey}{shown.providerKey ? "（暂不可用）" : "原请求未指定"}</option> : null}
                   {readyProviders.map((item) => <option key={item.providerKey} value={item.providerKey}>{item.label}</option>)}
                 </select>

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   MEDIA_KEY_SLOTS,
+  adminBailianSpeechUpdateSchema,
   adminMediaKeyUpdateSchema,
   mediaKeySlotSchema,
 } from "./admin-media-keys";
@@ -30,5 +31,19 @@ describe("admin media key contracts", () => {
     expect(adminMediaKeyUpdateSchema.safeParse({ ...base, slot: "OPENAI_API_KEY" }).success).toBe(false);
     expect(adminMediaKeyUpdateSchema.safeParse({ ...base, expectedRevision: -1 }).success).toBe(false);
     expect(adminMediaKeyUpdateSchema.safeParse({ ...base, enabled: true }).success).toBe(false);
+  });
+
+  it("keeps creator speech credentials paired and forbids Token Plan credentials on both routes", () => {
+    const speech = { expectedRevision: 0, workspaceId: "ws-beijing", apiKey: "synthetic-test-only" };
+    expect(adminBailianSpeechUpdateSchema.safeParse(speech).success).toBe(true);
+    for (const patch of [
+      { workspaceId: "https://bad.example" }, { workspaceId: "ws/unsafe" }, { workspaceId: "sk-wrong-key" },
+      { workspaceId: speech.apiKey }, { workspaceId: undefined }, { apiKey: "sk-sp-test-only" },
+      { apiKey: "key with spaces" }, { apiKey: undefined }, { expectedRevision: -1 }, { speechSelected: true },
+    ]) {
+      expect(adminBailianSpeechUpdateSchema.safeParse({ ...speech, ...patch }).success).toBe(false);
+    }
+    expect(adminMediaKeyUpdateSchema.safeParse({ ...base, secretAction: "replace", apiKey: "sk-sp-test-only" }).success).toBe(false);
+    expect(mediaKeySlotSchema.safeParse("DASHSCOPE_TTS_API_KEY").success).toBe(false);
   });
 });

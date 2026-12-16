@@ -66,6 +66,51 @@ describe("admin bootstrap boundary", () => {
 });
 
 describe.skipIf(process.platform === "win32")("managed models runtime (real encrypted file, no DB/model calls)", () => {
+  it.each([
+    ["storyboard", "qwen-image-3.0"],
+    ["video", "wan2.6-i2v-flash"],
+    ["voice", "qwen3-tts-flash"],
+  ] as const)("checks only the %s credential and its exact model by metadata GET", async (kind, model) => {
+    const { env, bootstrap } = await fixture();
+    const network = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      success: true, output: { permissions: [{ model, permissions: { inference: true } }] },
+    }));
+    const service = await AdminModelsService.open(env, bootstrap, async () => true, undefined, null, network);
+    const apiKey = kind === "voice" ? "sk-synthetic-speech" : "sk-synthetic-media";
+    const workspaceId = "llm-fixture";
+    // Only a legacy, unscoped image/video profile may supply its workspace for this check alone.
+    const read = vi.fn(async () => ({ revision: 4, apiKey, workspaceId: kind === "voice" ? workspaceId : null }));
+    const result = await service.checkBailianMedia({ kind, expectedRevision: 4, workspaceId }, read);
+    expect(read.mock.calls).toEqual([[kind], [kind]]);
+    expect(result).toEqual({ revision: 4, model, status: "listed" });
+    expect(network).toHaveBeenCalledTimes(1);
+    expect(network).toHaveBeenCalledWith(
+      "https://llm-fixture.cn-beijing.maas.aliyuncs.com/api/v1/models/permissions?model=" + model + "&authorization_scope=AUTHORIZED&action=INFERENCE",
+      expect.objectContaining({ method: "GET", redirect: "error", cache: "no-store",
+        headers: expect.objectContaining({ authorization: "Bearer " + apiKey }) }),
+    );
+  });
+
+  it("blocks stale, unconfigured or mismatched media checks and discards evidence after rotation", async () => {
+    const { env, bootstrap } = await fixture();
+    const network = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      success: true, output: { permissions: [{ model: "qwen3-tts-flash", permissions: { inference: true } }] },
+    }));
+    const service = await AdminModelsService.open(env, bootstrap, async () => true, undefined, null, network);
+    const input = { kind: "voice", expectedRevision: 1, workspaceId: "llm-voice" } as const;
+    const saved = { revision: 1, apiKey: "sk-synthetic-speech", workspaceId: input.workspaceId };
+    for (const patch of [{ revision: 2 }, { workspaceId: "llm-other" }]) {
+      await expect(service.checkBailianMedia(input, async () => ({ ...saved, ...patch }))).rejects.toMatchObject({ status: 409 });
+    }
+    for (const patch of [{ apiKey: null }, { workspaceId: null }, { apiKey: input.workspaceId }]) {
+      await expect(service.checkBailianMedia(input, async () => ({ ...saved, ...patch }))).rejects.toMatchObject({ status: 400 });
+    }
+    expect(network).not.toHaveBeenCalled();
+    const rotated = vi.fn().mockResolvedValueOnce(saved).mockResolvedValue({ ...saved, apiKey: "sk-synthetic-rotated" });
+    await expect(service.checkBailianMedia(input, rotated)).rejects.toMatchObject({ code: "ADMIN_CONFIG_CONFLICT" });
+    expect(network).toHaveBeenCalledTimes(1);
+  });
+
   it("makes only explicitly managed channel credentials available to other feature drafts and respects clear", async () => {
     const { env, bootstrap } = await fixture();
     const svc = await AdminModelsService.open(env, bootstrap, async () => true);
@@ -339,22 +384,22 @@ describe("supplier model selections and catalog checks", () => {
     expect(network).not.toHaveBeenCalled();
   });
 
-  it("saves a Beijing workspace with its regular key, rejects replacements atomically and never changes the active provider", async () => {
+  it.each(["qwen-plus", "qwen4-max", "qwen3.6-flash"])("saves a Beijing workspace for %s, rejects replacements atomically and never changes the active provider", async (model) => {
     const { env, bootstrap } = await fixture();
     const network = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
-      success: true, output: { permissions: [{ model: "qwen-plus", permissions: { inference: true } }] },
+      success: true, output: { permissions: [{ model, permissions: { inference: true } }] },
     }));
     const open = () => AdminModelsService.open(env, bootstrap, async () => true, undefined, null, network);
     const service = await open();
     const active = service.runtimeSettings();
     expect(await service.vendor("bailian")).toMatchObject({ model: null, workspaceId: null });
-    const selection = { channel: "bailian-cn", model: "qwen-plus" };
+    const selection = { channel: "bailian-cn", model };
     const update = { ...selection, expectedRevision: 0, secretAction: "replace" as const,
       apiKey: "sk-synthetic-regular", workspaceAction: "replace" as const, workspaceId: "llm-fixture" };
     await expect(service.saveVendor("bailian", { ...update, workspaceId: "other.example.com" }))
       .rejects.toMatchObject({ status: 400, code: "ADMIN_CONFIG_BAILIAN_WORKSPACE_FORMAT" });
     const saved = await service.saveVendor("bailian", update);
-    expect(saved).toMatchObject({ revision: 1, model: "qwen-plus", workspaceId: "llm-fixture" });
+    expect(saved).toMatchObject({ revision: 1, model, workspaceId: "llm-fixture" });
     expect(JSON.stringify(saved)).not.toContain(update.apiKey);
     await expect(service.saveVendor("bailian", { ...update, expectedRevision: 1, apiKey: "sk-sp-refused-while-rotating" }))
       .rejects.toMatchObject({ status: 400, code: "ADMIN_CONFIG_BAILIAN_PLAN_KEY" });

@@ -41,6 +41,7 @@ function backend() {
   return {
     view: vi.fn(async () => VIEW),
     updateSlot: vi.fn(async () => ({ ...VIEW, savedRevision: 1, source: "managed" as const })),
+    updateBailianSpeech: vi.fn(async () => ({ ...VIEW, savedRevision: 1, source: "managed" as const })),
   };
 }
 
@@ -151,6 +152,31 @@ describe("administrator media keys real HTTP boundary (site login)", () => {
       body: JSON.stringify({ expectedRevision: 0, slot: "MINIMAX_API_KEY", secretAction: "clear" }),
     });
     expect(noCsrf.status).toBe(403);
+    expect(store.updateSlot).not.toHaveBeenCalled();
+  });
+
+  it("protects dedicated speech settings with operator auth, CSRF, JSON shape and no-store", async () => {
+    await start();
+    const session = await signedIn();
+    const headers = { cookie: session.cookie, origin: ORIGIN, "x-csrf-token": session.csrf, "content-type": "application/json" };
+    const input = { expectedRevision: 0, apiKey: SECRET, workspaceId: "ws-voice" };
+    const save = (patch: Record<string, unknown>, options: HeadersInit = headers) =>
+      request("/admin/media-keys/bailian-speech", { method: "PUT", headers: options, body: JSON.stringify({ ...input, ...patch }) });
+    expect((await save({}, { origin: ORIGIN })).status).toBe(401);
+    expect((await save({}, { ...headers, "x-csrf-token": "invalid" })).status).toBe(403);
+    expect((await save({}, { ...headers, origin: "https://bad.example.test" })).status).toBe(403);
+    expect((await save({}, { ...headers, "content-type": "text/plain" })).status).toBe(415);
+    for (const patch of [{ workspaceId: "invalid.example" }, { apiKey: "sk-sp-test-only" }, { enable: true }]) {
+      const response = await save(patch);
+      expect(response.status).toBe(400);
+      expect(await response.text()).not.toMatch(/synthetic-media|sk-sp-test/);
+    }
+    expect(store.updateBailianSpeech).not.toHaveBeenCalled();
+    const saved = await save({});
+    expect(saved.status).toBe(200);
+    expect(saved.headers.get("cache-control")).toBe("private, no-store");
+    expect(await saved.text()).not.toContain(SECRET);
+    expect(store.updateBailianSpeech).toHaveBeenCalledWith(input);
     expect(store.updateSlot).not.toHaveBeenCalled();
   });
 });

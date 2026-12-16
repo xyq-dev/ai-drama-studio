@@ -17,6 +17,8 @@ const { Module } = require("@nestjs/common");
 const { NestFactory } = require("@nestjs/core");
 const { loadApiEnv } = require(join(root, "apps/api/dist/config/env.js"));
 const { adminBootstrap } = require(join(root, "apps/api/dist/admin/admin-bootstrap.js"));
+const { AdminMediaKeysService } = require(join(root, "apps/api/dist/admin/admin-media-keys.service.js"));
+const { AdminMediaKeysController, ADMIN_MEDIA_KEYS_SERVICE } = require(join(root, "apps/api/dist/admin/admin-media-keys.controller.js"));
 const { AdminModelsService } = require(join(root, "apps/api/dist/admin/admin-models.service.js"));
 const { AdminModelsController, ADMIN_MODELS_SERVICE } = require(
   join(root, "apps/api/dist/admin/admin-models.controller.js"),
@@ -37,7 +39,7 @@ const { SiteAuth } = require(join(root, "apps/api/dist/auth/site-auth.js"));
 const { hashPassword } = require(join(root, "apps/api/dist/auth/password-hash.js"));
 const { featureWritingProbe } = require(join(root, "apps/api/dist/admin/feature-writing-probe.js"));
 const { legacyLiveFor, legacySecretFor } = require(join(root, "apps/api/dist/admin/feature-config.legacy.js"));
-const { BAILIAN_COMPATIBLE_BASE_URL, WRITING_MODEL_CHANNELS } = require("@ai-drama/contracts");
+const { BAILIAN_MEDIA_MODELS, BAILIAN_COMPATIBLE_BASE_URL, WRITING_MODEL_CHANNELS } = require("@ai-drama/contracts");
 const { DEEPSEEK_CHAT_COMPLETIONS_URL, InMemoryTitleWritingStore } = require("@ai-drama/providers");
 
 const password = process.env.ADMIN_MODELS_TEST_PASSWORD;
@@ -147,7 +149,7 @@ async function isolatedModelList(input, init) {
     if (url.searchParams.get("authorization_scope") !== "AUTHORIZED" || url.searchParams.get("action") !== "INFERENCE") {
       throw new Error("Expected an inference authorization lookup.");
     }
-    const permissions = WRITING_MODEL_CHANNELS.bailian.models
+    const permissions = [...WRITING_MODEL_CHANNELS.bailian.models, ...Object.values(BAILIAN_MEDIA_MODELS).map(id => ({id}))]
       .filter(({ id }) => id === url.searchParams.get("model"))
       .map(({ id }) => ({ model: id, permissions: { inference: true } }));
     return Response.json({ success: true, output: { permissions } });
@@ -157,6 +159,10 @@ async function isolatedModelList(input, init) {
   return Response.json({ data: models.map(({ id }) => ({ id })) });
 }
 const backend = await AdminModelsService.open(env, bootstrap, async () => true, undefined, null, isolatedModelList);
+const media = await AdminMediaKeysService.open(bootstrap, {
+  REAL_MEDIA_PRICE_VERSION: "fixture", DASHSCOPE_MEDIA_PRICE_IMAGE: "0.2",
+  DASHSCOPE_MEDIA_PRICE_TTS_CHARACTER: "0.0001", REAL_MEDIA_VOICE_PROVIDER: "dashscope-media",
+}, null);
 const featureVault = await FeatureConfigVault.open({
   path: featureVaultPath(bootstrap.path),
   masterKey: bootstrap.masterKey,
@@ -180,9 +186,11 @@ const featureConfig = await FeatureConfigService.open({
     },
     secret: async (feature, vendor) => legacySecretFor(feature, vendor, backend.runtimeSettings(), null),
     vendorSecret: async (feature, vendor) =>
+      vendor === "bailian" && feature !== "writing" ? (await media.bailianCredential(feature)).apiKey :
       feature === "writing" && Object.hasOwn(WRITING_MODEL_CHANNELS, vendor) ? backend.vendorSecret(vendor) : null,
   },
   policy: {
+    bailianMedia: async (feature) => ({ ...await media.bailianCredential(feature), speechSelected: true }),
     bailianWritingStorageReady: async () => writingStore.bailianStorageReady(),
     writingAllowlist: async (vendor) => vendor === "openai" ? backend.runtimeSettings().providers.openai.models : null,
   },
@@ -197,8 +205,9 @@ const siteAuth = {
 class IsolatedModule {}
 Module({
   imports: [AuthModule.register(env, siteAuth)],
-  controllers: [AdminModelsController, FeatureConfigController],
+  controllers: [AdminModelsController, AdminMediaKeysController, FeatureConfigController],
   providers: [
+    { provide: ADMIN_MEDIA_KEYS_SERVICE, useValue: media },
     { provide: ADMIN_MODELS_SERVICE, useValue: backend },
     { provide: FEATURE_CONFIG_SERVICE, useValue: featureConfig },
   ],
@@ -206,6 +215,7 @@ Module({
 const app = await NestFactory.create(IsolatedModule, { logger: false });
 app.use("/api/v1/admin", (_req, response, next) => {
   setAdminResponseHeaders(response);
+  response.setHeader("X-Isolated-Models", "local-temporary-storage");
   next();
 });
 app.useBodyParser("json", { limit: "300kb" });

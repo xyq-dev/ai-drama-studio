@@ -15,6 +15,8 @@ export class FeatureApiError extends Error {
 }
 
 const CODE_COPY: Record<string, string> = {
+  FEATURE_BAILIAN_MEDIA_CONFIG: "请先在阿里云百炼保存本功能对应的密钥和工作空间，再重新绑定。",
+  FEATURE_BAILIAN_SPEECH_DISABLED: "请先由运维启用百炼逐句配音通道。",
   FEATURE_BAILIAN_PLAN_KEY: BAILIAN_PLAN_KEY_MESSAGE,
   FEATURE_WRITING_STORAGE_UNAVAILABLE: "编剧存储尚未就绪，请联系运维",
   FEATURE_VENDOR_KEY_REQUIRED: "请先在渠道设置中保存密钥。",

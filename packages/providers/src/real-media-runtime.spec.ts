@@ -41,6 +41,21 @@ describe("ComfyUI environment configuration", () => {
   });
 });
 describe("real media configuration and encrypted receipts", () => {
+  it("does not submit or poll legacy media jobs with Token Plan credentials", async () => {
+    const original = new ServerRealMediaRuntime(workspaceId, configured, true);
+    const video = (await original.configurationFor("video.generate"))!;
+    const runtime = new ServerRealMediaRuntime(workspaceId, {
+      ...configured, DASHSCOPE_MEDIA_API_KEY: "sk-sp-test-only", REAL_MEDIA_VOICE_PROVIDER: "dashscope-media",
+      DASHSCOPE_TTS_WORKSPACE_ID: "ws-test", DASHSCOPE_TTS_API_KEY: "sk-sp-speech-only",
+    }, true);
+    for (const capability of ["image.generate", "audio.tts", "video.generate"] as const) {
+      expect(await runtime.configurationFor(capability)).toBeNull();
+    }
+    expect(await runtime.configurationFor("audio.tts", "creator")).toBeNull();
+    await expect(runtime.adapterFor(video, "submit")).rejects.toThrow("REAL_MEDIA_CREDENTIAL_VERSION_UNAVAILABLE");
+    await expect(runtime.adapterFor(video, "query")).rejects.toThrow("REAL_MEDIA_CREDENTIAL_VERSION_UNAVAILABLE");
+  });
+
   it("is disabled by default and ignores file-only production permission and secrets", async () => {
     const env = loadRealMediaEnvironment({}, configured);
     expect(env.REAL_MEDIA_RECEIPT_KEY).toBeUndefined();
@@ -311,6 +326,14 @@ describe("independent minimax speech configuration", () => {
 describe("creator Bailian credential isolation", () => {
   const dedicated = { ...configured, REAL_MEDIA_VOICE_PROVIDER: "dashscope-media",
     DASHSCOPE_TTS_API_KEY: "test-voice-credential", DASHSCOPE_TTS_WORKSPACE_ID: "ws-example" };
+  it("never uses a misplaced key as a workspace hostname or falls back to a different target", async () => {
+    const runtime = new ServerRealMediaRuntime(workspaceId, {
+      ...dedicated, DASHSCOPE_IMAGE_WORKSPACE_ID: dedicated.DASHSCOPE_TTS_API_KEY,
+      DASHSCOPE_TTS_WORKSPACE_ID: "ws-" + dedicated.DASHSCOPE_MEDIA_API_KEY,
+    }, true);
+    expect(await runtime.configurationFor("image.generate")).toBeNull();
+    expect(await runtime.configurationFor("audio.tts", "creator")).toBeNull();
+  });
   it("only accepts the explicit selector and workspace in the server process", () => {
     expect(loadRealMediaEnvironment({}, dedicated).REAL_MEDIA_VOICE_PROVIDER).toBeUndefined();
     expect(loadRealMediaEnvironment({}, dedicated).DASHSCOPE_TTS_WORKSPACE_ID).toBeUndefined();

@@ -57,9 +57,11 @@ export type TitleWritingV1LeftOutProviderKey = (typeof TITLE_WRITING_V1_LEFT_OUT
 /** Original providers, including retired providers whose historical runs remain readable. */
 export const TITLE_WRITING_STORED_PROVIDER_KEYS = [...TITLE_WRITING_PROVIDER_KEYS, ...TITLE_WRITING_RETIRED_PROVIDER_KEYS] as const;
 export type TitleWritingStoredProviderKey = (typeof TITLE_WRITING_STORED_PROVIDER_KEYS)[number];
-export const TITLE_WRITING_START_PROVIDER_KEYS = [...TITLE_WRITING_STORED_PROVIDER_KEYS, FF_API_WRITING_PROVIDER_KEY] as const;
+export const BAILIAN_WRITING_PROVIDER_KEY = "bailian" as const;
+export const TITLE_WRITING_START_PROVIDER_KEYS = [...TITLE_WRITING_STORED_PROVIDER_KEYS, FF_API_WRITING_PROVIDER_KEY, BAILIAN_WRITING_PROVIDER_KEY] as const;
 export type TitleWritingStartProviderKey = (typeof TITLE_WRITING_START_PROVIDER_KEYS)[number];
 export function storedTitleWritingProviderLabel(providerKey: string): string {
+  if (providerKey === BAILIAN_WRITING_PROVIDER_KEY) return "阿里云百炼";
   if (providerKey === FF_API_WRITING_PROVIDER_KEY) return WRITING_MODEL_CHANNELS[FF_API_WRITING_PROVIDER_KEY].label;
   if ((TITLE_WRITING_STORED_PROVIDER_KEYS as readonly string[]).includes(providerKey)) {
     return TITLE_WRITING_PROVIDER_LABELS[providerKey as TitleWritingStoredProviderKey];
@@ -85,7 +87,6 @@ export const DEEPSEEK_PROVIDER_ADAPTER = "deepseek.chat-completions.v1" as const
  * Feature-config writing uses these adapter ids. They are not the retired `qwen` provider key.
  * Bailian is a new stored key (`bailian`); historical qwen rows stay readable and are never sent.
  */
-export const BAILIAN_WRITING_PROVIDER_KEY = "bailian" as const;
 export const BAILIAN_AI_SDK_ADAPTER = "bailian.ai-sdk.v1" as const;
 export const DEEPSEEK_AI_SDK_ADAPTER = "deepseek.ai-sdk.v1" as const;
 export const QWEN_PLUS_MODEL = WRITING_MODEL_CHANNELS.bailian.models[0].id;
@@ -608,7 +609,7 @@ export const titleWritingResumeSchema = z.object({
 }).strict();
 export type TitleWritingResume = z.infer<typeof titleWritingResumeSchema>;
 
-export type TitleWritingChoice = TitleWritingProviderKey | typeof FF_API_WRITING_PROVIDER_KEY;
+export type TitleWritingChoice = TitleWritingProviderKey | typeof FF_API_WRITING_PROVIDER_KEY | typeof BAILIAN_WRITING_PROVIDER_KEY;
 
 export interface TitleWritingProviderOption<Key extends TitleWritingChoice = TitleWritingProviderKey> {
   providerKey: Key;
@@ -632,11 +633,8 @@ export interface TitleWritingOptionsView {
   /** Authenticated creator requests require writing quota before creating a work. */
   viewerIsCreator?: boolean;
   /**
-   * The provider new tasks will use. An enabled, storage-writable feature-config binding is reported when it is a
-   * process provider (DeepSeek included) or FF API, so an unready process default does not block the creation page. Bailian
-   * stays off this list: with no ready process default the value is null and the server lock chooses. Otherwise this
-   * is the configured default even when it cannot be used now, else the first ready provider. A configured default
-   * that is not ready is not replaced by another process provider unless that enabled binding will serve new tasks.
+   * Enabled feature-only providers (Bailian and FF API) expose only the locked choice. Otherwise report the
+   * enabled process binding, configured process default or first ready provider in preference order.
    */
   defaultProvider: TitleWritingChoice | null;
   providers: TitleWritingProviderOption<TitleWritingChoice>[];

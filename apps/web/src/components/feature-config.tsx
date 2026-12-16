@@ -113,9 +113,29 @@ function formError(caught: unknown) {
 }
 
 export function FeatureConfig() {
+  const access = useOperatorGate();
+  return <FeatureControls access={access} />;
+}
+
+export interface BailianBindings {
+  view: FeatureConfigView | null;
+  failed: boolean;
+  refresh: () => Promise<void>;
+  configure: (target: FeatureKey) => void;
+}
+
+/** The channel page reuses the standard draft, charge consent, receipt and enable flow. */
+export function FeatureControls({ access, embedded }: {
+  access: ReturnType<typeof useOperatorGate>;
+  embedded?: {
+    defaultModel: string | null;
+    editKey: (target: FeatureKey) => void;
+    render: (bindings: BailianBindings) => ReactNode;
+  };
+}) {
   const client = useMemo(() => createFeatureConfigClient(), []);
-  const { gate, reload } = useOperatorGate();
-  const [initial] = useState(readSelection);
+  const { gate, reload } = access;
+  const [initial] = useState(() => embedded ? { feature: null, vendor: null, model: null } : readSelection());
   const [chosen, setChosen] = useState<FeatureKey | null>(initial.feature);
   const [vendor, setVendor] = useState<FeatureVendor | null>(initial.vendor);
   const [editing, setEditing] = useState(Boolean(initial.model));
@@ -170,7 +190,8 @@ export function FeatureConfig() {
     const epoch = ++viewEpoch.current;
     try {
       const next = await client.view();
-      if (epoch === viewEpoch.current) acceptView(next);
+      if (!Array.isArray(next?.features)) throw new Error("Invalid feature settings");
+      if (epoch === viewEpoch.current) { setFailed(false); acceptView(next); }
     } catch {
       if (epoch === viewEpoch.current) setFailed(true);
     }
@@ -255,7 +276,7 @@ export function FeatureConfig() {
     setEditing(true);
     setDialog(null);
     setError(null);
-    replaceSelection(feature, next);
+    if (!embedded) replaceSelection(feature, next);
   }
 
   function cancelEdit() {
@@ -265,7 +286,7 @@ export function FeatureConfig() {
     setVendor(priorVendor.current);
     setEditing(false);
     setError(null);
-    replaceSelection(feature, priorVendor.current);
+    if (!embedded) replaceSelection(feature, priorVendor.current);
   }
 
   function beginConfigure(target: FeatureKey) {
@@ -277,14 +298,16 @@ export function FeatureConfig() {
       (entry) => entry.connected && entry.vendor === priorVendor.current,
     );
     const current = row.slots.find((entry) => entry.connected && entry.vendor === row.live?.vendor);
-    const next = (preferred ?? pendingDraft(row) ?? current)?.vendor ?? null;
+    const next = embedded ? "bailian" : (preferred ?? pendingDraft(row) ?? current)?.vendor ?? null;
     setChosen(target);
     setVendor(next);
     setRebind(false);
-    setEditedModel(null);
+    const channel = row.slots.find((entry) => entry.connected && entry.vendor === next);
+    const preset = target === "writing" ? embedded?.defaultModel : channel?.models[0]?.id;
+    setEditedModel(embedded && !channel?.model && preset && channel?.models.some((entry) => entry.id === preset) ? preset : null);
     setEditing(true);
     setError(null);
-    replaceSelection(target, next);
+    if (!embedded) replaceSelection(target, next);
   }
 
   async function save() {
@@ -303,7 +326,7 @@ export function FeatureConfig() {
       acceptView(next);
       if (selectionVersion.current !== version) return;
       priorVendor.current = slot.vendor;
-      replaceSelection(feature, slot.vendor);
+      if (!embedded) replaceSelection(feature, slot.vendor);
       setEditedModel(null);
       setRebind(false);
     } catch (caught) {
@@ -373,6 +396,8 @@ export function FeatureConfig() {
     }
   }
 
+  const panel = embedded?.render({ view, failed, refresh, configure: beginConfigure });
+  if (embedded && (!view || !card)) return <>{panel}</>;
   if (gate !== "ready") {
     return (
       <AdminFrame>
@@ -381,7 +406,7 @@ export function FeatureConfig() {
       </AdminFrame>
     );
   }
-  if (failed) {
+  if (failed && !embedded) {
     return (
       <AdminFrame>
         <AiModelsHeader current="features" />
@@ -405,11 +430,8 @@ export function FeatureConfig() {
     );
   }
 
-  return (
-    <AdminFrame>
-      <AiModelsHeader current="features" />
-      <AutoCreationStatus />
-      <FeatureBindings view={view} selected={feature} onEdit={beginConfigure} />
+  const dialogs = (
+    <>
       {editing && card ? (
         <div className={`${styles.modal} ${styles.drawerBackdrop}`} hidden={Boolean(dialog)}>
           <div
@@ -425,6 +447,7 @@ export function FeatureConfig() {
               model={model}
               rebind={rebind}
               busy={busy}
+              editChannelKey={embedded ? () => { cancelEdit(); embedded.editKey(feature); } : undefined}
               onVendor={selectVendor}
               onModel={(value) => {
                 selectionVersion.current++;
@@ -557,6 +580,15 @@ export function FeatureConfig() {
           </div>
         </div>
       ) : null}
+    </>
+  );
+  if (embedded) return <>{panel}{dialogs}</>;
+  return (
+    <AdminFrame>
+      <AiModelsHeader current="features" />
+      <AutoCreationStatus />
+      <FeatureBindings view={view} selected={feature} onEdit={beginConfigure} />
+      {dialogs}
       <AdminCreatorSkills client={client} onUpdated={refresh} />
     </AdminFrame>
   );
@@ -568,7 +600,7 @@ function channelLabel(vendor: string, label: string) {
   return label;
 }
 
-function FeatureGlyph({ feature }: { feature: FeatureKey }) {
+export function FeatureGlyph({ feature }: { feature: FeatureKey | "video" }) {
   return (
     <span className={styles.glyph} data-icon={feature} aria-hidden="true">
       {feature === "voice" ? (
@@ -585,7 +617,7 @@ function FeatureGlyph({ feature }: { feature: FeatureKey }) {
           <path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4" />
         </svg>
       ) : (
-        <Icon size={21} name={{ writing: "script-manual", storyboard: "images" }[feature]} />
+        <Icon size={21} name={{ writing: "script-manual", storyboard: "images", video: "list-video" }[feature]} />
       )}
     </span>
   );
@@ -698,6 +730,7 @@ function Editor({
   model,
   rebind,
   busy,
+  editChannelKey,
   onVendor,
   onModel,
   onRebind,
@@ -710,6 +743,7 @@ function Editor({
   model: string;
   rebind: boolean;
   busy: string;
+  editChannelKey?: (() => void) | undefined;
   onVendor: (vendor: FeatureVendor) => void;
   onModel: (model: string) => void;
   onRebind: () => void;
@@ -758,7 +792,7 @@ function Editor({
           <select
             value={slot?.vendor ?? ""}
             onChange={(event) => onVendor(event.target.value as FeatureVendor)}
-            disabled={busy === "save"}
+            disabled={Boolean(editChannelKey) || busy === "save"}
           >
             <option value="" disabled>
               请选择渠道
@@ -807,7 +841,11 @@ function Editor({
                 ) : (
                   <span>尚未添加</span>
                 )}
-                <a href={channelHref}>{hasKey ? "管理密钥" : "配置密钥"}</a>
+                {editChannelKey ? (
+                  <button type="button" className={styles.rebind} disabled={Boolean(busy)} onClick={editChannelKey}>
+                    {hasKey ? "管理密钥" : "配置密钥"}
+                  </button>
+                ) : <a href={channelHref}>{hasKey ? "管理密钥" : "配置密钥"}</a>}
               </div>
               {slot.vendorKeyChanged && (
                 <label className={styles.useLatest}>

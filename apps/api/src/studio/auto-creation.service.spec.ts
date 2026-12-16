@@ -5,11 +5,11 @@ import { AUTO_CREATION_CHECKS_VERSION, AUTO_CREATION_PROMPT_VERSION, autoCreatio
 import { PersistenceError } from "@ai-drama/database";
 import type { AutoOfficialVideoProbe, AutoOfficialVoiceProbe, AutoStoryboardImageProbe, FetchedPage } from "@ai-drama/domain";
 import { AutoCreationEngine, InMemoryAutoCreationStore, hashAutoCreationInput, titleWritingProviderConfigs, type TitleWritingProviderEnv } from "@ai-drama/providers";
-import { autoFixtureTransport, type AutoFixtureExchange, type AutoFixturePlan } from "@ai-drama/providers/title-writing-fixtures";
+import { autoFixtureAnswer, autoFixtureTransport, type AutoFixtureExchange, type AutoFixturePlan } from "@ai-drama/providers/title-writing-fixtures";
 import { hashPassword } from "../auth/password-hash";
 import { SiteAuth } from "../auth/site-auth";
 import { AutoCreationController } from "./auto-creation.controller";
-import { AutoCreationService } from "./auto-creation.service";
+import { AutoCreationService, type AutoCreationDependencies } from "./auto-creation.service";
 import type { RealMediaConfiguration } from "@ai-drama/contracts";
 
 /** The automatic creation API boundary against the in-process store and the model double (no network, no database). */
@@ -39,7 +39,8 @@ interface Setup {
   mediaImageProbe?: () => Promise<AutoStoryboardImageProbe>;
   mediaVoiceProbe?: () => Promise<AutoOfficialVoiceProbe>;
   mediaVideoProbe?: () => Promise<AutoOfficialVideoProbe>;
-  featureWritingLock?: () => Promise<{ providerKey: TitleWritingProviderKey | "bailian" | "ff-api"; model: string; configVersion: string; credentialRef?: string; apiKey?: string; modelUnavailable?: boolean } | null>;
+  featureWritingLock?: AutoCreationDependencies["featureWritingLock"];
+  sdkFetch?: typeof fetch;
   featureWritingCommit?: (input: { runId: string }) => Promise<void>;
   featureCredential?: (run: { id: string; providerKey: string; model: string }) => Promise<{ apiKey: string; url: string; models: readonly string[] } | null>;
 }
@@ -63,6 +64,7 @@ function setup(options: Setup = {}) {
   const engine = new AutoCreationEngine({ workspaceId: WS, store, providers, transport: autoFixtureTransport({ seen, plan: options.fixture }), maxCallsPerDay,
     onMembershipSignal: options.creatorMembership?.noteRun.bind(options.creatorMembership),
     ...(options.featureCredential ? { featureCredential: options.featureCredential } : {}),
+    ...(options.sdkFetch ? { sdkFetch: options.sdkFetch } : {}),
     ...(options.fetchPages ? { fetchPages: options.fetchPages } : {}) });
   const pending: Array<() => Promise<void>> = [];
   const service = new AutoCreationService({
@@ -120,6 +122,95 @@ function asStoredBy(store: InMemoryAutoCreationStore, runId: string, version: "v
 }
 
 const errorCode = (body: unknown) => (body as { error?: { code?: string } }).error?.code;
+
+describe("automatic creation with explicitly enabled Bailian writing", () => {
+  const lock = {
+    providerKey: "bailian", model: "qwen4-max", providerAdapter: "bailian.ai-sdk.v1", apiKey: "sk-fake-bailian-sentinel",
+    credentialRef: "fc_bailian", configVersion: "ver_bailian",
+  } as const;
+  const url = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+  const request = { idea: "80后当爹", providerKey: "bailian", model: lock.model };
+
+  it.each(["qwen-plus", "qwen4-max", "qwen3.6-flash"])("uses frozen %s for all six stages and never sends on replay", async (model) => {
+    const sdkFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: string | Array<{ text: string }> }> };
+      const content = body.messages.find((message) => message.role === "user")!.content;
+      const user = typeof content === "string" ? content : content.map((part) => part.text).join("\n");
+      return Response.json({
+        id: "chatcmpl-fixture", model,
+        choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify(autoFixtureAnswer(user)) }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 3, completion_tokens: 4, total_tokens: 7 },
+      });
+    });
+    const frozen = new Set<string>();
+    const { service, store, settle, seen } = setup({
+      sdkFetch, defaultProvider: "anthropic",
+      featureWritingLock: async () => ({ ...lock, model }),
+      featureWritingCommit: async ({ runId }) => { frozen.add(runId); },
+      featureCredential: async (run) => frozen.has(run.id) && run.providerKey === "bailian" && run.model === model
+        ? { apiKey: lock.apiKey, url, models: [model] } : null,
+    });
+    const options = (await service.options()).body;
+    expect(options).toMatchObject({ code: "AUTO_CREATION_READY", defaultProvider: "bailian",
+      providers: [{ providerKey: "bailian", ready: true, models: [model], defaultModel: model }] });
+    const staleModel = model === "qwen-plus" ? "qwen4-max" : "qwen-plus";
+    expect((await service.start(P1, { ...request, model: staleModel }, TOKEN, CONTEXT("stale"))).status).toBe(409);
+    expect((await service.start(P1, { ...request, model, callBudget: 5 }, TOKEN, CONTEXT("low"))).status).toBe(400);
+    expect(store.runs).toHaveLength(0);
+    const started = await service.start(P1, { ...request, model }, TOKEN, CONTEXT("bailian"));
+    expect(started.status).toBe(201);
+    await settle();
+    expect(store.runs[0]).toMatchObject({ state: "completed", input: {
+      providerKey: "bailian", providerAdapter: lock.providerAdapter, model, writingCredential: "feature",
+    } });
+    expect(store.calls).toHaveLength(6);
+    for (const call of store.calls) {
+      expect(call).toMatchObject({ model, providerKey: "bailian", responseModel: model, state: "completed", usage: { totalTokens: 7 } });
+    }
+    const replay = setup({ sdkFetch, store, featureWritingLock: async () => ({ ...lock, model: staleModel }) });
+    expect((await replay.service.start(P1, { ...request, model }, TOKEN, CONTEXT("bailian"))).status).toBe(200);
+    await replay.settle();
+    expect(sdkFetch).toHaveBeenCalledTimes(6);
+    for (const [input, init] of sdkFetch.mock.calls) {
+      expect(String(input)).toBe(url + "/chat/completions");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + lock.apiKey);
+      expect(JSON.parse(String(init?.body))).toMatchObject({ model, response_format: { type: "json_object" }, enable_thinking: false });
+    }
+    expect([...seen, ...replay.seen]).toHaveLength(0);
+    expect(JSON.stringify([store.runs, store.calls, options, started.body])).not.toContain(lock.apiKey);
+  });
+
+  it("refuses unbound, mismatched, nonpublic, plan and unmigrated configurations without a fallback", async () => {
+    const sdkFetch = vi.fn<typeof fetch>();
+    for (const binding of [null, { ...lock, credentialRef: "" }, { ...lock, providerAdapter: undefined },
+      { ...lock, apiKey: "tooShort key" }, { ...lock, apiKey: "short" },
+      { ...lock, apiKey: "sk-sp-fictional-plan" }, { ...lock, model: "qwen4-max-preview" }, lock]) {
+      const { service, store, settle, seen } = setup({
+        sdkFetch, featureWritingLock: async () => binding, featureCredential: async () => null,
+      });
+      if (binding === lock) vi.spyOn(store, "providerStorageReady").mockResolvedValue(false);
+      const result = await service.start(P1, { ...request, model: binding?.model ?? lock.model }, TOKEN, CONTEXT("blocked"));
+      expect(result.status).toBe(503);
+      await settle();
+      expect(store.runs).toHaveLength(0);
+      expect(seen).toHaveLength(0);
+    }
+    expect(sdkFetch).not.toHaveBeenCalled();
+  });
+
+  it("halts before the first reservation when a frozen credential cannot be read", async () => {
+    const sdkFetch = vi.fn<typeof fetch>();
+    const { service, store, settle, seen } = setup({
+      sdkFetch, featureWritingLock: async () => lock, featureCredential: async () => null,
+    });
+    expect((await service.start(P1, request, TOKEN, CONTEXT("missing"))).status).toBe(201);
+    await settle();
+    expect(store.runs[0]).toMatchObject({ state: "needs_attention", errorCode: "provider_unconfigured" });
+    expect(store.calls).toHaveLength(0);
+    expect(sdkFetch).not.toHaveBeenCalled();
+    expect(seen).toHaveLength(0);
+  });
+});
 
 describe("automatic creation API", () => {
   it("keeps the repaired research explanation in JSON and the revised scene assets in the script download", async () => {

@@ -37,6 +37,11 @@ export const REAL_MEDIA_ENV_KEYS = [
   "COMFYUI_CHECKPOINT", "COMFYUI_PRICE_IMAGE_ESTIMATE", "COMFYUI_TARGETED_CANCELLATION",
 ] as const;
 export type RealMediaEnvironment = Partial<Record<(typeof REAL_MEDIA_ENV_KEYS)[number], string>>;
+/** A workspace may be displayed or used as a DNS label. Never reflect a misplaced credential. */
+export function safeBailianMediaWorkspace(env: RealMediaEnvironment, value: string | undefined): string | null {
+  if (!value || !isBailianWorkspaceId(value) || value.startsWith("sk-")) return null;
+  return Object.entries(env).some(([name, key]) => name.endsWith("API_KEY") && key && value.includes(key)) ? null : value;
+}
 export class RealMediaEnvironmentError extends Error {
   constructor(readonly fields: readonly string[]) { super("Invalid media configuration: " + fields.join(", ")); this.name = "RealMediaEnvironmentError"; }
 }
@@ -209,21 +214,37 @@ export class ServerRealMediaRuntime {
     }
   }
   /**
-   * Hot-reload the three admin-managed media API key slots into this process.
+   * Hot-reload media keys and the dedicated creator speech profile into this process.
    * Does not change prices, receipt cipher, enabled flags, or other env. Never logs the values.
    */
-  reloadMediaApiKeys(environment: Pick<RealMediaEnvironment, "OPENAI_MEDIA_API_KEY" | "DASHSCOPE_MEDIA_API_KEY" | "MINIMAX_API_KEY"
-    | "OPENAI_MEDIA_CREDENTIAL_VERSION" | "DASHSCOPE_MEDIA_CREDENTIAL_VERSION" | "MINIMAX_TTS_CREDENTIAL_VERSION">): void {
-    for (const slot of ["OPENAI_MEDIA_API_KEY", "DASHSCOPE_MEDIA_API_KEY", "MINIMAX_API_KEY"] as const) {
+  reloadMediaApiKeys(environment: RealMediaEnvironment): void {
+    const includeSpeech = "DASHSCOPE_TTS_API_KEY" in environment || "DASHSCOPE_TTS_WORKSPACE_ID" in environment;
+    // A previously loaded key must not survive an explicit clear or a second rotation.
+    this.#credentials.delete("dashscope-media:" + (this.#environment.DASHSCOPE_MEDIA_CREDENTIAL_VERSION ?? "v1"));
+    if (this.#environment.DASHSCOPE_MEDIA_PREVIOUS_CREDENTIAL_VERSION) {
+      this.#credentials.delete("dashscope-media:" + this.#environment.DASHSCOPE_MEDIA_PREVIOUS_CREDENTIAL_VERSION);
+    }
+    if (includeSpeech) this.#credentials.delete("dashscope-tts:" + (this.#environment.DASHSCOPE_TTS_CREDENTIAL_VERSION ?? "v1"));
+    for (const slot of [
+      "OPENAI_MEDIA_API_KEY", "DASHSCOPE_MEDIA_API_KEY", "MINIMAX_API_KEY",
+      "DASHSCOPE_MEDIA_CREDENTIAL_VERSION", "DASHSCOPE_MEDIA_PREVIOUS_API_KEY", "DASHSCOPE_MEDIA_PREVIOUS_CREDENTIAL_VERSION",
+      ...(includeSpeech ? ["DASHSCOPE_TTS_API_KEY", "DASHSCOPE_TTS_WORKSPACE_ID", "DASHSCOPE_TTS_CREDENTIAL_VERSION"] as const : []),
+    ] as const) {
       if (environment[slot] === undefined) delete this.#environment[slot];
       else this.#environment[slot] = environment[slot];
     }
     const openaiVersion = environment.OPENAI_MEDIA_CREDENTIAL_VERSION ?? this.#environment.OPENAI_MEDIA_CREDENTIAL_VERSION ?? "v1";
-    const dashVersion = environment.DASHSCOPE_MEDIA_CREDENTIAL_VERSION ?? this.#environment.DASHSCOPE_MEDIA_CREDENTIAL_VERSION ?? "v1";
+    const dashVersion = this.#environment.DASHSCOPE_MEDIA_CREDENTIAL_VERSION ?? "v1";
+    const previousDashVersion = this.#environment.DASHSCOPE_MEDIA_PREVIOUS_CREDENTIAL_VERSION;
+    const previousDashKey = this.#environment.DASHSCOPE_MEDIA_PREVIOUS_API_KEY;
+    if (previousDashVersion && previousDashVersion !== dashVersion && validKey(previousDashKey)) {
+      this.#credentials.set("dashscope-media:" + previousDashVersion, previousDashKey!);
+    }
     const minimaxVersion = environment.MINIMAX_TTS_CREDENTIAL_VERSION ?? this.#environment.MINIMAX_TTS_CREDENTIAL_VERSION ?? "v1";
     for (const [provider, version, value] of [
       ["openai-media", openaiVersion, this.#environment.OPENAI_MEDIA_API_KEY],
       ["dashscope-media", dashVersion, this.#environment.DASHSCOPE_MEDIA_API_KEY],
+      ["dashscope-tts", this.#environment.DASHSCOPE_TTS_CREDENTIAL_VERSION ?? "v1", this.#environment.DASHSCOPE_TTS_API_KEY],
       ["minimax-tts", minimaxVersion, this.#environment.MINIMAX_API_KEY],
     ] as const) {
       const key = provider + ":" + version;
@@ -339,7 +360,7 @@ export class ServerRealMediaRuntime {
     const price = this.#environment.DASHSCOPE_MEDIA_PRICE_IMAGE;
     const key = this.#credentials.get(providerKey + ":" + credentialVersion);
     const workspace = this.#environment.DASHSCOPE_IMAGE_WORKSPACE_ID;
-    if (workspace !== undefined && !isBailianWorkspaceId(workspace)) return null;
+    if (workspace !== undefined && !safeBailianMediaWorkspace(this.#environment, workspace)) return null;
     if (!key || isBailianPlanKey(key) || !price || !AMOUNT.test(price)
       || Number(price) <= 0 || !this.#environment.REAL_MEDIA_PRICE_VERSION) return null;
     const base = {
@@ -361,7 +382,7 @@ export class ServerRealMediaRuntime {
       const key = this.#credentials.get("dashscope-tts:" + credentialVersion);
       const workspace = this.#environment.DASHSCOPE_TTS_WORKSPACE_ID;
       const price = this.#environment.DASHSCOPE_MEDIA_PRICE_TTS_CHARACTER;
-      if (!key || isBailianPlanKey(key) || !workspace || !isBailianWorkspaceId(workspace)
+      if (!key || isBailianPlanKey(key) || !workspace || !safeBailianMediaWorkspace(this.#environment, workspace)
         || !price || !AMOUNT.test(price) || Number(price) <= 0 || !this.#environment.REAL_MEDIA_PRICE_VERSION) return null;
       const base = { providerKey: "dashscope-media", capability, region: "beijing", model: "qwen3-tts-flash",
         credentialRef: "env:dashscope-media", credentialVersion, priceVersion: this.#environment.REAL_MEDIA_PRICE_VERSION,
@@ -389,7 +410,8 @@ export class ServerRealMediaRuntime {
       "audio.tts": this.#environment.DASHSCOPE_MEDIA_PRICE_TTS_CHARACTER,
       "audio.music": this.#environment.ELEVENLABS_MEDIA_PRICE_MUSIC_SECOND,
     } as const)[capability as "video.generate" | "audio.tts" | "audio.music"];
-    if (!this.#credentials.has(providerKey + ":" + credentialVersion) || !price || !AMOUNT.test(price) || Number(price) <= 0
+    const key = this.#credentials.get(providerKey + ":" + credentialVersion);
+    if (!key || (!music && isBailianPlanKey(key)) || !price || !AMOUNT.test(price) || Number(price) <= 0
       || !this.#environment.REAL_MEDIA_PRICE_VERSION) return null;
     const usd = music;
     const base = { providerKey, capability, region: music ? "global" : "beijing",
@@ -461,7 +483,9 @@ export class ServerRealMediaRuntime {
     const creatorVoice = configuration.providerKey === "dashscope-media" && configuration.capability === "audio.tts"
       && configuration.parameters.creatorVoice === true;
     const key = this.#credentials.get((creatorVoice ? "dashscope-tts" : configuration.providerKey) + ":" + configuration.credentialVersion);
-    if (!key) throw new Error("REAL_MEDIA_CREDENTIAL_VERSION_UNAVAILABLE");
+    if (!key || (configuration.providerKey === "dashscope-media" && isBailianPlanKey(key))) {
+      throw new Error("REAL_MEDIA_CREDENTIAL_VERSION_UNAVAILABLE");
+    }
     if (mode === "submit") {
       const active = configuration.providerKey === "elevenlabs-tts"
         ? await this.elevenLabsTtsConfiguration()
@@ -474,12 +498,17 @@ export class ServerRealMediaRuntime {
       if (!active || realMediaInputHash(active) !== realMediaInputHash(configuration)) throw new Error("REAL_MEDIA_CONFIGURATION_CHANGED");
     } else if (!configuration.queryAllowed) throw new Error("REAL_MEDIA_QUERY_DISABLED");
     const adapterConfiguration = mode === "query" ? { ...configuration, enabled: false } : configuration;
-    let workspace = creatorVoice && mode === "submit" ? this.#environment.DASHSCOPE_TTS_WORKSPACE_ID : undefined;
+    const speechWorkspace = this.#environment.DASHSCOPE_TTS_WORKSPACE_ID;
+    if (creatorVoice && mode === "submit" && (!speechWorkspace || digest(speechWorkspace) !== configuration.parameters.targetIdentity)) {
+      throw new Error("REAL_MEDIA_CONFIGURATION_CHANGED");
+    }
+    let workspace = creatorVoice && mode === "submit" ? speechWorkspace : undefined;
     // Jobs quoted before an image workspace was configured still poll the original legacy host.
     if (configuration.providerKey === "dashscope-media" && configuration.capability === "image.generate"
       && configuration.parameters.targetIdentity !== undefined) {
       workspace = this.#environment.DASHSCOPE_IMAGE_WORKSPACE_ID;
-      if (!workspace || configuration.parameters.targetIdentity !== imageTargetIdentity(workspace, key)) {
+      if (!workspace || !safeBailianMediaWorkspace(this.#environment, workspace)
+        || configuration.parameters.targetIdentity !== imageTargetIdentity(workspace, key)) {
         throw new Error("REAL_MEDIA_CONFIGURATION_CHANGED");
       }
     }

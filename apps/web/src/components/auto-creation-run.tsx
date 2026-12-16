@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   AUTO_CREATION_CHECKS_VERSION,
-  TITLE_WRITING_PROVIDER_LABELS,
+  storedTitleWritingProviderLabel,
   autoErrorParts,
   autoStageEpisodeNo,
   autoRecoveryNote,
@@ -69,7 +69,6 @@ import autoStyles from "./auto-creation.module.css";
 
 export const AUTO_CREATION_POLL_MS = 2_000;
 const defaultClient = new AutoCreationClient();
-const PROVIDER_LABELS: Readonly<Record<string, string>> = TITLE_WRITING_PROVIDER_LABELS;
 const REFERENCE_HEADINGS = new Set(["auto-episodes-title", "auto-research-title", "auto-direction-title", "auto-bible-title"]);
 
 // The sequel workbench explicitly links to the original research. Ordinary runs show the script.
@@ -285,7 +284,7 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
             <a className={styles.textLink} href={`/projects/${projectId}/film`}>打开自动制作工作台</a>
           </nav>
           <ul className={autoStyles.list}>
-            <li>模型：{PROVIDER_LABELS[run.providerKey] ?? run.providerKey} · {run.model}（冻结，不会改用其他服务）</li>
+            <li>模型：{storedTitleWritingProviderLabel(run.providerKey)} · {run.model}（冻结，不会改用其他服务）</li>
             <li data-testid="auto-call-count">调用：已用 {run.callsUsed} / 预算 {run.callCap} 次（正常 {run.budget.normalCalls}，最坏 {run.budget.worstCalls}）；修改轮次 {run.revisionRoundsUsed} / {run.budget.revisionRounds}；{formatAutoCreationBudgetBillingNote(run.budget.billing)}</li>
             <li>规模：{run.episodeCount} 集 · 每集目标约 {run.episodeSeconds} 秒（写作目标，不是成片实测）</li>
             {run.idea ? <li>你的想法：{run.idea}</li> : <li>你没有提供想法，由 AI 自主策划。</li>}
@@ -760,7 +759,7 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
                   attemptNo: call.attemptNo,
                   stateText: autoStageStateText(call.state),
                   errorCode: call.errorCode,
-                  providerLabel: PROVIDER_LABELS[call.providerKey] ?? call.providerKey,
+                  providerLabel: storedTitleWritingProviderLabel(call.providerKey),
                   model: call.model,
                   providerRequestId: call.providerRequestId,
                   usage: call.usage,

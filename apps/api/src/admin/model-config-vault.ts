@@ -648,6 +648,10 @@ export class ModelConfigVault {
       }
       if (input.workspaceAction === "replace") next.workspaceId = input.workspaceId!;
       else if (workspaceUpdateOf(input) === null) delete next.workspaceId;
+      if (vendor === "bailian" && next.workspaceId &&
+        (next.workspaceId.startsWith("sk-") || (next.apiKey && next.workspaceId.includes(next.apiKey)))) {
+        throw new AdminConfigError(400, "ADMIN_CONFIG_BAILIAN_WORKSPACE_FORMAT", "请核对业务空间 ID。");
+      }
       doc.vendors ??= {};
       doc.vendors[vendor] = next;
       await this.persist(doc);

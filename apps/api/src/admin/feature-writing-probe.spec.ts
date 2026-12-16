@@ -12,21 +12,24 @@ function chat(model: string | undefined, content: string) {
 }
 
 describe("Bailian draft writing probe", () => {
-  it.each(["qwen-plus", "qwen-plus-2025-12-01"])("sends one paid request for the exact selection and verifies the %s reply", async (model) => {
-    const transport = vi.fn<typeof fetch>(async () => chat(model, valid));
-    const result = await featureWritingProbe(transport)(input);
+  it.each([
+    ["qwen-plus", "qwen-plus"], ["qwen-plus", "qwen-plus-2025-12-01"], ["qwen4-max", "qwen4-max"],
+    ["qwen3.6-flash", "qwen3.6-flash"], ["qwen3.6-flash", "qwen3.6-flash-2026-04-16"],
+  ] as const)("sends one request for %s and verifies the %s reply", async (model, reply) => {
+    const transport = vi.fn<typeof fetch>(async () => chat(reply, valid));
+    const result = await featureWritingProbe(transport)({ ...input, model });
     expect(result).toMatchObject({ ok: true, usage: { status: "present", amount: 28, unit: "token" } });
     expect(transport).toHaveBeenCalledTimes(1);
     const [url, init] = transport.mock.calls[0]!;
     expect(String(url)).toBe("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions");
-    expect(JSON.parse(String(init?.body))).toMatchObject({ model: input.model });
+    expect(JSON.parse(String(init?.body))).toMatchObject({ model, response_format: { type: "json_object" }, enable_thinking: false });
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + input.apiKey);
     expect(JSON.stringify(result)).not.toContain(input.apiKey);
   });
 
   it.each([
     ["qwen-plus", "not-json"], ["qwen-plus", '{"ok":true}'], ["qwen-plus", '{"title":"  "}'],
-    ["qwen-plus", '{"title":"123"}'], ["other-model", valid], [undefined, valid],
+    ["qwen-plus", '{"title":"123"}'], ["other-model", valid], ["qwen4-max", valid], ["qwen-plus-2099-01-01", valid], [undefined, valid],
   ])("withholds a pass for response model %s and content %s", async (model, content) => {
     const transport = vi.fn(async () => chat(model, content!));
     expect(await featureWritingProbe(transport)(input)).toMatchObject({ ok: false });
@@ -45,6 +48,30 @@ describe("Bailian draft writing probe", () => {
 describe("media draft probes", () => {
   const image = { feature: "storyboard", vendor: "bailian", apiKey: "sk-test-fake-only", model: "qwen-image-3.0", kind: "admin_test", vendorRequestId: "probe_image" } as const;
   const voice = { feature: "voice", vendor: "bailian", apiKey: "sk-test-fake-only", model: "qwen3-tts-flash", kind: "admin_test", vendorRequestId: "probe_voice" } as const;
+
+  it("uses each selected Beijing workspace for submit and image polling, with no redirect or key crossover", async () => {
+    const transport = vi.fn<typeof fetch>(async () => Response.json({ output: { task_id: "task-scoped", task_status: "PENDING" } }));
+    const probe = featureWritingProbe(transport, { intervalMs: 0, maxPolls: 1 });
+    const speechKey = "sk-synthetic-speech";
+    await probe({ ...image, mediaWorkspace: "llm-picture" });
+    await probe({ ...voice, apiKey: speechKey, mediaWorkspace: "llm-voice" });
+    expect(transport.mock.calls.map(([url, init]) => [
+      init?.method, String(url), init?.redirect, new Headers(init?.headers).get("authorization"),
+    ])).toEqual([
+      ["POST", "https://llm-picture.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/image-generation/generation", "error", "Bearer " + image.apiKey],
+      ["GET", "https://llm-picture.cn-beijing.maas.aliyuncs.com/api/v1/tasks/task-scoped", "error", "Bearer " + image.apiKey],
+      ["POST", "https://llm-voice.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation", "error", "Bearer " + speechKey],
+    ]);
+  });
+
+  it("refuses arbitrary hosts and secrets in the media workspace before using the transport", async () => {
+    const transport = vi.fn<typeof fetch>();
+    for (const mediaWorkspace of ["other.example.com", "sk-looks-like-a-key", "synthetic-key"]) {
+      await expect(featureWritingProbe(transport)({ ...voice, apiKey: "synthetic-key", mediaWorkspace }))
+        .rejects.toMatchObject({ code: "FEATURE_BAILIAN_MEDIA_CONFIG" });
+    }
+    expect(transport).not.toHaveBeenCalled();
+  });
 
   it("accepts a Bailian image task without treating a fake success body as a finished picture", async () => {
     const accepted = vi.fn<typeof fetch>(async () => Response.json({ output: { task_id: "task-1" }, request_id: "req-1" }));

@@ -14,7 +14,10 @@ export interface AdminBootstrap {
  * Process-only configuration of the encrypted model vault. Disabling the console does not discard previously managed
  * models. MODEL_ADMIN_TOKEN and MODEL_ADMIN_PUBLIC_ORIGIN are no longer read: the console uses the site login.
  */
-export function adminBootstrap(env: ApiEnv, repoRoot = findRepoRoot(__dirname)): AdminBootstrap | null {
+export function adminBootstrap(
+  env: ApiEnv | Pick<ApiEnv, "MODEL_ADMIN_ENABLED" | "MODEL_ADMIN_CONFIG_PATH" | "MODEL_ADMIN_MASTER_KEY">,
+  repoRoot = findRepoRoot(__dirname),
+): AdminBootstrap | null {
   const fail = (): never => { throw new AdminHttpError(503, "ADMIN_NOT_CONFIGURED"); };
   if (env.MODEL_ADMIN_ENABLED !== undefined && !["true", "false"].includes(env.MODEL_ADMIN_ENABLED)) fail();
   const enabled = env.MODEL_ADMIN_ENABLED === "true";

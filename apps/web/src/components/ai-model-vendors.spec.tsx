@@ -225,7 +225,7 @@ it("clears model and secret on vendor change and ignores an earlier vendor detai
       .getAllByRole("option")
       .filter((el) => el.tagName === "LI")
       .map((el) => el.textContent),
-  ).toEqual([WRITING_MODEL_CHANNELS.bailian.models[0].label]);
+  ).toEqual(WRITING_MODEL_CHANNELS.bailian.models.map(item => item.label));
   expect(fetch.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
 });
 
@@ -395,4 +395,52 @@ it("allows a new saved revision to be checked while the old revision's result is
   });
   expect(screen.getByText("已读取模型列表")).toBeTruthy();
   expect(checks).toBe(2);
+});
+
+it("keeps media pricing separate, rejects subscription credentials and never sends a key for permission queries", async () => {
+  let data = {
+    savedRevision: 3, pendingRestart: false,
+    slots: [{ slot: "DASHSCOPE_MEDIA_API_KEY", keyConfigured: true }],
+    bailian: { imagePriceConfigured: true, videoPriceConfigured: false, runtimeReady: false,
+      speechKeyConfigured: false, speechSelected: false, speechWorkspaceId: "" },
+  };
+  const sent: unknown[] = [];
+  install((url, init) => {
+    if (url.endsWith("/features")) return Response.json({revision: 0,features:[]});
+    if (url.endsWith("/media-keys")) return Response.json(data);
+    if (url.endsWith("/bailian")) return Response.json(view("bailian"));
+    sent.push(JSON.parse(String(init?.body)));
+    if (url.endsWith("/bailian-speech")) {
+      data = {...data,savedRevision:4,bailian:{...data.bailian,speechKeyConfigured:true,speechWorkspaceId:"ws-beijing"}};
+      return Response.json(data);
+    }
+    if (url.endsWith("/permissions")) {
+      // The server returned a different model. Its positive result must not be shown.
+      return Response.json({revision:4, model:"qwen-image-3.0", status:"listed"});
+    }
+    throw new Error("Unexpected request");
+  });
+  render(<AiModelVendorSettings vendorId="bailian" />);
+  const speech = within(await screen.findByRole("article", {name:"角色配音"}));
+  await within(screen.getByRole("article", {name:"分镜生图"})).findByText("已定价");
+  expect(within(screen.getByRole("article", {name:"镜头视频"})).getByText("待定价")).toBeTruthy();
+  expect((speech.getByText("查权限") as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(speech.getByText("配音密钥"));
+  const modal = within(screen.getByRole("dialog"));
+  const key = modal.getByLabelText("API Key");
+  fireEvent.change(key, {target: {value:"sk-sp-invalid-test"}});
+  expect((modal.getByText("保存密钥") as HTMLButtonElement).disabled).toBe(true);
+  expect(sent).toEqual([]);
+  fireEvent.change(key, {target: {value:"fake-speech-test"}});
+  fireEvent.change(modal.getByLabelText("业务空间 ID"), {target: {value:"ws-beijing"}});
+  fireEvent.click(modal.getByText("保存密钥"));
+  await speech.findByText("已配密钥");
+  fireEvent.click(speech.getByText("查权限"));
+  fireEvent.click(screen.getByText("查询权限"));
+  await screen.findByText("查询结果未知");
+  expect(sent).toEqual([
+    {expectedRevision:3, apiKey:"fake-speech-test", workspaceId:"ws-beijing"},
+    {expectedRevision:4, kind:"voice", workspaceId:"ws-beijing"},
+  ]);
+  expect(document.body.innerHTML).not.toContain("fake-speech-test");
 });

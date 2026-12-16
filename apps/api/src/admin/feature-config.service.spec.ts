@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FeatureConfigView, FeatureKey, FeatureVendor } from "@ai-drama/contracts";
+import { writingFeatureBinding } from "../studio/feature-writing-binding";
 import { FeatureConfigVault } from "./feature-config-vault";
 import { FeatureUsageStore } from "./feature-usage-store";
 import {
@@ -79,6 +80,87 @@ async function enable(service: FeatureConfigService, feature: FeatureKey, vendor
 }
 
 describe("feature configuration", () => {
+  it("binds separate Bailian image and speech profiles and invalidates only the changed receipt", async () => {
+    const profiles = {
+      storyboard: { apiKey: KEYS.imageBailian, workspaceId: "llm-picture", speechSelected: false },
+      voice: { apiKey: "synthetic-bailian-speech-key", workspaceId: "llm-speech", speechSelected: false },
+    };
+    const { service, seen } = await open({
+      legacy: {
+        live: async () => ({ writing: null, storyboard: null, voice: null }),
+        secret: async () => KEYS.legacyWriting,
+        vendorSecret: async (feature, vendor) => vendor !== "bailian" ? null
+          : feature === "writing" ? KEYS.writing : profiles[feature].apiKey,
+      },
+      policy: { bailianMedia: async (feature) => profiles[feature] },
+    });
+    const draft = { vendor: "bailian", secretAction: "bind_vendor" } as const;
+    const check = { vendor: "bailian", confirmCost: true } as const;
+    const image = await service.saveDraft("storyboard", { ...draft, expectedRevision: 0, model: "qwen-image-3.0" });
+    const first = await service.testDraft("storyboard", { ...check, expectedRevision: image.revision });
+    const speech = await service.saveDraft("voice", { ...draft, expectedRevision: first.view.revision, model: "qwen3-tts-flash" });
+    const second = await service.testDraft("voice", { ...check, expectedRevision: speech.revision });
+    expect(seen.map(({ apiKey, mediaWorkspace }) => [apiKey, mediaWorkspace])).toEqual([
+      [KEYS.imageBailian, "llm-picture"], [profiles.voice.apiKey, "llm-speech"],
+    ]);
+    const enableDraft = (feature: "storyboard" | "voice") => service.enable(feature, {
+      vendor: "bailian", expectedRevision: second.view.revision, testToken: slot(second.view, feature, "bailian").testToken!,
+    });
+    expect(slot(second.view, "voice", "bailian").enableBlockReason).toContain("逐句配音");
+    await expect(enableDraft("voice")).rejects.toMatchObject({ code: "FEATURE_BAILIAN_SPEECH_DISABLED" });
+    profiles.voice.speechSelected = true;
+    profiles.storyboard.workspaceId = "llm-replaced";
+    const scoped = await service.view();
+    expect(slot(scoped, "storyboard", "bailian")).toMatchObject({ draftStatus: "saved", testToken: null });
+    expect(slot(scoped, "voice", "bailian").testToken).toBeTruthy();
+    await expect(enableDraft("storyboard")).rejects.toMatchObject({ code: "FEATURE_TEST_STALE" });
+    profiles.voice.apiKey = "synthetic-bailian-rotated";
+    expect(slot(await service.view(), "voice", "bailian")).toMatchObject({ vendorKeyChanged: true, testToken: null });
+    await expect(enableDraft("voice")).rejects.toMatchObject({ code: "FEATURE_BAILIAN_MEDIA_CONFIG" });
+    await expect(service.testDraft("voice", { ...check, expectedRevision: scoped.revision }))
+      .rejects.toMatchObject({ code: "FEATURE_VENDOR_KEY_CHANGED" });
+    expect(seen).toHaveLength(2);
+    expect(await service.readBinding("voice")).toBeNull();
+    const rebound = await service.saveDraft("voice", { ...draft, expectedRevision: scoped.revision, model: "qwen3-tts-flash" });
+    const tested = await service.testDraft("voice", { ...check, expectedRevision: rebound.revision });
+    await service.enable("voice", { vendor: "bailian", expectedRevision: tested.view.revision,
+      testToken: slot(tested.view, "voice", "bailian").testToken! });
+    expect(await service.readBinding("voice")).toMatchObject({ secret: profiles.voice.apiKey });
+  });
+
+  it("never probes a Bailian writing key as media or a speech key without its workspace", async () => {
+    const { service, seen } = await open({
+      policy: { bailianMedia: async () => ({ apiKey: KEYS.imageBailian, workspaceId: null, speechSelected: true }) },
+    });
+    const save = { vendor: "bailian", secretAction: "replace" } as const;
+    const check = { vendor: "bailian", confirmCost: true } as const;
+    const image = await service.saveDraft("storyboard", { ...save, expectedRevision: 0, model: "qwen-image-3.0", apiKey: KEYS.writing });
+    await expect(service.testDraft("storyboard", { ...check, expectedRevision: image.revision }))
+      .rejects.toMatchObject({ code: "FEATURE_BAILIAN_MEDIA_CONFIG" });
+    const voice = await service.saveDraft("voice", { ...save, expectedRevision: image.revision, model: "qwen3-tts-flash", apiKey: KEYS.imageBailian });
+    await expect(service.testDraft("voice", { ...check, expectedRevision: voice.revision }))
+      .rejects.toMatchObject({ code: "FEATURE_BAILIAN_MEDIA_CONFIG" });
+    expect(seen).toHaveLength(0);
+  });
+
+  it("records the probe usage but drops its receipt if the speech workspace changes during testing", async () => {
+    const profile = { apiKey: "synthetic-bailian-speech-key", workspaceId: "llm-original", speechSelected: true };
+    const { service, usage } = await open({
+      policy: { bailianMedia: async () => profile },
+      probe: async () => {
+        profile.workspaceId = "llm-replaced";
+        return { ok: true, message: "模拟检测成功" };
+      },
+    });
+    const saved = await service.saveDraft("voice", {
+      vendor: "bailian", secretAction: "replace", expectedRevision: 0, model: "qwen3-tts-flash", apiKey: profile.apiKey,
+    });
+    await expect(service.testDraft("voice", { vendor: "bailian", expectedRevision: saved.revision, confirmCost: true }))
+      .rejects.toMatchObject({ code: "FEATURE_TEST_STALE" });
+    expect((await usage.read()).records).toHaveLength(1);
+    expect(slot(await service.view(), "voice", "bailian")).toMatchObject({ draftStatus: "saved", testToken: null });
+  });
+
   it("does not publish a media key when enable is rejected for a stale revision", async () => {
     const published: string[] = [];
     const { service } = await open({
@@ -498,10 +580,10 @@ describe("feature configuration", () => {
     expect(JSON.stringify(await service.view())).not.toContain(plan);
   });
 
-  it("records and enables fresh Bailian probes after 100 legacy admin test receipts", async () => {
+  it.each(["qwen-plus", "qwen4-max", "qwen3.6-flash"])("records and enables fresh Bailian %s probes after 100 legacy admin test receipts", async (model) => {
     const { service, seen, usage } = await open();
     const saved = await service.saveDraft("writing", {
-      vendor: "bailian", model: "qwen-plus", expectedRevision: 0, secretAction: "replace", apiKey: KEYS.writing,
+      vendor: "bailian", model, expectedRevision: 0, secretAction: "replace", apiKey: KEYS.writing,
     });
     const confirm = (expectedRevision: number) => service.testDraft("writing", { vendor: "bailian", expectedRevision, confirmCost: true });
     const initial = await confirm(saved.revision);
@@ -520,14 +602,22 @@ describe("feature configuration", () => {
     const testedSlot = slot(last.view, "writing", "bailian");
     expect(testedSlot.draftStatus).toBe("passed");
     await service.enable("writing", { vendor: "bailian", expectedRevision: last.view.revision, testToken: testedSlot.testToken! });
-    expect(await service.readBinding("writing")).toMatchObject({ vendor: "bailian", model: "qwen-plus" });
+    expect(await service.readBinding("writing")).toMatchObject({ vendor: "bailian", model });
+    const binding = writingFeatureBinding(service, WS_A);
+    const lock = (await binding.service.featureWritingLock!())!;
+    expect(lock).toMatchObject({ providerKey: "bailian", model, providerAdapter: "bailian.ai-sdk.v1" });
+    const run = { id: randomUUID(), providerKey: lock.providerKey, model };
+    await binding.service.featureWritingCommit!({ runId: run.id, projectId: "test-project", model,
+      providerKey: lock.providerKey, configVersion: lock.configVersion, credentialRef: lock.credentialRef! });
+    expect(await binding.engine.featureCredential!(run)).toMatchObject({ models: [model], apiKey: KEYS.writing });
+    expect(await binding.engine.featureCredential!({ ...run, model: "other-model" })).toBeNull();
     expect(seen).toHaveLength(3);
 
     const { records } = await usage.read();
     expect(records.slice(0, 100)).toEqual(history);
     const freshReceipts = records.slice(100);
     expect(freshReceipts).toMatchObject(seen.slice(1).map(({ vendorRequestId }) => ({
-      kind: "admin_test", vendorRequestId, model: "qwen-plus", result: "succeeded", attempt: 1,
+      kind: "admin_test", vendorRequestId, model, result: "succeeded", attempt: 1,
       usage: { amount: 12, unit: "token" }, cost: { amount: "0.10", currency: "CNY" },
     })));
     expect(new Set(freshReceipts.map((row) => row.taskId)).size).toBe(2);

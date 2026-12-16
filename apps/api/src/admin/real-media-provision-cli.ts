@@ -1,13 +1,13 @@
 import { createPostgresPool, closePostgresPool } from "@ai-drama/database";
 import type { RealMediaConfiguration } from "@ai-drama/contracts";
-import { ServerRealMediaRuntime, loadRealMediaEnvironment } from "@ai-drama/providers";
-import { provisionRealMediaProviders } from "./real-media-provision";
+import { ServerRealMediaRuntime } from "@ai-drama/providers";
+import { provisionMediaEnvironment, provisionRealMediaProviders } from "./real-media-provision";
 async function main() {
   const args = process.argv.slice(2);
   if (args.some(a => !["--execute", "--enable-existing"].includes(a))) throw new Error("REAL_MEDIA_PROVISION_ARGUMENT_INVALID");
   const workspaceId = process.env.APP_WORKSPACE_ID;
   if (!workspaceId) throw new Error("APP_WORKSPACE_ID_REQUIRED");
-  const environment = loadRealMediaEnvironment(process.env);
+  const environment = await provisionMediaEnvironment(process.env);
   const allowed = process.env.NODE_ENV !== "production" || environment.REAL_MEDIA_ALLOW_PRODUCTION === "true";
   const runtime = new ServerRealMediaRuntime(workspaceId, environment, allowed);
   const configurations = [...(await Promise.all((["image.generate", "video.generate", "audio.tts", "audio.music"] as const)

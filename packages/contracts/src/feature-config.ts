@@ -13,7 +13,7 @@ import {
  *
  * Connected means an adapter exists in this repo:
  * - writing × ff-api: the explicitly synced directory for the saved FF API key.
- * - writing × bailian: qwen-plus through the AI SDK adapter (bailian.ai-sdk.v1). The retired qwen provider key is not reused.
+ * - writing × bailian: the approved Beijing writing catalog through the AI SDK adapter (bailian.ai-sdk.v1). The retired qwen provider key is not reused.
  * - storyboard × google: no image adapter.
  * - voice × openai: no speech adapter (reachable so the unconnected state is explicit).
  * Official voice stays MiniMax speech-2.8-hd. Bailian qwen3-tts-flash is only used when an operator enables it.

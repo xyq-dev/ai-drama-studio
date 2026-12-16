@@ -117,29 +117,31 @@ describe("title writing options", () => {
     expect((await setup({ env: {} }).service.options()).body).toMatchObject({ code: "TITLE_WRITING_PROVIDER_UNCONFIGURED", defaultProvider: null });
     const waiting = setup({
       env: {},
+      featureWritingCommit: async () => undefined,
       featureWritingLock: async () => ({
         providerKey: "bailian", model: "qwen-plus", configVersion: "ver_bailian", apiKey: "synthetic-bailian-key-zzzz",
-        providerAdapter: "bailian.ai-sdk.v1",
+        providerAdapter: "bailian.ai-sdk.v1", credentialRef: "fc_bailian",
       }),
     });
     waiting.store.bailianReady = false;
     expect((await waiting.service.options()).body).toMatchObject({ code: "TITLE_WRITING_PROVIDER_UNCONFIGURED" });
     waiting.store.bailianReady = true;
     const ready = await waiting.service.options();
-    expect(ready.body).toMatchObject({ code: "TITLE_WRITING_READY", defaultProvider: null });
+    expect(ready.body).toMatchObject({ code: "TITLE_WRITING_READY", defaultProvider: "bailian" });
     expect(JSON.stringify(ready.body)).not.toContain("synthetic-bailian-key-zzzz");
-    expect((ready.body as { providers: unknown[] }).providers).toHaveLength(3);
+    expect(ready.body).toMatchObject({ providers: [{ providerKey: "bailian", ready: true, models: ["qwen-plus"], defaultModel: "qwen-plus" }] });
     const leftover = setup({
       env: {},
       defaultProvider: "anthropic",
+      featureWritingCommit: async () => undefined,
       featureWritingLock: async () => ({
         providerKey: "bailian", model: "qwen-plus", configVersion: "ver_bailian", apiKey: "synthetic-bailian-key-zzzz",
-        providerAdapter: "bailian.ai-sdk.v1",
+        providerAdapter: "bailian.ai-sdk.v1", credentialRef: "fc_bailian",
       }),
     });
     leftover.store.bailianReady = true;
     const withDefault = await leftover.service.options();
-    expect(withDefault.body).toMatchObject({ code: "TITLE_WRITING_READY", defaultProvider: null });
+    expect(withDefault.body).toMatchObject({ code: "TITLE_WRITING_READY", defaultProvider: "bailian" });
     expect(JSON.stringify(withDefault.body)).not.toContain("synthetic-bailian-key-zzzz");
   });
 
@@ -351,18 +353,22 @@ describe("starting a run", () => {
     expect(replay.status).toBe(200);
   });
 
-  it("replays a Bailian SDK start with the frozen adapter", async () => {
+  it.each(["qwen-plus", "qwen4-max", "qwen3.6-flash"])("replays a Bailian %s start with the frozen adapter", async (model) => {
     const { service, store } = setup({
       env: {},
+      featureWritingCommit: async () => undefined,
       featureWritingLock: async () => ({
-        providerKey: "bailian", model: "qwen-plus", configVersion: "ver_bailian", credentialRef: "fc_bailian",
+        providerKey: "bailian", model, configVersion: "ver_bailian", credentialRef: "fc_bailian",
         apiKey: "synthetic-bailian-key-zzzz", providerAdapter: "bailian.ai-sdk.v1",
       }),
     });
     store.bailianReady = true;
-    const started = await service.start(P1, { title: "夜班证词" }, TOKEN, CONTEXT("bailian-replay"));
+    const staleModel = model === "qwen-plus" ? "qwen4-max" : "qwen-plus";
+    expect((await service.start(P1, { title: "夜班证词", providerKey: "bailian", model: staleModel }, TOKEN, CONTEXT("stale"))).status).toBe(409);
+    expect(store.runs).toHaveLength(0);
+    const started = await service.start(P1, { title: "夜班证词", providerKey: "bailian", model }, TOKEN, CONTEXT("bailian-replay"));
     expect(started.status).toBe(201);
-    expect(store.runs[0]?.input).toMatchObject({ providerKey: "bailian", model: "qwen-plus", providerAdapter: "bailian.ai-sdk.v1" });
+    expect(store.runs[0]?.input).toMatchObject({ providerKey: "bailian", model, providerAdapter: "bailian.ai-sdk.v1" });
     const replay = await service.start(P1, { title: "夜班证词", providerKey: "anthropic" }, TOKEN, CONTEXT("bailian-replay"));
     expect(replay.status).toBe(200);
     expect(store.runs).toHaveLength(1);
@@ -373,8 +379,9 @@ describe("starting a run", () => {
     const apiKey = "sk-sp-previous-subscription";
     const { service, store, seen } = setup({
       defaultProvider: "openai",
+      featureWritingCommit: async () => undefined,
       featureWritingLock: async () => ({
-        providerKey: "bailian", model: "qwen-plus", configVersion: "v1", apiKey, providerAdapter: "bailian.ai-sdk.v1",
+        providerKey: "bailian", model: "qwen-plus", configVersion: "v1", apiKey, credentialRef: "fc_bailian", providerAdapter: "bailian.ai-sdk.v1",
       }),
     });
     store.bailianReady = true;

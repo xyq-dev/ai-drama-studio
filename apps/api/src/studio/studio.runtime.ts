@@ -223,6 +223,7 @@ export class StudioRuntime implements OnModuleDestroy {
     const localComposeEnabled = env.M4_LOCAL_COMPOSE_ENABLED && Boolean(composeObjectDir && (absoluteDir || realComposeAllowed));
     const episodeComposeEnabled = env.M4_LOCAL_EPISODE_COMPOSE_ENABLED && Boolean(composeObjectDir);
     const titleStore = new PostgresTitleWritingStore(pool, textChain);
+    const autoStore = new PostgresAutoCreationStore(pool, textChain);
     const candidateStore = new PostgresWritingCandidateStore(pool);
     let adminModels: AdminModelsService | null;
     try {
@@ -279,8 +280,10 @@ export class StudioRuntime implements OnModuleDestroy {
               if (feature === "writing" && adminModels && (vendor === "openai" || vendor === "deepseek" || vendor === "bailian" || vendor === "anthropic")) {
                 return adminModels.vendorSecret(vendor);
               }
-              if ((feature === "storyboard" && (vendor === "openai" || vendor === "bailian"))
-                || (feature === "voice" && (vendor === "bailian" || vendor === "minimax"))) {
+              if (vendor === "bailian" && (feature === "storyboard" || feature === "voice")) {
+                return (await adminMediaKeys?.bailianCredential(feature))?.apiKey ?? null;
+              }
+              if ((feature === "storyboard" && vendor === "openai") || (feature === "voice" && vendor === "minimax")) {
                 const saved = await adminModels?.savedChannelSecret(vendor);
                 if (saved !== undefined) return saved;
               }
@@ -292,7 +295,16 @@ export class StudioRuntime implements OnModuleDestroy {
             readSkillRuns: () => readSkillRuns(pool, workspaceId),
             ffApiWritingStorageReady: () => titleStore.ffApiStorageReady(),
             probeBlockReason: featureProbeBlockReason,
-            bailianWritingStorageReady: () => titleStore.bailianStorageReady(),
+            bailianMedia: async (feature) => {
+              const credential = await adminMediaKeys?.bailianCredential(feature);
+              return {
+                apiKey: credential?.apiKey ?? null,
+                workspaceId: credential?.workspaceId ?? null,
+                speechSelected: processMediaEnv.REAL_MEDIA_VOICE_PROVIDER === "dashscope-media",
+              };
+            },
+            bailianWritingStorageReady: async () => await titleStore.bailianStorageReady()
+              && (!env.AUTO_CREATION_ENABLED || await autoStore.providerStorageReady("bailian")),
             writingAllowlist: async (vendor) => {
               const settings = adminModels?.runtimeSettings();
               return settings && vendor === "openai" ? settings.providers.openai.models : null;
@@ -437,11 +449,11 @@ export class StudioRuntime implements OnModuleDestroy {
     if (!env.TITLE_WRITING_ENABLED) disabledReasons.push("title_writing");
     if (!nonProduction && !env.TITLE_WRITING_ALLOW_PRODUCTION) disabledReasons.push("production_permission");
     if (!nonProduction && !siteLoginValid) disabledReasons.push("site_login");
-    const autoStore = new PostgresAutoCreationStore(pool, textChain);
     const allowedHosts = env.AUTO_CREATION_RESEARCH_HOSTS ? env.AUTO_CREATION_RESEARCH_HOSTS.split(",") : [...AUTO_CREATION_DEFAULT_ALLOWED_HOSTS];
     const autoEngine = new AutoCreationEngine({
       workspaceId,
       store: autoStore,
+      sdkFetch: globalThis.fetch,
       providers: titleProviders,
       transport: createFetchTransport(),
       maxCallsPerDay,

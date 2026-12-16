@@ -1,3 +1,5 @@
+.intro h2 { margin: 18px 0 0; font-size: 22px; }
+.intro p a { color: #3448bc; text-decoration: none; }
 .intro h1 {
   margin: 0;
   font-size: 28px;

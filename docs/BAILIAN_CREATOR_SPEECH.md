@@ -6,18 +6,18 @@
 
 - 没有已启用的配音绑定时，部署默认沿用 MiniMax。明确设置 `REAL_MEDIA_VOICE_PROVIDER=dashscope-media` 后，创作台逐句配音使用百炼北京 `qwen3-tts-flash` 专用配置。
 - 后台已有生效的配音绑定时，供应商、模型、凭据都必须匹配当前运行配置。缺少凭据、模型不可用、绑定读取失败或版本不一致时停止报价。旧版明确启用的百炼绑定，仅当未选专用配置且旧媒体槽密钥与绑定完全匹配时，保留原接口。
-- 未接通时仍可写剧本。选择专用配置后不借用生图、视频、写作密钥或 Token Plan。明确选择逐句供应商或启用后台绑定后，旧通用镜头配音入口不再接受新报价或新入队，避免借用旧密钥。保留已入队快照和原有影片制作配置。此配置由服务端注入，现有管理端无需填写新密钥字段。
+- 未接通时仍可写剧本。选择专用配置后不借用生图、视频、写作密钥或 Token Plan。明确选择逐句供应商或启用后台绑定后，旧通用镜头配音入口不再接受新报价或新入队，避免借用旧密钥。保留已入队快照和原有影片制作配置。可在[阿里云百炼](design/bailian-model-studio/README.md)的「配音密钥」同时保存密钥与业务空间。已托管的配置优先于进程环境，服务端仍决定是否选择百炼。
 
 ## 部署前核对
 
-沿用 [真实媒体运行手册](REAL_MEDIA_RUNBOOK.md) 里的站点认证、`APP_WORKSPACE_ID`、S3、`REAL_MEDIA_ENABLED=true`、`REAL_MEDIA_RECEIPT_KEY` 及版本。生产还须有进程级 `REAL_MEDIA_ALLOW_PRODUCTION=true`。API 和 Worker 进程须使用一致的参数和机密。不得在 Git、浏览器、日志或命令行参数中写入密钥值。
+沿用 [真实媒体运行手册](REAL_MEDIA_RUNBOOK.md) 里的站点认证、`APP_WORKSPACE_ID`、S3、`REAL_MEDIA_ENABLED=true`、`REAL_MEDIA_RECEIPT_KEY` 及版本。生产还须有进程级 `REAL_MEDIA_ALLOW_PRODUCTION=true`。API 和 Worker 进程须使用一致的参数和机密。不得把密钥写入 Git、浏览器持久存储、日志或命令行参数。
 
 | 变量 | 取值 |
 | --- | --- |
 | `REAL_MEDIA_VOICE_PROVIDER` | `dashscope-media` 启用专用百炼路由。留空时请删除变量，或明确填 `minimax-tts` |
 | `DASHSCOPE_TTS_WORKSPACE_ID` | 百炼北京业务空间 ID，仅单个 DNS 标签，不含协议或域名 |
-| `DASHSCOPE_TTS_API_KEY` | 该空间拥有语音合成权限的按量密钥，通过进程密钥管理注入 |
-| `DASHSCOPE_TTS_CREDENTIAL_VERSION` | 默认 `v1`，轮换时更换版本 |
+| `DASHSCOPE_TTS_API_KEY` | 该空间拥有语音合成权限的按量密钥，可在后台加密托管或由进程注入 |
+| `DASHSCOPE_TTS_CREDENTIAL_VERSION` | 默认 `v1`，轮换时更换版本。后台托管后自动更新 |
 | `DASHSCOPE_MEDIA_PRICE_TTS_CHARACTER` | 按管理员核对的人民币每计费字符单价填写正数，最多八位小数，沿用现有价格槽 |
 | `REAL_MEDIA_PRICE_VERSION` | 已核实的价格快照版本，涉及其他媒体时一并核对 |
 | `REAL_MEDIA_MAX_SINGLE_CNY` | 既有单次费用上限，默认 10 元，按实际限额调整 |
