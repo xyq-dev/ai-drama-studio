@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   FEATURE_CAPABILITIES,
-  FEATURE_KEYS,
   FF_API_BASE_URL,
   FEATURE_LABELS,
   FEATURE_PROBE_COST_NOTE,
@@ -39,25 +38,27 @@ function view(patch: (next: FeatureConfigView) => void = () => undefined): Featu
   const next: FeatureConfigView = {
     revision: 4,
     validation: "local_only",
-    features: FEATURE_KEYS.map((feature) => ({
+    features: (["writing"] as const).map((feature) => ({
       feature,
       label: FEATURE_LABELS[feature],
       live: null,
       firstTime: true,
       probeScale: FEATURE_PROBE_SCALE,
       probeCostNote: FEATURE_PROBE_COST_NOTE,
-      slots: FEATURE_CAPABILITIES[feature].map((capability) => ({
-        vendor: capability.vendor,
-        label: FEATURE_VENDOR_LABELS[capability.vendor],
-        connected: capability.connected,
-        gap: capability.gap,
-        models: capability.models.map((model) => ({ ...model })),
-        model: null,
-        keyConfigured: false,
-        draftStatus: "blank" as const,
-        testToken: null,
-        failureMessage: null,
-      })),
+      slots: FEATURE_CAPABILITIES[feature]
+        .filter(({ vendor }) => vendor === "deepseek" || vendor === "ff-api")
+        .map((capability) => ({
+          vendor: capability.vendor,
+          label: FEATURE_VENDOR_LABELS[capability.vendor],
+          connected: capability.connected,
+          gap: capability.gap,
+          models: capability.models.map((model) => ({ ...model })),
+          model: null,
+          keyConfigured: false,
+          draftStatus: "blank" as const,
+          testToken: null,
+          failureMessage: null,
+        })),
     })),
   };
   patch(next);
@@ -179,19 +180,19 @@ it("offers only connected channels, requires a deliberate choice, and keeps vide
   expect((vendor as HTMLSelectElement).value).toBe("");
   const model = () => editor.getByRole("combobox", { name: "模型" }) as HTMLButtonElement;
   expect(model().disabled).toBe(true);
-  fireEvent.change(vendor, { target: { value: "bailian" } });
+  fireEvent.change(vendor, { target: { value: "deepseek" } });
   expect(model().textContent).toBe("请选择模型");
   fireEvent.click(model());
   expect(
     editor.getByRole("option", {
-      name: FEATURE_CAPABILITIES.writing.find(({ vendor }) => vendor === "bailian")!.models[0]!
+      name: FEATURE_CAPABILITIES.writing.find(({ vendor }) => vendor === "deepseek")!.models[0]!
         .label,
     }),
   ).toBeTruthy();
   fireEvent.click(editor.getByRole("button", { name: "关闭" }));
   expect(screen.queryByRole("row", { name: /镜头视频/ })).toBeNull();
   expect(screen.queryByText("暂未开放")).toBeNull();
-  expect(screen.getAllByRole("rowheader")).toHaveLength(FEATURE_KEYS.length);
+  expect(screen.getAllByRole("rowheader")).toHaveLength(1);
 });
 
 it("selects live writing when the feature query is absent", async () => {
@@ -207,16 +208,16 @@ it("selects live writing when the feature query is absent", async () => {
   expect(window.location.search).toBe("");
 });
 
-it("links the missing Bailian credential to the dedicated channel instead of accepting a second key", async () => {
-  window.history.replaceState(null, "", "/admin/features?feature=writing&vendor=bailian");
+it("links the missing DeepSeek credential to the dedicated channel instead of accepting a second key", async () => {
+  window.history.replaceState(null, "", "/admin/features?feature=writing&vendor=deepseek");
   install(operatorSession(), view());
   render(<FeatureConfig />);
   const editor = await openEditor();
   fireEvent.click(editor.getByRole("combobox", { name: "模型" }));
-  fireEvent.click(editor.getByRole("option", { name: /通义千问-Plus/ }));
+  fireEvent.click(editor.getByRole("option", { name: /DeepSeek-V4.1-Flash/ }));
   expect(editor.queryByLabelText("API Key")).toBeNull();
   expect(editor.getByRole("link", { name: "配置密钥" }).getAttribute("href")).toBe(
-    "/admin/ai-models/bailian",
+    "/admin/ai-models/deepseek",
   );
   expect(screen.getByRole("link", { name: "渠道与密钥" }).getAttribute("href")).toBe(
     "/admin/ai-models",
@@ -227,41 +228,16 @@ it("links the missing Bailian credential to the dedicated channel instead of acc
   expect(calls.filter(({ init }) => init?.method && init.method !== "GET")).toHaveLength(0);
 });
 
-it("preserves live writing and explains the activation block beside the passed Bailian draft", async () => {
-  const config = liveWritingView();
-  const slot = card(config, "writing").slots.find((item) => item.vendor === "bailian")!;
-  Object.assign(slot, {
-    model: "qwen-plus",
-    keyConfigured: true,
-    draftStatus: "passed",
-    testToken: "tt_fixture_passed",
-    enableBlockReason: "编剧存储尚未就绪，请联系运维",
-  });
-  window.history.replaceState(null, "", "/admin/features?feature=writing&vendor=bailian");
-  install(operatorSession(), config);
-  render(<FeatureConfig />);
-  const editor = await openEditor();
-  expect(editor.getByText("检测通过")).toBeTruthy();
-  const enable = editor.getByRole("button", {
-    name: "确认启用",
-    description: "编剧存储尚未就绪，请联系运维",
-  }) as HTMLButtonElement;
-  expect(enable.disabled).toBe(true);
-  fireEvent.click(enable);
-  expect(within(currentCard()).getByText("DeepSeek 官方直连")).toBeTruthy();
-  expect(calls.filter(({ init }) => init?.method && init.method !== "GET")).toHaveLength(0);
-});
-
 it("shows a fresh storage rejection if readiness changed after the page loaded", async () => {
-  const config = liveWritingView();
-  const slot = card(config, "writing").slots.find((item) => item.vendor === "bailian")!;
+  const config = ffView();
+  const slot = card(config, "writing").slots.find((item) => item.vendor === "ff-api")!;
   Object.assign(slot, {
-    model: "qwen-plus",
+    model: ffModel,
     keyConfigured: true,
     draftStatus: "passed",
     testToken: "tt_fixture_passed",
   });
-  window.history.replaceState(null, "", "/admin/features?feature=writing&vendor=bailian");
+  window.history.replaceState(null, "", "/admin/features?feature=writing&vendor=ff-api");
   install(operatorSession(), config, () =>
     json({ error: { code: "FEATURE_WRITING_STORAGE_UNAVAILABLE" } }, 503),
   );
@@ -281,31 +257,86 @@ it("shows a fresh storage rejection if readiness changed after the page loaded",
   expect(calls.filter(({ url }) => url.endsWith("/enable"))).toHaveLength(1);
 });
 
-it("opens each media editor without offering the FF text gateway or an unsupported vendor", async () => {
-  install(operatorSession(), liveWritingView());
-  render(<FeatureConfig />);
-  for (const label of ["生图", "配音"]) {
-    const editor = await openEditor(label);
-    expect(editor.queryByRole("option", { name: "FF API" })).toBeNull();
-    expect(editor.queryByRole("option", { name: "Google" })).toBeNull();
-    expectFeatureSelected(label);
+it.each([
+  "feature=storyboard",
+  "feature=voice&vendor=minimax",
+  "feature=writing&vendor=bailian&model=qwen4-max",
+])(
+  "ignores a retired deep link and never offers archived bindings or drafts (%s)",
+  async (query) => {
+    window.history.replaceState(null, "", "/admin/features?" + query);
+    const config = view();
+    const writing = card(config, "writing");
+    config.features.push({ ...writing, feature: "voice" }, { ...writing, feature: "storyboard" });
+    writing.canRollback = true;
+    writing.live = {
+      source: "enabled",
+      vendor: "bailian",
+      vendorLabel: "阿里云百炼",
+      model: "qwen4-max",
+      modelLabel: "Qwen4-Max",
+      version: "ver_old",
+    };
+    writing.slots.unshift({
+      vendor: "openai",
+      label: "OpenAI",
+      connected: true,
+      gap: null,
+      keyConfigured: true,
+      model: "legacy",
+      models: [{ id: "legacy", label: "legacy" }],
+      draftStatus: "passed",
+      testToken: "old_receipt",
+      failureMessage: null,
+    });
+    install(operatorSession(), config);
+    render(<FeatureConfig />);
+    await screen.findByRole("table", { name: "功能绑定" });
+    expectFeatureSelected("编剧");
+    expect(screen.getAllByRole("rowheader")).toHaveLength(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(within(currentCard()).getByText("待配置")).toBeTruthy();
-    fireEvent.click(editor.getByRole("button", { name: "关闭" }));
-  }
-  const writing = await openEditor("编剧");
-  expect(writing.getByRole("option", { name: "FF API" })).toBeTruthy();
-  expectFeatureSelected("编剧");
-  expect(window.location.search).toBe("?feature=writing&vendor=deepseek");
+    const editor = await openEditor();
+    const select = editor.getByLabelText("调用渠道") as HTMLSelectElement;
+    expect(select.value).toBe("");
+    expect(Array.from(select.options, (option) => option.value).sort()).toEqual([
+      "",
+      "deepseek",
+      "ff-api",
+    ]);
+    expect(document.body.textContent).not.toMatch(
+      /阿里云|百炼|qwen|OpenAI|MiniMax|Anthropic|回退到上一配置|检测通过|生图配置|配音配置/i,
+    );
+    expect(calls.filter(({ init }) => init?.method && init.method !== "GET")).toHaveLength(0);
+  },
+);
+
+it("offers retry rather than a loading loop or an empty editor when no active slots are returned", async () => {
+  const config = view();
+  card(config, "writing").slots = [];
+  install(operatorSession(), config);
+  render(<FeatureConfig />);
+  await screen.findByRole("heading", { name: "配置读取失败" });
+  expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "配置编剧" })).toBeNull();
 });
 
-it("keeps an explicit storyboard query instead of switching to live writing", async () => {
-  window.history.replaceState(null, "", "/admin/features?feature=storyboard");
-  install(operatorSession(), liveWritingView());
+it("can restore a surviving previous channel only on explicit confirmation from a filtered API", async () => {
+  const config = view();
+  const writing = card(config, "writing");
+  writing.canRollback = true;
+  install(operatorSession(), config, () => json(liveWritingView()));
   render(<FeatureConfig />);
-  expect(await screen.findByRole("table", { name: "功能绑定" })).toBeTruthy();
-  expect(within(currentCard()).getByText("待配置")).toBeTruthy();
-  expectFeatureSelected("生图");
-  expect(window.location.search).toBe("?feature=storyboard");
+  const editor = await openEditor();
+  expect(calls.some(({ url }) => url.endsWith("/rollback"))).toBe(false);
+  fireEvent.click(editor.getByRole("button", { name: "回退到上一配置版本" }));
+  await screen.findByText("已启用");
+  const rollbacks = calls.filter(({ url }) => url.endsWith("/rollback"));
+  expect(rollbacks).toHaveLength(1);
+  expect(rollbacks[0]?.url).toBe("/api/v1/admin/features/writing/rollback");
+  expect(JSON.parse(String(rollbacks[0]?.init?.body))).toEqual({
+    expectedRevision: config.revision,
+  });
 });
 
 it("defaults to writing when no feature is live and the query is absent", async () => {
@@ -316,51 +347,31 @@ it("defaults to writing when no feature is live and the query is absent", async 
   expect(within(currentCard()).getByText("待配置")).toBeTruthy();
   const tabs = within(screen.getByRole("navigation", { name: "模型管理" }));
   expect(tabs.getByRole("link", { current: "page" }).textContent).toBe("功能配置");
-  expect(tabs.getByRole("link", { name: "渠道与密钥" }).getAttribute("href")).toBe("/admin/ai-models");
+  expect(tabs.getByRole("link", { name: "渠道与密钥" }).getAttribute("href")).toBe(
+    "/admin/ai-models",
+  );
   expect(screen.queryByRole("link", { name: "管理渠道" })).toBeNull();
   expectFeatureSelected("编剧");
   expect(window.location.search).toBe("");
 });
 
-it("selects the live feature when writing is still unconfigured", async () => {
-  const config = view((next) => {
-    const storyboard = card(next, "storyboard");
-    storyboard.firstTime = false;
-    storyboard.live = {
-      source: "enabled",
-      vendor: "bailian",
-      vendorLabel: "阿里云",
-      model: "qwen-image-3.0",
-      modelLabel: "Qwen Image",
-      version: "ver_live",
-    };
-  });
-  install(operatorSession(), config);
-  render(<FeatureConfig />);
-  expect(await screen.findByRole("table", { name: "功能绑定" })).toBeTruthy();
-  expect(within(currentCard()).getByText("阿里云百炼")).toBeTruthy();
-  expect(within(currentCard()).getByText("qwen-image-3.0")).toBeTruthy();
-  expectFeatureSelected("生图");
-  expect(window.location.search).toBe("");
-});
-
 it("cancels a test without calling the vendor and shows the selected credential scope", async () => {
-  window.history.replaceState(null, "", "/admin/features?feature=storyboard");
+  window.history.replaceState(null, "", "/admin/features?feature=writing");
   const config = view((next) => {
-    const storyboard = card(next, "storyboard");
-    storyboard.firstTime = false;
-    storyboard.live = {
+    const writing = card(next, "writing");
+    writing.firstTime = false;
+    writing.live = {
       source: "enabled",
-      vendor: "bailian",
-      vendorLabel: "阿里云",
-      model: "qwen-image-3.0",
-      modelLabel: "Qwen Image",
+      vendor: "deepseek",
+      vendorLabel: "DeepSeek",
+      model: "deepseek-v4-pro",
+      modelLabel: "DeepSeek V4 Pro",
       version: "ver_live",
     };
-    const bailian = storyboard.slots.find((item) => item.vendor === "bailian")!;
-    bailian.keyConfigured = true;
-    bailian.draftStatus = "saved";
-    bailian.model = "qwen-image-3.0";
+    const deepseek = writing.slots.find((item) => item.vendor === "deepseek")!;
+    deepseek.keyConfigured = true;
+    deepseek.draftStatus = "saved";
+    deepseek.model = "deepseek-v4-pro";
   });
   install(operatorSession(), config);
   render(<FeatureConfig />);
@@ -377,35 +388,35 @@ it("cancels a test without calling the vendor and shows the selected credential 
   expect(document.activeElement).toBe(probe);
   expect(calls.some((call) => call.url.includes("/test"))).toBe(false);
   expect(draft.getByRole("link", { name: "管理密钥" }).getAttribute("href")).toBe(
-    "/admin/ai-models/bailian",
+    "/admin/ai-models/deepseek",
   );
-  fireEvent.change(draft.getByLabelText("调用渠道"), { target: { value: "openai" } });
+  fireEvent.change(draft.getByLabelText("调用渠道"), { target: { value: "ff-api" } });
   expect(draft.queryByLabelText("已保存密钥")).toBeNull();
   expect(draft.getByRole("link", { name: "配置密钥" }).getAttribute("href")).toBe(
-    "/admin/ai-models/openai",
+    "/admin/ai-models/ff-api",
   );
   expect(draft.queryByLabelText("API Key")).toBeNull();
   expect(JSON.stringify(calls)).not.toContain(SECRET);
 });
 
 it("sends confirmCost only after the operator confirms, and keeps a failed draft", async () => {
-  window.history.replaceState(null, "", "/admin/features?feature=storyboard");
+  window.history.replaceState(null, "", "/admin/features?feature=writing");
   const config = view((next) => {
-    const storyboard = card(next, "storyboard");
-    storyboard.firstTime = false;
-    const bailian = storyboard.slots.find((item) => item.vendor === "bailian")!;
-    bailian.keyConfigured = true;
-    bailian.draftStatus = "saved";
-    bailian.model = "qwen-image-3.0";
+    const writing = card(next, "writing");
+    writing.firstTime = false;
+    const deepseek = writing.slots.find((item) => item.vendor === "deepseek")!;
+    deepseek.keyConfigured = true;
+    deepseek.draftStatus = "saved";
+    deepseek.model = "deepseek-v4-pro";
   });
   const failed = view((next) => {
-    const storyboard = card(next, "storyboard");
-    storyboard.firstTime = false;
-    const bailian = storyboard.slots.find((item) => item.vendor === "bailian")!;
-    bailian.keyConfigured = true;
-    bailian.draftStatus = "failed";
-    bailian.failureMessage = "测试没有通过，草稿已保留，可以重试。";
-    bailian.model = "qwen-image-3.0";
+    const writing = card(next, "writing");
+    writing.firstTime = false;
+    const deepseek = writing.slots.find((item) => item.vendor === "deepseek")!;
+    deepseek.keyConfigured = true;
+    deepseek.draftStatus = "failed";
+    deepseek.failureMessage = "测试没有通过，草稿已保留，可以重试。";
+    deepseek.model = "deepseek-v4-pro";
   });
   install(operatorSession(), config, () =>
     json({ view: failed, probe: { ok: false, message: "测试没有通过，草稿已保留，可以重试。" } }),
@@ -419,7 +430,7 @@ it("sends confirmCost only after the operator confirms, and keeps a failed draft
     fireEvent.click(confirm);
     fireEvent.click(confirm);
   });
-  const draft = within(await screen.findByRole("dialog", { name: "生图配置" }));
+  const draft = within(await screen.findByRole("dialog", { name: "编剧配置" }));
   expect(await draft.findByText("检测失败")).toBeTruthy();
   expect(draft.getByRole("status").dataset.outcome).toBe("failed");
   expect(calls.filter((call) => call.url.endsWith("/test"))).toHaveLength(1);
@@ -428,7 +439,7 @@ it("sends confirmCost only after the operator confirms, and keeps a failed draft
   expect(testCall?.init?.method).toBe("POST");
   expect(JSON.parse(String(testCall?.init?.body))).toMatchObject({
     confirmCost: true,
-    vendor: "bailian",
+    vendor: "deepseek",
   });
   expect(JSON.stringify(testCall)).not.toContain("apiKey");
 });
@@ -445,11 +456,12 @@ it("does not treat a passed draft as enabled until it matches the live config", 
       modelLabel: "DeepSeek Flash",
       version: "ver_live",
     };
-    const bailian = writing.slots.find((item) => item.vendor === "bailian")!;
-    bailian.keyConfigured = true;
-    bailian.draftStatus = "passed";
-    bailian.testToken = "tt_passed-token";
-    bailian.model = "qwen-plus";
+    const ff = ffSlot(next);
+    ff.models = [{ id: ffModel, label: ffModel }];
+    ff.keyConfigured = true;
+    ff.draftStatus = "passed";
+    ff.testToken = "tt_passed-token";
+    ff.model = ffModel;
   });
   install(operatorSession(), config);
   render(<FeatureConfig />);
@@ -654,9 +666,10 @@ it("keeps a retired draft ID and requires a new model after every vendor change"
       draftStatus: "passed",
       testToken: "tt_previous-token",
     });
-    const other = writing.slots.find((item) => item.vendor === "openai")!;
+    const other = writing.slots.find((item) => item.vendor === "ff-api")!;
     Object.assign(other, {
-      model: "gpt-6-astra",
+      model: ffModel,
+      models: [{ id: ffModel, label: ffModel }],
       keyConfigured: true,
       draftStatus: "passed",
       testToken: "tt_other-token",
@@ -675,13 +688,13 @@ it("keeps a retired draft ID and requires a new model after every vendor change"
   expect((editor.getByRole("button", { name: "保存草稿" }) as HTMLButtonElement).disabled).toBe(
     true,
   );
-  fireEvent.change(vendor, { target: { value: "openai" } });
+  fireEvent.change(vendor, { target: { value: "ff-api" } });
   expect(model().textContent).toBe("请选择模型");
   fireEvent.click(model());
   expect(
     within(editor.getByRole("listbox")).queryByRole("option", { name: /deepseek/i }),
   ).toBeNull();
-  fireEvent.click(editor.getByRole("option", { name: /GPT-6 Astra/i }));
+  fireEvent.click(editor.getByRole("option", { name: ffModel }));
   expect(editor.queryByText("检测通过")).toBeNull();
   expect(editor.queryByRole("button", { name: "确认启用" })).toBeNull();
   expect((editor.getByRole("button", { name: "保存草稿" }) as HTMLButtonElement).disabled).toBe(
@@ -721,11 +734,11 @@ it("keeps a new vendor selection when the previous probe finishes and never enab
   fireEvent.click(initial.getByRole("button", { name: "验证草稿" }));
   fireEvent.click(screen.getByRole("button", { name: "确认验证" }));
   const editor = within(screen.getByRole("dialog", { name: "编剧配置" }));
-  fireEvent.change(editor.getByLabelText("调用渠道"), { target: { value: "openai" } });
+  fireEvent.change(editor.getByLabelText("调用渠道"), { target: { value: "ff-api" } });
   await act(async () => {
     finish(json({ view: timedOut, probe: { ok: false, outcome: "unknown", message: "超时" } }));
   });
-  expect((editor.getByLabelText("调用渠道") as HTMLSelectElement).value).toBe("openai");
+  expect((editor.getByLabelText("调用渠道") as HTMLSelectElement).value).toBe("ff-api");
   expect(editor.getByRole("combobox", { name: "模型" }).textContent).toBe("请选择模型");
   expect(editor.queryByText("结果未知")).toBeNull();
   fireEvent.click(editor.getByRole("button", { name: "关闭" }));
@@ -736,7 +749,7 @@ it("keeps a new vendor selection when the previous probe finishes and never enab
   expect(screen.queryByRole("button", { name: "确认启用" })).toBeNull();
   expect(calls.filter(({ url }) => url.endsWith("/test"))).toHaveLength(1);
 });
-const ffModel = "vendor/writing-model-v2";
+const ffModel = "openai/writing-model-v2";
 
 function ffSlot(config: FeatureConfigView) {
   return card(config, "writing").slots.find(({ vendor }) => vendor === "ff-api")!;
@@ -933,13 +946,13 @@ it("does not allow a passed FF draft to activate without writing storage", async
   expect(calls.filter(({ init }) => init?.method && init.method !== "GET")).toHaveLength(0);
 });
 
-it("disables media verification when the server reports no runtime probe", async () => {
+it("disables draft verification when the server reports no runtime probe", async () => {
   const config = view();
-  const reason = "配音草稿验证尚未接入。";
+  const reason = "编剧草稿验证尚未接入。";
   Object.assign(
-    card(config, "voice").slots.find(({ vendor }) => vendor === "minimax")!,
+    card(config, "writing").slots.find(({ vendor }) => vendor === "deepseek")!,
     {
-      model: "speech-2.8-hd",
+      model: "deepseek-flash",
       vendorKeyConfigured: true,
       keyConfigured: true,
       draftStatus: "saved",
@@ -948,7 +961,7 @@ it("disables media verification when the server reports no runtime probe", async
   );
   install(operatorSession(), config);
   render(<FeatureConfig />);
-  const drawer = await openEditor("配音");
+  const drawer = await openEditor("编剧");
   const verify = drawer.getByRole("button", {
     name: "验证草稿",
     description: reason,

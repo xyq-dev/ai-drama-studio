@@ -409,8 +409,8 @@ it("lists vendors once on the catalog page and keeps its breadcrumb", async () =
   expect(crumb.textContent).not.toContain("模型与密钥");
 });
 
-it("keeps the OpenAI settings breadcrumb and selected vendor on the AI 大模型 path", async () => {
-  navState.pathname = "/admin/ai-models/openai";
+it("keeps the DeepSeek settings breadcrumb and selected vendor on the AI 大模型 path", async () => {
+  navState.pathname = "/admin/ai-models/deepseek";
   ({ AdminShell } = await import("./admin-shell"));
   render(
     <AdminShell>
@@ -421,14 +421,16 @@ it("keeps the OpenAI settings breadcrumb and selected vendor on the AI 大模型
   expect(within(nav).getByRole("link", { name: "AI 大模型" }).getAttribute("aria-current")).toBe(
     "page",
   );
-  expect(within(nav).getByRole("link", { name: "OpenAI" }).getAttribute("aria-current")).toBe(
+  expect(within(nav).getByRole("link", { name: "DeepSeek" }).getAttribute("aria-current")).toBe(
     "page",
   );
   expect(within(nav).queryByRole("link", { name: "功能配置" })).toBeNull();
+  const channels = within(nav).getByRole("list", { name: "供应商" });
+  expect(within(channels).getAllByRole("link").map((link) => link.textContent)).toEqual(["FF API", "DeepSeek"]);
   const crumb = screen.getByRole("navigation", { name: "面包屑" });
   expect(crumb.textContent).toContain("管理后台");
   expect(crumb.textContent).toContain("AI 大模型");
-  expect(crumb.textContent).toContain("OpenAI");
+  expect(crumb.textContent).toContain("DeepSeek");
   expect(crumb.textContent).not.toContain("渠道与密钥");
 });
 

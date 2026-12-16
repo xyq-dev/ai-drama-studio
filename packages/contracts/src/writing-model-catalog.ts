@@ -1,7 +1,14 @@
 import { FF_API_BASE_URL, FF_API_WRITING_PROVIDER_KEY, ffApiModelIdSchema } from "./ff-api";
 
-// Static direct-channel text models, checked 2026-11-23 against each adapter's actual channel.
-// Keep historical or unrecognised saved IDs in the vault; only this catalog supplies new choices.
+/** A channel identifies the billable connection. Model IDs from the FF API directory remain opaque. */
+export const ACTIVE_MODEL_CHANNELS = [FF_API_WRITING_PROVIDER_KEY, "deepseek"] as const;
+export type ActiveModelChannel = (typeof ACTIVE_MODEL_CHANNELS)[number];
+
+export function isActiveModelChannel(value: unknown): value is ActiveModelChannel {
+  return ACTIVE_MODEL_CHANNELS.some(channel => channel === value);
+}
+
+// This registry also decodes encrypted configurations and historical IDs. It does not grant access to a channel.
 export const WRITING_MODEL_CHANNELS = {
   [FF_API_WRITING_PROVIDER_KEY]: {
     id: FF_API_WRITING_PROVIDER_KEY,

@@ -1,6 +1,6 @@
 // Isolated admin fixture for T-ENG-ADMIN-AI-MODELS-AND-WRITING.
 // Real site login + admin HTTP + encrypted temporary vaults. No application DB.
-// DeepSeek and Bailian use the writing probe with an in-process transport.
+// DeepSeek and FF API use the writing probe with an in-process transport.
 import { createRequire } from "node:module";
 import { chmod, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -17,8 +17,6 @@ const { Module } = require("@nestjs/common");
 const { NestFactory } = require("@nestjs/core");
 const { loadApiEnv } = require(join(root, "apps/api/dist/config/env.js"));
 const { adminBootstrap } = require(join(root, "apps/api/dist/admin/admin-bootstrap.js"));
-const { AdminMediaKeysService } = require(join(root, "apps/api/dist/admin/admin-media-keys.service.js"));
-const { AdminMediaKeysController, ADMIN_MEDIA_KEYS_SERVICE } = require(join(root, "apps/api/dist/admin/admin-media-keys.controller.js"));
 const { AdminModelsService } = require(join(root, "apps/api/dist/admin/admin-models.service.js"));
 const { AdminModelsController, ADMIN_MODELS_SERVICE } = require(
   join(root, "apps/api/dist/admin/admin-models.controller.js"),
@@ -39,8 +37,8 @@ const { SiteAuth } = require(join(root, "apps/api/dist/auth/site-auth.js"));
 const { hashPassword } = require(join(root, "apps/api/dist/auth/password-hash.js"));
 const { featureWritingProbe } = require(join(root, "apps/api/dist/admin/feature-writing-probe.js"));
 const { legacyLiveFor, legacySecretFor } = require(join(root, "apps/api/dist/admin/feature-config.legacy.js"));
-const { BAILIAN_MEDIA_MODELS, BAILIAN_COMPATIBLE_BASE_URL, WRITING_MODEL_CHANNELS } = require("@ai-drama/contracts");
-const { DEEPSEEK_CHAT_COMPLETIONS_URL, InMemoryTitleWritingStore } = require("@ai-drama/providers");
+const { FF_API_BASE_URL, WRITING_MODEL_CHANNELS } = require("@ai-drama/contracts");
+const { DEEPSEEK_CHAT_COMPLETIONS_URL } = require("@ai-drama/providers");
 
 const password = process.env.ADMIN_MODELS_TEST_PASSWORD;
 if (!password || password.length < 16) {
@@ -61,24 +59,11 @@ globalThis.fetch = async () => {
   throw new Error("Isolated fixture forbids all outbound fetches.");
 };
 
-function isolatedMockProbe() {
-  return async (input) => {
-    if (typeof input?.apiKey === "string" && /FAILPROBE/i.test(input.apiKey)) {
-      return { ok: false, message: "隔离预览模拟：供应商拒绝了这次检测。" };
-    }
-    return {
-      ok: true,
-      message: "隔离预览模拟：连接检测已通过。",
-      usage: { status: "present", amount: 1, unit: "request" },
-    };
-  };
-}
-
 /** Both writing probes exercise the production parser against synthetic responses. */
 function isolatedFeatureProbe() {
   const writing = featureWritingProbe(async (url, init) => {
-    const bailian = String(url) === `${BAILIAN_COMPATIBLE_BASE_URL}/chat/completions`;
-    if (!bailian && String(url) !== DEEPSEEK_CHAT_COMPLETIONS_URL) {
+    const ff = String(url) === `${FF_API_BASE_URL}/chat/completions`;
+    if (!ff && String(url) !== DEEPSEEK_CHAT_COMPLETIONS_URL) {
       throw new Error("Isolated fixture forbids unexpected outbound URLs.");
     }
     const auth = new Headers(init?.headers).get("authorization") ?? "";
@@ -92,7 +77,7 @@ function isolatedFeatureProbe() {
         choices: [
           {
             index: 0,
-            message: { role: "assistant", content: bailian ? '{"title":"雨夜重逢"}' : '{"ok":true}' },
+            message: { role: "assistant", content: ff ? '{"title":"雨夜重逢"}' : '{"ok":true}' },
             finish_reason: "stop",
           },
         ],
@@ -101,11 +86,7 @@ function isolatedFeatureProbe() {
       { status: 200, headers: { "content-type": "application/json" } },
     );
   });
-  const fallback = isolatedMockProbe();
-  return async (input) => {
-    if (input.feature === "writing" && (input.vendor === "deepseek" || input.vendor === "bailian")) return writing(input);
-    return fallback(input);
-  };
+  return writing;
 }
 
 const passwordHash = await hashPassword(password, {
@@ -125,8 +106,6 @@ const env = loadApiEnv({
   S3_ACCESS_KEY_ID: "unused",
   S3_SECRET_ACCESS_KEY: "unused",
   APP_WORKSPACE_ID: "11111111-1111-4111-8111-111111111111",
-  TITLE_WRITING_OPENAI_MODELS: WRITING_MODEL_CHANNELS.openai.models.map(({ id }) => id).join(","),
-  TITLE_WRITING_ANTHROPIC_MODELS: WRITING_MODEL_CHANNELS.anthropic.models.map(({ id }) => id).join(","),
   MODEL_ADMIN_ENABLED: "true",
   MODEL_ADMIN_MASTER_KEY: process.env.MODEL_ADMIN_MASTER_KEY,
   MODEL_ADMIN_CONFIG_PATH: join(directory, "models.enc"),
@@ -138,62 +117,33 @@ const env = loadApiEnv({
 const bootstrap = adminBootstrap(env);
 const modelLists = new Map([
   ["https://api.deepseek.com/models", WRITING_MODEL_CHANNELS.deepseek.models],
-  ["https://api.openai.com/v1/models", WRITING_MODEL_CHANNELS.openai.models],
-  ["https://api.anthropic.com/v1/models", WRITING_MODEL_CHANNELS.anthropic.models],
+  [FF_API_BASE_URL + "/models", [{ id: "fixture-writer" }]],
 ]);
 async function isolatedModelList(input, init) {
   const url = new URL(input);
   const endpoint = url.origin + url.pathname;
   if ((init?.method ?? "GET") !== "GET") throw new Error("Unexpected directory request.");
-  if (endpoint === "https://llm-isolated.cn-beijing.maas.aliyuncs.com/api/v1/models/permissions") {
-    if (url.searchParams.get("authorization_scope") !== "AUTHORIZED" || url.searchParams.get("action") !== "INFERENCE") {
-      throw new Error("Expected an inference authorization lookup.");
-    }
-    const permissions = [...WRITING_MODEL_CHANNELS.bailian.models, ...Object.values(BAILIAN_MEDIA_MODELS).map(id => ({id}))]
-      .filter(({ id }) => id === url.searchParams.get("model"))
-      .map(({ id }) => ({ model: id, permissions: { inference: true } }));
-    return Response.json({ success: true, output: { permissions } });
-  }
   const models = modelLists.get(endpoint);
   if (!models) throw new Error("Unexpected directory request.");
   return Response.json({ data: models.map(({ id }) => ({ id })) });
 }
 const backend = await AdminModelsService.open(env, bootstrap, async () => true, undefined, null, isolatedModelList);
-const media = await AdminMediaKeysService.open(bootstrap, {
-  REAL_MEDIA_PRICE_VERSION: "fixture", DASHSCOPE_MEDIA_PRICE_IMAGE: "0.2",
-  DASHSCOPE_MEDIA_PRICE_TTS_CHARACTER: "0.0001", REAL_MEDIA_VOICE_PROVIDER: "dashscope-media",
-}, null);
 const featureVault = await FeatureConfigVault.open({
   path: featureVaultPath(bootstrap.path),
   masterKey: bootstrap.masterKey,
 });
-const writingStore = new InMemoryTitleWritingStore();
-writingStore.bailianReady = true; // Simulate a schema that accepts Bailian runs and calls.
 const featureConfig = await FeatureConfigService.open({
   vault: featureVault,
   usage: new FeatureUsageStore(join(directory, "feature-usage.json")),
   homeWorkspaceId: env.APP_WORKSPACE_ID,
   probe: isolatedFeatureProbe(),
+  directoryFetch: isolatedModelList,
   legacy: {
-    live: async () => {
-      const settings = backend.runtimeSettings();
-      const models = { defaultProvider: settings.defaultProvider, providers: settings.providers };
-      return {
-        writing: legacyLiveFor("writing", models, null),
-        storyboard: legacyLiveFor("storyboard", models, null),
-        voice: legacyLiveFor("voice", models, null),
-      };
-    },
-    secret: async (feature, vendor) => legacySecretFor(feature, vendor, backend.runtimeSettings(), null),
-    vendorSecret: async (feature, vendor) =>
-      vendor === "bailian" && feature !== "writing" ? (await media.bailianCredential(feature)).apiKey :
-      feature === "writing" && Object.hasOwn(WRITING_MODEL_CHANNELS, vendor) ? backend.vendorSecret(vendor) : null,
+    live: async () => ({ writing: legacyLiveFor("writing", backend.runtimeSettings()), storyboard: null, voice: null }),
+    secret: async (feature, vendor) => legacySecretFor(feature, vendor, backend.runtimeSettings()),
+    vendorSecret: async (feature, vendor) => feature === "writing" && vendor === "deepseek" ? backend.vendorSecret(vendor) : null,
   },
-  policy: {
-    bailianMedia: async (feature) => ({ ...await media.bailianCredential(feature), speechSelected: true }),
-    bailianWritingStorageReady: async () => writingStore.bailianStorageReady(),
-    writingAllowlist: async (vendor) => vendor === "openai" ? backend.runtimeSettings().providers.openai.models : null,
-  },
+  policy: { ffApiWritingStorageReady: async () => true },
 });
 const siteAuth = {
   kind: "enabled",
@@ -205,9 +155,8 @@ const siteAuth = {
 class IsolatedModule {}
 Module({
   imports: [AuthModule.register(env, siteAuth)],
-  controllers: [AdminModelsController, AdminMediaKeysController, FeatureConfigController],
+  controllers: [AdminModelsController, FeatureConfigController],
   providers: [
-    { provide: ADMIN_MEDIA_KEYS_SERVICE, useValue: media },
     { provide: ADMIN_MODELS_SERVICE, useValue: backend },
     { provide: FEATURE_CONFIG_SERVICE, useValue: featureConfig },
   ],

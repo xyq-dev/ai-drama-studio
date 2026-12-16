@@ -1,8 +1,8 @@
 /// <reference lib="dom" />
 /**
  * Online writing in a real browser with the site login on: a member signs in to their creator account and starts a title run
- * with DeepSeek (the default after its quick setup), asks for an episode candidate (DeepSeek), an episode candidate from
- * Claude and a story candidate from OpenAI (both chosen in the advanced settings), adopts candidates into the editor draft
+ * with DeepSeek, asks for episode and story candidates using both allowed DeepSeek models, checks that retired
+ * channels cannot be selected in advanced settings, adopts candidates into the editor draft
  * and saves them with the editor's save action — without ever typing an operator token. A real browser drives the
  * built Next app, which reaches the real Nest API through its same-origin /api/v1 rewrite; the API runs on a new, empty,
  * disposable PostgreSQL database with the writing, creator account and membership migrations applied. The script
@@ -13,8 +13,8 @@
  * What is real: Chrome, the built web app and its rewrite and page protection, the site login (scrypt hash, session
  * cookie, CSRF token, origin check), the Nest controllers (role and ownership from the session), the services, both
  * PostgreSQL stores and the text chain. What is not: the model. The title and candidate services the controllers use are
- * built here with a stub transport that answers in each provider's own wire format (DeepSeek Chat Completions, Claude
- * Messages, OpenAI Responses), records every request and never opens a network connection. Its texts say they are the
+ * built here with a stub transport that answers in DeepSeek Chat Completions format,
+ * records every request and never opens a network connection. Its texts say they are the
  * double's samples.
  */
 import "reflect-metadata";
@@ -58,9 +58,10 @@ import {
   fixtureOutline,
   fixtureOutlineCountOf,
   fixtureStepOf,
-  providerAnswer,
+  chatCompletionsAnswer,
 } from "@ai-drama/providers/title-writing-fixtures";
 import { AppModule } from "../app.module";
+import { studioWritingProviders } from "./writing-channels";
 import { hashPassword } from "../auth/password-hash";
 import { loadApiEnv } from "../config/env";
 import { SafeExceptionFilter } from "../http/safe-exception.filter";
@@ -119,15 +120,12 @@ const transport: WritingTransport = async (request) => {
     thinking?: unknown; response_format?: unknown };
   const user = body.messages?.find((message) => message.role === "user")?.content ?? body.input ?? "";
   const headers = request.headers as Record<string, string>;
-  // Claude: x-api-key and the configured workspace, never a bearer token. OpenAI: its bearer token and no workspace.
   // DeepSeek: its own bearer key, thinking off and JSON output, and no other provider's header or key.
   const names = Object.keys(headers).map((name) => name.toLowerCase());
-  const keyMatches = endpoint.host === "api.anthropic.com"
-    ? headers["x-api-key"] === STUB_KEY && headers["anthropic-workspace-id"] === STUB_WORKSPACE && !names.includes("authorization")
-    : endpoint.host === "api.deepseek.com"
-      ? headers.Authorization === `Bearer ${DEEPSEEK_STUB_KEY}` && !names.includes("anthropic-workspace-id") && !names.includes("x-api-key")
-        && JSON.stringify(body.thinking) === JSON.stringify({ type: "disabled" }) && JSON.stringify(body.response_format) === JSON.stringify({ type: "json_object" })
-      : headers.Authorization === `Bearer ${STUB_KEY}` && !names.includes("anthropic-workspace-id") && !names.includes("x-api-key");
+  const keyMatches = endpoint.host === "api.deepseek.com" && headers.Authorization === `Bearer ${DEEPSEEK_STUB_KEY}`
+    && !names.includes("anthropic-workspace-id") && !names.includes("x-api-key")
+    && JSON.stringify(body.thinking) === JSON.stringify({ type: "disabled" })
+    && JSON.stringify(body.response_format) === JSON.stringify({ type: "json_object" });
   let kind: string;
   let value: unknown;
   let planned: { status: number; body: unknown } | undefined;
@@ -145,7 +143,7 @@ const transport: WritingTransport = async (request) => {
     value = step === "concept" ? fixtureConcept(title) : step === "outline" ? fixtureOutline(fixtureOutlineCountOf(user)) : fixtureEpisode(Number(step.slice(-1)));
   }
   sent.push({ kind, endpoint: `${endpoint.host}${endpoint.pathname}`, keyMatches, model: String(body.model ?? "") });
-  const answer = planned ?? { status: 200, body: providerAnswer(request.url, value) };
+  const answer = planned ?? { status: 200, body: chatCompletionsAnswer(value) };
   return {
     status: answer.status,
     headers: { get: (name: string) => ["x-request-id", "request-id"].includes(name.toLowerCase()) ? `stub-${String(sent.length)}` : null },
@@ -154,15 +152,9 @@ const transport: WritingTransport = async (request) => {
 };
 const sends = (prefix: string) => sent.filter((item) => item.kind.startsWith(prefix)).length;
 const DEEPSEEK_ENDPOINT = "api.deepseek.com/chat/completions";
-const CLAUDE_ENDPOINT = "api.anthropic.com/v1/messages";
-const OPENAI_ENDPOINT = "api.openai.com/v1/responses";
-
-/**
- * DeepSeek and Claude with only their keys (their default models), OpenAI with its key and list: the configuration an
- * administrator gives. DeepSeek is the default, as its quick setup saves it.
- */
-const providers = titleWritingProviderConfigs({ ANTHROPIC_API_KEY: STUB_KEY, ANTHROPIC_WORKSPACE_ID: STUB_WORKSPACE,
-  OPENAI_API_KEY: STUB_KEY, TITLE_WRITING_OPENAI_MODELS: "openai-acceptance-stub", DEEPSEEK_API_KEY: DEEPSEEK_STUB_KEY });
+// Supply complete old process credentials too. Projecting to studio channels must still hide them and never use them.
+const providers = studioWritingProviders(titleWritingProviderConfigs({ ANTHROPIC_API_KEY: STUB_KEY, ANTHROPIC_WORKSPACE_ID: STUB_WORKSPACE,
+  OPENAI_API_KEY: STUB_KEY, TITLE_WRITING_OPENAI_MODELS: "openai-acceptance-stub", DEEPSEEK_API_KEY: DEEPSEEK_STUB_KEY }));
 const DEFAULT_PROVIDER = "deepseek" as const;
 
 function titleService(runtime: StudioRuntime): TitleWritingService {
@@ -362,7 +354,8 @@ beforeAll(async () => {
   }
   (evidence.checks as Record<string, unknown>).anonymous = "401 for options, starts and receipt lookups";
 
-  browser = await chromium.launch({ headless: true, channel: "chrome" });
+  const executablePath = process.env.TITLE_WRITING_ACCEPTANCE_BROWSER_PATH;
+  browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : { channel: "chrome" }) });
   // No trace and no HAR are recorded: they could hold request headers. Screenshots only.
   context = await browser.newContext({ viewport: DESKTOP });
   page = await context.newPage();
@@ -421,7 +414,7 @@ describe("online writing in a real browser with the site login, real web and API
       const start = await operator.newPage();
       await start.goto(`${WEB}/create#title-start`);
       const card = start.getByRole("region", { name: "AI 一键创作", exact: true });
-      await card.getByText(/服务端已配置：OpenAI、Claude、DeepSeek。/).waitFor();
+      await card.getByText(/服务端已配置：DeepSeek。/).waitFor();
       await card.getByText("调用权限由你的登录账号确认，模型密钥只在服务端。", { exact: true }).waitFor();
       expect(await card.getByLabel("操作者令牌").count()).toBe(0);
       expect(await card.getByText(/按你的会员写作额度计次/).count()).toBe(0);
@@ -439,8 +432,8 @@ describe("online writing in a real browser with the site login, real web and API
     await page.getByRole("button", { name: "登录", exact: true }).click();
     await page.waitForURL(`${WEB}/create`, { timeout: 30_000 });
     await page.goto(`${WEB}/create#title-start`, { waitUntil: "domcontentloaded" });
-    await page.getByText(/服务端已配置：OpenAI、Claude、DeepSeek。/).waitFor({ timeout: 30_000 });
-    expect(await page.getByText(/千问/).count()).toBe(0);
+    await page.getByText(/服务端已配置：DeepSeek。/).waitFor({ timeout: 30_000 });
+    expect(await page.getByText(/千问|OpenAI|Claude|百炼/).count()).toBe(0);
     const titleCard = page.getByRole("region", { name: "AI 一键创作", exact: true });
     const session = await page.request.get(`${WEB}/api/v1/auth/session`);
     expect(await session.json()).toMatchObject({ authenticated: true, role: "creator", accountId: creator.accountId });
@@ -581,7 +574,7 @@ describe("online writing in a real browser with the site login, real web and API
     flows.unknown = { rows, stubSends: sends("candidate:episode:2"), resentOnReload: false, movedToAnotherProvider: false };
   }, 240_000);
 
-  it("C2: Claude chosen in the advanced settings answers an episode candidate with its own key and workspace; nothing is adopted", async () => {
+  it("C2: advanced settings offer only DeepSeek and can choose the Pro model for an episode without adopting it", async () => {
     const before = await scriptRows(projectId, 3);
     await page.goto(`${WEB}/projects/${projectId}?focus=script&episode=3`, { waitUntil: "domcontentloaded" });
     const card = editor(3);
@@ -590,21 +583,23 @@ describe("online writing in a real browser with the site login, real web and API
     await expect.poll(async () => await panel.getByTestId("online-provider").textContent(), { timeout: 30_000 }).toContain("DeepSeek");
     await panel.getByText("高级设置（可不填）").click();
     const choices = await panel.getByLabel("模型服务").locator("option").allTextContents();
-    expect(choices).toEqual(["OpenAI", "Claude", "DeepSeek"]);
-    await panel.getByLabel("模型服务").selectOption("anthropic");
-    await expect.poll(async () => await panel.getByTestId("online-provider").textContent()).toContain("Claude · claude-opus-5-5");
+    expect(choices).toEqual(["DeepSeek"]);
+    const model = panel.getByRole("combobox", { name: "模型", exact: true });
+    expect(await model.locator("option").allTextContents()).toEqual(["deepseek-flash", "deepseek-v4-pro"]);
+    await model.selectOption("deepseek-v4-pro");
+    await expect.poll(async () => await panel.getByTestId("online-provider").textContent()).toContain("DeepSeek · deepseek-v4-pro");
     await card.getByLabel("确认使用当前已加载的故事与分集材料").check();
     await panel.getByRole("button", { name: "在线生成本集候选" }).click();
     await card.getByLabel("候选正文").waitFor({ timeout: 30_000 });
-    expect(sent.filter((item) => item.kind === "candidate:episode:3").map((item) => [item.endpoint, item.keyMatches])).toEqual([[CLAUDE_ENDPOINT, true]]);
+    expect(sent.filter((item) => item.kind === "candidate:episode:3").map((item) => [item.endpoint, item.keyMatches])).toEqual([[DEEPSEEK_ENDPOINT, true]]);
     expect(await scriptRows(projectId, 3)).toEqual(before);
     const row = (await candidateRows(projectId)).filter((item) => item.episode_no === 3);
-    expect(row).toEqual([{ mode: "episode", episode_no: 3, provider_key: "anthropic", model: "claude-opus-5-5", state: "completed", error_code: null,
+    expect(row).toEqual([{ mode: "episode", episode_no: 3, provider_key: "deepseek", model: "deepseek-v4-pro", state: "completed", error_code: null,
       billing_status: "unknown" }]);
-    flows.claudeCandidate = { provider: "anthropic", adopted: false };
+    flows.proCandidate = { provider: "deepseek", model: "deepseek-v4-pro", adopted: false };
   }, 240_000);
 
-  it("D: a story candidate from OpenAI (chosen in the advanced settings) is adopted and saved; the breakdown stays off", async () => {
+  it("D: a DeepSeek story candidate is adopted and saved, while breakdown stays off", async () => {
     const storiesBefore = await storyRows(projectId);
     await page.goto(`${WEB}/projects/${projectId}?focus=story`, { waitUntil: "domcontentloaded" });
     const card = editor("故事");
@@ -612,13 +607,14 @@ describe("online writing in a real browser with the site login, real web and API
     const panel = card.getByTestId("online-candidate");
     await expect.poll(async () => await panel.getByTestId("online-provider").textContent(), { timeout: 30_000 }).toContain("DeepSeek");
     await panel.getByText("高级设置（可不填）").click();
-    await panel.getByLabel("模型服务").selectOption("openai");
-    await expect.poll(async () => await panel.getByTestId("online-provider").textContent()).toContain("OpenAI · openai-acceptance-stub");
+    expect(await panel.getByLabel("模型服务").locator("option").allTextContents()).toEqual(["DeepSeek"]);
+    await panel.getByRole("combobox", { name: "模型", exact: true }).selectOption("deepseek-flash");
+    await expect.poll(async () => await panel.getByTestId("online-provider").textContent()).toContain("DeepSeek · deepseek-flash");
     await card.getByLabel("修改要求（可不填）").fill("让冲突更早出现。");
     await panel.getByRole("button", { name: "在线生成故事候选" }).click();
     await card.getByLabel("候选正文").waitFor({ timeout: 30_000 });
     expect(await card.getByLabel("候选正文").inputValue()).toContain("模型替身样例");
-    expect(sent.filter((item) => item.kind === "candidate:story").map((item) => item.endpoint)).toEqual(["api.openai.com/v1/responses"]);
+    expect(sent.filter((item) => item.kind === "candidate:story").map((item) => item.endpoint)).toEqual([DEEPSEEK_ENDPOINT]);
     await card.getByRole("button", { name: "采纳到草稿" }).click();
     expect(await editorText(card)).toContain("一句话故事");
     expect(await storyRows(projectId)).toEqual(storiesBefore);
@@ -635,7 +631,7 @@ describe("online writing in a real browser with the site login, real web and API
     const blocked = page.locator('section[aria-labelledby^="breakdown-"]').getByTestId("breakdown-blocked");
     await expect.poll(async () => await blocked.textContent(), { timeout: 30_000 }).toBe("剧本拆解尚未开启。");
     await viewports("05-breakdown-off", blocked, undefined, page.getByRole("button", { name: /^场景与分镜/ }));
-    flows.story = { provider: "openai", storyRevisions: { before: storiesBefore.length, after: storiesBefore.length + 1 }, breakdown: "剧本拆解尚未开启。" };
+    flows.story = { provider: "deepseek", storyRevisions: { before: storiesBefore.length, after: storiesBefore.length + 1 }, breakdown: "剧本拆解尚未开启。" };
   }, 240_000);
 
   it("E: the browser never holds a key or token, every model request went to a stub with the stub key, and no page error was raised", async () => {
@@ -646,18 +642,17 @@ describe("online writing in a real browser with the site login, real web and API
     expect(options.includes(STUB_KEY) || options.includes(DEEPSEEK_STUB_KEY)).toBe(false);
     expect(JSON.parse(options)).toMatchObject({ code: "WRITING_CANDIDATE_READY", operatorTokenRequired: false, defaultProvider: "deepseek" });
     expect((JSON.parse(options) as { providers: Array<{ providerKey: string; ready: boolean }> }).providers.map((item) => [item.providerKey, item.ready]))
-      .toEqual([["openai", true], ["anthropic", true], ["deepseek", true]]);
+      .toEqual([["deepseek", true]]);
     const titleOptions = await page.evaluate(async () => await (await fetch("/api/v1/writing/title-runs/options")).text());
-    expect(JSON.parse(titleOptions)).toMatchObject({ code: "TITLE_WRITING_READY", defaultProvider: "deepseek", viewerIsCreator: true, operatorTokenRequired: false });
+    expect(JSON.parse(titleOptions)).toMatchObject({ code: "TITLE_WRITING_READY", defaultProvider: "deepseek", viewerIsCreator: true, operatorTokenRequired: false,
+      providers: [{ providerKey: "deepseek", ready: true }] });
     expect(pageWrites.filter((write) => write.token)).toEqual([]);
     expect(pageErrors).toEqual([]);
     expect(sent.every((item) => item.keyMatches)).toBe(true);
-    expect(new Set(sent.map((item) => item.endpoint))).toEqual(new Set([DEEPSEEK_ENDPOINT, CLAUDE_ENDPOINT, OPENAI_ENDPOINT]));
-    // Exactly the sends the flows asked for: 5 title steps, episode 1 once, episode 2 twice (unknown, then confirmed) on
-    // DeepSeek; one Claude and one OpenAI candidate. Reloads and failures sent nothing more.
-    expect(sent.filter((item) => item.endpoint === DEEPSEEK_ENDPOINT)).toHaveLength(8);
-    expect(sent.filter((item) => item.endpoint === CLAUDE_ENDPOINT)).toHaveLength(1);
-    expect(sent.filter((item) => item.endpoint === OPENAI_ENDPOINT)).toHaveLength(1);
+    expect(new Set(sent.map((item) => item.endpoint))).toEqual(new Set([DEEPSEEK_ENDPOINT]));
+    // 5 title steps, episode 1 once, episode 2 twice (unknown, then confirmed), episode 3 and a story.
+    expect(sent).toHaveLength(10);
+    expect(sent.filter((item) => item.model === "deepseek-v4-pro").map((item) => item.kind)).toEqual(["candidate:episode:3"]);
     (evidence.checks as Record<string, unknown>).browser = { keyInStorageOrCookies: false, operatorTokenHeaders: 0, pageErrors: 0 };
   });
 });

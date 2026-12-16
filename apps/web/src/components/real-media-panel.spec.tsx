@@ -230,6 +230,18 @@ describe("real media panel explicit paid send and scoped recovery",()=>{
     fireEvent.click(screen.getByRole("button",{name:"完成逐句合成预检替身"}));fireEvent.click(await screen.findByRole("button",{name:"合成本段画面、声音与字幕"}));
     await screen.findByText(/合成任务已受理/);expect(h.api.compose).toHaveBeenCalledOnce();expect(h.api.generate).not.toHaveBeenCalled();
   });
+  it("does not let a paused provider or pending model request block upload or offer a replay",async()=>{
+    const h=setup();rememberRealMediaPending(pending());
+    h.api.capabilities.mockResolvedValue({available:false,readAvailable:true,reasonCode:"REAL_MEDIA_PROVIDER_DISABLED",capabilities:["image.generate","video.generate"]});
+    render(<RealMediaPanel {...h.props} approved usable />);
+    fireEvent.click(screen.getByRole("button",{name:/图片、视频与角色配音/}));
+    expect((await screen.findByTestId("workbench-storyboard-upload") as HTMLInputElement).disabled).toBe(false);
+    expect(screen.queryByLabelText("用模型生成")).toBeNull();
+    expect(screen.queryByRole("button",{name:"继续确认原媒体请求"})).toBeNull();
+    expect(screen.queryByRole("button",{name:"查看本次费用"})).toBeNull();
+    expect(readRealMediaPending(P,S)?.key).toBe(K);
+    expect(h.api.generate).not.toHaveBeenCalled();
+  });
   it("offers upload when object storage is readable even without image.generate",async()=>{
     const h=setup();
     h.api.capabilities.mockResolvedValue({available:false,readAvailable:true,reasonCode:"REAL_MEDIA_PROVIDER_DISABLED",capabilities:["video.generate"]});
@@ -257,7 +269,7 @@ describe("real media panel explicit paid send and scoped recovery",()=>{
   });
   it("starts collapsed and makes no request; disabled capability never exposes generation",async()=>{
     const h=setup();h.api.capabilities.mockResolvedValue({available:false,reasonCode:"REAL_MEDIA_NOT_READY",capabilities:[]});render(<RealMediaPanel {...h.props}/>);expect(h.api.capabilities).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button",{name:/图片、视频与角色配音/}));await screen.findByText(/媒体服务尚未配置完整/);expect(h.api.assets).not.toHaveBeenCalled();expect(h.api.quote).not.toHaveBeenCalled();expect(h.api.generate).not.toHaveBeenCalled();expect(screen.queryByRole("button",{name:"查看本次费用"})).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:/图片、视频与角色配音/}));await screen.findByText(/正式生图、视频和配音已暂停/);expect(h.api.assets).not.toHaveBeenCalled();expect(h.api.quote).not.toHaveBeenCalled();expect(h.api.generate).not.toHaveBeenCalled();expect(screen.queryByRole("button",{name:"查看本次费用"})).toBeNull();
   });
   it("requires both budget bounds and explicit acknowledgement of the quoted unknown jobs",async()=>{
     const h=setup();h.api.quote.mockResolvedValue({...quote(),uncertainJobIds:[OTHER]});render(<RealMediaPanel {...h.props}/>);await open();await requestQuote();const send=screen.getByRole("button",{name:"确认生成图片"});

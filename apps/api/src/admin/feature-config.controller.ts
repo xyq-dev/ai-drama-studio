@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Headers, Inject, Optional, Param, Post, Put, Query, Res } from "@nestjs/common";
 import {
-  FEATURE_KEYS,
+  isActiveModelChannel,
   CREATOR_SKILL_RELEASES,
   creatorSkillIdSchema,
   skillToggleSchema,
@@ -140,7 +140,7 @@ export class FeatureConfigController {
       authorizeJsonWrite(auth, headers);
       const key = this.feature(feature);
       const input = featureDraftSaveSchema.safeParse(body);
-      if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+      if (!input.success || !isActiveModelChannel(input.data.vendor)) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
       if (input.data.secretAction !== "keep") assertStaffPermission(session, "maintain_model_keys");
       const view = await backend.saveDraft(key, input.data);
       const label = `${FEATURE_LABELS[key]} · ${vendorLabel(input.data.vendor)}`;
@@ -165,7 +165,7 @@ export class FeatureConfigController {
       this.requireOperator(headers, auth, "probe_models");
       authorizeJsonWrite(auth, headers);
       const input = featureTestRequestSchema.safeParse(body);
-      if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+      if (!input.success || !isActiveModelChannel(input.data.vendor)) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
       const key = this.feature(feature);
       const result = await backend.testDraft(key, input.data);
       await noteOperation({
@@ -191,7 +191,7 @@ export class FeatureConfigController {
       this.requireOperator(headers, auth, "enable_models");
       authorizeJsonWrite(auth, headers);
       const input = featureEnableRequestSchema.safeParse(body);
-      if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+      if (!input.success || !isActiveModelChannel(input.data.vendor)) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
       const key = this.feature(feature);
       const view = await backend.enable(key, input.data);
       await noteOperation({
@@ -266,7 +266,7 @@ export class FeatureConfigController {
   }
 
   private feature(value: string): FeatureKey {
-    if ((FEATURE_KEYS as readonly string[]).includes(value)) return value as FeatureKey;
+    if (value === "writing") return value;
     throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
   }
 

@@ -48,6 +48,9 @@ export class SpeechBatchService {
     const parsed = speechBatchConfirmSchema.safeParse(raw), ctx = this.context(context);
     if (!parsed.success) throw new PersistenceError("VALIDATION_ERROR", "Confirm the exact frozen total, operation count and possible charges");
     const before = await this.read(batchId);
+    if (before.state === "quoted" && !this.deps.generation?.authorize) {
+      throw new PersistenceError("SPEECH_DISABLED", "New paid speech operations are disabled");
+    }
     const view = await this.deps.store.confirm(this.deps.workspaceId, batchId, parsed.data, ctx);
     // A repeated receipt lookup never silently restarts an interrupted sequence.
     return before.state === "quoted" && view.state === "dispatching" ? this.dispatch(batchId, false, ctx) : view;

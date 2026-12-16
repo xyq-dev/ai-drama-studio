@@ -138,10 +138,10 @@ describe("speech panel", () => {
       return fixture(input, init);
     });
     render(createElement(SpeechPanel, { projectId: PROJECT, shotRevisionId: SHOT, client, characters: CHARACTERS }));
-    expect(await screen.findByText("配音服务暂未启用，请联系管理员。")).toBeTruthy();
-    expect(screen.getByText(/这是服务尚未配置，不是这次任务失败/)).toBeTruthy();
+    expect(await screen.findByText("正式配音已暂停。")).toBeTruthy();
+    expect(screen.getByText(/已有配音和用量记录会保留/)).toBeTruthy();
     expect(screen.queryByText(/单次生成失败，可以重试/)).toBeNull();
-    expect(screen.getByRole("button", { name: "生成本句：先查看费用" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: "生成本句：先查看费用" })).toBeNull();
     expect(screen.queryByText("生成完成，请试听后选用")).toBeNull();
     expect(requests.some((url) => url.endsWith("/generate"))).toBe(false);
   });
@@ -164,7 +164,7 @@ describe("speech panel", () => {
     const audition = await screen.findByRole("button", { name: "试听第 1 句已选配音" });
     expect(screen.getByText("已选用此句配音")).toBeTruthy();
     expect(screen.getByLabelText("第 1 句台词").textContent).toBe("这不是我。");
-    expect(screen.getByRole("button", { name: "再试一版：先查看费用" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: "再试一版：先查看费用" })).toBeNull();
     expect(screen.queryByRole("button", { name: "确认费用并生成本句" })).toBeNull();
     fireEvent.click(audition);
     expect(screen.getByLabelText("配音试听播放器").getAttribute("src")).toBe(`/api/v1/real-media/assets/${OLD_TAKE}/content`);
@@ -180,7 +180,7 @@ describe("speech panel", () => {
       ? json({ available: false, reasonCode: "SPEECH_STORAGE_UNAVAILABLE", catalogVersion: "catalog-v1", voices: [VOICE_DATA] })
       : json({ error: { code: "SPEECH_STORAGE_UNAVAILABLE", message: "配音存储尚未启用，未创建生成任务。" } }, 503));
     render(createElement(SpeechPanel, { projectId: PROJECT, shotRevisionId: SHOT, client, characters: CHARACTERS }));
-    expect(await screen.findByText("配音服务暂未启用，请联系管理员。")).toBeTruthy();
+    expect(await screen.findByText("正式配音已暂停。")).toBeTruthy();
     expect(screen.getAllByText(/SPEECH_STORAGE_UNAVAILABLE/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/配音存储尚未启用/).length).toBeGreaterThan(0);
     fireEvent.change(screen.getByLabelText("林夏的声音"), { target: { value: "warm" } });
@@ -292,7 +292,7 @@ describe("speech panel", () => {
     expect(screen.queryByRole("button", { name: "继续确认原配音任务" })).toBeNull();
   });
 
-  it("restores a lost generation receipt after a full remount and replays only the original request despite unavailable current inputs", async () => {
+  it("retains a pending receipt without replay after a full remount while speech is paused", async () => {
     let restores = false;
     let generated = 0;
     const writes: Array<{ stage: string; input: string; init?: RequestInit }> = [];
@@ -320,16 +320,9 @@ describe("speech panel", () => {
     restores = true;
     render(createElement(SpeechPanel, { projectId: PROJECT, shotRevisionId: SHOT, client }));
     expect(await screen.findByText("当前计划已变化")).toBeTruthy();
-    fireEvent.click(await screen.findByRole("button", { name: "继续确认原配音任务" }));
-    expect(await screen.findByText("已受理，等待配音；完成后请试听并选用")).toBeTruthy();
-    expect(writes.filter((request) => request.stage === "quote")).toHaveLength(1);
-    expect(writes.filter((request) => request.stage === "authorize")).toHaveLength(1);
-    const generations = writes.filter((request) => request.stage === "generate");
-    expect(generations).toHaveLength(2);
-    expect(generations[1]?.input).toContain(`/speech-plans/${PLAN}/lines/${LINE}/generate`);
-    expect(generations[1]?.init?.body).toBe(generations[0]?.init?.body);
-    expect(new Headers(generations[1]?.init?.headers).get("Idempotency-Key")).toBe(new Headers(generations[0]?.init?.headers).get("Idempotency-Key"));
-    expect(readSpeechPending(PROJECT, SHOT)).toBeNull();
+    expect(screen.queryByRole("button", { name: "继续确认原配音任务" })).toBeNull();
+    expect(writes.map((request) => request.stage)).toEqual(["quote", "authorize", "generate"]);
+    expect(readSpeechPending(PROJECT, SHOT)?.authorizationId).toBe(BUDGET);
   });
 
   it.each(["write", "readback"])("sends no authorize or generate request when journal %s verification fails", async (mode) => {

@@ -10,7 +10,7 @@ import { hashPassword } from "../auth/password-hash";
 import { SESSION_IDLE_MS, SiteAuth, type SiteAuthState } from "../auth/site-auth";
 import { setAdminResponseHeaders } from "./admin-auth";
 import type { AdminHeaderResponse } from "./admin-auth";
-import { ADMIN_COMFYUI_CHECK, ADMIN_MODELS_SERVICE, AdminModelsController } from "./admin-models.controller";
+import { ADMIN_MODELS_SERVICE, AdminModelsController } from "./admin-models.controller";
 
 // Test-only values. The console is reached through the site login; the old token must not open it.
 const PASSWORD = "test-only-site-password-Qm7#x";
@@ -31,12 +31,10 @@ const VIEW: AdminModelsView = {
   validation: "local_only",
 };
 const UPDATE = { expectedRevision: 0, models: ["test-model"], secretAction: "replace", apiKey: SECRET };
-const LIMITS = { expectedRevision: 0, defaultProvider: "anthropic", maxCallsPerDay: 8, maxActiveRuns: 1 };
+const LIMITS = { expectedRevision: 0, defaultProvider: null, maxCallsPerDay: 8, maxActiveRuns: 1 };
 
 function backend() {
   return {
-    minimax: vi.fn(async () => ({ revision: 0, keyConfigured: false })),
-    saveMinimax: vi.fn(async () => ({ revision: 1, keyConfigured: true })),
     vendors: vi.fn(async () => []),
     vendor: vi.fn(),
     saveVendor: vi.fn(),
@@ -61,8 +59,6 @@ describe("administrator model settings real HTTP boundary (site login)", () => {
   let base: string;
   let now = Date.parse("2026-10-10T00:00:00Z");
   let store: ReturnType<typeof backend>;
-  const checkComfyUi = vi.fn(async () => ({ status: "missing_dependencies", generationEnabled: false, missingNodeCount: 2, missingModelCount: 1 }));
-
   afterEach(async () => {
     await app?.close();
     app = undefined;
@@ -85,7 +81,6 @@ describe("administrator model settings real HTTP boundary (site login)", () => {
       controllers: [AdminModelsController],
       providers: [
         { provide: ADMIN_MODELS_SERVICE, useValue: options.backendMissing ? null : store },
-        { provide: ADMIN_COMFYUI_CHECK, useValue: checkComfyUi },
       ],
     }).compile();
     app = module.createNestApplication({ logger: false });
@@ -116,8 +111,8 @@ describe("administrator model settings real HTTP boundary (site login)", () => {
     const auth = await start({ staff: true });
     const { headers } = await signedIn();
     for (const [path, payload, method] of [
-      ["/admin/models/providers/anthropic", { expectedRevision: 0, models: [] }, store.updateProvider],
-      ["/admin/models/vendors/bailian", { expectedRevision: 0, channel: "bailian-cn", model: "qwen-plus" }, store.saveVendor],
+      ["/admin/models/providers/deepseek", { expectedRevision: 0, models: [] }, store.updateProvider],
+      ["/admin/models/vendors/deepseek", { expectedRevision: 0, channel: "deepseek-direct", model: "deepseek-flash" }, store.saveVendor],
     ] as const) {
       const put = (credential: object) => request(path, { method: "PUT", headers, body: JSON.stringify({ ...payload, ...credential }) });
       auth!.syncStaff("staff", { status: "active", permissions: ["enable_models"] });
@@ -137,8 +132,6 @@ describe("administrator model settings real HTTP boundary (site login)", () => {
     await start();
     for (const [path, init] of [
       ["/admin/models", undefined],
-      ["/admin/models/minimax", undefined],
-      ["/admin/models/minimax", { method: "PUT", headers: { origin: ORIGIN, "content-type": "application/json" }, body: "{}" }],
       ["/admin/models/vendors", undefined],
       ["/admin/models/vendors/openai", undefined],
       ["/admin/models/vendors/openai", { method: "PUT", headers: { origin: ORIGIN, "content-type": "application/json" }, body: "{}" }],
@@ -154,27 +147,42 @@ describe("administrator model settings real HTTP boundary (site login)", () => {
     expect(store.updateProvider).not.toHaveBeenCalled();
   });
 
-  it("permits MiniMax key writes only with key permission and valid JSON and CSRF", async () => {
-    const auth = await start({ staff: true });
+  it("removes media, MiniMax, ComfyUI and third-party credential and permission routes", async () => {
+    await start();
     const { headers } = await signedIn();
-    const put = (extra = {}, h = headers) => request("/admin/models/minimax", { method: "PUT", headers: h,
-      body: JSON.stringify({ expectedRevision: 0, apiKey: SECRET, ...extra }) });
-    expect((await put()).status).toBe(403);
-    auth!.syncStaff("staff", { status: "active", permissions: ["maintain_model_keys"] });
-    expect((await put({}, { ...headers, "x-csrf-token": "" })).status).toBe(403);
-    expect((await put({ model: "foo" })).status).toBe(400);
-    expect((await put({ apiKey: "invalid key" })).status).toBe(400);
-    expect(store.saveMinimax).not.toHaveBeenCalled();
-    const saved = await put();
-    expect(saved.status).toBe(200);
-    expect(await saved.text()).not.toContain(SECRET);
+    for (const [method, path] of [
+      ["GET", "/admin/models/minimax"], ["PUT", "/admin/models/minimax"],
+      ["POST", "/admin/models/bailian/permissions"], ["POST", "/admin/models/comfyui/check"],
+      ["GET", "/admin/media-keys"], ["PUT", "/admin/media-keys"], ["PUT", "/admin/media-keys/bailian-speech"],
+    ] as const) {
+      const res = await request(path, { method, headers, ...(method !== "GET" && { body: JSON.stringify({ apiKey: SECRET }) }) });
+      expect(res.status).toBe(404);
+      expect(await res.text()).not.toContain(SECRET);
+    }
+    for (const vendor of ["bailian", "anthropic", "openai", "minimax", "google", "qwen", "ff-api"]) {
+      const vendorPath = "/admin/models/vendors/" + vendor;
+      for (const [method, path, payload] of [
+        ["GET", vendorPath, null],
+        ["PUT", vendorPath, { expectedRevision: 0, channel: "openai-direct", model: "gpt-6-astra", secretAction: "replace", apiKey: SECRET }],
+        ["POST", vendorPath + "/check", { expectedRevision: 0, channel: "openai-direct", model: "gpt-6-astra" }],
+        ["PUT", "/admin/models/providers/" + vendor, UPDATE],
+        ["PUT", "/admin/models/limits", { ...LIMITS, defaultProvider: vendor }],
+      ] as const) {
+        const res = await request(path, { method, headers, ...(payload && { body: JSON.stringify(payload) }) });
+        expect(res.status).toBe(400);
+        expect(await res.text()).not.toContain(SECRET);
+      }
+    }
+    for (const spy of [store.vendor, store.saveVendor, store.checkVendor, store.updateProvider, store.updateLimits]) {
+      expect(spy).not.toHaveBeenCalled();
+    }
   });
 
   it("checks only a saved supplier selection with operator session, JSON and CSRF", async () => {
     await start();
-    const route = "/admin/models/vendors/openai/check";
+    const route = "/admin/models/vendors/deepseek/check";
     const { headers } = await signedIn();
-    const body = { expectedRevision: 2, channel: "openai-direct", model: "gpt-6-astra" };
+    const body = { expectedRevision: 2, channel: "deepseek-direct", model: "deepseek-flash" };
     const send = (h: Record<string, string>, payload: unknown) => request(route, { method: "POST", headers: h, body: JSON.stringify(payload) });
     expect((await send({ ...headers, "x-csrf-token": "" }, body)).status).toBe(403);
     for (const extra of [{ apiKey: SECRET }, { baseUrl: "https://elsewhere.invalid" }, { confirmCost: true }]) {
@@ -185,23 +193,7 @@ describe("administrator model settings real HTTP boundary (site login)", () => {
     const response = await send(headers, body);
     expect(response.status).toBe(200);
     privateHeaders(response);
-    expect(store.checkVendor).toHaveBeenCalledWith("openai", body);
-  });
-
-  it("checks the configured ComfyUI instance only on an authenticated same-origin request with no overrides", async () => {
-    await start();
-    const route = "/admin/models/comfyui/check";
-    const { headers } = await signedIn();
-    const send = (values: Record<string, string>, body = {}) => request(route, { method: "POST", headers: values, body: JSON.stringify(body) });
-    expect((await send({ origin: ORIGIN, "content-type": "application/json" })).status).toBe(401);
-    expect((await send({ ...headers, origin: "https://example.invalid" })).status).toBe(403);
-    expect((await send(headers, { baseUrl: "https://example.invalid" })).status).toBe(400);
-    expect(checkComfyUi).not.toHaveBeenCalled();
-    const response = await send(headers);
-    expect(response.status).toBe(200);
-    privateHeaders(response);
-    expect(await response.json()).toEqual({ status: "missing_dependencies", generationEnabled: false, missingNodeCount: 2, missingModelCount: 1 });
-    expect(checkComfyUi).toHaveBeenCalledOnce();
+    expect(store.checkVendor).toHaveBeenCalledWith("deepseek", body);
   });
 
   it("never opens with the old administrator token, and the token login routes are gone", async () => {
@@ -250,8 +242,8 @@ describe("administrator model settings real HTTP boundary (site login)", () => {
       // active again and reaches the service, which checks its key before storage (admin-models.service.spec.ts).
       ["/admin/models/providers/qwen", UPDATE],
       ["/admin/models/limits", { ...LIMITS, defaultProvider: "qwen" }],
-      ["/admin/models/providers/anthropic", { ...UPDATE, secretAction: "keep" }],
-      ["/admin/models/providers/anthropic", { ...UPDATE, models: ["https://secret.test/model"] }],
+      ["/admin/models/providers/deepseek", { ...UPDATE, secretAction: "keep" }],
+      ["/admin/models/providers/deepseek", { ...UPDATE, models: ["https://secret.test/model"] }],
       ["/admin/models/limits", { ...LIMITS, maxActiveRuns: 0 }],
       ["/admin/models/limits", { ...LIMITS, apiKey: SECRET }],
     ]) {
@@ -269,10 +261,10 @@ describe("administrator model settings real HTTP boundary (site login)", () => {
   it("passes valid mutations once to the backend and returns only its public view", async () => {
     await start();
     const { headers } = await signedIn();
-    const provider = await request("/admin/models/providers/anthropic", { method: "PUT", headers, body: JSON.stringify(UPDATE) });
+    const provider = await request("/admin/models/providers/deepseek", { method: "PUT", headers, body: JSON.stringify(UPDATE) });
     expect(provider.status).toBe(200);
     expect(await provider.json()).toEqual(VIEW);
-    expect(store.updateProvider).toHaveBeenCalledExactlyOnceWith("anthropic", UPDATE);
+    expect(store.updateProvider).toHaveBeenCalledExactlyOnceWith("deepseek", UPDATE);
     const limits = await request("/admin/models/limits", { method: "PUT", headers, body: JSON.stringify(LIMITS) });
     expect(limits.status).toBe(200);
     expect(store.updateLimits).toHaveBeenCalledExactlyOnceWith(LIMITS);
@@ -283,7 +275,7 @@ describe("administrator model settings real HTTP boundary (site login)", () => {
     const { headers } = await signedIn();
     for (const [code, status] of [["ADMIN_CONFIG_BUSY", 409], ["ADMIN_CONFIG_CONFLICT", 409], ["ADMIN_CONFIG_STORAGE_UNAVAILABLE", 503], ["ADMIN_CONFIG_INVALID", 400], ["EACCES", 500]] as const) {
       store.updateProvider.mockRejectedValueOnce(Object.assign(new Error(`/secret/path ${PASSWORD} ${SECRET}`), { code }));
-      const response = await request("/admin/models/providers/anthropic", { method: "PUT", headers, body: JSON.stringify(UPDATE) });
+      const response = await request("/admin/models/providers/deepseek", { method: "PUT", headers, body: JSON.stringify(UPDATE) });
       expect(response.status).toBe(status);
       privateHeaders(response);
       const text = await response.text();

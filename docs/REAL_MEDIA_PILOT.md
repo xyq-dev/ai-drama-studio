@@ -1,5 +1,7 @@
 # 一个真实镜头的媒体试接
 
+> 历史版本说明。当前仅保留 [FF API 和 DeepSeek](design/ffapi-deepseek-only/README.md)。请勿按本页启用其他渠道、执行迁移或发起在线测试。
+
 状态更新（2026-11-01）：本页的**独立试接工具**仍与业务任务分离；其历史基线和价格快照保留。平台真实媒体 Adapter、Job/Attempt 收据、S3、声音合成与页面接线现已另外实现，默认关闭，见 [`REAL_MEDIA_RUNBOOK.md`](REAL_MEDIA_RUNBOOK.md)。本轮真实供应商调用 0、业务 SQL 0、部署 0，不能把独立工具的 synthetic 通过记成真实模型或网页验收。
 
 原工具最初基线为 `main@a7a62ba81e75b2b867be8045e1752a4f00b8a80f`，在 `main@879bf53e0d45be56b6592ce77c2e72aa7ec9d648` 上复核过离线协议与合成测试。以下工具说明仍适用于 `scripts/real-media-pilot/`；不把其运行目录注册成业务 Asset。

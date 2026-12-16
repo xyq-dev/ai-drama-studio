@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  FF_API_WRITING_PROVIDER_KEY, TITLE_WRITING_START_PROVIDER_KEYS, storedTitleWritingProviderLabel, titleWritingCallCap, titleWritingRequiredCalls,
+  FF_API_WRITING_PROVIDER_KEY, isActiveModelChannel, TITLE_WRITING_START_PROVIDER_KEYS, storedTitleWritingProviderLabel, titleWritingCallCap, titleWritingRequiredCalls,
   type TitleWritingChoice, type TitleWritingStartProviderKey,
 } from "@ai-drama/contracts";
 import { ApiError, StudioClient } from "../lib/studio-client";
@@ -32,10 +32,7 @@ const TITLE_MAX = 60;
 /** A new work's episode plan: the server freezes exactly these into the work and its writing run. */
 const EPISODE_COUNTS = [1, 2, 3, 4, 5, 6];
 const SECONDS: ReadonlyArray<{ value: number; label: string }> = [{ value: 60, label: "约 1 分钟" }, { value: 90, label: "约 1.5 分钟" }];
-/**
- * A stored start may name a retired provider: it stays readable and can still be replayed (the server answers from the
- * run it created, or refuses without creating anything); it is never dropped as damaged.
- */
+/** Keep retired starts readable so that their existing receipts can still be looked up. */
 const STORED_PROVIDERS: readonly string[] = TITLE_WRITING_START_PROVIDER_KEYS;
 
 /**
@@ -145,7 +142,7 @@ function startError(caught: unknown, projectCreated: boolean): string {
     if (caught.code === "TITLE_WRITING_PROVIDER_UNCONFIGURED") return `${work}所选模型服务没有配置完整${missing ? `（缺少 ${missing}）` : ""}，本次请求没有被受理。${previous}`;
     if (caught.code === "TITLE_WRITING_PROVIDER_RETIRED") {
       // Refused only after the server found no run for this request identity: nothing was created or sent, now or before.
-      return `${work}上次请求选择的模型服务（${String(caught.details?.label ?? caught.details?.providerKey ?? "")}）已经退役。服务端没有找到这次请求创建的任务，也没有发出模型调用。可以放弃上次请求，改用 DeepSeek、Claude 或 OpenAI 重新开始。`;
+      return `${work}上次请求选择的模型服务（${String(caught.details?.label ?? caught.details?.providerKey ?? "")}）已经退役。服务端没有找到这次请求创建的任务，也没有发出模型调用。请先核对历史记录，再改用 FF API 或 DeepSeek 重新开始。`;
     }
     if (caught.code === "TITLE_WRITING_MODEL_UNAVAILABLE" && caught.status === 409) {
       if (caught.details?.providerKey === FF_API_WRITING_PROVIDER_KEY) return work + WRITING_MODEL_UNAVAILABLE;
@@ -246,6 +243,7 @@ export function TitleWritingStart() {
   // A configured default that is not ready stays chosen and blocks the start until the person picks a ready one.
   const target = options ? providerTarget(options.providers, providerKey, providerExplicit) : { kind: "none" as const };
   const chosen = target.kind === "ready" ? target.option : null;
+  const retired = pending !== null && !isActiveModelChannel(pending.request.providerKey);
   const locked = busy || pending !== null;
 
   function chooseProvider(next: TitleWritingChoice) {
@@ -346,8 +344,8 @@ export function TitleWritingStart() {
       return;
     }
     if (!checkReady(null)) return;
-    if (target.kind === "blocked") {
-      setError(target.reason);
+    if (!chosen) {
+      setError(target.kind === "blocked" ? target.reason : "请在高级设置中选择可用的模型服务。");
       return;
     }
     const draft: PendingStart = {
@@ -355,7 +353,7 @@ export function TitleWritingStart() {
       plan: { episodeCount, targetEpisodeSeconds: seconds },
       request: {
         title: trimmed,
-        ...(chosen ? { providerKey: chosen.providerKey, ...(model || chosen.defaultModel ? { model: model || chosen.defaultModel! } : {}) } : {}),
+        providerKey: chosen.providerKey, ...(model || chosen.defaultModel ? { model: model || chosen.defaultModel! } : {}),
         settings: { episodeCount, episodeSeconds: seconds, style: style.trim() },
       },
       projectKey: crypto.randomUUID(),
@@ -373,7 +371,7 @@ export function TitleWritingStart() {
   /** Replays the unconfirmed request exactly: same body, same project key, same run key. */
   async function retry() {
     const draft = pendingRef.current;
-    if (operation.current || !draft || !checkReady(draft)) return;
+    if (operation.current || !draft || !isActiveModelChannel(draft.request.providerKey) || !checkReady(draft)) return;
     await send(draft);
   }
 
@@ -383,6 +381,14 @@ export function TitleWritingStart() {
     if (operation.current || !draft) return;
     clearPendingStart(draft);
     showPending(null);
+    if (!isActiveModelChannel(draft.request.providerKey)) {
+      setProviderExplicit(false);
+      setProviderKey(options?.defaultProvider ?? "");
+      setModel(options?.providers.find((item) => item.providerKey === options.defaultProvider)?.defaultModel ?? "");
+    }
+    if (draft.version === 2 && !SECONDS.some((item) => item.value === draft.request.settings.episodeSeconds)) {
+      setSeconds(options?.episodePlan?.defaultSeconds ?? 60);
+    }
     setError(null);
   }
 
@@ -392,9 +398,9 @@ export function TitleWritingStart() {
       <p className={styles.cardIntro}>只填剧名，选好集数和每集时长。AI 会补全题材、人物、梗概、故事走向、分集大纲和每一集剧本，结果存为可修改的草稿。</p>
       {pending && !busy ? (
         <div className={styles.notice} role="status">
-          {!access.blocked && <p>上次的启动请求还没有确认结果。下面是当时提交的剧名和设置，重试会原样重放它，使用同一个请求标识。</p>}
+          {retired ? <p>上次请求的模型服务已下线或未指定，无法重试。请先核对已有记录，再决定是否放弃这次请求。</p> : !access.blocked && <p>上次的启动请求还没有确认结果。下面是当时提交的剧名和设置，重试会原样重放它，使用同一个请求标识。</p>}
           <p className={styles.actions}>
-            {pending.projectId && access.reason ? <WritingStartReceipt key={pending.runKey} target={{ kind: "writing", projectId: pending.projectId }}
+            {pending.projectId && (access.reason || retired) ? <WritingStartReceipt key={pending.runKey} target={{ kind: "writing", projectId: pending.projectId }}
               requestKey={pending.runKey} onRecovered={() => clearPendingStart(pending)} /> : null}
             {pending.projectId ? <a className={styles.secondary} href={`/projects/${pending.projectId}/writing`}>查看进度</a> : null}
             <button className={styles.textLink} type="button" onClick={abandon}>放弃上次请求，重新填写</button>
@@ -413,7 +419,7 @@ export function TitleWritingStart() {
         onChange={(event) => setTitle(event.target.value)}
       />
       {pending?.version === 2 ? (
-        <p className={styles.fixed}>集数：3 集 · 每集约 {pending.request.settings.episodeSeconds} 秒（上次请求来自旧版页面，按原样重放）</p>
+        <p className={styles.fixed}>集数：3 集 · 每集约 {pending.request.settings.episodeSeconds} 秒（上次请求来自旧版页面{retired ? "" : "，按原样重放"}）</p>
       ) : (
         <div className={styles.planGrid}>
           <div>
@@ -453,6 +459,7 @@ export function TitleWritingStart() {
               <label className={styles.label} htmlFor="ai-provider">模型服务</label>
               <select id="ai-provider" className={styles.input} value={providerKey} disabled={locked}
                 onChange={(event) => chooseProvider(event.target.value as TitleWritingChoice)}>
+                {target.kind === "none" ? <option value={providerKey} disabled>请选择可用的模型服务</option> : null}
                 {target.kind === "blocked" ? <option value={providerKey} disabled>{options?.providers.find((item) => item.providerKey === providerKey)?.label}（暂不可用）</option> : null}
                 {readyProviders.map((item) => <option key={item.providerKey} value={item.providerKey}>{item.label}</option>)}
               </select>
@@ -466,8 +473,8 @@ export function TitleWritingStart() {
       </details>
       <EpisodeWritingGuidance />
       <div className={styles.actions}>
-        <button className={styles.primary} type="button" disabled={busy || access.blocked || !optionsLoaded} onClick={() => void start()}>
-          {busy ? "正在启动…" : pending && !access.blocked ? "重试上次请求" : "AI 一键创作"}
+        <button className={styles.primary} type="button" disabled={busy || retired || access.blocked || !optionsLoaded} onClick={() => void start()}>
+          {busy ? "正在启动…" : pending && !retired && !access.blocked ? "重试上次请求" : "AI 一键创作"}
         </button>
         <a className={styles.textLink} href="#manual-start">改为手动写想法</a>
       </div>

@@ -27,7 +27,7 @@ function optionsProblem(options: SeriesOptionsView | null): string | null {
   if (options.code === "SERIES_WRITING_DISABLED") return "系列编剧没有在服务端开启（需要 TITLE_WRITING_ENABLED 和 SERIES_WRITING_ENABLED）。原有创作方式不受影响。";
   if (options.code === "SERIES_WRITING_FORBIDDEN") return "服务端还没有可用的调用授权（未启用站点登录，也没有设置操作者令牌）。";
   if (options.code === "SERIES_WRITING_STORAGE_UNAVAILABLE") return "系列编剧的数据库迁移 20261023000100_series_writing 尚未执行（需由服务器部署流程单独授权执行）。";
-  if (options.code === "SERIES_PROVIDER_UNCONFIGURED") return "还没有可用的模型服务（DeepSeek、Claude 或 OpenAI 都未配置完整）。";
+  if (options.code === "SERIES_PROVIDER_UNCONFIGURED") return "编剧服务暂不可用，请联系管理员检查配置。";
   return "系列编剧暂不可用。";
 }
 

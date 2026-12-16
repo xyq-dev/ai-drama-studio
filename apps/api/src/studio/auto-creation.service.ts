@@ -1,15 +1,12 @@
+import { offeredWritingProviders, retiredChannel } from "./writing-channels";
 import {
   AUTO_CREATION_DEFAULT_EPISODES,
   AUTO_CREATION_DEFAULT_SECONDS,
   AUTO_CREATION_MAX_REVISION_ROUNDS,
   AUTO_CREATION_PROMPT_MAX_CHARS,
-  BAILIAN_AI_SDK_ADAPTER,
-  BAILIAN_WRITING_PROVIDER_KEY,
   TITLE_WRITING_EPISODE_SECONDS_CHOICES,
   TITLE_WRITING_MAX_EPISODES,
   TITLE_WRITING_MIN_EPISODES,
-  TITLE_WRITING_PROVIDER_KEYS,
-  TITLE_WRITING_PROVIDER_LABELS,
   TITLE_WRITING_PROVIDER_PREFERENCE,
   autoCreationHardCap,
   autoCreationInitialStageKeys,
@@ -19,8 +16,6 @@ import {
   autoCreationStartSchema,
   autoCreationUserReviseSchema,
   isActiveTitleWritingProvider,
-  isBailianWritingKey,
-  isBailianWritingModel,
   storedTitleWritingProviderLabel,
   type AutoCreationFrozenInput,
   type FrozenWritingProviderAdapter,
@@ -30,17 +25,13 @@ import {
   type AutoRunBundle,
   type TitleWritingProviderKey,
 } from "@ai-drama/contracts";
-import { BAILIAN_WRITING_MIGRATION, type RuntimeStore } from "@ai-drama/database";
+import type { RuntimeStore } from "@ai-drama/database";
 import {
   builtInSources,
   autoPackageJson,
   autoPackageMarkdown,
   encodeUserReviseDepends,
   planAutoUserRevise,
-  resolveAutoCreationMediaOptions,
-  type AutoOfficialVideoProbe,
-  type AutoOfficialVoiceProbe,
-  type AutoStoryboardImageProbe,
 } from "@ai-drama/domain";
 import {
   TEXT_WRITING_MAX_OUTPUT_TOKENS,
@@ -103,16 +94,6 @@ export interface AutoCreationDependencies {
   }) => Promise<void>;
   /** The credential frozen on an existing feature run. A missing snapshot is not replaced by the process key. */
   featureCredential?: (run: { id: string; providerKey: string; model: string }) => Promise<{ apiKey: string; url: string; models: readonly string[] } | null>;
-  /**
-   * Honest OpenAI sunburst image probe for options.media.
-   * Must not treat writing OPENAI_API_KEY as media authorization.
-   * When omitted, options report image as disconnected.
-   */
-  mediaImageProbe?: () => Promise<AutoStoryboardImageProbe>;
-  /** Official MiniMax speech-2.8-hd probe. When omitted, voice stays disconnected. */
-  mediaVoiceProbe?: () => Promise<AutoOfficialVoiceProbe>;
-  /** Official wan2.6 video + local compose/export probe. When omitted, video/finished stay disconnected. */
-  mediaVideoProbe?: () => Promise<AutoOfficialVideoProbe>;
   clock?: () => Date;
   schedule?: (work: () => Promise<void>) => void;
 }
@@ -193,37 +174,23 @@ export class AutoCreationService {
     setImmediate(() => { void work().catch(() => undefined); });
   }
 
-  private bailianConfigured(lock: Awaited<ReturnType<NonNullable<AutoCreationDependencies["featureWritingLock"]>>>): boolean {
-    return Boolean(lock && lock.providerKey === BAILIAN_WRITING_PROVIDER_KEY && !lock.modelUnavailable
-      && lock.providerAdapter === BAILIAN_AI_SDK_ADAPTER && isBailianWritingModel(lock.model)
-      && lock.credentialRef && isBailianWritingKey(lock.apiKey)
-      && this.deps.featureWritingCommit && this.deps.featureCredential);
-  }
-
   async options(viewerIsCreator = false, { includeDisabledReasons = false } = {}): Promise<AutoCreationResult> {
     const locked = await this.deps.featureWritingLock?.() ?? null;
-    const bailian = locked?.providerKey === BAILIAN_WRITING_PROVIDER_KEY;
-    const storageReady = bailian ? await this.deps.store.providerStorageReady(BAILIAN_WRITING_PROVIDER_KEY)
-      : await this.deps.store.storageReady();
-    const providers: AutoCreationOptionsView["providers"] = bailian ? [{
-      providerKey: BAILIAN_WRITING_PROVIDER_KEY,
-      label: storedTitleWritingProviderLabel(BAILIAN_WRITING_PROVIDER_KEY),
-      ready: false, models: [locked.model], defaultModel: locked.model, missing: [],
-    }] : TITLE_WRITING_PROVIDER_KEYS.map((providerKey) => {
+    const storageReady = await this.deps.store.storageReady();
+    const providers: AutoCreationOptionsView["providers"] = offeredWritingProviders(this.deps.providers).map((providerKey) => {
       const config = this.deps.providers[providerKey];
       return {
         providerKey, label: WRITING_ADAPTERS[providerKey].label, ready: config.ok, models: config.models,
         defaultModel: config.models[0] ?? null, missing: config.ok ? [] : config.missing,
       };
     });
-    const lockedKey = bailian ? BAILIAN_WRITING_PROVIDER_KEY
-      : locked && isActiveTitleWritingProvider(locked.providerKey) ? locked.providerKey : null;
+    const lockedKey = locked?.providerKey === "deepseek" ? locked.providerKey : null;
     if (locked && lockedKey) {
       const slot = providers.find((item) => item.providerKey === lockedKey);
       if (slot) {
         if (!slot.models.includes(locked.model)) slot.models = [locked.model, ...slot.models];
         slot.defaultModel = locked.model;
-        if (locked.modelUnavailable || (bailian && (!storageReady || !this.bailianConfigured(locked)))) {
+        if (locked.modelUnavailable || !locked.apiKey) {
           slot.ready = false;
           slot.missing = ["当前启用的编剧模型不可用"];
         } else {
@@ -241,7 +208,7 @@ export class AutoCreationService {
     }
     const firstReady = lockedKey && providers.some((item) => item.providerKey === lockedKey && item.ready) ? lockedKey
       : TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => providers.find((item) => item.providerKey === key)?.ready) ?? null;
-    const lockBlocks = locked !== null && (locked.modelUnavailable || lockedKey === null || (bailian && !this.bailianConfigured(locked)));
+    const lockBlocks = locked !== null && (locked.modelUnavailable || !locked.apiKey || lockedKey === null);
     const code = !this.deps.enabled ? "AUTO_CREATION_DISABLED"
       : !operatorConfigured(this.deps) ? "AUTO_CREATION_FORBIDDEN"
         : !storageReady ? "AUTO_CREATION_STORAGE_UNAVAILABLE"
@@ -286,40 +253,12 @@ export class AutoCreationService {
         expectedMode: readableMarket > 0 ? "sourced" : "limited",
         visualAnalysis: false,
       },
-      media: await this.mediaOptions(),
+      media: {
+        realProviders: [], imageProviders: [], mockOnly: true,
+        missing: ["正式配音、生图与视频生成已暂停，可上传已有素材。"],
+      },
     };
     return { status: 200, body };
-  }
-
-  /** Report OpenAI image, MiniMax voice, and video/compose from live probes — never hard-code phase-3 demo missing. */
-  private async mediaOptions(): Promise<AutoCreationOptionsView["media"]> {
-    const image: AutoStoryboardImageProbe = this.deps.mediaImageProbe
-      ? await this.deps.mediaImageProbe()
-      : {
-        processImageProvider: undefined,
-        openai: {
-          providerKey: "openai-media", mediaApiKeyPresent: false, unitPricePresent: false,
-          priceVersionPresent: false, configuration: null,
-        },
-        dashscope: {
-          providerKey: "dashscope-media", mediaApiKeyPresent: false, unitPricePresent: false,
-          priceVersionPresent: false, configuration: null,
-        },
-      };
-    const voice: AutoOfficialVoiceProbe = this.deps.mediaVoiceProbe
-      ? await this.deps.mediaVoiceProbe()
-      : {
-        minimaxApiKeyPresent: false, unitPricePresent: false, priceVersionPresent: false,
-        baseUrlCompliant: false, configuration: null, webPathAcceptsMinimax: false,
-      };
-    const video: AutoOfficialVideoProbe = this.deps.mediaVideoProbe
-      ? await this.deps.mediaVideoProbe()
-      : {
-        dashscopeApiKeyPresent: false, unitPricePresent: false, priceVersionPresent: false,
-        configuration: null, chinesePromptGateReady: false, characterReferenceGate: "legacy",
-        shotComposeEnabled: false, episodeComposeEnabled: false,
-      };
-    return resolveAutoCreationMediaOptions({ image, voice, video });
   }
 
   private async gate(token: OperatorProof | string | undefined): Promise<AutoCreationResult | null> {
@@ -341,12 +280,10 @@ export class AutoCreationService {
 
   /** A feature run resumes only on its frozen credential. A process run still has to be on the process allowlist. */
   private async runProviderReady(input: AutoCreationFrozenInput, runId: string): Promise<boolean> {
-    if (isLegacyDeepseekRun(input)) return false;
+    if (isLegacyDeepseekRun(input) || retiredChannel(this.deps.providers, input.providerKey)) return false;
     if (input.writingCredential === "feature") {
       const feature = await this.deps.featureCredential?.({ id: runId, providerKey: input.providerKey, model: input.model }) ?? null;
-      if (!feature?.apiKey || !feature.models.includes(input.model)) return false;
-      return input.providerKey !== BAILIAN_WRITING_PROVIDER_KEY || (input.providerAdapter === BAILIAN_AI_SDK_ADAPTER
-        && isBailianWritingModel(input.model) && isBailianWritingKey(feature.apiKey) && await this.deps.store.providerStorageReady(input.providerKey));
+      return Boolean(feature?.apiKey && feature.models.includes(input.model));
     }
     const provider = providerConfigFor(this.deps.providers, input.providerKey);
     return provider !== null && provider.ok && provider.models.includes(input.model);
@@ -378,19 +315,27 @@ export class AutoCreationService {
     const previous = await this.deps.store.findRunByKey(this.deps.workspaceId, context.actorId, context.idempotencyKey);
     const replayed = previous && previous.run.projectId === projectId ? previous.run.input : null;
     const locked = previous ? null : await this.deps.featureWritingLock?.() ?? null;
-    if (!previous && locked?.modelUnavailable) {
+    const unavailable = [locked?.providerKey, request.providerKey].find(key => retiredChannel(this.deps.providers, key));
+    if (!previous && unavailable) {
+      return failure(409, "AUTO_CREATION_PROVIDER_RETIRED", { providerKey: unavailable, label: storedTitleWritingProviderLabel(unavailable) });
+    }
+    if (!previous && (request.storyboardImageProvider || request.autoStoryboardAfterScripts ||
+      (body && typeof body === "object" && "storyboardSource" in body && body.storyboardSource === "model"))) {
+      return failure(409, "AUTO_CREATION_MODEL_UNAVAILABLE", { message: "模型生图已暂停，请刷新后使用上传分镜图。" });
+    }
+    if (!previous && locked && (locked.modelUnavailable || !locked.apiKey)) {
       return failure(409, "AUTO_CREATION_MODEL_UNAVAILABLE", { message: "当前启用的编剧模型不可用，没有改用其他模型，也没有发出调用。" });
     }
-    if (!previous && locked && locked.providerKey !== BAILIAN_WRITING_PROVIDER_KEY && !isActiveTitleWritingProvider(locked.providerKey)) {
+    if (!previous && locked && !isActiveTitleWritingProvider(locked.providerKey)) {
       return failure(503, "AUTO_CREATION_PROVIDER_UNCONFIGURED", { providerKey: locked.providerKey, message: "已启用的编剧渠道还不能用于自动创作，没有改用其他模型。" });
     }
     if (!previous && locked && ((request.providerKey && request.providerKey !== locked.providerKey) || (request.model && request.model !== locked.model))) {
       return failure(409, "AUTO_CREATION_MODEL_UNAVAILABLE", { message: "编剧配置已更新，请刷新后确认模型。没有改用其他模型。" });
     }
-    const providerKey = !previous && locked && (locked.providerKey === BAILIAN_WRITING_PROVIDER_KEY || isActiveTitleWritingProvider(locked.providerKey))
+    const providerKey = !previous && locked && isActiveTitleWritingProvider(locked.providerKey)
       ? locked.providerKey
       : request.providerKey ?? replayed?.providerKey ?? this.deps.defaultProvider
-        ?? TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => this.deps.providers[key].ok) ?? TITLE_WRITING_PROVIDER_PREFERENCE[0]!;
+        ?? TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => this.deps.providers[key].ok) ?? offeredWritingProviders(this.deps.providers)[0]!;
     let model = !previous && locked?.model ? locked.model : request.model ?? replayed?.model;
     const writingCredential = replayed?.writingCredential === "feature"
       ? "feature" as const
@@ -405,9 +350,7 @@ export class AutoCreationService {
       if (request.referenceUrls.length > 0 && !researchFetch) return failure(400, "AUTO_CREATION_RESEARCH_FETCH_DISABLED");
       const badUrl = request.referenceUrls.find((url) => urlProblem(url, this.deps.research.allowedHosts) !== null);
       if (badUrl) return failure(400, "AUTO_CREATION_REFERENCE_URL_REFUSED", { reason: urlProblem(badUrl, this.deps.research.allowedHosts) });
-      if (providerKey === BAILIAN_WRITING_PROVIDER_KEY) {
-        if (!this.bailianConfigured(locked)) return failure(503, "AUTO_CREATION_PROVIDER_UNCONFIGURED", { providerKey });
-      } else if (isActiveTitleWritingProvider(providerKey)) {
+      if (isActiveTitleWritingProvider(providerKey)) {
         // The enabled writing config is used, or nothing is. A missing process key does not switch models.
         const provider = this.deps.providers[providerKey];
         const usingLock = locked?.providerKey === providerKey && locked.model === model && Boolean(locked.apiKey);
@@ -419,11 +362,11 @@ export class AutoCreationService {
           return failure(400, "AUTO_CREATION_MODEL_UNAVAILABLE", { providerKey, message: "当前启用的编剧模型不可用，没有改用其他模型，也没有发出调用。" });
         }
       } else {
-        return failure(409, "AUTO_CREATION_PROVIDER_RETIRED", { providerKey, label: TITLE_WRITING_PROVIDER_LABELS[providerKey] });
+        return failure(409, "AUTO_CREATION_PROVIDER_RETIRED", { providerKey, label: storedTitleWritingProviderLabel(providerKey) });
       }
       if (!await this.deps.store.providerStorageReady(providerKey)) {
         return failure(503, "AUTO_CREATION_STORAGE_UNAVAILABLE", {
-          providerKey, missing: [providerKey === BAILIAN_WRITING_PROVIDER_KEY ? BAILIAN_WRITING_MIGRATION : PROVIDER_MIGRATION_GAP],
+          providerKey, missing: [PROVIDER_MIGRATION_GAP],
         });
       }
     }
@@ -444,7 +387,9 @@ export class AutoCreationService {
       episodeCount: plan.episodeCount,
       episodeSeconds: plan.targetEpisodeSeconds,
       autoStoryboardAfterScripts: request.autoStoryboardAfterScripts,
-      storyboardSource: request.storyboardSource,
+      // An omitted source used to mean model. Preserve that meaning only for the original receipt.
+      storyboardSource: body && typeof body === "object" && "storyboardSource" in body
+        ? request.storyboardSource : replayed?.storyboardSource ?? (previous ? "model" : "upload"),
       storyboardImageProvider: request.storyboardImageProvider,
       revisionRounds: request.revisionRounds,
       callBudget,

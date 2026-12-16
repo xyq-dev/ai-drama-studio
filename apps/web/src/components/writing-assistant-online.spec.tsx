@@ -43,7 +43,7 @@ interface ServerOptions {
   dropFirstAnswer?: boolean;
   /** Hold every GET of a request until released. */
   holdReads?: Promise<void>;
-  /** The options answer instead of the ready Claude one. */
+  /** The options answer instead of the ready DeepSeek one. */
   optionsBody?: Record<string, unknown>;
 }
 
@@ -59,9 +59,9 @@ function fakeServer(options: ServerOptions = {}) {
     if (url === "/api/v1/writing/candidates/options") {
       if (options.optionsBody) return json(options.optionsBody);
       return json({ enabled: true, code: "WRITING_CANDIDATE_READY", storageReady: true, operatorTokenRequired: options.tokenRequired ?? false,
-        defaultProvider: "anthropic", maxCallsPerDay: 30, billing: "unknown", providers: [
+        defaultProvider: "deepseek", maxCallsPerDay: 30, billing: "unknown", providers: [
           { providerKey: "openai", label: "OpenAI", ready: false, models: [], defaultModel: null, missing: ["OPENAI_API_KEY"] },
-          { providerKey: "anthropic", label: "Claude", ready: true, models: ["claude-opus-5-5", "claude-sonnet-5-5"], defaultModel: "claude-opus-5-5", missing: [] },
+          { providerKey: "deepseek", label: "DeepSeek", ready: true, models: ["deepseek-flash", "deepseek-v4-pro"], defaultModel: "deepseek-flash", missing: [] },
         ] });
     }
     const list = /^\/api\/v1\/projects\/([^/]+)\/writing\/candidates\?(.*)$/.exec(url);
@@ -98,7 +98,7 @@ function fakeServer(options: ServerOptions = {}) {
         }
         const id = `9999999${String(requests.size)}-9999-4999-8999-999999999999`;
         found = { ...(body.skill === "short-drama-write" && { skill: "short-drama-write" as const }), key: key ?? "", reads: 0, requestId: id, projectId: start[1]!, mode: body.mode as "story", episodeId: (body.episodeId as string | undefined) ?? null,
-          episodeNo: null, providerKey: "anthropic", providerLabel: "Claude", model: String(body.model), state: "reserved", errorCode: null,
+          episodeNo: null, providerKey: "deepseek", providerLabel: "DeepSeek", model: String(body.model), state: "reserved", errorCode: null,
           providerRequestId: null, responseModel: null, usage: { status: "unknown", inputTokens: null, outputTokens: null, totalTokens: null },
           billing: "unknown", base: body.base as { sourceRevisionId: string | null; ifMatch: number }, request: body.request as never, candidate: null,
           createdAt: new Date(Date.now() + requests.size).toISOString(), finishedAt: null };
@@ -146,7 +146,7 @@ describe("online candidates in the writing assistant", () => {
     const adopted: string[] = [];
     render(createElement(WritingAssistant, props({ onAdopt: (text) => { adopted.push(text); return true; } })));
     await openAssistant();
-    expect(screen.getByTestId("online-provider").textContent).toContain("Claude · claude-opus-5-5");
+    expect(screen.getByTestId("online-provider").textContent).toContain("DeepSeek · deepseek-flash");
     // The site login authorizes the call: no token field.
     expect(screen.queryByLabelText("操作者令牌")).toBeNull();
     const generate = screen.getByRole("button", { name: "在线生成故事候选" });
@@ -154,7 +154,7 @@ describe("online candidates in the writing assistant", () => {
     fireEvent.click(generate);
     expect(await screen.findByLabelText("候选正文", undefined, { timeout: 5_000 })).toBeTruthy();
     expect(server.posts).toHaveLength(1);
-    expect(server.posts[0]).toMatchObject({ token: null, body: { mode: "story", providerKey: "anthropic", model: "claude-opus-5-5",
+    expect(server.posts[0]).toMatchObject({ token: null, body: { mode: "story", providerKey: "deepseek", model: "deepseek-flash",
       base: { sourceRevisionId: "66666666-6666-4666-8666-666666666666", ifMatch: 4 } } });
     expect((server.posts[0]!.body.request as { premise: string }).premise).toBe("夜班便利店");
     expect((screen.getByLabelText("候选正文") as HTMLTextAreaElement).value).toContain("手写在线候选，不是模型结果");
@@ -167,7 +167,7 @@ describe("online candidates in the writing assistant", () => {
     // Only the one POST to the candidate route: nothing was saved by the assistant.
     expect(server.fetch.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "POST")).toHaveLength(1);
     // The history lists it; a refresh does not hand it over a second time.
-    await waitFor(() => expect(screen.getByText(/Claude claude-opus-5-5 · 已生成/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/DeepSeek deepseek-flash · 已生成/)).toBeTruthy());
   });
 
   it("a lost answer keeps the request: the next click replays the same key and body, and the server sends nothing new", async () => {
@@ -344,11 +344,10 @@ describe("why online candidates cannot be asked for, from the real providers and
     return server;
   }
 
-  it("no provider has a key: every provider's own gap is named, not a fixed request to configure Claude", async () => {
+  it("no provider has a key: only active provider gaps are displayed", async () => {
     const server = await open(optionsWith("WRITING_CANDIDATE_PROVIDER_UNCONFIGURED", null, NO_KEYS));
     const text = (await screen.findByTestId("online-unavailable")).textContent ?? "";
-    expect(text).toContain("OpenAI：尚未配置 OpenAI API Key、尚未配置 OpenAI 模型");
-    expect(text).toContain("Claude：尚未配置 Claude API Key");
+    expect(text).not.toMatch(/Claude|OpenAI/);
     expect(text).toContain("DeepSeek：尚未配置 DeepSeek API Key");
     expect(screen.queryByTestId("online-provider")).toBeNull();
     expect(server.posts).toHaveLength(0);
@@ -374,7 +373,7 @@ describe("why online candidates cannot be asked for, from the real providers and
     expect((await screen.findByTestId("online-unavailable")).textContent).toContain("20261016000200_writing_candidate");
   });
 
-  it("the configured default DeepSeek is not ready while Claude is: nothing is sent until Claude is chosen explicitly", async () => {
+  it("a retired provider returned as ready cannot replace an unavailable DeepSeek default", async () => {
     const server = await open(optionsWith("WRITING_CANDIDATE_READY", "deepseek", [NO_KEYS[0],
       provider("anthropic", "Claude", [], ["claude-opus-5-5"]), provider("deepseek", "DeepSeek", ["WRITING_CANDIDATE_DEEPSEEK_MIGRATION"], ["deepseek-flash"])]));
     const blocked = await screen.findByTestId("online-provider-blocked");
@@ -384,14 +383,8 @@ describe("why online candidates cannot be asked for, from the real providers and
     fireEvent.click(screen.getByRole("button", { name: "在线生成故事候选" }));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(server.posts).toHaveLength(0);
-    const select = screen.getByLabelText("模型服务") as HTMLSelectElement;
-    expect(select.value).toBe("deepseek");
-    expect([...select.options].map((option) => [option.value, option.disabled])).toEqual([["deepseek", true], ["anthropic", false]]);
-    fireEvent.change(select, { target: { value: "anthropic" } });
-    expect((await screen.findByTestId("online-provider")).textContent).toContain("Claude · claude-opus-5-5");
-    fireEvent.click(screen.getByRole("button", { name: "在线生成故事候选" }));
-    await waitFor(() => expect(server.posts).toHaveLength(1));
-    expect(server.posts[0]!.body).toMatchObject({ providerKey: "anthropic", model: "claude-opus-5-5" });
+    expect(screen.queryByLabelText("模型服务")).toBeNull();
+    expect(screen.queryByText(/Claude|OpenAI/)).toBeNull();
   });
 });
 

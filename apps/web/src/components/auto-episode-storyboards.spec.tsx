@@ -134,8 +134,8 @@ describe("Auto episode storyboard", () => {
     const { writes } = fixture({ ...view(episode(1)), imageAvailable: false });
     render(<AutoEpisodeStoryboards projectId={P} runId={R} autoQuote storyboardImageProvider="dashscope-media" />);
     await screen.findByTestId("auto-storyboard-unavailable");
-    expect(screen.getByTestId("auto-storyboard-unavailable").textContent).toContain("百炼生图");
-    expect(screen.getByTestId("auto-storyboard-unavailable").textContent).toContain("qwen-image-3.0");
+    expect(screen.getByTestId("auto-storyboard-unavailable").textContent).toContain("暂停生成分镜图");
+    expect(screen.getByTestId("auto-storyboard-unavailable").textContent).not.toMatch(/百炼|OpenAI|qwen/);
     expect(screen.getByTestId("auto-storyboard-keep-note").textContent).toContain("不等于分镜审核通过");
     expect((screen.getByRole("button", { name: "生成这一集的分镜头" }) as HTMLButtonElement).disabled).toBe(true);
     expect(writes).toEqual([]);

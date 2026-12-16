@@ -753,7 +753,7 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
               <a className="underline" href="#episode-scenes">手动建立场景和分镜</a>
             </nav>}
           </div>
-          <div id="episode-speech"><SpeechBatchPanel projectId={props.projectId} episodeId={episode.id} refreshEpoch={props.refreshEpoch}
+          <div id="episode-speech"><SpeechBatchPanel historyOnly projectId={props.projectId} episodeId={episode.id} refreshEpoch={props.refreshEpoch}
             onChanged={() => { void props.onSaved().catch(() => props.onStatus("配音批次已受理，任务列表暂未刷新，请稍后重新读取。")); }} /></div>
           <div id="episode-scenes"><SceneList
             projectId={props.projectId}

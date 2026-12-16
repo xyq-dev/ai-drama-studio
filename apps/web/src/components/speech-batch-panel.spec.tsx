@@ -31,6 +31,15 @@ function confirm(){fireEvent.click(screen.getByLabelText("我确认固定调用�
 function deferred<T>(){let resolve!:(v:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return {resolve,promise};}
 beforeEach(()=>sessionStorage.clear());afterEach(()=>{cleanup();vi.restoreAllMocks();});
 describe("episode speech batch browser controls",()=>{
+  it("shows saved batches without allowing new quotes or generation when paused", async()=>{
+    const h=setup();h.api.recent.mockResolvedValue([batch()]);
+    render(<SpeechBatchPanel {...h.props} historyOnly/>);
+    fireEvent.click(screen.getByRole("button",{name:/本集配音记录 展开/}));
+    await screen.findByLabelText("查看已有批次");
+    expect(screen.queryByRole("button",{name:"冻结所选句子的报价"})).toBeNull();
+    expect(screen.queryByRole("button",{name:"确认本批配音补齐"})).toBeNull();
+    expect(h.api.write).not.toHaveBeenCalled();
+  });
   it.each(["IDEMPOTENCY_IN_PROGRESS","SPEECH_BATCH_REQUEST_UNKNOWN"])("keeps the original command when a 409 is still uncertain: %s",async code=>{
     const h=setup();h.api.write.mockImplementation(async request=>{if(request.kind==="confirm")throw new ApiError(409,code,"Original command is uncertain");return batch();});
     render(<SpeechBatchPanel {...h.props}/>);await open();await quote();confirm();await screen.findByText("Original command is uncertain");

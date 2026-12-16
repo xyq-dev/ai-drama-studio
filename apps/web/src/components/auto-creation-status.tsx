@@ -1,6 +1,6 @@
 "use client";
 
-import type { AutoCreationOptionsView } from "@ai-drama/contracts";
+import { isActiveModelChannel, type AutoCreationOptionsView } from "@ai-drama/contracts";
 import { useAutoCreationOptions } from "../lib/use-auto-creation-options";
 import styles from "./feature-config.module.css";
 
@@ -27,7 +27,10 @@ function statusFor(
   missing: ReturnType<typeof missingSettings>,
 ) {
   if (!options) return { label: "读取失败", text: "暂时无法读取创作服务状态。" };
-  const provider = options.providers.find((entry) => entry.providerKey === options.defaultProvider);
+  const provider = options.providers.find(
+    (entry) =>
+      isActiveModelChannel(entry.providerKey) && entry.providerKey === options.defaultProvider,
+  );
   const gaps: string[] = [];
   if (options.code === "AUTO_CREATION_DISABLED") {
     gaps.push(
@@ -41,7 +44,7 @@ function statusFor(
   if (!options.storageReady) gaps.push("创作任务存储未就绪。");
   if (!options.episodePlanReady) gaps.push("集数和时长配置未就绪。");
   if (!provider?.ready || !provider.defaultModel) {
-    gaps.push("请检查自动创作的默认模型。");
+    gaps.push("首页自动创作仅支持 DeepSeek。请检查编剧配置。");
   }
   if (gaps.length)
     return {

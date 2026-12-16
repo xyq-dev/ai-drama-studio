@@ -114,6 +114,19 @@ export function loadRealMediaEnvironment(processEnv: Record<string, string | und
   if (errors.length) throw new RealMediaEnvironmentError([...new Set(errors)]);
   return result;
 }
+/**
+ * API and Worker can still read previously stored media after direct channels retire.
+ * Never import model flags, provider secrets or endpoint overrides into the archive.
+ */
+export function loadMediaArchiveEnvironment(processEnv: Record<string, string | undefined>): RealMediaEnvironment {
+  return loadRealMediaEnvironment({
+    REAL_MEDIA_ALLOW_PRODUCTION: processEnv.REAL_MEDIA_ALLOW_PRODUCTION,
+    REAL_MEDIA_RECEIPT_KEY: processEnv.REAL_MEDIA_RECEIPT_KEY,
+    REAL_MEDIA_PREVIOUS_RECEIPT_KEY: processEnv.REAL_MEDIA_PREVIOUS_RECEIPT_KEY,
+    REAL_MEDIA_RECEIPT_KEY_VERSION: processEnv.REAL_MEDIA_RECEIPT_KEY_VERSION,
+    REAL_MEDIA_PREVIOUS_RECEIPT_KEY_VERSION: processEnv.REAL_MEDIA_PREVIOUS_RECEIPT_KEY_VERSION,
+  });
+}
 export interface RealMediaReceiptCipher { seal(value: unknown): string; open(ciphertext: string): unknown }
 export function createRealMediaReceiptCipher(environment: RealMediaEnvironment): RealMediaReceiptCipher | undefined {
   const current = decodedKey(environment.REAL_MEDIA_RECEIPT_KEY);

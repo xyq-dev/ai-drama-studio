@@ -618,10 +618,10 @@ export async function sendWriting(options: {
 }
 
 export type WritingProviderConfig =
-  | { providerKey: TitleWritingProviderKey; ok: true; url: string; apiKey: string; models: string[]; missing: [];
+  | { retired?: false; providerKey: TitleWritingProviderKey; ok: true; url: string; apiKey: string; models: string[]; missing: [];
     /** Claude only: the anthropic-workspace-id to send, or null to send none (a key scoped to one workspace). */
     workspaceId?: string | null }
-  | { providerKey: TitleWritingProviderKey; ok: false; models: string[]; missing: string[] };
+  | { retired?: true; providerKey: TitleWritingProviderKey; ok: false; models: string[]; missing: string[] };
 
 /**
  * Only the active providers' variables. Retired providers' variables are ignored and never read. The DeepSeek pair is
@@ -697,5 +697,6 @@ export function providerConfigFor(
   providerKey: string,
 ): WritingProviderConfig | null {
   if (!Object.prototype.hasOwnProperty.call(WRITING_ADAPTERS, providerKey)) return null;
-  return providers[providerKey] ?? null;
+  const provider = providers[providerKey];
+  return provider?.retired ? null : provider ?? null;
 }

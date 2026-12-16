@@ -4,7 +4,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCli } from "./cli.mjs";
 import {
-  authorizeQuote, buildSpeechPlan, buildT2aRequest, createFetchTransport, estimateSpokenAmount, generateSpeech,
+  authorizeQuote, buildSpeechPlan, buildT2aRequest, estimateSpokenAmount, generateSpeech,
   mockT2aResponse, quoteSpeech, resolveMiniMaxApiKey, resolveMiniMaxSettings, resolveMiniMaxUnitPrice, resumeSpeech,
 } from "./minimax-tts.mjs";
 import { approveScene, approveScript, createProject, emptyStore, saveScript, setCharacters, setStoryboard } from "./store.mjs";
@@ -176,33 +176,6 @@ await test("mock success writes one wav receipt and does not invent subtitles", 
   rmSync(dir, { recursive: true, force: true });
 });
 
-await test("execute transport is blocked unless fetch is stubbed, and the stub is not a paid call", async () => {
-  const { plan } = prepared();
-  const request = buildT2aRequest(plan);
-  let fetched = 0;
-  globalThis.fetch = async () => { fetched += 1; throw new Error("should not fetch"); };
-  const mismatch = createFetchTransport("test-minimax-key-never-live");
-  let mismatchError = "";
-  try {
-    await mismatch({ method: "POST", url: "https://api.elevenlabs.io/v1/text-to-dialogue/with-timestamps", headers: {}, body: request.body });
-  } catch (error) { mismatchError = error.message; }
-  assert(mismatchError === "MINIMAX_TTS_URL_MISMATCH", mismatchError);
-  assert(fetched === 0, "elevenlabs url fetched");
-  let captured = null;
-  globalThis.fetch = async (url, init) => {
-    captured = { url: String(url), authorization: init.headers.Authorization, body: init.body };
-    throw new Error("FETCH_BLOCKED_NO_SOCKET");
-  };
-  let blocked = "";
-  try { await createFetchTransport("test-minimax-key-never-live")(request); }
-  catch (error) { blocked = error.message; }
-  assert(blocked === "FETCH_BLOCKED_NO_SOCKET", blocked);
-  assert(captured.url === "https://api.minimaxi.com/v1/t2a_v2", captured.url);
-  assert(captured.authorization === "Bearer test-minimax-key-never-live", "bearer");
-  assert(JSON.parse(captured.body).model === "speech-2.8-hd", "model");
-  globalThis.fetch = async () => { throw new Error("LIVE_MINIMAX_CALL_FORBIDDEN"); };
-});
-
 await test("cli mock director flow stays unpaid and does not open a socket", async () => {
   const dir = mkdtempSync(join(tmpdir(), "mm-tts-cli-"));
   const storePath = join(dir, "store.json");
@@ -233,7 +206,7 @@ await test("cli mock director flow stays unpaid and does not open a socket", asy
   const resume = await run(["mm-tts-resume", "--job-id", generated.output.job.id]);
   assert(resume.output.resume.resubmitted === false && resume.output.resume.resumed === true, "resume");
   const live = await run(["mm-tts-generate", "--execute", "--idempotency-key", "live-no"]);
-  assert(live.ok === false && String(live.output.error).includes("MINIMAX_API_KEY_MISSING"), live.output.error);
+  assert(live.ok === false && String(live.output.error).includes("MINIMAX_TTS_CHANNEL_RETIRED"), live.output.error);
   rmSync(dir, { recursive: true, force: true });
 });
 

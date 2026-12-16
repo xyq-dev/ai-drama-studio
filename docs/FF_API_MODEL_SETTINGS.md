@@ -1,6 +1,6 @@
 # 红果后台模型与密钥
 
-[本次后台实测与入口](design/admin-simplify/README.md) · [原版 Figma 设计](https://www.figma.com/design/dboh2Kg4ZNPIgVkY5BxVLv/Hongguo?node-id=99-1920) · [UI 规范](https://github.com/xyq-dev/workflow-ui-library/tree/ce8c649ab7e40a8b722ecb3f62f50b2925f1b158) · [FF API 接口基线](https://github.com/xyq-dev/ff-api/tree/0a52486f1f68652477ee5c5af1c4c23cbc413d5d)
+[本次后台实测与入口](design/ffapi-deepseek-only/README.md) · [原版 Figma 设计](https://www.figma.com/design/dboh2Kg4ZNPIgVkY5BxVLv/Hongguo?node-id=99-1920) · [UI 规范](https://github.com/xyq-dev/workflow-ui-library/tree/ce8c649ab7e40a8b722ecb3f62f50b2925f1b158) · [FF API 接口基线](https://github.com/xyq-dev/ff-api/tree/0a52486f1f68652477ee5c5af1c4c23cbc413d5d)
 [桌面原型](https://www.figma.com/proto/dboh2Kg4ZNPIgVkY5BxVLv/Hongguo?page-id=99%3A1920&node-id=103-3273&starting-point-node-id=103-3273) · [手机原型](https://www.figma.com/proto/dboh2Kg4ZNPIgVkY5BxVLv/Hongguo?page-id=99%3A1920&node-id=103-12500&starting-point-node-id=103-12500)
 
 ## 管理员操作
@@ -17,15 +17,15 @@
 | 入口 | 本次行为 |
 | --- | --- |
 | 从剧名启动的「AI 一键创作」 | 使用已启用的编剧渠道，任务记录 FF API 和原始模型 ID |
-| AI 自动创作、系列编剧、候选剧本、拆解 | 沿用各自现有配置 |
-| 生图、配音 | 直连渠道的密钥可供草稿显式绑定。原有媒体服务及定价开关不变。未接入草稿验证的渠道会显示原因并禁止验证 |
-| 视频 | FF API 不提供视频配置。[百炼入口](design/bailian-model-studio/README.md)可管理固定视频模型的共享媒体密钥和查询权限 |
+| 首页自动创作 | 仅 DeepSeek，绑定 FF API 时提示当前入口不可用，不自动改用其他渠道 |
+| 系列编剧、候选剧本、拆解 | 保留各自原有的 DeepSeek 支持 |
+| 生图、配音、视频和音乐 | 暂停正式模型调用，保留历史资产、上传、演示和本地处理 |
 
-原有 DeepSeek、OpenAI、百炼、Claude 各自的设置仍可访问。新保存的 MiniMax 密钥供配音草稿使用。百炼媒体密钥由 API 和 Worker 重载，轮换前须先处理在途任务。红果无须导入 FF API 的分时价格，也无须保存其上游供应商密钥。
+FF API 目录中的模型 ID 由中转服务返回，模型名不代表启用了相同品牌的直连渠道。旧密钥仍保存在原加密文件内。已停用的渠道不能新建、重试或转发，历史记录继续可读。
 
 ## 部署与回退
 
-新增单项迁移 `20261205000100_writing_provider_ff_api`，仅扩展 `title_writing_run` 和 `title_writing_call` 的供应商约束。保留原有百炼支持状态。未执行时可以发布应用并保存配置，FF API 编剧无法启用。启用前请运维核对迁移账本和两条有效约束。迁移需独立授权，在备份后按单项执行，不连带历史待执行项，不运行 drafts。旧百炼草稿不能直接接在本迁移之后执行。
+本次收窄渠道无需迁移。此前已执行的 FF API 和百炼迁移原样保留。切换前必须排空任务，包括等待外部结果和待核对的提交回执。无法确认时停止切换。
 
 上线前备份数据库和同一时点的模型、功能、用量及媒体配置。旧服务可能无法读取新增字段或 FF API 任务。没有新增配置或任务时可按原发布手册回退应用。若已有新写入，先暂停相关操作、核对任务与备份差异，保全现有数据并评估兼容性，勿覆盖线上文件或删除任务。
 

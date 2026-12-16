@@ -22,7 +22,7 @@ div.autoCard { padding: clamp(22px, 2vw, 32px); margin-bottom: 0; }
 .autoCard > [role="status"]:first-child { margin: 0 0 20px; }
 .fieldTitle { font-size: 16px; display: block; font-weight: 600; }
 
-.genres, .source, .providers {
+.genres {
   min-width: 0;
   margin: 0;
   padding: 0;
@@ -85,19 +85,16 @@ div.autoCard { padding: clamp(22px, 2vw, 32px); margin-bottom: 0; }
   .genreCard:hover:not(:disabled)::before { transform: scale(1.04); }
 }
 
-.plan, .source, .providers {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 16px;
-}
 .plan {
+  display: grid;
+  column-gap: 16px;
   grid-template-columns: minmax(0, 1fr) repeat(2, clamp(148px, 15%, 236px));
   row-gap: 16px;
   margin-top: 24px;
 }
 .idea input::placeholder { opacity: 1; }
 .settings { margin-top: 12px; }
-.settings > summary, .usageDetails > summary, .serviceStatus > summary {
+.settings > summary, .usageDetails > summary {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -109,8 +106,8 @@ div.autoCard { padding: clamp(22px, 2vw, 32px); margin-bottom: 0; }
   color: var(--studio-muted);
 }
 .settings > summary { color: var(--studio-text); }
-.settings > summary:hover, .serviceStatus > summary:hover, .usageDetails > summary { color: var(--studio-accent-hover); }
-.settings > summary::after, .usageDetails > summary::after, .serviceStatus > summary::after {
+.settings > summary:hover, .usageDetails > summary { color: var(--studio-accent-hover); }
+.settings > summary::after, .usageDetails > summary::after {
   content: "";
   width: 7px;
   height: 7px;
@@ -121,7 +118,6 @@ div.autoCard { padding: clamp(22px, 2vw, 32px); margin-bottom: 0; }
 }
 .autoCard details[open] > summary::after { transform: rotate(225deg); margin-top: 3px; }
 .settingsBody { max-width: 920px; padding: 0 0 20px; }
-.mediaTitle { margin-top: 26px; padding-top: 22px; border-top: 1px solid var(--studio-line); font-size: 17px; font-weight: 600; }
 .footer {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -152,21 +148,7 @@ div.autoCard { padding: clamp(22px, 2vw, 32px); margin-bottom: 0; }
 .usageDetails[open] { width: 100%; }
 .usageDetails ul { max-width: 76ch; font-size: 14px; }
 .launch .start { display: flex; gap: 9px; min-height: 50px; min-width: 176px; width: 100%; font-size: 16px; }
-.source, .providers { margin-top: 20px; }
-.source legend, .providers legend { margin: 0; }
-.source label, .providers label { min-height: 44px; margin-top: 6px; }
-.source label {
-  display: flex;
-  align-items: center;
-  padding: 8px 14px;
-  border-radius: var(--studio-control-radius);
-  border: 1px solid var(--studio-input-line);
-  cursor: pointer;
-}
-.source label:has(:checked) { border-color: var(--studio-accent-line); background: var(--studio-selected); color: var(--studio-accent-hover); }
 .autoCard input { accent-color: var(--studio-accent); }
-.providers label:nth-of-type(2) { grid-area: 1 / 2; }
-.providers p { overflow-wrap: anywhere; }
 @media (max-width: 840px) {
   .genreCards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .genreCard { aspect-ratio: 1.55; }
@@ -186,10 +168,6 @@ div.autoCard { padding: clamp(22px, 2vw, 32px); margin-bottom: 0; }
   .settings { margin-top: 6px; }
   .footer { grid-template-columns: minmax(0, 1fr); margin-top: 6px; padding-top: 14px; gap: 4px; }
   .usage { font-size: 13px; line-height: 1.65; }
-  .providers { grid-template-columns: minmax(0, 1fr); }
-  .providers label:nth-of-type(2) { grid-area: auto; }
-  .source { column-gap: 10px; }
-  .source label { padding-inline: 8px; font-size: 14px; }
 }
 
 .storyProse {

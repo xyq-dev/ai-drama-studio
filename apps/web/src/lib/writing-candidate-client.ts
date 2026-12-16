@@ -1,4 +1,4 @@
-import type { WritingCandidateOptionsView, WritingCandidateStart, WritingCandidateView } from "@ai-drama/contracts";
+import { isActiveModelChannel, type WritingCandidateOptionsView, type WritingCandidateStart, type WritingCandidateView } from "@ai-drama/contracts";
 import { withSession } from "./site-session";
 import { TitleWritingError, TitleWritingUnconfirmedError, isEntityId, operatorHeader } from "./title-writing-client";
 
@@ -46,7 +46,7 @@ export class WritingCandidateClient {
     const value = result.body as Partial<WritingCandidateOptionsView> | null;
     if (!value || typeof value !== "object" || typeof value.code !== "string" || typeof value.enabled !== "boolean"
       || !Array.isArray(value.providers)) throw new TitleWritingUnconfirmedError(result.status);
-    return value as WritingCandidateOptionsView;
+    return { ...value, providers: value.providers.filter((item) => isActiveModelChannel(item?.providerKey)) } as WritingCandidateOptionsView;
   }
 
   /** Resolves only with a receipt naming a request of this work; anything else throws TitleWritingUnconfirmedError. */

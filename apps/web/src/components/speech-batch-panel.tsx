@@ -13,7 +13,7 @@ const TERMINAL = new Set(["SUCCEEDED", "FAILED", "CANCELED"]);
 const REFUSED = new Set(["VALIDATION_ERROR", "SPEECH_BATCH_INVALID", "SPEECH_BATCH_LIMIT", "SPEECH_BATCH_SOURCE_CHANGED", "SPEECH_SOURCE_CHANGED",
   "SPEECH_BATCH_QUOTE_EXPIRED", "SPEECH_BATCH_LINE_AVAILABLE", "SPEECH_BATCH_CONFIRMATION_CHANGED", "SPEECH_BATCH_BUDGET_CHANGED",
   "SPEECH_BATCH_ACTIVE", "SPEECH_BATCH_ACTIVE_EXISTS", "SPEECH_BATCH_CANCELED", "REVIEW_REQUIRED", "SPEECH_VOICE_STALE", "SPEECH_PLAN_STALE"]);
-interface Props { projectId: string; episodeId: string; refreshEpoch?: number; onChanged?: () => void; client?: SpeechBatchClient }
+interface Props { historyOnly?: boolean; projectId: string; episodeId: string; refreshEpoch?: number; onChanged?: () => void; client?: SpeechBatchClient }
 const detail = (e: unknown) => e instanceof ApiError ? e.detail : e instanceof Error ? e.message : "批次请求暂未完成，请保留原请求。";
 export function SpeechBatchPanel(props: Props) { return <BatchScope key={props.projectId + ":" + props.episodeId} {...props} />; }
 function BatchScope(props: Props) {
@@ -79,7 +79,7 @@ function BatchScope(props: Props) {
       kind, body, batchId, key: crypto.randomUUID() };
   }
   async function send(value: SpeechBatchPending) {
-    if (busyRef.current || storageError || stopPending || stoppingRef.current) return;
+    if (props.historyOnly || busyRef.current || storageError || stopPending || stoppingRef.current) return;
     busyRef.current = true; setBusy(true); setError(null); setRejected(false); batchRead.current++;
     try {
       rememberSpeechBatchPending(value); setPending(value);
@@ -120,17 +120,17 @@ function BatchScope(props: Props) {
   const unknownIds = [...new Set(batch?.operations.flatMap(o => o.quote.uncertainJobIds ?? []) ?? [])];
   const limit = inventory?.operationLimit ?? 100;
   return <section className={styles.panel} aria-label="本集配音补齐">
-    <button className={styles.toggle} type="button" aria-expanded={open} onClick={() => setOpen(v => !v)}>本集配音补齐 {open ? "收起" : "展开"}</button>
+    <button className={styles.toggle} type="button" aria-expanded={open} onClick={() => setOpen(v => !v)}>{props.historyOnly ? "本集配音记录" : "本集配音补齐"} {open ? "收起" : "展开"}</button>
     {open ? <div className={styles.body}>
-      <p>只补本集已确认台词中缺少音频的句子。已有音频先试听选用；先前结果未知的句子需单独确认重复收费风险。每批最多 {limit} 句。</p>
+      {props.historyOnly ? <p>正式配音已暂停。已保存的批次仍可查看。</p> : <p>只补本集已确认台词中缺少音频的句子。已有音频先试听选用；先前结果未知的句子需单独确认重复收费风险。每批最多 {limit} 句。</p>}
       {storageError ? <p role="alert">{storageError}</p> : null}
       <button type="button" disabled={busy} onClick={() => setTick(v => v + 1)}>刷新本集配音清单</button>
       {pending ? <div className={styles.warning}><p>原批次请求尚未确认，刷新不会重新提交。</p>
-        <button type="button" disabled={busy || stopping || Boolean(stopPending) || Boolean(storageError)} onClick={() => void send(pending)}>继续确认原批次请求</button>
+        {!props.historyOnly && <button type="button" disabled={busy || stopping || Boolean(stopPending) || Boolean(storageError)} onClick={() => void send(pending)}>继续确认原批次请求</button>}
         {rejected ? <button type="button" onClick={() => { try { if (clearSpeechBatchPending(pending)) { setPending(null); setRejected(false); } } catch (e) { setStorageError(detail(e)); } }}>结束这个已拒绝批次请求</button> : null}
       </div> : null}
       {stopPending ? <div className={styles.warning}><p>原停止请求尚未确认，不会以新请求替换。</p><button type="button" disabled={stopping || Boolean(storageError)} onClick={() => void stop()}>继续确认原停止请求</button></div> : null}
-      {inventory ? <>
+      {inventory && !props.historyOnly ? <>
         {inventory.blockers.length ? <div className={styles.warning}><p>本集仍有 {inventory.blockers.length} 项未准备好，不能据此认定整集完成。</p>
           <ul>{inventory.blockers.map((b, i) => <li key={i}>{b.message}</li>)}</ul></div> : null}
         {!inventory.lines.length ? <p>当前没有可核对的台词。请先保存、审核镜头并确认台词计划。</p> : <fieldset><legend>选择本批要补齐的句子（已选 {selected.length}）</legend>
@@ -153,7 +153,7 @@ function BatchScope(props: Props) {
         {batch.frozen.budgets.map(b => <p key={b.currency}>{b.currency}：估算 {b.estimatedAmount ?? "未知"}，本批授权上限 {b.maximumAmount}</p>)}
         <ul>{batch.operations.map(o => <li key={o.id}>{o.displayText} · {o.errorCode === "REAL_MEDIA_SUBMISSION_UNKNOWN"
           ? "结果未知，可能已产生费用；仅查询原任务，不会自动再次生成" : `${OP[o.state]}${o.jobState ? ` · ${o.jobState}` : ""}${o.errorCode ? ` · ${o.errorCode}` : ""}`}{o.jobId ? ` · 原任务 ${o.jobId}` : ""}</li>)}</ul>
-        {batch.state === "quoted" && !batch.cancelRequested ? <>
+        {!props.historyOnly && batch.state === "quoted" && !batch.cancelRequested ? <>
           {unknownIds.length ? <div className={styles.warning}><label><input type="checkbox" checked={uncertainConfirmed} onChange={e => setUncertainConfirmed(e.target.checked)} />
             我已核查先前 {unknownIds.length} 个结果未知的原任务，确认本批可能重复收费，原费用仍待核实。</label><details><summary>原任务编号</summary>{unknownIds.map(id => <p key={id}><code>{id}</code></p>)}</details></div> : null}
           <label><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />我确认固定调用次数及每币种费用上限，本批可能产生费用。</label>
@@ -163,7 +163,7 @@ function BatchScope(props: Props) {
             confirmPossibleCharges: true, confirmedUncertainJobIds: unknownIds,
           }, batch.id))}>确认本批配音补齐</button>
         </> : null}
-        {["needs_attention", "dispatching"].includes(batch.state) && !batch.cancelRequested ? <button type="button" disabled={busy || stopping || Boolean(stopPending) || Boolean(pending) || Boolean(storageError)}
+        {!props.historyOnly && ["needs_attention", "dispatching"].includes(batch.state) && !batch.cancelRequested ? <button type="button" disabled={busy || stopping || Boolean(stopPending) || Boolean(pending) || Boolean(storageError)}
           onClick={() => void send(request("resume", {}, batch.id))}>用原请求继续核查本批</button> : null}
         {!["canceled", "dispatched"].includes(batch.state) && !batch.cancelRequested ? <button type="button" disabled={stopping || Boolean(stopPending) || Boolean(storageError)}
           onClick={() => void stop()}>停止本批后续提交</button> : null}

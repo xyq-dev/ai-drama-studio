@@ -185,14 +185,14 @@ describe("creator shot board", () => {
   });
 
   it("offers the creation progress link instead of an inert setup button on an empty project", () => {
-    renderBoard({ ...board, shots: [], voiceAvailable: false, voiceNote: "配音服务暂未启用，请联系管理员。" });
+    renderBoard({ ...board, shots: [], voiceAvailable: false, voiceNote: "正式配音已暂停。" });
     expect(screen.getByRole("button", { name: "配音设置" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("link", { name: "查看创作进度" }).getAttribute("href")).toBe(`/projects/${PROJECT}/auto`);
     expect(screen.queryByText(/对白已保留/)).toBeNull();
   });
 
   it("keeps existing recordings playable if the service is offline but does not offer a paid retry", () => {
-    const voiceNote = "配音服务暂未启用，请联系管理员。";
+    const voiceNote = "正式配音已暂停。";
     renderBoard({ ...board, voices: [], voiceAvailable: false, voiceNote });
     expect(screen.getByText(voiceNote)).toBeTruthy();
     expect(screen.getByRole("button", { name: "播放 2.9 秒" }).hasAttribute("disabled")).toBe(false);

@@ -17,10 +17,10 @@ function json(payload: unknown, status = 200): Response {
 
 function options(overrides: Partial<TitleWritingOptionsView> = {}): TitleWritingOptionsView {
   return {
-    enabled: true, code: "TITLE_WRITING_READY", storageReady: true, operatorTokenRequired: true, defaultProvider: "anthropic",
+    enabled: true, code: "TITLE_WRITING_READY", storageReady: true, operatorTokenRequired: true, defaultProvider: "deepseek",
     providers: [
       { providerKey: "openai", label: "OpenAI", ready: false, models: [], defaultModel: null, missing: ["OPENAI_API_KEY", "TITLE_WRITING_OPENAI_MODELS"] },
-      { providerKey: "anthropic", label: "Claude", ready: true, models: ["q-1", "q-2"], defaultModel: "q-1", missing: [] },
+      { providerKey: "deepseek", label: "DeepSeek", ready: true, models: ["q-1", "q-2"], defaultModel: "q-1", missing: [] },
     ],
     maxCallsPerDay: 30, maxActiveRuns: 1, callCapPerRun: 8, billing: "unknown",
     defaults: { episodeCount: 3, episodeSeconds: 90, style: "" },
@@ -54,7 +54,7 @@ function steps(states: Array<TitleWritingStepView["state"]>): TitleWritingStepVi
 
 function run(overrides: Partial<TitleWritingRunView> = {}, states: Array<TitleWritingStepView["state"]> = []): TitleWritingRunView {
   return {
-    runId: RUN, projectId: P1, title: "夜班证词", inputVersion: 1, episodeCount: 3, settings: { episodeCount: 3, episodeSeconds: 90, style: "" }, providerKey: "qwen", model: "q-1",
+    runId: RUN, projectId: P1, title: "夜班证词", inputVersion: 1, episodeCount: 3, settings: { episodeCount: 3, episodeSeconds: 90, style: "" }, providerKey: "deepseek", model: "q-1",
     state: "running", errorCode: null, cancelRequested: false, callCap: 8, callsUsed: 0, storySave: "pending", storyRevisionId: null,
     storyText: null, steps: steps(states), calls: [], createdAt: "2026-10-08T00:00:00Z", updatedAt: "2026-10-08T00:00:00Z",
     ...overrides,
@@ -109,7 +109,7 @@ describe("AI 一键创作 on the start page", () => {
     expect(posts.map((call) => call.url)).toEqual(["/api/v1/projects", `/api/v1/projects/${P1}/title-runs`]);
     // The work carries the default plan (3 episodes, about 1.5 minutes); the run asks for the same plan.
     expect(posts[0]?.body).toEqual({ title: "夜班证词", premise: "", episodeCount: 3, targetEpisodeSeconds: 90 });
-    expect(posts[1]?.body).toEqual({ title: "夜班证词", providerKey: "anthropic", model: "q-1", settings: { episodeCount: 3, episodeSeconds: 90, style: "" } });
+    expect(posts[1]?.body).toEqual({ title: "夜班证词", providerKey: "deepseek", model: "q-1", settings: { episodeCount: 3, episodeSeconds: 90, style: "" } });
     expect(posts[1]?.headers["X-Operator-Token"]).toBe(TOKEN);
     expect(posts[1]?.headers["Idempotency-Key"]).toBeTruthy();
     expect(JSON.stringify(posts.map((call) => call.body))).not.toContain(TOKEN);
@@ -137,7 +137,7 @@ describe("AI 一键创作 on the start page", () => {
         providers: options().providers.map((item) => ({ ...item, ready: false, models: [], defaultModel: null, missing: [`${item.providerKey.toUpperCase()}_KEY`] })) }))
       : json({ items: [], nextCursor: null }));
     render(<BeginnerStart active="/create" />);
-    expect((await screen.findByText(/还没有可用的模型服务/)).textContent).toContain("Claude：ANTHROPIC_KEY");
+    expect((await screen.findByText(/还没有可用的模型服务/)).textContent).toContain("DeepSeek：DEEPSEEK_KEY");
     fireEvent.change(screen.getByLabelText("剧名"), { target: { value: "夜班证词" } });
     fireEvent.change(screen.getByLabelText("操作者令牌"), { target: { value: TOKEN } });
     fireEvent.click(screen.getByRole("button", { name: "AI 一键创作" }));
@@ -234,7 +234,7 @@ describe("progress and results page", () => {
 
   it("an uncertain step needs the checkbox and the token to resend", async () => {
     const posts: Call[] = [];
-    const unknownCall = { callId: "aaaaaaaa-0000-4000-8000-000000000001", stepKey: "outline" as const, attemptNo: 1, providerKey: "qwen" as const,
+    const unknownCall = { callId: "aaaaaaaa-0000-4000-8000-000000000001", stepKey: "outline" as const, attemptNo: 1, providerKey: "deepseek" as const,
       model: "q-1", responseModel: null, providerRequestId: null, state: "unknown" as const, errorCode: "timeout",
       usage: { status: "unknown" as const, inputTokens: null, outputTokens: null, totalTokens: null }, billingStatus: "unknown" as const,
       createdAt: "2026-10-08T00:00:00Z", finishedAt: "2026-10-08T00:02:00Z" };

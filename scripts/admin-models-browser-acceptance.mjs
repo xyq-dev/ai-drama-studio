@@ -139,6 +139,16 @@ try {
     return { status: response.status, body: await response.json() };
   });
   assert.equal(features.status, 200);
+  assert.deepEqual(features.body.features.map(card => card.feature), ["writing"]);
+  assert.deepEqual(features.body.features[0].slots.map(slot => slot.vendor).sort(), ["deepseek", "ff-api"]);
+  const vendors = await context.request.get(origin + "/api/v1/admin/models/vendors");
+  assert.deepEqual((await vendors.json()).map(item => item.vendor), ["deepseek"]);
+  for (const vendor of ["openai", "anthropic", "minimax", "bailian", "google"]) {
+    const result = await context.request.get(origin + "/api/v1/admin/models/vendors/" + vendor);
+    assert.ok([400, 404].includes(result.status()));
+  }
+  const media = await context.request.get(origin + "/api/v1/admin/media-keys");
+  assert.equal(media.status(), 404);
   const leaked = [fakeKey, fakeServiceKey, fakeDeepseekKey, fakeWorkspace, password];
   assert.equal(leaked.some((secret) => JSON.stringify(features.body).includes(secret)), false);
   assert.equal((await page.content()).includes(password), false);
@@ -171,10 +181,9 @@ try {
   assert.equal(await drawer.getByRole("link", { name: "功能配置" }).count(), 0);
   assert.equal(await drawer.getByRole("link", { name: "调用记录", exact: true }).getAttribute("href"), "/admin/usage");
   assert.equal(await drawer.getByRole("link", { name: "文本模型", exact: true }).count(), 0);
-  await capture(page, "mobile-openai");
+  await capture(page, "mobile-navigation");
   await page.keyboard.press("Escape");
-  await capture(page, "mobile-claude-workspace");
-  await capture(page, "mobile-deepseek-quick-setup");
+  await capture(page, "mobile-writing");
   await signOut(page);
   await page.waitForURL(/\/login\?/);
   await page.getByRole("heading", { name: "登录红果创作", exact: true }).waitFor();

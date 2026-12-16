@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { TITLE_WRITING_PROVIDER_LABELS, seriesBatchCount, seriesBatchRange, type SeriesScope } from "@ai-drama/contracts";
+import { isActiveModelChannel, storedTitleWritingProviderLabel, seriesBatchCount, seriesBatchRange, type SeriesScope } from "@ai-drama/contracts";
 import { TitleWritingError, tokenRequired } from "../lib/title-writing-client";
 import {
   EPISODE_STATES,
@@ -35,7 +35,6 @@ function sameBasis(a: Record<string, string> | null, b: Record<string, string>):
   return a !== null && Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([key, value]) => b[key] === value);
 }
 const defaultClient = new SeriesWritingClient();
-const PROVIDERS: Readonly<Record<string, string>> = TITLE_WRITING_PROVIDER_LABELS;
 
 const PRESETS: Array<{ value: SeriesPreset; label: string }> = [
   { value: "plan", label: "只生成全剧规划" },
@@ -109,8 +108,9 @@ export function SeriesWritingPage({ projectId, client = defaultClient }: { proje
   useEffect(() => {
     void read();
     void client.options().then((value) => {
-      setOptions(value);
-      const provider = value.providers.find((item) => item.providerKey === value.defaultProvider && item.ready) ?? value.providers.find((item) => item.ready);
+      const providers = value.providers.filter((item) => isActiveModelChannel(item.providerKey));
+      setOptions({ ...value, providers });
+      const provider = providers.find((item) => item.ready && (!value.defaultProvider || item.providerKey === value.defaultProvider));
       if (provider) setCard((current) => current.providerKey ? current : { ...current, providerKey: provider.providerKey, model: provider.defaultModel ?? "" });
     }).catch(() => setOptions(null));
   }, [client, read]);
@@ -177,6 +177,7 @@ export function SeriesWritingPage({ projectId, client = defaultClient }: { proje
     }
   }
   const provider = options?.providers.find((item) => item.providerKey === (frozen?.providerKey ?? card.providerKey));
+  const providerReady = provider?.ready && provider.models.includes(card.model);
   const frozenAvailable = frozen === null || (provider !== undefined && provider.ready && provider.models.includes(frozen.model));
   const needsToken = tokenRequired(options);
   const stopped = [...view.grants].reverse().find((item) => item.state === "stopped") ?? null;
@@ -187,6 +188,7 @@ export function SeriesWritingPage({ projectId, client = defaultClient }: { proje
 
   function grant() {
     // A frozen request is replayed as it was; a new one only on the very terms the person confirmed (checked again here).
+    if (!frozen && !providerReady) return setActionError("请先选择可用的模型服务。");
     if (!frozen && confirmedFor !== cardPrint) {
       return setActionError(confirmedFor === null ? "请先勾选确认授权范围、调用次数和模型服务。" : "授权条件已变化，请核对后重新确认。没有发送请求。");
     }
@@ -339,7 +341,7 @@ export function SeriesWritingPage({ projectId, client = defaultClient }: { proje
                   {view.grants.map((item) => (
                     <tr key={item.grantId}>
                       <td data-label="授权范围">{item.scopeLabel}</td>
-                      <td data-label="模型">{PROVIDERS[item.providerKey] ?? item.providerKey} · {item.model}</td>
+                      <td data-label="模型">{storedTitleWritingProviderLabel(item.providerKey)} · {item.model}</td>
                       <td data-label="已用 / 预算">{item.callsUsed} / {item.callBudget}（正常 {item.normalCalls}，重发 {item.resendAllowance}）</td>
                       <td data-label="状态">{item.state === "running" ? (item.cancelRequested ? "正在停止" : "执行中") : item.state === "completed" ? "已完成" : item.state === "canceled" ? "已取消" : "已停止"}
                         {item.state === "stopped" ? <span className={series.stop}>{stopText(item.stopReason)}</span> : null}</td>
@@ -372,7 +374,7 @@ export function SeriesWritingPage({ projectId, client = defaultClient }: { proje
             {frozen ? (
               <ul className={series.facts} data-testid="series-card-frozen">
                 <li>范围：{seriesScopeText(view.episodeCount, frozen.scope)}</li>
-                <li>模型服务：{PROVIDERS[frozen.providerKey] ?? frozen.providerKey} · 模型 {frozen.model}</li>
+                <li>模型服务：{storedTitleWritingProviderLabel(frozen.providerKey)} · 模型 {frozen.model}</li>
                 <li>允许人工确认的重发：{frozen.resendAllowance} 次</li>
               </ul>
             ) : null}
@@ -401,6 +403,7 @@ export function SeriesWritingPage({ projectId, client = defaultClient }: { proje
               <label className={styles.label}>模型服务
                 <select className={styles.input} value={card.providerKey} disabled={busy}
                   onChange={(event) => { const next = options?.providers.find((item) => item.providerKey === event.target.value); changeCard({ ...card, providerKey: event.target.value, model: next?.defaultModel ?? "" }); }}>
+                  {!card.providerKey && <option value="" disabled>请选择可用的模型服务</option>}
                   {(options?.providers ?? []).filter((item) => item.ready).map((item) => <option key={item.providerKey} value={item.providerKey}>{item.label}</option>)}
                 </select>
               </label>
@@ -438,7 +441,7 @@ export function SeriesWritingPage({ projectId, client = defaultClient }: { proje
               onChange={(event) => { setConfirmedFor(event.target.checked ? cardPrint : null); setConfirmVoided(false); }} data-testid="series-confirm" /> 我确认上面的范围、调用次数、预算和模型服务</label>
             {!frozen && (confirmVoided || (confirmedFor !== null && !confirmed)) ? <p className={styles.warning} role="status" data-testid="series-confirm-stale">授权条件已变化，原来的确认已取消，需要重新确认。</p> : null}
             <div className={styles.actions}>
-              <button className={styles.primary} type="button" disabled={busy || (!frozen && !confirmed)} onClick={grant} data-testid="series-grant">{frozen ? "重试授权" : "确认并开始"}</button>
+              <button className={styles.primary} type="button" disabled={busy || (!frozen && (!confirmed || !providerReady))} onClick={grant} data-testid="series-grant">{frozen ? "重试授权" : "确认并开始"}</button>
               {frozen ? <button className={styles.secondary} type="button" disabled={busy} onClick={() => { clearPendingSeries(grantScope, pendingGrant!.key); setPendingGrant(null); }}>放弃这次请求</button> : null}
             </div>
           </section>

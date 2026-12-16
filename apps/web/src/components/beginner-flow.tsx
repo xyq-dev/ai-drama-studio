@@ -693,7 +693,7 @@ export function BeginnerFlow({ projectId }: { projectId: string }) {
               <div className="rounded-[12px] border border-[#E7E5E0] bg-white p-4 text-[15px]">
                 <p className="font-medium">样片说明</p>
                 <ul className="mt-1 list-disc pl-5">
-                  <li>演示视频约 1 秒。要生成分镜图，请在已批准的镜头中选择「制作分镜图」。</li>
+                  <li>演示视频约 1 秒。正式生图已暂停，可在已批准的镜头中自行上传分镜图。</li>
                   <li>镜头里的「时长提示」是写给拍摄的建议，不等于视频的实际时长；实际时长以成片播放为准。</li>
                   <li>检查人物是否对、声音和字幕是否对得上、节奏是否合适。确认样片只审核这一个单镜成片，不会顺带批准其他镜头或全剧。</li>
                   <li>想改画面内容时，修改镜头的动作、对白或提示词并保存新版本，再重新生成；用一句话描述的修改不会自动执行。</li>

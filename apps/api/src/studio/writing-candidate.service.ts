@@ -1,7 +1,7 @@
+import { offeredWritingProviders, retiredChannel } from "./writing-channels";
 import { z } from "zod";
 import {
   TITLE_WRITING_MAX_EPISODES,
-  TITLE_WRITING_PROVIDER_KEYS,
   TITLE_WRITING_PROVIDER_PREFERENCE,
   writingCandidateStartSchema,
   type TitleWritingProviderKey,
@@ -133,7 +133,7 @@ export class WritingCandidateService {
 
   async options(): Promise<WritingCandidateResult> {
     const storageReady = await this.deps.store.storageReady();
-    const providers = await Promise.all(TITLE_WRITING_PROVIDER_KEYS.map(async (providerKey) => {
+    const providers = await Promise.all(offeredWritingProviders(this.deps.providers).map(async (providerKey) => {
       const config = this.deps.providers[providerKey];
       // A provider whose requests the database cannot store yet is not offered as ready, and the gap is named.
       const stored = storageReady && await this.deps.store.providerStorageReady(providerKey);
@@ -209,6 +209,7 @@ export class WritingCandidateService {
     if (skill && this.deps.skillEnabled && !await this.deps.skillEnabled(skill)) return failure(409, "CREATOR_SKILL_DISABLED");
     const providerKey = start.providerKey ?? await this.defaultChoice();
     if (providerKey === null) return failure(503, "WRITING_CANDIDATE_PROVIDER_UNCONFIGURED", { missing: [] });
+    if (retiredChannel(this.deps.providers, providerKey)) return failure(409, "WRITING_CANDIDATE_PROVIDER_UNCONFIGURED", { providerKey, missing: [] });
     const provider = this.deps.providers[providerKey];
     if (!provider.ok) return failure(503, "WRITING_CANDIDATE_PROVIDER_UNCONFIGURED", { providerKey, missing: provider.missing });
     const model = start.model ?? provider.models[0]!;

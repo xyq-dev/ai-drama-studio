@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { vimaxPlanningStartSchema, type VimaxCandidateCreate, type VimaxPlanningOptions, type VimaxPlanningStart, type VimaxPlanningView } from "@ai-drama/contracts";
+import { isActiveModelChannel, vimaxPlanningStartSchema, type VimaxCandidateCreate, type VimaxPlanningOptions, type VimaxPlanningStart, type VimaxPlanningView } from "@ai-drama/contracts";
 import { VimaxPlanningClient, VimaxPlanningError } from "../lib/vimax-planning-client";
 import styles from "./vimax-planning-panel.module.css";
 const defaultClient = new VimaxPlanningClient();
@@ -107,8 +107,10 @@ function PlanningSession(props: VimaxPlanningPanelProps) {
   const latestForTarget = props.draftRequest ? items.find((v) => v.input.target.sceneId === props.draftRequest!.target.sceneId) : undefined;
   const unknown = latestForTarget?.state === "unknown" ? latestForTarget : null;
   const active = latestForTarget && ["reserved", "submitted"].includes(latestForTarget.state);
+  const providerActive = isActiveModelChannel(options?.providerKey);
+  const ready = providerActive && options?.code === "VIMAX_PLANNING_READY";
   const start = () => {
-    if (!props.draftRequest || !confirmed || (unknown && !uncertainConfirmed) || pendingRef.current || storageError || busyRef.current) return;
+    if (!ready || !props.draftRequest || !confirmed || (unknown && !uncertainConfirmed) || pendingRef.current || storageError || busyRef.current) return;
     const body = vimaxPlanningStartSchema.parse({ ...props.draftRequest,
       ...(unknown ? { confirmUncertainRequestId: unknown.requestId } : {}) });
     const identity = { key: crypto.randomUUID(), body };
@@ -132,8 +134,8 @@ function PlanningSession(props: VimaxPlanningPanelProps) {
     <button type="button" aria-expanded={opened} onClick={() => setOpened(!opened)}>在线单场景规划</button>
     {opened && <div className={styles.body}>
       <p>每个请求最多发送 1 次文本规划，费用未知。预约占用 24 小时名额，记录不代表实际发送或收费。</p>
-      <p>使用服务端文本模型：{options?.providerKey ?? "尚未配置"} / {options?.model ?? "—"}。不自动重试或切换模型。</p>
-      {options && <p>最近 24 小时共享额度上限：{options.maxCallsPerDay}。{options.code !== "VIMAX_PLANNING_READY" ? "在线规划尚未启用或配置不完整。" : ""}</p>}
+      <p>使用服务端文本模型：{providerActive ? options?.providerKey : "尚未配置"} / {providerActive ? options?.model ?? "—" : "—"}。不自动重试或切换模型。</p>
+      {options && <p>最近 24 小时共享额度上限：{options.maxCallsPerDay}。{!ready ? "在线规划尚未启用或配置不完整。" : ""}</p>}
       <button type="button" disabled={reading || busy} onClick={() => void reload()}>刷新规划记录</button>
       {error && <p role="alert">{error}</p>}{storageError && <p role="alert">{storageError}</p>}{notice && <p role="status">{notice}</p>}
       {pending && <aside className={styles.pending}>
@@ -148,7 +150,7 @@ function PlanningSession(props: VimaxPlanningPanelProps) {
         我已知晓请求 {unknown.requestId} 结果未知、可能已收费，本次将另预约一次新请求</label>}
       <label><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />我确认发送当前单场景文本，接受一次规划费用未知</label>
       <button type="button" disabled={!props.draftRequest || !confirmed || Boolean(unknown && !uncertainConfirmed) || Boolean(active)
-        || Boolean(pending) || Boolean(storageError) || busy || options?.code !== "VIMAX_PLANNING_READY"} onClick={start}>预约并生成分镜规划</button>
+        || Boolean(pending) || Boolean(storageError) || busy || !ready} onClick={start}>预约并生成分镜规划</button>
       {items.length > 0 && <label>规划记录<select value={selected?.requestId ?? ""} disabled={busy} onChange={(e) => setSelected(items.find((v) => v.requestId === e.target.value) ?? null)}>
         {items.map((v) => <option value={v.requestId} key={v.requestId}>{v.createdAt} · {v.state} · {v.input.target.heading}</option>)}
       </select></label>}

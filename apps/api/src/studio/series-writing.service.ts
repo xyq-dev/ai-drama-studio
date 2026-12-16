@@ -1,3 +1,4 @@
+import { offeredWritingProviders, retiredChannel } from "./writing-channels";
 import { randomUUID } from "node:crypto";
 import {
   SERIES_BATCH_SIZE,
@@ -15,7 +16,6 @@ import {
   SERIES_WRITING_CHECKS_VERSION,
   SERIES_WRITING_PROMPT_VERSION,
   SERIES_RESEARCH_CONTRACT,
-  TITLE_WRITING_PROVIDER_KEYS,
   TITLE_WRITING_PROVIDER_LABELS,
   TITLE_WRITING_PROVIDER_PREFERENCE,
   isActiveTitleWritingProvider,
@@ -178,7 +178,7 @@ export class SeriesWritingService {
 
   async options(viewerIsCreator = false): Promise<SeriesWritingResult> {
     const storageReady = await this.deps.store.storageReady();
-    const providers = TITLE_WRITING_PROVIDER_KEYS.map((providerKey) => {
+    const providers = offeredWritingProviders(this.deps.providers).map((providerKey) => {
       const config = this.deps.providers[providerKey];
       return { providerKey, label: WRITING_ADAPTERS[providerKey].label, ready: config.ok, models: config.models, defaultModel: config.models[0] ?? null,
         missing: config.ok ? [] : config.missing };
@@ -290,7 +290,7 @@ export class SeriesWritingService {
     // A key already used is answered from its grant, whatever the providers or switches are now.
     const previous = await this.deps.store.findGrantByKey(this.deps.workspaceId, context.actorId, context.idempotencyKey);
     if (!previous) {
-      if (!isActiveTitleWritingProvider(request.providerKey)) {
+      if (!isActiveTitleWritingProvider(request.providerKey) || retiredChannel(this.deps.providers, request.providerKey)) {
         return failure(409, "SERIES_PROVIDER_RETIRED", { providerKey: request.providerKey, label: TITLE_WRITING_PROVIDER_LABELS[request.providerKey] });
       }
       const provider = this.deps.providers[request.providerKey];

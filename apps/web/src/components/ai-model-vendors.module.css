@@ -82,21 +82,9 @@
   background: #eef2ff;
   color: #3448bc;
 }
-.mark[data-vendor="deepseek"] {
-  background: #eef2ff;
-  color: #3448bc;
-}
-.mark[data-vendor="openai"] {
+.mark[data-vendor="ff-api"] {
   background: #e8f8ef;
   color: #096549;
-}
-.mark[data-vendor="bailian"] {
-  background: #f3e8ff;
-  color: #6d28d9;
-}
-.mark[data-vendor="anthropic"] {
-  background: #fff4d6;
-  color: #87530a;
 }
 .back {
   color: #3448bc;

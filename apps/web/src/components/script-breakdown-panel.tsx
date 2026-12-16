@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { currentUncertainCallIds, isActiveTitleWritingProvider, type ScriptBreakdownOutput } from "@ai-drama/contracts";
+import { currentUncertainCallIds, isActiveModelChannel, type ScriptBreakdownOutput } from "@ai-drama/contracts";
 import {
   ScriptBreakdownClient,
   type ScriptBreakdownOptionsView,
@@ -79,7 +79,7 @@ export function breakdownErrorText(code: string | null): string | null {
 /** A breakdown of a retired provider that stopped for want of a provider is said to be retired, not misconfigured. */
 function runErrorText(run: { providerKey: string; errorCode: string | null; legacyProviderRun?: boolean; step: { errorCode: string | null } }): string | null {
   const code = run.errorCode ?? run.step.errorCode;
-  if ((code === "provider_unconfigured" && !isActiveTitleWritingProvider(run.providerKey))
+  if ((code === "provider_unconfigured" && !isActiveModelChannel(run.providerKey))
     || code === "legacy_provider_run" || (code === "provider_unconfigured" && run.legacyProviderRun === true)) {
     return "这次拆解使用的模型服务已经退役，不会再发出请求，也不会改用其他模型；已有结果、调用记录和未知费用都保留。";
   }
@@ -228,7 +228,7 @@ export function ScriptBreakdownPanel(props: ScriptBreakdownPanelProps) {
     optionsRead.current = scope;
     setOptionsLoading(true);
     void client.options().then((view) => {
-      if (reads.current === scope) { setOptions(view); setOptionsError(false); }
+      if (reads.current === scope) { setOptions({ ...view, providers: view.providers.filter((item) => isActiveModelChannel(item.providerKey)) }); setOptionsError(false); }
     }).catch(() => {
       if (reads.current === scope) setOptionsError(true);
     }).finally(() => {
@@ -703,6 +703,7 @@ function ShotPlacement(props: { busy: boolean; outdated: boolean; accept: boolea
 function resumeModeOf(run: ScriptBreakdownRunView | null, sourceOutdated: boolean): "save" | "resend" | null {
   if (!run || run.state === "running" || run.state === "completed" || run.save !== "pending" || sourceOutdated) return null;
   if (run.step.state === "completed") return "save";
+  if (!isActiveModelChannel(run.providerKey)) return null;
   return run.step.state === "rejected" || run.step.state === "unknown" || run.step.state === "canceled" || run.step.state === "pending" ? "resend" : null;
 }
 

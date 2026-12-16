@@ -413,7 +413,7 @@ export async function loadBoard(loaders: BoardLoaders): Promise<CreatorBoard> {
   const shots: BoardShot[] = [];
   const voices = catalogVoices(capabilities);
   const unavailable = !capabilities ? "暂时无法读取配音服务状态，请稍后刷新。"
-    : !capabilities.available ? "配音服务暂未启用，请联系管理员。"
+    : !capabilities.available ? "正式配音已暂停。"
     : !voices.length ? "暂无可用音色，请联系管理员。" : null;
   let incomplete = false;
   for (const episode of episodePage.items) {

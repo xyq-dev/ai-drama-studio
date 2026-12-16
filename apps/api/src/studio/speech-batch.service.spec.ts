@@ -33,6 +33,19 @@ function setup() {
   return { service, store, speech, generation, view, inventory, claim };
 }
 describe("bounded episode speech orchestration", () => {
+  it("preserves a historical quote without confirming or dispatching it after channel retirement", async () => {
+    const s = setup();
+    const archived = new SpeechBatchService({ workspaceId: id, store: s.store as unknown as SpeechBatchPersistence,
+      speech: s.speech as unknown as SpeechPersistence, generation: null });
+    expect(await archived.read(id)).toBe(s.view);
+    await expect(archived.confirm(id, confirmation, ctx)).rejects.toMatchObject({ code: "SPEECH_DISABLED" });
+    s.view.confirmation = confirmation;
+    await expect(archived.resume(id, {}, ctx)).rejects.toMatchObject({ code: "SPEECH_DISABLED" });
+    expect(s.store.confirm).not.toHaveBeenCalled();
+    expect(s.store.claim).not.toHaveBeenCalled();
+    await archived.cancel(id, {}, ctx);
+    expect(s.store.cancel).toHaveBeenCalledOnce();
+  });
   it("returns the original preflight receipt before disabled configuration or changed current sources", async () => {
     const s = setup(); s.store.findPreflight.mockResolvedValue(s.view);
     s.generation.capabilities.mockResolvedValue({ available: false, reasonCode: "disabled", voices: [], catalogVersion: "off" });

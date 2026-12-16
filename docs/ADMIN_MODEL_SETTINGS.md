@@ -1,5 +1,7 @@
 # 管理员模型配置
 
+> 历史版本说明。当前仅保留 [FF API 和 DeepSeek](design/ffapi-deepseek-only/README.md)。请勿按本页启用其他渠道、执行迁移或发起在线测试。
+
 > 下文保留早期界面记录。现统一进入「AI 大模型」，可直接打开[阿里云百炼](design/bailian-model-studio/README.md)，也可进入「功能配置」或「渠道与密钥」，详见[后台入口与操作对照](design/admin-simplify/README.md)。
 
 入口：`/admin/models`（`/admin` 跳转）。这是独立的管理员入口，不加入创作者导航。

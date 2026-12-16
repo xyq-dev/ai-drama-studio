@@ -408,7 +408,7 @@ describe("round 4 on the page: the plan editor keeps the revision it was opened 
 describe("round 5 on the page: a confirmation is bound to the terms the person saw", () => {
   const TWO = { ...OPTIONS, providers: [
     { providerKey: "deepseek", label: "DeepSeek", ready: true, models: ["deepseek-flash", "deepseek-pro"], defaultModel: "deepseek-flash", missing: [] },
-    { providerKey: "anthropic", label: "Claude", ready: true, models: ["claude-test"], defaultModel: "claude-test", missing: [] },
+    { providerKey: "ff-api", label: "FF API", ready: true, models: ["ff-test"], defaultModel: "ff-test", missing: [] },
   ] };
   const select = (label: string) => within(screen.getByTestId("series-card")).getByLabelText(label) as HTMLSelectElement;
   const confirmBox = () => screen.getByTestId("series-confirm") as HTMLInputElement;
@@ -437,7 +437,7 @@ describe("round 5 on the page: a confirmation is bound to the terms the person s
   });
 
   it.each<[string, () => void]>([
-    ["the provider", () => fireEvent.change(select("模型服务"), { target: { value: "anthropic" } })],
+    ["the provider", () => fireEvent.change(select("模型服务"), { target: { value: "ff-api" } })],
     ["the model", () => fireEvent.change(select("模型"), { target: { value: "deepseek-pro" } })],
     ["the batch range", () => fireEvent.change(select("写到第几批"), { target: { value: "3" } })],
     ["the resend allowance", () => fireEvent.change(select("允许人工确认的重发次数"), { target: { value: "2" } })],

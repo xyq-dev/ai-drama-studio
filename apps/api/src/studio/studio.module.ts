@@ -14,8 +14,7 @@ import {
   AUTO_CREATION_SERVICE, RUNTIME_STORE, SCRIPT_BREAKDOWN_SERVICE, SERIES_WRITING_SERVICE, STUDIO_RUNTIME, STUDIO_SERVICE, TITLE_WRITING_SERVICE,
   WRITING_CANDIDATE_SERVICE, VIMAX_PREVIEW_SERVICE, VIMAX_CANDIDATE_SERVICE, PRODUCTION_STATE_READONLY_SERVICE,
 } from "./tokens";
-import { ADMIN_COMFYUI_CHECK, ADMIN_MODELS_SERVICE, AdminModelsController } from "../admin/admin-models.controller";
-import { ADMIN_MEDIA_KEYS_SERVICE, AdminMediaKeysController } from "../admin/admin-media-keys.controller";
+import { ADMIN_MODELS_SERVICE, AdminModelsController } from "../admin/admin-models.controller";
 import { FEATURE_CONFIG_SERVICE, FeatureConfigController } from "../admin/feature-config.controller";
 import { VIMAX_PLANNING_SERVICE, VimaxPlanningController } from "./vimax-planning.controller";
 import { REAL_MEDIA_SERVICE, RealMediaController } from "./real-media.controller";
@@ -48,7 +47,7 @@ export class StudioModule {
       controllers: [
         CreatorAssistantController,
         StudioController, EventsController, TitleWritingController, ScriptBreakdownController, WritingCandidateController,
-        AdminModelsController, AdminMediaKeysController, FeatureConfigController, AutoCreationController, SeriesWritingController, VimaxPreviewController, VimaxCandidateController,
+        AdminModelsController, FeatureConfigController, AutoCreationController, SeriesWritingController, VimaxPreviewController, VimaxCandidateController,
         VimaxPlanningController, RealMediaController, SpeechController, VoiceComposeController,
         ProjectLibraryController, StorageSettingsController, ScriptWorkbenchController, ProductionStateReadonlyController,
         ShortSequelController, ShortSequelAiController, AssetUploadController, AdminDirectoryController,
@@ -61,7 +60,6 @@ export class StudioModule {
         { provide: SHORT_SEQUEL_STORE, inject: [STUDIO_RUNTIME], useFactory: (runtime: StudioRuntime) => new ShortSequelStore(runtime.pool) },
         { provide: SHORT_SEQUEL_WORKSPACE, useValue: env.APP_WORKSPACE_ID },
         { provide: SHORT_SEQUEL_AI_SERVICE, inject: [STUDIO_RUNTIME], useFactory: (runtime: StudioRuntime) => runtime.shortSequelAi },
-        { provide: ADMIN_COMFYUI_CHECK, inject: [STUDIO_RUNTIME], useFactory: (runtime: StudioRuntime) => runtime.checkComfyUi },
         { provide: SCRIPT_WORKBENCH_SERVICE, inject: [STUDIO_RUNTIME], useFactory: (runtime: StudioRuntime) => new ScriptWorkbenchService(runtime.pool, env.APP_WORKSPACE_ID) },
         { provide: PROJECT_LIBRARY_SERVICE, inject: [STUDIO_RUNTIME], useFactory: (runtime: StudioRuntime) => new ProjectLibraryService(new ProjectLibraryStore(runtime.pool), env.APP_WORKSPACE_ID) },
         { provide: STORAGE_SETTINGS_SERVICE, inject: [STUDIO_RUNTIME], useFactory: (runtime: StudioRuntime) => runtime.storageSettings },
@@ -124,12 +122,6 @@ export class StudioModule {
           inject: [STUDIO_RUNTIME],
           // The console routes exist only while MODEL_ADMIN_ENABLED=true; the runtime keeps using managed settings either way.
           useFactory: (runtime: StudioRuntime) => (runtime.adminConsoleEnabled ? runtime.adminModels : null),
-        },
-        {
-          provide: ADMIN_MEDIA_KEYS_SERVICE,
-          inject: [STUDIO_RUNTIME],
-          // Same console gate as writing models; vault still loads when path/master are set even if the UI is closed.
-          useFactory: (runtime: StudioRuntime) => (runtime.adminConsoleEnabled ? runtime.adminMediaKeys : null),
         },
         {
           provide: FEATURE_CONFIG_SERVICE,
