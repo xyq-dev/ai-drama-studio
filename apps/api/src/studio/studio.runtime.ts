@@ -57,7 +57,8 @@ import { StorageSettingsService } from "../admin/storage-settings.service";
 import { VimaxPlanningService } from "./vimax-planning.service";
 import { RealMediaService } from "./real-media.service";
 import { SpeechService } from "./speech.service";
-import { LocalSpeech } from "./local-speech";
+import { BailianSpeech } from "./bailian-speech";
+import { reserveBailianSpeech } from "./bailian-speech-budget";
 import { VoiceComposeService } from "./voice-compose.service";
 import { AssetUploadService } from "./asset-upload.service";
 import { FilmProductionService } from "./film-production.service";
@@ -444,7 +445,8 @@ export class StudioRuntime implements OnModuleDestroy {
       },
     });
     const speech = new SpeechService({ workspaceId, store: speechStore, batchStore: new PostgresSpeechBatchStore(pool, jobs),
-      local: LocalSpeech.fromEnv(env, siteLoginValid), generation: null });
+      bailian: BailianSpeech.fromEnv(env, siteLoginValid, reserveBailianSpeech(
+        workspaceId, jobs, membership, env.BAILIAN_TTS_MAX_CALLS_PER_DAY ?? 100)), generation: null });
     const voiceCompose = new VoiceComposeService({ workspaceId,
       enabled: realComposeAllowed && env.M4_LOCAL_COMPOSE_ENABLED && Boolean(composeObjectDir), jobs,
       store: new PostgresVoiceComposeStore(pool, jobs), speech: speechStore });

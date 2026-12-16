@@ -13,16 +13,20 @@ const valid = {
 };
 
 describe("loadApiEnv", () => {
-  it("enables the local renderer only via process settings, independently of paid media", () => {
-    const flags = { LOCAL_SPEECH_ENABLED: "true", LOCAL_SPEECH_PYTHON: "/venv/bin/python", LOCAL_SPEECH_MODEL_DIR: "/models" };
-    const fileOnly = loadApiEnv(valid, flags);
-    expect(fileOnly.LOCAL_SPEECH_ENABLED).toBe(false);
-    expect(fileOnly.LOCAL_SPEECH_PYTHON).toBeUndefined();
-    expect(fileOnly.LOCAL_SPEECH_MODEL_DIR).toBeUndefined();
+  it("isolates Beijing TTS from release files, writing keys, legacy paid media and other switches", () => {
+    const flags = { BAILIAN_TTS_ENABLED: "true", BAILIAN_TTS_ALLOW_PRODUCTION: "true",
+      BAILIAN_TTS_API_KEY: "synthetic-only", BAILIAN_TTS_WORKSPACE_ID: "ws-test", BAILIAN_TTS_MAX_CALLS_PER_DAY: "25" };
+    const fileOnly = loadApiEnv({ ...valid, NODE_ENV: "production", DASHSCOPE_TTS_API_KEY: "old-tts", DASHSCOPE_API_KEY: "old" }, flags);
+    expect(fileOnly).toMatchObject({ BAILIAN_TTS_ENABLED: false, BAILIAN_TTS_ALLOW_PRODUCTION: false, BAILIAN_TTS_MAX_CALLS_PER_DAY: 100 });
+    expect(fileOnly.BAILIAN_TTS_API_KEY).toBeUndefined();
+    expect(fileOnly.BAILIAN_TTS_WORKSPACE_ID).toBeUndefined();
     const active = loadApiEnv({ ...valid, ...flags });
-    expect(active).toMatchObject({ ...flags, LOCAL_SPEECH_ENABLED: true });
+    expect(active).toMatchObject({ ...flags, BAILIAN_TTS_ENABLED: true, BAILIAN_TTS_ALLOW_PRODUCTION: true, BAILIAN_TTS_MAX_CALLS_PER_DAY: 25 });
     expect(active.REAL_MEDIA_ENV).toBeUndefined();
-    expect(() => loadApiEnv({ ...valid, LOCAL_SPEECH_ENABLED: "on" })).toThrow(/LOCAL_SPEECH_ENABLED/);
+    expect(() => loadApiEnv({ ...valid, BAILIAN_TTS_ENABLED: "on" })).toThrow(/BAILIAN_TTS_ENABLED/);
+    for (const limit of ["0", "-1", "10001", "1.5", "NaN"]) {
+      expect(() => loadApiEnv({ ...valid, BAILIAN_TTS_MAX_CALLS_PER_DAY: limit })).toThrow(/BAILIAN_TTS_MAX_CALLS_PER_DAY/);
+    }
   });
   it("keeps film paid-production authorization and image capabilities process-only", () => {
     const file = { FILM_PRODUCTION_ENABLED: "true", FILM_PRODUCTION_ALLOW_PRODUCTION: "true",

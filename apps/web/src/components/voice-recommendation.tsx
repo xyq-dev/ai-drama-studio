@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { castList, loadLibrary, loadProfile } from "../lib/board-library";
 import { assetContentUrl, type BoardShot } from "../lib/creator-board";
 import { useModalKeyboard } from "../lib/modal-keyboard";
+import { ApiError } from "../lib/studio-client";
 import { recommendVoices, type RecommendationInput } from "../lib/voice-recommendation";
 import { BoardIcon } from "./board-navigation";
 import styles from "./voice-recommendation.module.css";
@@ -13,7 +14,7 @@ interface Props extends RecommendationInput {
   shots: BoardShot[];
   onChoose: (catalogVoiceId: string) => void;
   onClose: () => void;
-  onPreview?: (catalogVoiceId: string, signal: AbortSignal) => Promise<Blob>;
+  onPreview?: (catalogVoiceId: string, signal: AbortSignal) => Promise<Blob | null>;
 }
 
 async function readRole(projectId: string, speakerId: string, shots: BoardShot[], signal: AbortSignal) {
@@ -36,7 +37,7 @@ function VoiceDialog(props: Props) {
   const panel = useRef<HTMLDivElement>(null);
   const preview = useRef<AbortController | null>(null);
   const [playing, setPlaying] = useState<string>();
-  const [failed, setFailed] = useState<string>();
+  const [failed, setFailed] = useState<{ id: string; message: string }>();
   const [selection, setSelection] = useState<string>();
   const [expanded, setExpanded] = useState(false);
   const [detail, setDetail] = useState<string>();
@@ -90,31 +91,34 @@ function VoiceDialog(props: Props) {
       audio.pause();
       if (url) URL.revokeObjectURL(url);
     }, { once: true });
-    const finish = (error: boolean) => {
+    const finish = (error?: string) => {
       if (signal.aborted) return;
       controller.abort();
       setPlaying(undefined);
-      if (error) setFailed(id);
+      if (error) setFailed({ id, message: error });
     };
-    audio.onended = () => finish(false);
-    audio.onerror = () => finish(true);
+    audio.onended = () => finish();
+    audio.onerror = () => finish("录音无法播放。");
     try {
       if (item.sample?.assetId) audio.src = assetContentUrl(item.sample.assetId);
       else if (onPreview) {
         const sample = await onPreview(id, signal);
         if (signal.aborted) return;
+        if (!sample) return finish();
         url = URL.createObjectURL(sample);
         audio.src = url;
-      } else return finish(true);
+      } else return finish("该音色暂无样音。");
       await audio.play();
-    } catch { finish(true); }
+    } catch (error) {
+      finish(error instanceof ApiError ? error.message : audio.src ? "录音无法播放。" : "样音结果未知，请先核对百炼账单。");
+    }
   }
 
   return <div className={styles.backdrop}>
     <div className={styles.panel} tabIndex={-1} ref={panel} role="dialog" aria-modal="true" aria-labelledby={heading}>
       <div className={styles.header}>
         <h2 id={heading}>AI 音色推荐</h2>
-        <span>{line.speakerName} · 本地匹配</span>
+        <span>{line.speakerName} · 百炼音色</span>
       </div>
       <div className={styles.body}>
         {loading ? <p role="status">正在读取角色资料…</p>
@@ -122,7 +126,7 @@ function VoiceDialog(props: Props) {
           : !choices.length ? <p role="status">没有音色支持当前语速，请先调整语速。</p>
           : <>
             <p>{profileFailed ? "角色资料读取失败，已按本集对白和表演要求匹配。" :
-              profile || detail ? "按角色资料和表演要求匹配。" : "按本集对白和表演要求匹配。"}试听不消耗额度。</p>
+              profile || detail ? "按角色资料和表演要求匹配。" : "按本集对白和表演要求匹配。"}{onPreview && "生成新样音需付费。"}</p>
             {!matched && <p role="status">匹配信息不足，请试听后手动选择。</p>}
             <div role="radiogroup" aria-label="可用音色" className={styles.list}>
               {(showAll ? choices : choices.slice(0, 3)).map(item => {
@@ -139,10 +143,10 @@ function VoiceDialog(props: Props) {
                     </span>
                   </label>
                   <button type="button" disabled={!canListen} aria-label={action + name}
-                    title={item.sample ? "本集已选录音" : onPreview ? "本地样音" : undefined} onClick={() => void listen(item)}>
+                    title={item.sample ? "本集已选录音" : onPreview ? "百炼样音" : undefined} onClick={() => void listen(item)}>
                     {canListen && <BoardIcon name={listening ? "pause" : "play"} size={16} />}{action}
                   </button>
-                  {failed === id && <p role="alert">试听失败，请重试。</p>}
+                  {failed?.id === id && <p role="alert">{failed.message}</p>}
                 </div>;
               })}
             </div>

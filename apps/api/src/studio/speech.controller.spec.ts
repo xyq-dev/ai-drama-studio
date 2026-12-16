@@ -11,7 +11,7 @@ import { SiteAuth } from "../auth/site-auth";
 import { SafeExceptionFilter } from "../http/safe-exception.filter";
 import { SPEECH_SERVICE, SpeechController } from "./speech.controller";
 import { SpeechService } from "./speech.service";
-import { LocalSpeech } from "./local-speech";
+import { BailianSpeech } from "./bailian-speech";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const ORIGIN = "https://speech.example.test";
@@ -22,14 +22,16 @@ describe("speech HTTP scope, login and CSRF boundaries", () => {
   const port = { capabilities: vi.fn(async () => ({ available: true, catalogVersion: "v1", reasonCode: null, voices: [] })),
     generate: vi.fn(async () => ({ jobId: id, workflowRunId: id, reused: false })) };
   const wav = Buffer.from("524946462600000057415645666d74201000000001000100c05d000080bb00000200100064617461020000008000", "hex");
-  const render = vi.fn(async (job: object) => "probe" in job ? Buffer.from("ready") : wav);
+  const render = vi.fn(async () => wav);
+  const settle = vi.fn(async () => {});
+  const reserve = vi.fn(async () => settle);
   const headers = (extra: Record<string, string> = {}) => ({ cookie, origin: ORIGIN, "x-csrf-token": csrf,
     "content-type": "application/json", "idempotency-key": "permanent-key", "if-match": "2", ...extra });
   beforeAll(async () => {
     const passwordHash = await hashPassword("speech-http-only-password#3", { log2N: 15, r: 8, p: 1, saltBytes: 16, keyBytes: 32 });
     const module = await Test.createTestingModule({ imports: [AuthModule.register({ NODE_ENV: "test" } as ApiEnv,
       { kind: "enabled", auth: new SiteAuth({ username: "admin", passwordHash, publicOrigin: ORIGIN }) })], controllers: [SpeechController],
-    providers: [{ provide: SPEECH_SERVICE, useValue: new SpeechService({ workspaceId: id, local: new LocalSpeech(render), store: store as unknown as SpeechPersistence, generation: port as unknown as SpeechGenerationPort }) }] }).compile();
+    providers: [{ provide: SPEECH_SERVICE, useValue: new SpeechService({ workspaceId: id, bailian: new BailianSpeech({ render, reserve }), store: store as unknown as SpeechPersistence, generation: port as unknown as SpeechGenerationPort }) }] }).compile();
     app = module.createNestApplication({ logger: false }); app.setGlobalPrefix("api/v1"); app.useGlobalFilters(new SafeExceptionFilter());
     await app.listen(0, "127.0.0.1"); base = `${await app.getUrl()}/api/v1`;
     const login = await fetch(`${base}/auth/login`, { method: "POST", headers: { origin: ORIGIN, "content-type": "application/json" },
@@ -43,9 +45,10 @@ describe("speech HTTP scope, login and CSRF boundaries", () => {
     expect((await fetch(`${base}/speech-plans/${id}/lines/${id}/generate`, { method: "POST", headers: { origin: ORIGIN, "content-type": "application/json" }, body: "{}" })).status).toBe(401);
     expect(store.storageReady).not.toHaveBeenCalled(); expect(port.generate).not.toHaveBeenCalled();
   });
-  it("protects the offline voice directory and rendering with session, CSRF, ownership and no-store", async () => {
-    const url = `${base}/projects/${id}/local-speech`;
-    const data = JSON.stringify({ text: "山上起风了。", voiceId: "kokoro:zm_064", speed: 1.12 });
+  it("protects the Bailian voice directory and rendering with session, CSRF, ownership and no-store", async () => {
+    const url = `${base}/projects/${id}/bailian-speech`;
+    const input = { text: "山上起风了。", voiceId: "xunanchuan_v3.1", speed: 1.12, instruction: "温柔" };
+    const data = JSON.stringify({ ...input, confirmed: true });
     expect((await fetch(url)).status).toBe(401);
     expect((await fetch(url, { method: "POST", headers: { cookie, origin: ORIGIN, "content-type": "application/json" }, body: data })).status).toBe(403);
     expect((await fetch(url, { method: "POST", headers: headers({ origin: "https://other.test" }), body: data })).status).toBe(403);
@@ -58,9 +61,15 @@ describe("speech HTTP scope, login and CSRF boundaries", () => {
     expect(list.status).toBe(200);
     expect(await list.json()).toMatchObject({ accountId: expect.any(String), available: true });
     expect(list.headers.get("cache-control")).toBe("private, no-store");
-    const result = await fetch(url, { method: "POST", headers: headers(), body: data });
+    expect((await fetch(url, { method: "POST", headers: headers(), body: data })).status).toBe(400);
+    const paidHeaders = headers({ "idempotency-key": id });
+    expect((await fetch(url, { method: "POST", headers: paidHeaders, body: JSON.stringify(input) })).status).toBe(400);
+    expect(reserve).not.toHaveBeenCalled();
+    const result = await fetch(url, { method: "POST", headers: paidHeaders, body: data });
     expect(result.status).toBe(200);
-    expect(render).toHaveBeenLastCalledWith({ sid: 64, speed: 1.12, text: "山上起风了。" }, expect.any(AbortSignal));
+    expect(render).toHaveBeenLastCalledWith(input, expect.any(AbortSignal));
+    expect(reserve).toHaveBeenCalledWith(expect.objectContaining({ actorId: "server-owner", projectId: id, key: id }));
+    expect(settle).toHaveBeenCalledWith("sent");
     expect(result.headers.get("cache-control")).toBe("private, no-store");
     expect(result.headers.get("content-type")).toBe("audio/wav");
     expect(Buffer.from(await result.arrayBuffer())).toEqual(wav);

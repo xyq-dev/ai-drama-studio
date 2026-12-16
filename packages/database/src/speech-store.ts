@@ -36,7 +36,7 @@ const TABLES = ["speech_voice_binding", "speech_voice_revision", "speech_plan", 
 
 /**
  * Project lookup with owner filtering (phase-4). Cross-account reads are opaque NOT_FOUND.
- * Local rendering always requires an effective owner predicate. Older media routes keep their legacy access rules.
+ * Cloud dubbing always requires an effective owner predicate. Older media routes keep their legacy access rules.
  */
 async function project(client: PoolClient, workspaceId: string, projectId: string, lock = false, requireOwner = false): Promise<void> {
   const owner = await ownedProjectBind(client, undefined, 3, "p");

@@ -396,6 +396,7 @@ export * from "./vimax-planning";
 
 export * from "./writing-model-catalog";
 export * from "./speech";
+export * from "./bailian-speech";
 export * from "./speech-batch";
 export * from "./real-media";
 export * from "./media-access";

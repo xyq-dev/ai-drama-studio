@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ApiError } from "../lib/studio-client";
 
 export interface PlayItem {
   key: string;
@@ -58,18 +59,20 @@ export function useDubbingPlayer(onError: (message: string) => void) {
     setKey(item.key);
     void audio.play().catch(fail);
   }
-  async function sample(fetchAudio: (signal: AbortSignal) => Promise<Blob>) {
+  async function sample(fetchAudio: (signal: AbortSignal) => Promise<Blob | null>) {
     stop();
     const controller = new AbortController();
     pending.current = controller;
     setKey("sample");
     try {
       const audio = await fetchAudio(controller.signal);
-      if (!controller.signal.aborted) play([{ key: "sample", source: audio }]);
-    } catch {
+      if (controller.signal.aborted) return;
+      if (!audio) return stop();
+      play([{ key: "sample", source: audio }]);
+    } catch (error) {
       if (controller.signal.aborted) return;
       stop();
-      onError("样音暂不可用，请稍后重试。");
+      onError(error instanceof ApiError ? error.message : "样音结果未知，请先核对百炼账单。");
     }
   }
   function seek(fraction: number) {
