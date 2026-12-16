@@ -1,4 +1,4 @@
-import { BAILIAN_PLAN_KEY_MESSAGE, QWEN_PLUS_MODEL, isBailianPlanKey, type FeatureProbeOutcome, type UsageAmount } from "@ai-drama/contracts";
+import { BAILIAN_PLAN_KEY_MESSAGE, matchesBailianWritingReply, isBailianPlanKey, isBailianWorkspaceId, type FeatureProbeOutcome, type UsageAmount } from "@ai-drama/contracts";
 import { probeDeepseekWriting, sendAiSdkWriting, sendFfApiWriting } from "@ai-drama/providers";
 import { z } from "zod";
 import { FeatureConfigError, networkRefusingFeatureProbe, type FeatureProbe, type FeatureProbeInput, type FeatureProbeResult } from "./feature-config.service";
@@ -25,6 +25,12 @@ async function probeWritingTitle(input: FeatureProbeInput, fetchImpl: typeof fet
   const total = answer.usage.totalTokens;
   const usage: UsageAmount = total === null ? { status: "unknown" } : { status: "present", amount: total, unit: "token" };
   if (answer.outcome === "unknown") return { ok: false, outcome: "unknown", message: "结果未知，请核对供应商调用记录。", usage };
+  // Bailian also rejects missing/cross-model receipts during normal writing. Keep the probe diagnostic explicit.
+  if ((input.vendor === "bailian" && (answer.outcome === "answered" || answer.errorCode === "invalid_output")
+    && !matchesBailianWritingReply(input.model, answer.responseModel))
+    || (input.vendor === "ff-api" && answer.outcome === "answered" && answer.responseModel !== input.model)) {
+    return { ok: false, message: "无法确认供应商返回了所选模型。", usage };
+  }
   if (answer.outcome !== "answered" || !answer.content) {
     if (input.vendor === "ff-api" && answer.errorCode === "quota") {
       return { ok: false, message: "无法计费，请核对 FF API 的余额和模型价格。", usage };
@@ -32,22 +38,19 @@ async function probeWritingTitle(input: FeatureProbeInput, fetchImpl: typeof fet
     const message = answer.errorCode === "auth" ? "认证失败，请检查密钥及访问权限。" : "未收到完整的编剧回复，请检查模型配置。";
     return { ok: false, message, usage };
   }
-  // The Beijing qwen-plus alias currently maps to this documented snapshot (2026-11-23).
-  const expected = input.vendor === "ff-api"
-    ? answer.responseModel === input.model
-    : answer.responseModel === QWEN_PLUS_MODEL || answer.responseModel === "qwen-plus-2025-12-01";
-  if (!expected) {
-    return { ok: false, message: "无法确认供应商返回了所选模型。", usage };
-  }
   try {
     if (titleReply.safeParse(JSON.parse(answer.content)).success) return { ok: true, message: "检测通过", usage };
   } catch { /* An incomplete or non-JSON reply cannot verify the draft. */ }
   return { ok: false, message: "模型回复未通过编剧格式检查。", usage };
 }
 
-const DASH_IMAGE = "https://dashscope.aliyuncs.com/api/v1/services/aigc/image-generation/generation";
-const DASH_TASK = "https://dashscope.aliyuncs.com/api/v1/tasks/";
-const DASH_TTS = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation";
+function mediaOrigin(input: FeatureProbeInput): string {
+  if (!input.mediaWorkspace) return "https://dashscope.aliyuncs.com";
+  if (!isBailianWorkspaceId(input.mediaWorkspace) || input.mediaWorkspace.startsWith("sk-") || input.mediaWorkspace.includes(input.apiKey)) {
+    throw new FeatureConfigError(400, "FEATURE_BAILIAN_MEDIA_CONFIG", "请检查业务空间 ID。");
+  }
+  return "https://" + input.mediaWorkspace + ".cn-beijing.maas.aliyuncs.com";
+}
 const MINIMAX_TTS = "https://api.minimaxi.com/v1/t2a_v2";
 
 export interface MediaProbeTiming {
@@ -221,7 +224,7 @@ function refused(outcome: FeatureProbeOutcome, message: string): FeatureProbeRes
 async function readMediaBytes(fetchImpl: typeof fetch, rawUrl: string, secret: string): Promise<Uint8Array | null> {
   const url = vendorAssetUrl(rawUrl);
   if (!url) return null;
-  const response = await fetchImpl(url.toString(), { method: "GET" });
+  const response = await fetchImpl(url.toString(), { method: "GET", redirect: "error" });
   if (!response.ok) return null;
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (secret && Buffer.from(bytes).toString("utf8").includes(secret)) return null;
@@ -231,8 +234,8 @@ async function readMediaBytes(fetchImpl: typeof fetch, rawUrl: string, secret: s
 async function probeBailianImage(input: FeatureProbeInput, fetchImpl: typeof fetch, timing: Required<MediaProbeTiming>): Promise<FeatureProbeResult> {
   if (input.model !== "qwen-image-3.0") return { ok: false, outcome: "failed", message: "所选模型不是百炼生图 qwen-image-3.0，检测没有发出。" };
   if (isBailianPlanKey(input.apiKey)) return { ok: false, outcome: "failed", message: `${BAILIAN_PLAN_KEY_MESSAGE}。检测没有发出。` };
-  const response = await fetchImpl(DASH_IMAGE, {
-    method: "POST",
+  const response = await fetchImpl(mediaOrigin(input) + "/api/v1/services/aigc/image-generation/generation", {
+    method: "POST", redirect: "error",
     headers: { Authorization: `Bearer ${input.apiKey}`, "Content-Type": "application/json", "X-DashScope-Async": "enable" },
     body: JSON.stringify({
       model: "qwen-image-3.0",
@@ -264,7 +267,7 @@ async function probeBailianImage(input: FeatureProbeInput, fetchImpl: typeof fet
   if (!taskId) return refused("failed", withoutSecret("供应商没有确认所选模型。", input.apiKey));
   for (let attempt = 0; attempt < timing.maxPolls; attempt += 1) {
     await wait(timing.intervalMs);
-    const polled = await fetchImpl(`${DASH_TASK}${taskId}`, { method: "GET", headers: { Authorization: `Bearer ${input.apiKey}` } });
+    const polled = await fetchImpl(mediaOrigin(input) + "/api/v1/tasks/" + taskId, { method: "GET", redirect: "error", headers: { Authorization: `Bearer ${input.apiKey}` } });
     const body = await readObject(polled, input.apiKey);
     output = recordOf(body.output);
     phase = taskPhase(output);
@@ -333,8 +336,8 @@ async function probeMiniMaxVoice(input: FeatureProbeInput, fetchImpl: typeof fet
 async function probeBailianVoice(input: FeatureProbeInput, fetchImpl: typeof fetch): Promise<FeatureProbeResult> {
   if (input.model !== "qwen3-tts-flash") return refused("failed", "所选模型不是百炼配音 qwen3-tts-flash，检测没有发出。");
   if (isBailianPlanKey(input.apiKey)) return refused("failed", `${BAILIAN_PLAN_KEY_MESSAGE}。检测没有发出。`);
-  const response = await fetchImpl(DASH_TTS, {
-    method: "POST",
+  const response = await fetchImpl(mediaOrigin(input) + "/api/v1/services/aigc/multimodal-generation/generation", {
+    method: "POST", redirect: "error",
     headers: { Authorization: `Bearer ${input.apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({ model: "qwen3-tts-flash", input: { text: "试听。", voice: "Cherry", language_type: "Chinese" } }),
   });

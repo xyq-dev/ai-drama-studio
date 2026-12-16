@@ -1,5 +1,6 @@
 import { minimaxChannelSaveSchema, type MinimaxChannelView } from "@ai-drama/contracts";
 import {
+  BAILIAN_MEDIA_MODELS, type BailianMediaPermission, type BailianPermissionReceipt,
   WRITING_MODEL_CHANNELS, writingModelOptions, adminVendorKeySchema, adminVendorSaveSchema, isBailianWorkspaceId,
   type AdminVendorKey, type AdminVendorSave, type AdminVendorCheck, type AdminVendorCheckResult, type AdminVendorView,
   TITLE_WRITING_DEFAULT_MODELS, anthropicKeyProblem, anthropicWorkspaceIdValid, deepseekKeyProblem,
@@ -89,7 +90,7 @@ function validateKey(providerKey: AdminVendorKey, body: AdminProviderUpdate | Ad
   if (providerKey === "deepseek" && body.secretAction === "replace" && (body.apiKey === undefined || deepseekKeyProblem(body.apiKey) !== null)) {
     throw new AdminHttpError(400, "ADMIN_CONFIG_DEEPSEEK_KEY_FORMAT");
   }
-  if (providerKey === "bailian" && body.workspaceAction === "replace" && !isBailianWorkspaceId(body.workspaceId ?? "")) {
+  if (providerKey === "bailian" && body.workspaceAction === "replace" && (!isBailianWorkspaceId(body.workspaceId ?? "") || body.workspaceId?.startsWith("sk-") || (body.apiKey && body.workspaceId?.includes(body.apiKey)))) {
     throw new AdminHttpError(400, "ADMIN_CONFIG_BAILIAN_WORKSPACE_FORMAT");
   }
   if (providerKey !== "anthropic" && providerKey !== "bailian" && body.workspaceAction && body.workspaceAction !== "keep") {
@@ -130,12 +131,14 @@ export class AdminModelsService implements AdminModelsBackend {
   runtimeSettings(): ManagedModelSettings { return structuredClone(this.effective); }
 
   private vendorView(vendor: AdminVendorKey, record: VendorRecord): AdminVendorView {
+    const workspaceId = vendor === "bailian" && (record.workspaceId?.startsWith("sk-") ||
+      (record.apiKey && record.workspaceId?.includes(record.apiKey))) ? null : record.workspaceId ?? null;
     const allowlist = vendor === "openai" || vendor === "anthropic" ? managedProviderConfigs(this.effective)[vendor].models : null;
     return {
       vendor, channel: record.channel, model: record.model, revision: record.revision,
       models: writingModelOptions(vendor, record.channel, allowlist),
       keyConfigured: record.apiKey !== null,
-      ...(vendor === "anthropic" || vendor === "bailian" ? { workspaceId: record.workspaceId ?? null } : {}),
+      ...(vendor === "anthropic" || vendor === "bailian" ? { workspaceId } : {}),
     };
   }
 
@@ -181,6 +184,25 @@ export class AdminModelsService implements AdminModelsBackend {
     return this.vendorView(vendor, await this.vault.saveVendor(vendor, input));
   }
 
+  /** Metadata only. An unscoped media profile may name its Beijing workspace just for this lookup. */
+  async checkBailianMedia(input: BailianMediaPermission,
+    read: Parameters<NonNullable<AdminModelsBackend["checkBailianMedia"]>>[1]): Promise<BailianPermissionReceipt> {
+    const saved = await read(input.kind);
+    if (saved.revision !== input.expectedRevision || (saved.workspaceId && input.workspaceId !== saved.workspaceId)) {
+      throw new AdminHttpError(409, "ADMIN_CONFIG_CONFLICT");
+    }
+    if (!saved.apiKey || input.workspaceId.includes(saved.apiKey) || (input.kind === "voice" && !saved.workspaceId)) {
+      throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+    }
+    const model = BAILIAN_MEDIA_MODELS[input.kind];
+    const { status } = await checkVendorCatalog("bailian", model, saved.apiKey, input.workspaceId, this.fetchImpl);
+    const latest = await read(input.kind);
+    if (saved.revision !== latest.revision || saved.apiKey !== latest.apiKey || saved.workspaceId !== latest.workspaceId) {
+      throw new AdminHttpError(409, "ADMIN_CONFIG_CONFLICT");
+    }
+    return { revision: saved.revision, model, status };
+  }
+
   async checkVendor(vendor: AdminVendorKey, input: AdminVendorCheck): Promise<AdminVendorCheckResult> {
     const record = vendorRecord(await this.vault.read(), vendor);
     if (record.revision !== input.expectedRevision || record.model !== input.model || record.channel !== input.channel) {
@@ -192,7 +214,7 @@ export class AdminModelsService implements AdminModelsBackend {
     const flight = `${vendor}:${record.revision}`;
     const existing = this.catalogChecks.get(flight);
     if (existing) return existing;
-    const check = checkVendorCatalog(vendor, input.model, record.apiKey, record.workspaceId, this.fetchImpl)
+    const check = checkVendorCatalog(vendor, input.model, record.apiKey, this.vendorView(vendor, record).workspaceId ?? undefined, this.fetchImpl)
       .then(async (evidence) => {
         if ((await this.vendor(vendor)).revision !== record.revision) throw new AdminHttpError(409, "ADMIN_CONFIG_CONFLICT");
         return { ...evidence, vendor, channel: record.channel, model: input.model, revision: record.revision };

@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   AUTO_CREATION_CHECKS_VERSION,
+  BAILIAN_AI_SDK_ADAPTER,
+  BAILIAN_WRITING_PROVIDER_KEY,
+  isBailianWritingKey,
+  isBailianWritingModel,
   AUTO_CREATION_INPUT_SCHEMA,
   AUTO_CREATION_PROMPT_MAX_CHARS,
   AUTO_CREATION_PROMPT_VERSION,
@@ -48,7 +52,6 @@ import {
   type AutoStageRecord,
   type TitleWritingProviderKey,
   type TitleWritingRunState,
-  type TitleWritingStoredProviderKey,
 } from "@ai-drama/contracts";
 import {
   autoContextFromStages,
@@ -79,6 +82,7 @@ import {
   type WritingProviderConfig,
   type WritingTransport,
 } from "./text-writing";
+import { sendAiSdkWriting, sdkWritingChatUrl } from "./ai-sdk-writing-adapter";
 import { TITLE_WRITING_LOST_AFTER_SEND, TITLE_WRITING_LOST_BEFORE_SEND, writingMembershipOutcome } from "./title-writing-engine";
 
 export const AUTO_CREATION_LEASE_MS = TEXT_WRITING_TIMEOUT_MS * 2;
@@ -149,7 +153,7 @@ export function newAutoRun(options: {
   storyboardImageProvider?: "openai-media" | "dashscope-media";
   revisionRounds: number;
   callBudget: number;
-  providerKey: TitleWritingStoredProviderKey;
+  providerKey: AutoCreationFrozenInput["providerKey"];
   model: string;
   writingCredential?: "feature";
   authorization: AutoCreationAuthorization;
@@ -184,7 +188,8 @@ export function newAutoRun(options: {
     providerKey: options.providerKey,
     model: options.model,
     ...(options.writingCredential === "feature" ? { writingCredential: "feature" as const } : {}),
-    ...frozenProviderAdapter(options.providerKey),
+    ...(options.providerKey === BAILIAN_WRITING_PROVIDER_KEY
+      ? { providerAdapter: BAILIAN_AI_SDK_ADAPTER } : frozenProviderAdapter(options.providerKey)),
     authorization: options.authorization,
   };
   const createdAt = options.now.toISOString();
@@ -366,7 +371,9 @@ export interface AutoCreationEngineDeps {
   /** The public URLs a run with researchFetch reads besides its own reference URLs (the official entries). */
   defaultResearchUrls?: readonly string[];
   adapters?: Readonly<Record<TitleWritingProviderKey, WritingAdapter>>;
-  /** The enabled writing credential for this run. Absent or mismatched: the process provider is used, never a different model. */
+  /** Only the runtime injects the real transport. No SDK calls without this explicit dependency. */
+  sdkFetch?: typeof fetch;
+  /** A feature run must resolve exactly its own frozen credential. */
   featureCredential?: (run: { id: string; providerKey: string; model: string }) => Promise<{ apiKey: string; url: string; models: readonly string[] } | null>;
   clock?: () => Date;
   executorId?: string;
@@ -456,14 +463,20 @@ export class AutoCreationEngine {
     // Never another provider or model: the run's own, frozen ones, or nothing.
     const listed = providerConfigFor(this.deps.providers, run.input.providerKey);
     const adapter = listed ? (this.deps.adapters ?? WRITING_ADAPTERS)[listed.providerKey] : undefined;
-    const feature = adapter ? await this.deps.featureCredential?.({ id: run.id, providerKey: run.input.providerKey, model: run.input.model }) ?? null : null;
-    if (run.input.writingCredential === "feature" && (!feature || !feature.models.includes(run.input.model))) {
+    const bailian = run.input.providerKey === BAILIAN_WRITING_PROVIDER_KEY;
+    const feature = adapter || bailian
+      ? await this.deps.featureCredential?.({ id: run.id, providerKey: run.input.providerKey, model: run.input.model }) ?? null : null;
+    const frozen = feature?.models.includes(run.input.model) && feature.apiKey ? feature : null;
+    if (run.input.writingCredential === "feature" && !frozen) {
       return this.finish(runId, "needs_attention", "provider_unconfigured");
     }
-    const provider = feature && adapter && feature.models.includes(run.input.model)
-      ? { providerKey: adapter.providerKey, ok: true as const, url: feature.url, apiKey: feature.apiKey, models: [...feature.models], missing: [] as string[], workspaceId: null }
-      : listed;
-    if (!provider || !adapter || !provider.ok || !provider.models.includes(run.input.model)) {
+    if (bailian && (run.input.writingCredential !== "feature" || run.input.providerAdapter !== BAILIAN_AI_SDK_ADAPTER
+      || !this.deps.sdkFetch || !isBailianWritingKey(frozen?.apiKey) || !isBailianWritingModel(run.input.model)
+      || !await this.deps.store.providerStorageReady(BAILIAN_WRITING_PROVIDER_KEY))) {
+      return this.finish(runId, "needs_attention", "provider_unconfigured");
+    }
+    const provider = frozen ? { ...frozen, ok: true, workspaceId: null } : listed;
+    if ((!bailian && !adapter) || !provider?.ok || !provider.models.includes(run.input.model)) {
       return this.finish(runId, "needs_attention", "provider_unconfigured");
     }
     const context = autoContextFromStages(stages);
@@ -500,7 +513,8 @@ export class AutoCreationEngine {
       attemptNo: next.attemptNo + 1,
       providerKey: run.input.providerKey,
       model: run.input.model,
-      requestHash: sha256(`${provider.url}\n${adapter.buildBody(request)}`),
+      requestHash: adapter ? sha256(`${provider.url}\n${adapter.buildBody(request)}`)
+        : sha256(JSON.stringify([sdkWritingChatUrl("bailian"), run.input.providerAdapter, request])),
       state: "reserved",
       executorId: this.executorId,
       providerRequestId: null,
@@ -521,15 +535,10 @@ export class AutoCreationEngine {
     const submission = await this.deps.store.markCallSubmitted(this.workspaceId, call.id, this.executorId, submittedAt.toISOString(), this.lease(submittedAt));
     if (submission === "canceled") return this.finish(runId, "canceled", null);
     if (submission !== "submitted") return false;
-    const exchange = await (this.deps.send ?? sendWriting)({
-      adapter,
-      url: provider.url,
-      apiKey: provider.apiKey,
-      workspaceId: provider.workspaceId,
-      request,
-      transport: this.deps.transport,
-      ...(this.deps.timeoutMs !== undefined ? { timeoutMs: this.deps.timeoutMs } : {}),
-    });
+    const options = { apiKey: provider.apiKey, request, ...(this.deps.timeoutMs !== undefined ? { timeoutMs: this.deps.timeoutMs } : {}) };
+    const exchange = adapter
+      ? await (this.deps.send ?? sendWriting)({ ...options, adapter, url: provider.url, workspaceId: provider.workspaceId, transport: this.deps.transport })
+      : await sendAiSdkWriting({ ...options, kind: "bailian", fetchImpl: this.deps.sdkFetch });
     let patch: AutoCallFinish;
     const common = { providerRequestId: exchange.providerRequestId, responseModel: exchange.responseModel, usage: exchange.usage };
     // User-revise brief must survive reject/unknown so resume stays on the multi-artifact path.

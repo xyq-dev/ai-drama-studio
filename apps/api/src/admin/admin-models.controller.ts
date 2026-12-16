@@ -4,6 +4,7 @@ import type { AdminMediaKeysBackend } from "./admin-media-keys.service";
 import { noteCredentialChange } from "./operation-log-store";
 import { Body, Controller, Get, Headers, Inject, Optional, Param, Post, Put, Res } from "@nestjs/common";
 import {
+  bailianMediaPermissionSchema, type BailianMediaPermission, type BailianPermissionReceipt,
   adminLimitsUpdateSchema,
   adminProviderKeySchema,
   adminProviderUpdateSchema, adminVendorKeySchema, adminVendorSaveSchema, adminVendorCheckSchema,
@@ -21,6 +22,7 @@ export const ADMIN_COMFYUI_CHECK = "ADMIN_COMFYUI_CHECK";
 export interface AdminModelsBackend {
   minimax(): Promise<MinimaxChannelView>;
   saveMinimax(input: { expectedRevision: number; apiKey: string }): Promise<MinimaxChannelView>;
+  checkBailianMedia?(body: BailianMediaPermission, read: NonNullable<AdminMediaKeysBackend["bailianCredential"]>): Promise<BailianPermissionReceipt>;
   vendors(): Promise<AdminVendorView[]>;
   vendor(vendor: AdminVendorKey): Promise<AdminVendorView>;
   saveVendor(vendor: AdminVendorKey, body: AdminVendorSave): Promise<AdminVendorView>;
@@ -137,6 +139,19 @@ export class AdminModelsController {
       if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
       assertCredentialPermission(session, input.data);
       return backend.saveVendor(vendorKey(id), input.data);
+    });
+  }
+
+  @Post("models/bailian/permissions")
+  checkBailianMedia(@Headers() headers: RequestHeaders, @Body() body: unknown,
+    @Res({ passthrough: true }) response: AdminResponse) {
+    return this.send(response, () => {
+      const { backend, session } = this.authorizedBackend(headers, true, "probe_models");
+      assertStaffPermission(session, "maintain_model_keys");
+      const input = bailianMediaPermissionSchema.safeParse(body);
+      if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+      if (!this.legacyMedia?.bailianCredential || !backend.checkBailianMedia) throw new AdminHttpError(503, "ADMIN_NOT_CONFIGURED");
+      return backend.checkBailianMedia(input.data, this.legacyMedia.bailianCredential.bind(this.legacyMedia));
     });
   }
 

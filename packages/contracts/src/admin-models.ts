@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isBailianWorkspaceId } from "./writing-model-catalog";
 import { TITLE_WRITING_PROVIDER_KEYS, type TitleWritingProviderKey, type TitleWritingStoredProviderKey } from "./title-writing";
 
 /** Only the active providers can be edited or made the default. Retired providers have no console entry. */
@@ -42,6 +43,18 @@ export const adminVendorSaveSchema = credentialFields.extend({
 export const adminVendorCheckSchema = z.object({
   expectedRevision: revision, channel: channelId, model: modelId,
 }).strict();
+/** The client cannot supply a model, URL, or credential to a media permission check. */
+export const BAILIAN_MEDIA_MODELS = {
+  storyboard: "qwen-image-3.0", video: "wan2.6-i2v-flash", voice: "qwen3-tts-flash",
+} as const;
+export const bailianMediaPermissionSchema = z.object({
+  expectedRevision: revision,
+  kind: z.enum(["storyboard", "video", "voice"]),
+  workspaceId: z.string().refine((id) => isBailianWorkspaceId(id) && !id.startsWith("sk-")),
+}).strict();
+export type BailianMediaPermission = z.infer<typeof bailianMediaPermissionSchema>;
+export type BailianPermissionReceipt = Pick<AdminVendorCheckResult, "revision" | "model" | "status">;
+
 export type AdminVendorSave = z.infer<typeof adminVendorSaveSchema>;
 export type AdminVendorCheck = z.infer<typeof adminVendorCheckSchema>;
 export interface AdminVendorView {

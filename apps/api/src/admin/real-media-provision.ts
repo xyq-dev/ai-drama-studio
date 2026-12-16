@@ -1,5 +1,21 @@
 import type { RealMediaConfiguration } from "@ai-drama/contracts";
 import type { DatabasePool } from "@ai-drama/database";
+import { applyManagedMediaKeys, loadRealMediaEnvironment, MediaKeyVault, mediaKeyVaultPath } from "@ai-drama/providers";
+import { adminBootstrap } from "./admin-bootstrap";
+
+/** Use the same explicit credential source as the API and worker, without creating any files. */
+export async function provisionMediaEnvironment(processEnv: Record<string, string | undefined>) {
+  const env = loadRealMediaEnvironment(processEnv);
+  const bootstrap = adminBootstrap({
+    MODEL_ADMIN_ENABLED: processEnv.MODEL_ADMIN_ENABLED,
+    MODEL_ADMIN_MASTER_KEY: processEnv.MODEL_ADMIN_MASTER_KEY,
+    MODEL_ADMIN_CONFIG_PATH: processEnv.MODEL_ADMIN_CONFIG_PATH,
+  });
+  if (!bootstrap) return env;
+  const saved = await MediaKeyVault.readExisting({ path: mediaKeyVaultPath(bootstrap.path), masterKey: bootstrap.masterKey });
+  return applyManagedMediaKeys(env, saved);
+}
+
 /** Explicit operator provisioning only. Runtime constructors/GET requests never invoke this function. */
 export async function provisionRealMediaProviders(pool: DatabasePool,
   input: { workspaceId: string; configurations: RealMediaConfiguration[]; enableExisting?: boolean }): Promise<{ ids: string[]; created: number }> {

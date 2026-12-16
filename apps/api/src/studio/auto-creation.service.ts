@@ -3,6 +3,8 @@ import {
   AUTO_CREATION_DEFAULT_SECONDS,
   AUTO_CREATION_MAX_REVISION_ROUNDS,
   AUTO_CREATION_PROMPT_MAX_CHARS,
+  BAILIAN_AI_SDK_ADAPTER,
+  BAILIAN_WRITING_PROVIDER_KEY,
   TITLE_WRITING_EPISODE_SECONDS_CHOICES,
   TITLE_WRITING_MAX_EPISODES,
   TITLE_WRITING_MIN_EPISODES,
@@ -17,13 +19,18 @@ import {
   autoCreationStartSchema,
   autoCreationUserReviseSchema,
   isActiveTitleWritingProvider,
+  isBailianWritingKey,
+  isBailianWritingModel,
+  storedTitleWritingProviderLabel,
+  type AutoCreationFrozenInput,
+  type FrozenWritingProviderAdapter,
   isLegacyDeepseekRun,
   type AutoCreationOptionsView,
   type AutoCreationStore,
   type AutoRunBundle,
   type TitleWritingProviderKey,
 } from "@ai-drama/contracts";
-import type { RuntimeStore } from "@ai-drama/database";
+import { BAILIAN_WRITING_MIGRATION, type RuntimeStore } from "@ai-drama/database";
 import {
   builtInSources,
   autoPackageJson,
@@ -84,6 +91,7 @@ export interface AutoCreationDependencies {
     credentialRef?: string;
     apiKey?: string;
     modelUnavailable?: boolean;
+    providerAdapter?: FrozenWritingProviderAdapter;
   } | null>;
   featureWritingCommit?: (input: {
     runId: string;
@@ -185,23 +193,37 @@ export class AutoCreationService {
     setImmediate(() => { void work().catch(() => undefined); });
   }
 
+  private bailianConfigured(lock: Awaited<ReturnType<NonNullable<AutoCreationDependencies["featureWritingLock"]>>>): boolean {
+    return Boolean(lock && lock.providerKey === BAILIAN_WRITING_PROVIDER_KEY && !lock.modelUnavailable
+      && lock.providerAdapter === BAILIAN_AI_SDK_ADAPTER && isBailianWritingModel(lock.model)
+      && lock.credentialRef && isBailianWritingKey(lock.apiKey)
+      && this.deps.featureWritingCommit && this.deps.featureCredential);
+  }
+
   async options(viewerIsCreator = false, { includeDisabledReasons = false } = {}): Promise<AutoCreationResult> {
-    const storageReady = await this.deps.store.storageReady();
-    const providers = TITLE_WRITING_PROVIDER_KEYS.map((providerKey) => {
+    const locked = await this.deps.featureWritingLock?.() ?? null;
+    const bailian = locked?.providerKey === BAILIAN_WRITING_PROVIDER_KEY;
+    const storageReady = bailian ? await this.deps.store.providerStorageReady(BAILIAN_WRITING_PROVIDER_KEY)
+      : await this.deps.store.storageReady();
+    const providers: AutoCreationOptionsView["providers"] = bailian ? [{
+      providerKey: BAILIAN_WRITING_PROVIDER_KEY,
+      label: storedTitleWritingProviderLabel(BAILIAN_WRITING_PROVIDER_KEY),
+      ready: false, models: [locked.model], defaultModel: locked.model, missing: [],
+    }] : TITLE_WRITING_PROVIDER_KEYS.map((providerKey) => {
       const config = this.deps.providers[providerKey];
       return {
         providerKey, label: WRITING_ADAPTERS[providerKey].label, ready: config.ok, models: config.models,
         defaultModel: config.models[0] ?? null, missing: config.ok ? [] : config.missing,
       };
     });
-    const locked = await this.deps.featureWritingLock?.() ?? null;
-    const lockedKey = locked && isActiveTitleWritingProvider(locked.providerKey) ? locked.providerKey : null;
+    const lockedKey = bailian ? BAILIAN_WRITING_PROVIDER_KEY
+      : locked && isActiveTitleWritingProvider(locked.providerKey) ? locked.providerKey : null;
     if (locked && lockedKey) {
       const slot = providers.find((item) => item.providerKey === lockedKey);
       if (slot) {
         if (!slot.models.includes(locked.model)) slot.models = [locked.model, ...slot.models];
         slot.defaultModel = locked.model;
-        if (locked.modelUnavailable) {
+        if (locked.modelUnavailable || (bailian && (!storageReady || !this.bailianConfigured(locked)))) {
           slot.ready = false;
           slot.missing = ["当前启用的编剧模型不可用"];
         } else {
@@ -217,8 +239,9 @@ export class AutoCreationService {
         slot.missing = ["当前启用的是另一项编剧配置，没有改用这项。"];
       }
     }
-    const firstReady = TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => providers.find((item) => item.providerKey === key)?.ready) ?? null;
-    const lockBlocks = locked !== null && (locked.modelUnavailable || lockedKey === null);
+    const firstReady = lockedKey && providers.some((item) => item.providerKey === lockedKey && item.ready) ? lockedKey
+      : TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => providers.find((item) => item.providerKey === key)?.ready) ?? null;
+    const lockBlocks = locked !== null && (locked.modelUnavailable || lockedKey === null || (bailian && !this.bailianConfigured(locked)));
     const code = !this.deps.enabled ? "AUTO_CREATION_DISABLED"
       : !operatorConfigured(this.deps) ? "AUTO_CREATION_FORBIDDEN"
         : !storageReady ? "AUTO_CREATION_STORAGE_UNAVAILABLE"
@@ -317,11 +340,13 @@ export class AutoCreationService {
   }
 
   /** A feature run resumes only on its frozen credential. A process run still has to be on the process allowlist. */
-  private async runProviderReady(input: { providerKey: string; model: string; writingCredential?: "feature" }, runId: string): Promise<boolean> {
+  private async runProviderReady(input: AutoCreationFrozenInput, runId: string): Promise<boolean> {
     if (isLegacyDeepseekRun(input)) return false;
     if (input.writingCredential === "feature") {
       const feature = await this.deps.featureCredential?.({ id: runId, providerKey: input.providerKey, model: input.model }) ?? null;
-      return Boolean(feature && feature.models.includes(input.model));
+      if (!feature?.apiKey || !feature.models.includes(input.model)) return false;
+      return input.providerKey !== BAILIAN_WRITING_PROVIDER_KEY || (input.providerAdapter === BAILIAN_AI_SDK_ADAPTER
+        && isBailianWritingModel(input.model) && isBailianWritingKey(feature.apiKey) && await this.deps.store.providerStorageReady(input.providerKey));
     }
     const provider = providerConfigFor(this.deps.providers, input.providerKey);
     return provider !== null && provider.ok && provider.models.includes(input.model);
@@ -356,13 +381,13 @@ export class AutoCreationService {
     if (!previous && locked?.modelUnavailable) {
       return failure(409, "AUTO_CREATION_MODEL_UNAVAILABLE", { message: "当前启用的编剧模型不可用，没有改用其他模型，也没有发出调用。" });
     }
-    if (!previous && locked && !isActiveTitleWritingProvider(locked.providerKey)) {
+    if (!previous && locked && locked.providerKey !== BAILIAN_WRITING_PROVIDER_KEY && !isActiveTitleWritingProvider(locked.providerKey)) {
       return failure(503, "AUTO_CREATION_PROVIDER_UNCONFIGURED", { providerKey: locked.providerKey, message: "已启用的编剧渠道还不能用于自动创作，没有改用其他模型。" });
     }
     if (!previous && locked && ((request.providerKey && request.providerKey !== locked.providerKey) || (request.model && request.model !== locked.model))) {
       return failure(409, "AUTO_CREATION_MODEL_UNAVAILABLE", { message: "编剧配置已更新，请刷新后确认模型。没有改用其他模型。" });
     }
-    const providerKey = !previous && locked && isActiveTitleWritingProvider(locked.providerKey)
+    const providerKey = !previous && locked && (locked.providerKey === BAILIAN_WRITING_PROVIDER_KEY || isActiveTitleWritingProvider(locked.providerKey))
       ? locked.providerKey
       : request.providerKey ?? replayed?.providerKey ?? this.deps.defaultProvider
         ?? TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => this.deps.providers[key].ok) ?? TITLE_WRITING_PROVIDER_PREFERENCE[0]!;
@@ -380,23 +405,26 @@ export class AutoCreationService {
       if (request.referenceUrls.length > 0 && !researchFetch) return failure(400, "AUTO_CREATION_RESEARCH_FETCH_DISABLED");
       const badUrl = request.referenceUrls.find((url) => urlProblem(url, this.deps.research.allowedHosts) !== null);
       if (badUrl) return failure(400, "AUTO_CREATION_REFERENCE_URL_REFUSED", { reason: urlProblem(badUrl, this.deps.research.allowedHosts) });
-      if (!isActiveTitleWritingProvider(providerKey)) {
+      if (providerKey === BAILIAN_WRITING_PROVIDER_KEY) {
+        if (!this.bailianConfigured(locked)) return failure(503, "AUTO_CREATION_PROVIDER_UNCONFIGURED", { providerKey });
+      } else if (isActiveTitleWritingProvider(providerKey)) {
+        // The enabled writing config is used, or nothing is. A missing process key does not switch models.
+        const provider = this.deps.providers[providerKey];
+        const usingLock = locked?.providerKey === providerKey && locked.model === model && Boolean(locked.apiKey);
+        if (!usingLock) {
+          if (!provider.ok) return failure(503, "AUTO_CREATION_PROVIDER_UNCONFIGURED", { providerKey, missing: provider.missing });
+          model ??= provider.models[0]!;
+          if (!provider.models.includes(model)) return failure(400, "AUTO_CREATION_MODEL_UNAVAILABLE", { providerKey });
+        } else if (!model) {
+          return failure(400, "AUTO_CREATION_MODEL_UNAVAILABLE", { providerKey, message: "当前启用的编剧模型不可用，没有改用其他模型，也没有发出调用。" });
+        }
+      } else {
         return failure(409, "AUTO_CREATION_PROVIDER_RETIRED", { providerKey, label: TITLE_WRITING_PROVIDER_LABELS[providerKey] });
       }
-      // The enabled writing config is used, or nothing is. A missing process key does not switch models.
-      const provider = this.deps.providers[providerKey];
-      const usingLock = locked?.providerKey === providerKey && locked.model === model && Boolean(locked.apiKey);
-      if (!usingLock) {
-        if (!provider.ok) return failure(503, "AUTO_CREATION_PROVIDER_UNCONFIGURED", { providerKey, missing: provider.missing });
-        model ??= provider.models[0]!;
-        if (!provider.models.includes(model)) return failure(400, "AUTO_CREATION_MODEL_UNAVAILABLE", { providerKey });
-      } else if (!model) {
-        // The enabled feature configuration is the source of truth. A historical process allowlist
-        // that still names only deepseek-flash does not veto that model, and nothing else is substituted.
-        return failure(400, "AUTO_CREATION_MODEL_UNAVAILABLE", { providerKey, message: "当前启用的编剧模型不可用，没有改用其他模型，也没有发出调用。" });
-      }
       if (!await this.deps.store.providerStorageReady(providerKey)) {
-        return failure(503, "AUTO_CREATION_STORAGE_UNAVAILABLE", { providerKey, missing: [PROVIDER_MIGRATION_GAP] });
+        return failure(503, "AUTO_CREATION_STORAGE_UNAVAILABLE", {
+          providerKey, missing: [providerKey === BAILIAN_WRITING_PROVIDER_KEY ? BAILIAN_WRITING_MIGRATION : PROVIDER_MIGRATION_GAP],
+        });
       }
     }
     model ??= providerConfigFor(this.deps.providers, providerKey)?.models[0];

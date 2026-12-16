@@ -1,4 +1,4 @@
-import type { AdminMediaKeyUpdate, AdminMediaKeysView } from "@ai-drama/contracts";
+import type { AdminBailianSpeechUpdate, BailianMediaPermission, BailianPermissionReceipt, AdminMediaKeyUpdate, AdminMediaKeysView } from "@ai-drama/contracts";
 import { withSession } from "./site-session";
 import { AdminApiError } from "./admin-models-client";
 
@@ -43,6 +43,8 @@ export function createAdminMediaKeysClient(fetchImpl?: FetchLike) {
   }
   return {
     view: () => request<AdminMediaKeysView>("/media-keys", "GET"),
+    saveSpeech: (body: AdminBailianSpeechUpdate) => request<AdminMediaKeysView>("/media-keys/bailian-speech", "PUT", body),
+    permissions: (body: BailianMediaPermission) => request<BailianPermissionReceipt>("/models/bailian/permissions", "POST", body),
     update: (body: AdminMediaKeyUpdate) => request<AdminMediaKeysView>("/media-keys", "PUT", body),
   };
 }

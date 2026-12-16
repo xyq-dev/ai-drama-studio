@@ -43,7 +43,7 @@ function answerFor(user: string): string {
   return JSON.stringify(fixtureEpisode(episodeNo));
 }
 
-function chatFetch(options: { kind: "bailian" | "deepseek"; content?: (user: string) => string; hang?: boolean } ): { fetchImpl: typeof fetch; urls: string[] } {
+function chatFetch(options: { kind: "bailian" | "deepseek"; model?: string; content?: (user: string) => string; hang?: boolean } ): { fetchImpl: typeof fetch; urls: string[] } {
   const urls: string[] = [];
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = String(input);
@@ -57,12 +57,12 @@ function chatFetch(options: { kind: "bailian" | "deepseek"; content?: (user: str
       });
     }
     const body = JSON.parse(String(init?.body)) as { model: string; messages?: Array<{ role: string; content: unknown }> };
-    expect(body.model).toBe(options.kind === "bailian" ? QWEN_PLUS_MODEL : "deepseek-flash");
+    expect(body.model).toBe(options.kind === "bailian" ? (options.model ?? QWEN_PLUS_MODEL) : "deepseek-flash");
     const user = (body.messages ?? []).map((message) => messageText(message.content)).join("\n");
     const text = options.content ? options.content(user) : answerFor(user);
     return new Response(JSON.stringify({
       id: "chatcmpl-engine",
-      model: options.kind === "bailian" ? QWEN_PLUS_MODEL : "deepseek-flash",
+      model: options.kind === "bailian" ? (options.model ?? QWEN_PLUS_MODEL) : "deepseek-flash",
       choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }],
       usage: { prompt_tokens: 3, completion_tokens: 4, total_tokens: 7 },
     }), { status: 200, headers: { "content-type": "application/json" } });
@@ -79,12 +79,12 @@ afterEach(() => {
 });
 
 describe("SDK writing engine", () => {
-  it("saves a bailian qwen-plus story from injected chat completions and never leaks the key", async () => {
+  it.each(["qwen-plus", "qwen4-max", "qwen3.6-flash"])("saves a Bailian %s story from injected chat completions and never leaks the key", async (model) => {
     vi.stubGlobal("fetch", () => { throw new Error("global fetch"); });
     const store = new InMemoryTitleWritingStore();
     store.bailianReady = true;
     store.addProject(WS, PROJECT);
-    const { fetchImpl, urls } = chatFetch({ kind: "bailian" });
+    const { fetchImpl, urls } = chatFetch({ kind: "bailian", model });
     const engine = new TitleWritingEngine({
       workspaceId: WS,
       store,
@@ -92,12 +92,12 @@ describe("SDK writing engine", () => {
       transport: refusingTransport(),
       sdkFetch: fetchImpl,
       maxCallsPerDay: 30,
-      featureCredential: async () => ({ apiKey: SENTINEL, url: BAILIAN_COMPATIBLE_BASE_URL, models: [QWEN_PLUS_MODEL] }),
+      featureCredential: async () => ({ apiKey: SENTINEL, url: BAILIAN_COMPATIBLE_BASE_URL, models: [model] }),
     });
     const created = await store.createRun(newTitleRun({
       workspaceId: WS, projectId: PROJECT, actorId: "owner", idempotencyKey: "bailian-1", title: TITLE,
       settings: { episodeCount: 3, episodeSeconds: TITLE_WRITING_DEFAULT_EPISODE_SECONDS, style: "" },
-      providerKey: "bailian", model: QWEN_PLUS_MODEL, providerAdapter: BAILIAN_AI_SDK_ADAPTER, now: new Date(),
+      providerKey: "bailian", model, providerAdapter: BAILIAN_AI_SDK_ADAPTER, now: new Date(),
     }), { maxActiveRuns: 1 });
     expect(created.kind).toBe("created");
     if (created.kind === "blocked") return;

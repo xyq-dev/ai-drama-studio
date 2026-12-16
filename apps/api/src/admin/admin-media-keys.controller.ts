@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Headers, Inject, Optional, Put, Res } from "@nestjs/common";
-import { adminMediaKeyUpdateSchema, type MediaKeySlot } from "@ai-drama/contracts";
+import { adminBailianSpeechUpdateSchema, adminMediaKeyUpdateSchema, type MediaKeySlot } from "@ai-drama/contracts";
 import { noteCredentialChange } from "./operation-log-store";
 import type { AdminMediaKeysView } from "@ai-drama/contracts";
 import { SITE_AUTH, SiteAuthError, type RequestHeaders, type SiteAuth, type SiteAuthState } from "../auth/site-auth";
@@ -42,10 +42,7 @@ export class AdminMediaKeysController {
     @Res({ passthrough: true }) response: AdminResponse,
   ) {
     return this.send(response, async () => {
-      if (this.site?.kind === "enabled") this.requireOperator(headers, this.site.auth);
-      const { auth, backend } = this.configured();
-      this.requireOperator(headers, auth);
-      authorizeJsonWrite(auth, headers);
+      const backend = this.authorizeUpdate(headers);
       const input = adminMediaKeyUpdateSchema.safeParse(body);
       if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
       const view = await backend.updateSlot(input.data);
@@ -54,7 +51,7 @@ export class AdminMediaKeysController {
           action: "保存媒体密钥",
           label: MEDIA_LOG_LABEL[input.data.slot],
           status: "已保存",
-          secret: input.data.apiKey,
+          ...(input.data.slot === "DASHSCOPE_MEDIA_API_KEY" ? {} : { secret: input.data.apiKey }),
           source: "管理后台 /admin/media-keys",
         });
       } else if (input.data.secretAction === "clear") {
@@ -67,6 +64,31 @@ export class AdminMediaKeysController {
       }
       return view;
     });
+  }
+
+  @Put("media-keys/bailian-speech")
+  updateBailianSpeech(
+    @Headers() headers: RequestHeaders,
+    @Body() body: unknown,
+    @Res({ passthrough: true }) response: AdminResponse,
+  ) {
+    return this.send(response, async () => {
+      const backend = this.authorizeUpdate(headers);
+      const input = adminBailianSpeechUpdateSchema.safeParse(body);
+      if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+      const view = await backend.updateBailianSpeech(input.data);
+      await noteCredentialChange({
+        action: "保存配音密钥", label: "阿里云百炼", status: "已保存", source: "管理后台 /admin/ai-models/bailian",
+      });
+      return view;
+    });
+  }
+
+  private authorizeUpdate(headers: RequestHeaders): AdminMediaKeysBackend {
+    if (this.site?.kind === "enabled") this.requireOperator(headers, this.site.auth);
+    const { auth, backend } = this.configured();
+    authorizeJsonWrite(auth, headers);
+    return backend;
   }
 
   private configured(): { auth: SiteAuth; backend: AdminMediaKeysBackend } {

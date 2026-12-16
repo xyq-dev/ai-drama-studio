@@ -51,16 +51,37 @@ export const WRITING_MODEL_CHANNELS = {
     id: "bailian-cn",
     label: "阿里云百炼（北京 · 按量付费）",
     endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    // https://help.aliyun.com/zh/model-studio/qwen-plus (北京, structured output).
-    // https://help.aliyun.com/zh/model-studio/list-model-permissions (API model and display name).
-    models: [{ id: "qwen-plus", label: "通义千问-Plus" }],
+    // Beijing, non-thinking JSON Object. The original Beijing compatible-mode endpoint remains supported.
+    // https://docs.bailian.console.aliyun.com/zh/model-studio/qwen-structured-output
+    // https://help.aliyun.com/en/model-studio/compatibility-of-openai-with-dashscope
+    models: [
+      { id: "qwen-plus", label: "通义千问-Plus" },
+      { id: "qwen4-max", label: "Qwen4-Max" },
+      { id: "qwen3.6-flash", label: "Qwen3.6-Flash" },
+    ],
   },
 } as const;
+
+export function isBailianWritingModel(model: unknown): model is (typeof WRITING_MODEL_CHANNELS.bailian.models)[number]["id"] {
+  return WRITING_MODEL_CHANNELS.bailian.models.some(({ id }) => id === model);
+}
+
+/** Snapshot IDs are accepted only on replies to their own public alias. Never offer them for new requests. */
+export function matchesBailianWritingReply(requested: string, received: string | null): boolean {
+  return isBailianWritingModel(requested) && (received === requested
+    || (requested === "qwen-plus" && received === "qwen-plus-2025-12-01")
+    || (requested === "qwen3.6-flash" && received === "qwen3.6-flash-2026-04-16"));
+}
 
 export const BAILIAN_PLAN_KEY_MESSAGE = "这是套餐密钥，请使用百炼按量付费 API Key";
 
 export function isBailianPlanKey(key: string): boolean {
   return key.trim().startsWith("sk-sp-");
+}
+
+/** Same preflight as the SDK, before reserving a call or holding a creator's quota. */
+export function isBailianWritingKey(key: unknown): key is string {
+  return typeof key === "string" && key.length >= 8 && !/\s/u.test(key) && !isBailianPlanKey(key);
 }
 
 /** The workspace ID is a single DNS label of the Beijing permissions endpoint. */

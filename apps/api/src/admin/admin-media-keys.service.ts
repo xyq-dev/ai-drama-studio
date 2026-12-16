@@ -2,6 +2,8 @@ import {
   MEDIA_KEY_SLOT_HINTS,
   MEDIA_KEY_SLOT_LABELS,
   MEDIA_KEY_SLOTS,
+  isBailianPlanKey,
+  type AdminBailianSpeechUpdate,
   type AdminMediaKeySlotView,
   type AdminMediaKeyUpdate,
   type AdminMediaKeysView,
@@ -14,7 +16,9 @@ import {
   createRealMediaReceiptCipher,
   mediaKeyPresent,
   mediaKeyVaultPath,
+  safeBailianMediaWorkspace,
   type ManagedMediaKeys,
+  type ManagedMediaKeyDocument,
   type RealMediaEnvironment,
   type ServerRealMediaRuntime,
 } from "@ai-drama/providers";
@@ -30,17 +34,21 @@ const NOTICES = [
 ];
 
 const POSITIVE_AMOUNT = /^(0|[1-9]\d{0,7})(\.\d{1,8})?$/;
+function priced(env: RealMediaEnvironment, value: string | undefined): boolean {
+  return Boolean(env.REAL_MEDIA_PRICE_VERSION && value && POSITIVE_AMOUNT.test(value) && Number(value) > 0);
+}
+
+function bailianKey(value: string | undefined) {
+  return value && /^\S{8,512}$/u.test(value) && !isBailianPlanKey(value) ? value : null;
+}
 
 /** Local-only price readiness from process/env snapshots. Never calls vendors. */
 export function mediaKeyPriceConfigured(slot: MediaKeySlot, env: RealMediaEnvironment): boolean {
-  if (!env.REAL_MEDIA_PRICE_VERSION) return false;
-  const positive = (value: string | undefined): boolean =>
-    Boolean(value && POSITIVE_AMOUNT.test(value) && Number(value) > 0);
-  if (slot === "OPENAI_MEDIA_API_KEY") return positive(env.OPENAI_MEDIA_PRICE_IMAGE);
+  if (slot === "OPENAI_MEDIA_API_KEY") return priced(env, env.OPENAI_MEDIA_PRICE_IMAGE);
   if (slot === "DASHSCOPE_MEDIA_API_KEY") {
-    return positive(env.DASHSCOPE_MEDIA_PRICE_IMAGE) || positive(env.DASHSCOPE_MEDIA_PRICE_VIDEO_SECOND);
+    return priced(env, env.DASHSCOPE_MEDIA_PRICE_IMAGE) || priced(env, env.DASHSCOPE_MEDIA_PRICE_VIDEO_SECOND);
   }
-  return positive(env.MINIMAX_TTS_PRICE_CHARACTER);
+  return priced(env, env.MINIMAX_TTS_PRICE_CHARACTER);
 }
 
 /**
@@ -69,6 +77,8 @@ export function mediaKeyServiceState(input: {
 export interface AdminMediaKeysBackend {
   view(): Promise<AdminMediaKeysView>;
   updateSlot(body: AdminMediaKeyUpdate): Promise<AdminMediaKeysView>;
+  updateBailianSpeech(body: AdminBailianSpeechUpdate): Promise<AdminMediaKeysView>;
+  bailianCredential?(kind: "storyboard" | "voice" | "video"): Promise<{ revision: number; apiKey: string | null; workspaceId: string | null }>;
 }
 
 /**
@@ -108,6 +118,21 @@ export class AdminMediaKeysService implements AdminMediaKeysBackend {
     return structuredClone((await this.vault.read()).saved);
   }
 
+  /** Server only. No implicit reuse of writing credentials or cross-binding of media and speech. */
+  async bailianCredential(kind: "storyboard" | "voice" | "video") {
+    const saved = (await this.vault.read()).saved;
+    const env = applyManagedMediaKeys(this.processMediaEnv, saved);
+    const voice = kind === "voice";
+    const raw = voice ? env.DASHSCOPE_TTS_WORKSPACE_ID : env.DASHSCOPE_IMAGE_WORKSPACE_ID;
+    const workspaceId = safeBailianMediaWorkspace(env, raw);
+    return {
+      revision: saved.revision,
+      apiKey: saved.revision !== this.appliedRevision || (raw !== undefined && !workspaceId) ? null
+        : bailianKey(voice ? env.DASHSCOPE_TTS_API_KEY : env.DASHSCOPE_MEDIA_API_KEY),
+      workspaceId,
+    };
+  }
+
   async view(): Promise<AdminMediaKeysView> {
     const doc = await this.vault.read();
     return this.toView(doc.saved);
@@ -115,20 +140,29 @@ export class AdminMediaKeysService implements AdminMediaKeysBackend {
 
   /**
    * Put an enabled feature secret into its own media slot.
-   * A managed slot that already holds a different key is left unchanged.
+   * Historical Bailian bindings can only fill a missing unmanaged slot.
    */
   async classifyFeatureKey(slot: MediaKeySlot, apiKey: string): Promise<"apply" | "unchanged" | "conflict"> {
-    const current = await this.vault.read();
-    const entry = current.saved.slots[slot];
+    return this.classify((await this.vault.read()).saved, slot, apiKey);
+  }
+
+  private classify(saved: ManagedMediaKeys, slot: MediaKeySlot, apiKey: string) {
+    const entry = saved.slots[slot];
+    if (slot === "DASHSCOPE_MEDIA_API_KEY") {
+      if (!bailianKey(apiKey)) return "conflict";
+      const active = entry.managed ? entry.apiKey : this.processMediaEnv.DASHSCOPE_MEDIA_API_KEY;
+      if (entry.managed || active) return active === apiKey ? "unchanged" : "conflict";
+    }
     if (entry.managed && entry.apiKey && entry.apiKey !== apiKey) return "conflict";
     if (entry.managed && entry.apiKey === apiKey) return "unchanged";
     return "apply";
   }
 
   async publishFromFeature(slot: MediaKeySlot, apiKey: string): Promise<"applied" | "unchanged" | "conflict"> {
-    const plan = await this.classifyFeatureKey(slot, apiKey);
-    if (plan === "conflict") return "conflict";
     const current = await this.vault.read();
+    if (current.saved.revision < this.appliedRevision) return "conflict";
+    const plan = this.classify(current.saved, slot, apiKey);
+    if (plan === "conflict") return "conflict";
     if (plan === "unchanged") {
       this.apply(current.saved);
       this.appliedRevision = current.saved.revision;
@@ -139,15 +173,23 @@ export class AdminMediaKeysService implements AdminMediaKeysBackend {
       slot,
       secretAction: "replace",
       apiKey,
-    });
+    }, this.processMediaEnv);
     this.apply(doc.saved);
     this.appliedRevision = doc.saved.revision;
     return "applied";
   }
 
   async updateSlot(body: AdminMediaKeyUpdate): Promise<AdminMediaKeysView> {
+    return this.commit(() => this.vault.updateSlot(body, this.processMediaEnv));
+  }
+
+  async updateBailianSpeech(body: AdminBailianSpeechUpdate): Promise<AdminMediaKeysView> {
+    return this.commit(() => this.vault.updateBailianSpeech(body, this.processMediaEnv));
+  }
+
+  private async commit(save: () => Promise<ManagedMediaKeyDocument>): Promise<AdminMediaKeysView> {
     try {
-      const doc = await this.vault.updateSlot(body);
+      const doc = await save();
       // Hot reload into this API process immediately. Worker re-reads the same file before submit.
       this.apply(doc.saved);
       this.appliedRevision = doc.saved.revision;
@@ -166,13 +208,24 @@ export class AdminMediaKeysService implements AdminMediaKeysBackend {
   }
 
   private toView(saved: ManagedMediaKeys): AdminMediaKeysView {
-    const anyManaged = MEDIA_KEY_SLOTS.some((slot) => saved.slots[slot].managed);
+    const anyManaged = Boolean(saved.bailianSpeech) || MEDIA_KEY_SLOTS.some((slot) => saved.slots[slot].managed);
     const pendingRestart = saved.revision !== this.appliedRevision;
+    const env = applyManagedMediaKeys(this.processMediaEnv, saved);
     return {
       savedRevision: saved.revision,
       pendingRestart,
       source: anyManaged ? "managed" : "environment",
       slots: MEDIA_KEY_SLOTS.map((slot) => this.slotView(slot, saved, pendingRestart)),
+      bailian: {
+        imagePriceConfigured: priced(env, env.DASHSCOPE_MEDIA_PRICE_IMAGE),
+        videoPriceConfigured: priced(env, env.DASHSCOPE_MEDIA_PRICE_VIDEO_SECOND),
+        speechPriceConfigured: priced(env, env.DASHSCOPE_MEDIA_PRICE_TTS_CHARACTER),
+        runtimeReady: !pendingRestart && mediaKeyRuntimeReady(env, this.runtime),
+        speechKeyConfigured: !pendingRestart && Boolean(bailianKey(env.DASHSCOPE_TTS_API_KEY)),
+        speechSelected: env.REAL_MEDIA_VOICE_PROVIDER === "dashscope-media",
+        speechWorkspaceId: safeBailianMediaWorkspace(env, env.DASHSCOPE_TTS_WORKSPACE_ID),
+        imageWorkspaceId: safeBailianMediaWorkspace(env, env.DASHSCOPE_IMAGE_WORKSPACE_ID),
+      },
       validation: "local_only",
       notices: [...NOTICES],
     };

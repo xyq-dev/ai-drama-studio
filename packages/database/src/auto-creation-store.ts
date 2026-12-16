@@ -22,14 +22,14 @@ import {
   type AutoScriptPlacement,
   type AutoStageOutput,
   type AutoStageRecord,
-  type TitleWritingProviderKey,
+  type AutoCreationProviderKey,
   type TitleWritingRunState,
   type TitleWritingStepKey,
   type TitleWritingUsageView,
 } from "@ai-drama/contracts";
 import type { DatabasePool } from "./job-service";
 import { projectEpisodePlanIn } from "./episode-plan";
-import { AUTO_CREATION_MIGRATION } from "./migrations";
+import { AUTO_CREATION_MIGRATION, BAILIAN_WRITING_MIGRATION } from "./migrations";
 import type { TextChainService } from "./text-chain";
 import { settleCreatorQuotaHold } from "./creator-quota-settle";
 import { recentWritingCalls, runningWritingRuns, writingCallLockKey } from "./writing-candidate-store";
@@ -188,9 +188,24 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
     }
   }
 
-  /** The new tables' provider CHECKs name all three active providers from the start. */
-  async providerStorageReady(_providerKey: TitleWritingProviderKey): Promise<boolean> {
-    return this.storageReady();
+  /** Original tables accept the process providers. Check the current constraints for each new Bailian send. */
+  async providerStorageReady(providerKey: AutoCreationProviderKey): Promise<boolean> {
+    if (providerKey !== "bailian") return this.storageReady();
+    if (!await this.storageReady()) return false;
+    try {
+      const checks = await this.query(
+        `SELECT EXISTS (SELECT 1 FROM schema_migration WHERE name = $1)
+            AND count(*) = 2 AND count(DISTINCT c.conrelid) = 2
+            AND bool_and(c.convalidated AND pg_get_expr(c.conbin, c.conrelid) = $2) AS ready
+           FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+          WHERE c.conrelid IN (to_regclass('auto_creation_run'), to_regclass('auto_creation_call'))
+            AND c.contype = 'c' AND a.attname = 'provider_key'`,
+        [BAILIAN_WRITING_MIGRATION, "(provider_key = ANY (ARRAY['openai'::text, 'anthropic'::text, 'deepseek'::text, 'bailian'::text]))"],
+      );
+      return checks.rows[0]?.ready === true;
+    } catch {
+      return false;
+    }
   }
 
   private async load(client: PoolClient | null, row: Row | undefined): Promise<AutoRunBundle | null> {

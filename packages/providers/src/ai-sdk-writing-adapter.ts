@@ -4,8 +4,9 @@ import { createDeepSeek } from "@ai-sdk/deepseek";
 import {
   BAILIAN_COMPATIBLE_BASE_URL,
   DEEPSEEK_AI_SDK_BASE_URL,
-  isBailianPlanKey,
-  QWEN_PLUS_MODEL,
+  isBailianWritingKey,
+  isBailianWritingModel,
+  matchesBailianWritingReply,
 } from "@ai-drama/contracts";
 import {
   TEXT_WRITING_TIMEOUT_MS,
@@ -17,7 +18,7 @@ import {
 } from "./text-writing";
 
 /**
- * Vercel AI SDK writing adapters for Bailian (qwen-plus, China compatible-mode) and DeepSeek.
+ * Vercel AI SDK writing adapters for Bailian (Beijing compatible-mode) and DeepSeek.
  * The business layer receives a WritingExchange only. Provider bodies, headers and error text stay here.
  * maxRetries is 0: a timeout or an unclear result is unknown and is never sent again by this function.
  */
@@ -37,7 +38,7 @@ export function sdkWritingChatUrl(kind: SdkWritingKind): string {
  * Official JSON Output requires response_format type json_object on POST /chat/completions.
  * The AI SDK may omit it; the outbound body is patched so the protocol is explicit and testable.
  */
-function withDeepseekJsonFormat(fetchImpl: typeof fetch): typeof fetch {
+function withJsonFormat(fetchImpl: typeof fetch): typeof fetch {
   return async (input, init) => {
     let next = init;
     if (init?.body && typeof init.body === "string") {
@@ -123,17 +124,16 @@ export async function sendAiSdkWriting(options: {
 }): Promise<WritingExchange> {
   const { kind, apiKey, request } = options;
   if (!options.fetchImpl) return exchange("unknown", "disconnected");
-  if (kind === "bailian" && request.model !== QWEN_PLUS_MODEL) return exchange("rejected", "bad_request");
-  if (kind === "bailian" && isBailianPlanKey(apiKey)) return exchange("rejected", "auth");
-  if (apiKey.length < 8 || /\s/u.test(apiKey)) return exchange("rejected", "auth");
+  if (kind === "bailian" && !isBailianWritingModel(request.model)) return exchange("rejected", "bad_request");
+  if (kind === "bailian" ? !isBailianWritingKey(apiKey) : apiKey.length < 8 || /\s/u.test(apiKey)) return exchange("rejected", "auth");
   const timeoutMs = Math.min(options.timeoutMs ?? TEXT_WRITING_TIMEOUT_MS, TEXT_WRITING_TIMEOUT_MS);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const baseURL = sdkWritingBaseUrl(kind);
   const transport = options.fetchImpl;
-  const fetchImpl: typeof fetch = kind === "deepseek"
-    ? withDeepseekJsonFormat(transport)
-    : (input, init) => transport(input, { ...init, redirect: "error" });
+  const fetchImpl = withJsonFormat(kind === "deepseek"
+    ? transport
+    : (input, init) => transport(input, { ...init, redirect: "error" }));
   try {
     const model = kind === "bailian"
       ? createAlibaba({ apiKey, baseURL, fetch: fetchImpl })(request.model)
@@ -158,6 +158,9 @@ export async function sendAiSdkWriting(options: {
     const responseModel = safeToken("model" in raw ? raw.model : null, apiKey);
     const providerRequestId = safeToken("id" in raw ? raw.id : null, apiKey);
     const usage = usageOf(result.usage, apiKey);
+    if (kind === "bailian" && !matchesBailianWritingReply(request.model, responseModel)) {
+      return exchange("rejected", "invalid_output", { responseModel, providerRequestId, usage });
+    }
     const text = result.text.trim();
     if (apiKey.length > 0 && text.includes(apiKey)) return exchange("rejected", "invalid_output", { responseModel, providerRequestId, usage });
     if (result.finishReason === "length") return exchange("rejected", "truncated", { responseModel, providerRequestId, usage });

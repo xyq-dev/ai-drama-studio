@@ -1,5 +1,5 @@
 import { PersistenceError } from "@ai-drama/database";
-import { FilmNotSentError, type FilmExecutionRequest, type FilmProductionRun } from "@ai-drama/contracts";
+import { FilmNotSentError, isBailianWritingKey, isBailianWritingModel, type FilmExecutionRequest, type FilmProductionRun } from "@ai-drama/contracts";
 import {
   WRITING_ADAPTERS, createFetchTransport, filmFindArtifact, sendAiSdkWriting, sendFfApiWriting, sendWriting,
   type FilmModelPort, type WritingExchange, type WritingRequest,
@@ -30,7 +30,8 @@ export class FilmModelGateway implements FilmModelPort {
     const blockers: { code: string; message: string }[] = [];
     if (!this.deps.enabled()) blockers.push({ code: "FILM_DISABLED", message: "创作流程尚未启用。" });
     const binding = await this.deps.config?.readBinding("writing");
-    if (!binding || binding.source !== "enabled" || binding.modelUnavailable || !supportedText.has(binding.vendor)) {
+    if (!binding || binding.source !== "enabled" || binding.modelUnavailable || !supportedText.has(binding.vendor)
+      || (binding.vendor === "bailian" && (!isBailianWritingModel(binding.model) || !isBailianWritingKey(binding.secret)))) {
       blockers.push({ code: "FILM_TEXT_MODEL_UNAVAILABLE", message: "请先在管理端启用可用的编剧模型。" });
     }
     if (!binding || !supportedVision.has(binding.vendor) || !this.deps.visionModels.some(v => v.startsWith(`${binding.vendor}:`))) {
@@ -74,6 +75,9 @@ export class FilmModelGateway implements FilmModelPort {
       fail("FILM_VISION_UNVERIFIED", "视觉调用缺少真实图片或已验证的图片输入能力。");
     }
     if (kind === "text" && request.images?.length) fail("FILM_OPERATION_INVALID", "图片仅允许发送到已验证的视觉步骤。");
+    if (kind === "text" && locked.vendor === "bailian" && (!isBailianWritingModel(locked.model) || !isBailianWritingKey(locked.apiKey))) {
+      fail("FILM_TEXT_MODEL_UNAVAILABLE", "本次运行的百炼编剧模型或密钥不可用，未发起调用。");
+    }
     await this.deps.authorizeOperation(run, kind, context.call.clientRequestKey);
     return { config, locked };
   }

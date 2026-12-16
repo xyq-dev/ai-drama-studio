@@ -26,6 +26,7 @@ import {
 } from "../lib/ai-model-vendors";
 import { createAdminModelsClient, AdminApiError } from "../lib/admin-models-client";
 import { useModalKeyboard } from "../lib/modal-keyboard";
+import { BailianSettings } from "./bailian-settings";
 import { AiModelsHeader } from "./ai-models-header";
 import { FfApiConnectionCard, ffStatus, useChannelView } from "./ff-api-connection";
 import { ChannelSecretEditor } from "./channel-key-ui";
@@ -92,6 +93,7 @@ function ChannelPage({ title, children }: { title?: string; children: ReactNode 
 }
 
 function supportedFeatures(vendor: AiModelChannel["id"]) {
+  if (vendor === "bailian") return "编剧、分镜生图、镜头视频、角色配音";
   const features = channelFeatures(vendor);
   return features.length
     ? features.map((feature) => FEATURE_LABELS[feature]).join("、")
@@ -125,6 +127,7 @@ function ChannelRow({
     ? failed
       ? "读取失败"
       : "正在读取…"
+    : item.id === "bailian" ? (view.keyConfigured ? "编剧密钥已保存" : "待配编剧密钥")
     : (status ?? (view.keyConfigured ? "密钥已保存" : "待添加密钥"));
   return (
     <li className={styles.row} data-channel={item.id}>
@@ -318,7 +321,9 @@ function BackLink() {
 
 function VendorScreen({ vendor }: { vendor: AiModelVendorDef }) {
   const [client] = useState(() => createAdminModelsClient());
-  const { gate, reload } = useOperatorGate();
+  const access = useOperatorGate();
+  const { gate, reload } = access;
+  const bailian = vendor.id === "bailian";
   const [view, setView] = useState<AdminVendorView | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -342,15 +347,17 @@ function VendorScreen({ vendor }: { vendor: AiModelVendorDef }) {
   const state = gate !== "ready" ? gate : failed ? "failed" : !view ? "loading" : "ready";
   return (
     <AdminFrame>
-      <BackLink />
+      {bailian ? <AiModelsHeader current="bailian" /> : <BackLink />}
       <header className={styles.intro}>
         <div className={styles.vendorTitle}>
           <span className={styles.mark} data-vendor={vendor.id}>
             {vendor.mark}
           </span>
           <div>
-            <h1>{vendor.label}</h1>
-            <p>供应商设置</p>
+            {bailian ? <>
+              <h2>{vendor.label}</h2>
+              <p>北京地域 · 按量付费 · <a href="https://docs.bailian.console.aliyun.com/zh/model-studio/what-is-model-studio" target="_blank" rel="noreferrer">官方文档 ↗</a></p>
+            </> : <><h1>{vendor.label}</h1><p>供应商设置</p></>}
           </div>
         </div>
       </header>
@@ -359,6 +366,7 @@ function VendorScreen({ vendor }: { vendor: AiModelVendorDef }) {
       ) : (
         view && (
           <VendorSettings
+            access={access}
             client={client}
             view={view}
             onSave={(next) => {
@@ -384,10 +392,12 @@ function apiError(error: unknown) {
 }
 
 function VendorSettings({
+  access,
   client,
   view,
   onSave,
 }: {
+  access: ReturnType<typeof useOperatorGate>;
   client: Client;
   view: AdminVendorView;
   onSave: (next: AdminVendorView) => void;
@@ -473,7 +483,7 @@ function VendorSettings({
     <>
       <section className={styles.current} aria-label="当前配置">
         <div className={styles.currentHead}>
-          <h2>当前配置</h2>
+          <h2>{view.vendor === "bailian" ? "编剧接入" : "当前配置"}</h2>
           <div className={styles.buttons}>
             <button
               type="button"
@@ -517,6 +527,9 @@ function VendorSettings({
           </div>
         </dl>
       </section>
+      {view.vendor === "bailian" ? (
+        <BailianSettings key={view.revision} access={access} writing={view} editWriting={() => setEditing(true)} />
+      ) : <>
       <section className={styles.channel} aria-label="接入渠道">
         <h2>接入渠道</h2>
         <span>{channelLabel(view)}</span>
@@ -536,6 +549,7 @@ function VendorSettings({
           <p className={styles.hint}>{emptyCatalogHint(view)}</p>
         )}
       </section>
+      </>}
       {editing && (
         <VendorEditor
           client={client}
@@ -647,7 +661,7 @@ function VendorEditor({
       return;
     }
     const spaceId = workspace.trim();
-    if (bailian && spaceId && !isBailianWorkspaceId(spaceId)) {
+    if (bailian && spaceId && (!isBailianWorkspaceId(spaceId) || spaceId.startsWith("sk-") || (key.trim() && spaceId.includes(key.trim())))) {
       setError({ field: "workspace", text: "请填写北京地域的业务空间 ID，无需填写网址。" });
       return;
     }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isBailianPlanKey, isBailianWorkspaceId } from "./writing-model-catalog";
 
 /** The three official media key slots. Writing / ElevenLabs / Bailian TTS keys are never substitutes. */
 export const MEDIA_KEY_SLOTS = ["OPENAI_MEDIA_API_KEY", "DASHSCOPE_MEDIA_API_KEY", "MINIMAX_API_KEY"] as const;
@@ -22,18 +23,31 @@ export const MEDIA_KEY_SLOT_HINTS: Readonly<Record<MediaKeySlot, string>> = {
 };
 
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const mediaSecret = z.string().min(8).max(512).regex(/^\S+$/u);
+
+/** A dedicated credential and its Beijing target are changed together. No routing flags are accepted. */
+export const adminBailianSpeechUpdateSchema = z.object({
+  expectedRevision: revision,
+  apiKey: mediaSecret.refine((key) => !isBailianPlanKey(key)),
+  workspaceId: z.string().refine((id) => isBailianWorkspaceId(id) && !id.startsWith("sk-")),
+}).strict().refine(({ apiKey, workspaceId }) => !workspaceId.includes(apiKey), { path: ["workspaceId"] });
+
+export type AdminBailianSpeechUpdate = z.infer<typeof adminBailianSpeechUpdateSchema>;
 
 export const adminMediaKeyUpdateSchema = z
   .object({
     expectedRevision: revision,
     slot: mediaKeySlotSchema,
     secretAction: z.enum(["keep", "replace", "clear"]),
-    apiKey: z.string().min(8).max(512).regex(/^\S+$/u).optional(),
+    apiKey: mediaSecret.optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
     if ((value.secretAction === "replace") !== (value.apiKey !== undefined)) {
       ctx.addIssue({ code: "custom", path: ["apiKey"], message: "Secret action and value do not match" });
+    }
+    if (value.slot === "DASHSCOPE_MEDIA_API_KEY" && value.apiKey && isBailianPlanKey(value.apiKey)) {
+      ctx.addIssue({ code: "custom", path: ["apiKey"], message: "Token Plan keys cannot be used for media" });
     }
   });
 
@@ -75,6 +89,17 @@ export interface AdminMediaKeysView {
   pendingRestart: boolean;
   source: "environment" | "managed";
   slots: AdminMediaKeySlotView[];
+  /** Process and price prerequisites only. Provider authorization and feature activation are separate. */
+  bailian?: {
+    imagePriceConfigured: boolean;
+    videoPriceConfigured: boolean;
+    speechPriceConfigured: boolean;
+    runtimeReady: boolean;
+    imageWorkspaceId: string | null;
+    speechKeyConfigured: boolean;
+    speechWorkspaceId: string | null;
+    speechSelected: boolean;
+  };
   validation: "local_only";
   /** Reminder: filling keys does not lock prices, enable payments, or start paid generation. */
   notices: string[];

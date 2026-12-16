@@ -38,6 +38,20 @@ function harness() {
 const input = { system: "Inspect actual image and return json", user: "Describe the frame", schemaName: "image_audit", jsonSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"], additionalProperties: false }, maxOutputTokens: 1000,
   images: [{ mimeType: "image/png" as const, base64: Buffer.from("verified fixture bytes").toString("base64") }] };
 describe("film server model gateway", () => {
+  it.each(["qwen-plus", "qwen4-max", "qwen3.6-flash"])("accepts %s for text without granting visual capability", async (model) => {
+    const h = harness();
+    const binding = { source: "enabled", vendor: "bailian", model, configVersion: "v1", credentialRef: "credential-v1", secret: SECRET };
+    h.config.readBinding.mockResolvedValue(binding);
+    expect(await h.gateway.ready()).toMatchObject({ ready: false, blockers: [{ code: "FILM_VISION_UNVERIFIED" }] });
+    await expect(h.freeze()).rejects.toBeInstanceOf(FilmNotSentError);
+    for (const patch of [{ model: "qwen4-max-preview" }, { secret: "sk-sp-plan-key" }]) {
+      h.config.readBinding.mockResolvedValue({ ...binding, ...patch });
+      expect((await h.gateway.ready()).blockers).toContainEqual(expect.objectContaining({ code: "FILM_TEXT_MODEL_UNAVAILABLE" }));
+    }
+    expect(h.fetchImpl).not.toHaveBeenCalled();
+    expect(h.authorize).not.toHaveBeenCalled();
+  });
+
   it("freezes non-secret versions and retains them across administrator rotation", async () => {
     const h = harness(), snapshot = await h.freeze(); expect(JSON.stringify(snapshot)).not.toContain(SECRET); h.rotate();
     expect((await h.gateway.send(h.context(), input, "vision")).outcome).toBe("answered");

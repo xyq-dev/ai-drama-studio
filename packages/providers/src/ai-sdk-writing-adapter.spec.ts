@@ -61,6 +61,23 @@ describe("AI SDK writing adapters", () => {
     expect(JSON.stringify(exchange)).not.toContain(SENTINEL);
   });
 
+  it.each(["qwen4-max-preview", "qwen3.6-flash-2026-04-16", "qwen-plus-2025-12-01"])("refuses to request non-catalog ID %s", async (model) => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const exchange = await sendAiSdkWriting({ kind: "bailian", apiKey: SENTINEL, request: { ...request, model }, fetchImpl });
+    expect(exchange.outcome).toBe("rejected");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "qwen4-max-preview", "qwen-plus", "qwen4-max-2099-01-01"])("discards unrelated response %s without retrying", async (model) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({
+      ...await chat("{}").json(), model,
+    }));
+    const exchange = await sendAiSdkWriting({ kind: "bailian", apiKey: SENTINEL, request: { ...request, model: "qwen4-max" }, fetchImpl });
+    expect(exchange).toMatchObject({ outcome: "rejected", errorCode: "invalid_output", content: null });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(exchange)).not.toContain(SENTINEL);
+  });
+
   it("refuses a subscription key before sending or exposing it", async () => {
     const fetchImpl = vi.fn<typeof fetch>();
     const apiKey = "sk-sp-fictional-subscription";

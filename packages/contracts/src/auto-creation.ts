@@ -2,6 +2,8 @@ import { z } from "zod";
 import type { AutoStoryboardImageProviderKey } from "./real-media";
 import type { TitleResumeRequest, WritingQuotaDenial } from "./title-writing-store";
 import {
+  BAILIAN_AI_SDK_ADAPTER,
+  BAILIAN_WRITING_PROVIDER_KEY,
   DEEPSEEK_PROVIDER_ADAPTER,
   TITLE_WRITING_EPISODE_SECONDS_CHOICES,
   TITLE_WRITING_MAX_EPISODES,
@@ -282,6 +284,10 @@ export const autoCreationMaterialSchema = z.object({
 }).strict();
 export type AutoCreationMaterial = z.infer<typeof autoCreationMaterialSchema>;
 
+/** Bailian is only available through the explicitly enabled writing feature, never as a process default. */
+export type AutoCreationProviderKey = TitleWritingProviderKey | typeof BAILIAN_WRITING_PROVIDER_KEY;
+type AutoCreationStoredProviderKey = TitleWritingStoredProviderKey | typeof BAILIAN_WRITING_PROVIDER_KEY;
+
 const MODEL_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
 /**
@@ -312,7 +318,7 @@ export const autoCreationStartSchema = z.object({
   revisionRounds: z.number().int().min(0).max(AUTO_CREATION_MAX_REVISION_ROUNDS).default(AUTO_CREATION_MAX_REVISION_ROUNDS),
   /** The person's own call budget for this run; at least the normal calls and at most the hard cap. Default: hard cap. */
   callBudget: z.number().int().min(1).max(60).optional(),
-  providerKey: z.enum(TITLE_WRITING_STORED_PROVIDER_KEYS).optional(),
+  providerKey: z.enum([...TITLE_WRITING_STORED_PROVIDER_KEYS, BAILIAN_WRITING_PROVIDER_KEY]).optional(),
   model: z.string().regex(MODEL_ID).optional(),
 }).strict().superRefine((value, ctx) => {
   if (value.storyboardSource === "upload") {
@@ -381,14 +387,14 @@ export interface AutoCreationFrozenInput {
   revisionRounds: number;
   callBudget: number;
   maxOutputTokens: number;
-  providerKey: TitleWritingStoredProviderKey;
+  providerKey: AutoCreationStoredProviderKey;
   model: string;
   /**
    * Present only when this run must use the enabled writing credential.
    * Absent on older runs and on runs that used the process catalog.
    */
   writingCredential?: "feature";
-  providerAdapter?: typeof DEEPSEEK_PROVIDER_ADAPTER;
+  providerAdapter?: typeof DEEPSEEK_PROVIDER_ADAPTER | typeof BAILIAN_AI_SDK_ADAPTER;
   authorization: AutoCreationAuthorization;
 }
 
@@ -1340,7 +1346,7 @@ export interface AutoCallRecord {
   workspaceId: string;
   stageKey: string;
   attemptNo: number;
-  providerKey: TitleWritingStoredProviderKey;
+  providerKey: AutoCreationStoredProviderKey;
   model: string;
   requestHash: string;
   state: TitleWritingCallState;
@@ -1495,7 +1501,7 @@ export type AutoScriptPlacement =
 export interface AutoCreationStore {
   storageReady(): Promise<boolean>;
   /** Whether a run of this provider can be stored (the provider CHECK of the new tables names it). */
-  providerStorageReady(providerKey: TitleWritingProviderKey): Promise<boolean>;
+  providerStorageReady(providerKey: AutoCreationProviderKey): Promise<boolean>;
   findRunByKey(workspaceId: string, actorId: string, idempotencyKey: string): Promise<AutoRunBundle | null>;
   /**
    * Key lookup, input comparison, the project checks (no current story, no running title or auto run), the shared
@@ -1576,7 +1582,7 @@ export interface AutoCreationCallView {
   callId: string;
   stageKey: string;
   attemptNo: number;
-  providerKey: TitleWritingStoredProviderKey;
+  providerKey: AutoCreationStoredProviderKey;
   model: string;
   responseModel: string | null;
   providerRequestId: string | null;
@@ -1615,7 +1621,7 @@ export interface AutoCreationRunView {
   autoStoryboardAfterScripts?: boolean;
   storyboardSource?: "model" | "upload";
   storyboardImageProvider?: "openai-media" | "dashscope-media";
-  providerKey: TitleWritingStoredProviderKey;
+  providerKey: AutoCreationStoredProviderKey;
   model: string;
   authorization: AutoCreationAuthorization;
   researchFetch: boolean;
@@ -1663,8 +1669,8 @@ export interface AutoCreationOptionsView {
   operatorTokenRequired: boolean;
   /** Authenticated creator requests require writing quota before creating a work. */
   viewerIsCreator?: boolean;
-  defaultProvider: TitleWritingProviderKey | null;
-  providers: Array<{ providerKey: TitleWritingProviderKey; label: string; ready: boolean; models: string[]; defaultModel: string | null; missing: string[] }>;
+  defaultProvider: AutoCreationProviderKey | null;
+  providers: Array<{ providerKey: AutoCreationProviderKey; label: string; ready: boolean; models: string[]; defaultModel: string | null; missing: string[] }>;
   configurationPending?: boolean;
   maxCallsPerDay: number;
   maxActiveRuns: number;

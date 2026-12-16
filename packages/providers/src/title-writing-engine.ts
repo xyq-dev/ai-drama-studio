@@ -8,8 +8,8 @@ import {
   frozenProviderAdapter,
   sdkWritingKind,
   isLegacyDeepseekRun,
-  isBailianPlanKey,
-  QWEN_PLUS_MODEL,
+  isBailianWritingKey,
+  isBailianWritingModel,
   settledSaveOutcome,
   type TitleCallFinish,
   type TitleCallRecord,
@@ -596,7 +596,8 @@ export class TitleWritingEngine {
     if (!feature || !feature.apiKey || !feature.models.includes(run.input.model) || !this.deps.sdkFetch) {
       return this.finish(runId, "needs_attention", "provider_unconfigured");
     }
-    if (kind === "bailian" && (isBailianPlanKey(feature.apiKey) || run.input.model !== QWEN_PLUS_MODEL)) {
+    if (kind === "bailian" && (!isBailianWritingKey(feature.apiKey) || !isBailianWritingModel(run.input.model)
+      || !await this.deps.store.bailianStorageReady?.())) {
       return this.finish(runId, "needs_attention", "provider_unconfigured");
     }
     const titleInput = titleInputOf(run);

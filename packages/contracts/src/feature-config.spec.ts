@@ -18,7 +18,11 @@ describe("feature config catalog", () => {
   it("offers only connected, project-approved models and keeps official voice on MiniMax unless explicitly enabled", () => {
     expect(FEATURE_CAPABILITIES.writing.find((item) => item.vendor === "bailian")).toMatchObject({
       connected: true,
-      models: [{ id: "qwen-plus", label: "通义千问-Plus" }],
+      models: [
+        { id: "qwen-plus", label: "通义千问-Plus" },
+        { id: "qwen4-max", label: "Qwen4-Max" },
+        { id: "qwen3.6-flash", label: "Qwen3.6-Flash" },
+      ],
     });
     expect(FEATURE_CAPABILITIES.storyboard.map((item) => item.vendor)).toEqual(["bailian", "openai", "google"]);
     expect(FEATURE_CAPABILITIES.storyboard.find((item) => item.vendor === "openai")?.models.map((item) => item.id)).toEqual(["gpt-image-2.5-sunburst"]);
@@ -36,6 +40,10 @@ describe("feature config catalog", () => {
   });
 
   it("uses the same channel catalog for writing choices, and never imports IDs from another route", () => {
+    const bailian = WRITING_MODEL_CHANNELS.bailian;
+    expect(FEATURE_CAPABILITIES.writing.find((slot) => slot.vendor === "bailian")?.models).toBe(bailian.models);
+    expect(writingModelOptions("bailian", bailian.id)).toBe(bailian.models);
+    expect(featureChoiceBlock({ feature: "writing", vendor: "bailian", model: "qwen4-max-preview" }).ok).toBe(false);
     const direct = WRITING_MODEL_CHANNELS.openai;
     expect(FEATURE_CAPABILITIES.writing.find((slot) => slot.vendor === "openai")?.models).toBe(direct.models);
     expect(writingModelOptions("openai", direct.id, ["deepseek-flash", "gpt-6.1-sol"])).toEqual([

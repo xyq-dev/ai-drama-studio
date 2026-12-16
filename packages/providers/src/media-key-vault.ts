@@ -5,14 +5,17 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
   MEDIA_KEY_SLOTS,
+  adminBailianSpeechUpdateSchema,
   adminMediaKeyUpdateSchema,
+  isBailianPlanKey,
+  type AdminBailianSpeechUpdate,
   type AdminMediaKeyUpdate,
   type MediaKeySlot,
 } from "@ai-drama/contracts";
-import type { RealMediaEnvironment } from "./real-media-runtime";
+import { safeBailianMediaWorkspace, type RealMediaEnvironment } from "./real-media-runtime";
 
 /**
- * Sibling encrypted vault for the three official media API keys.
+ * Sibling encrypted vault for the three official media API keys and optional dedicated Bailian speech.
  * Path: `<dirname(MODEL_ADMIN_CONFIG_PATH)>/media-keys.enc`, same MODEL_ADMIN_MASTER_KEY as writing models.
  * Per-slot managed flag: never-managed slots may fall back to process env; managed clear never falls back.
  */
@@ -22,6 +25,8 @@ const INITIALIZED = Buffer.from(`${FORMAT}.initialized\n`, "utf8");
 const MAX_BYTES = 64 * 1024;
 const SECRET_SCHEMA = z.string().min(8).max(512).regex(/^\S+$/u).nullable();
 const revisionSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const credentialVersion = z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/u);
+const auditSlots = [...MEDIA_KEY_SLOTS, "DASHSCOPE_TTS_API_KEY"] as const;
 const slotSchema = z
   .object({
     managed: z.boolean(),
@@ -37,6 +42,16 @@ const slotSchema = z
 const settingsSchema = z
   .object({
     revision: revisionSchema,
+    // Existing v1 documents have no version override or dedicated speech profile.
+    bailianMedia: z.object({
+      version: credentialVersion,
+      previous: z.object({ version: credentialVersion, apiKey: SECRET_SCHEMA.unwrap() }).strict().optional(),
+    }).strict().optional(),
+    bailianSpeech: z.object({
+      apiKey: adminBailianSpeechUpdateSchema.shape.apiKey,
+      workspaceId: adminBailianSpeechUpdateSchema.shape.workspaceId,
+      version: credentialVersion,
+    }).strict().optional(),
     slots: z
       .object({
         OPENAI_MEDIA_API_KEY: slotSchema,
@@ -55,7 +70,7 @@ const documentSchema = z
           .object({
             at: z.string().datetime(),
             action: z.literal("slot_updated"),
-            slot: z.enum(MEDIA_KEY_SLOTS),
+            slot: z.enum(auditSlots),
             revision: revisionSchema,
           })
           .strict(),
@@ -80,11 +95,13 @@ export interface ManagedMediaKeySlot {
 export interface ManagedMediaKeys {
   revision: number;
   slots: Record<MediaKeySlot, ManagedMediaKeySlot>;
+  bailianMedia?: { version: string; previous?: { version: string; apiKey: string } };
+  bailianSpeech?: { apiKey: string; workspaceId: string; version: string };
 }
 /** Server-only document. Never serialize into an HTTP response or log. */
 export interface ManagedMediaKeyDocument {
   saved: ManagedMediaKeys;
-  audit: Array<{ at: string; action: "slot_updated"; slot: MediaKeySlot; revision: number }>;
+  audit: Array<{ at: string; action: "slot_updated"; slot: (typeof auditSlots)[number]; revision: number }>;
 }
 
 export class MediaKeyConfigError extends Error {
@@ -153,15 +170,27 @@ export function applyManagedMediaKeys(
     if (entry.apiKey === null) delete result[slot];
     else result[slot] = entry.apiKey;
   }
+  if (managed.bailianMedia && managed.slots.DASHSCOPE_MEDIA_API_KEY.managed) {
+    result.DASHSCOPE_MEDIA_CREDENTIAL_VERSION = managed.bailianMedia.version;
+    if (managed.bailianMedia.previous) {
+      result.DASHSCOPE_MEDIA_PREVIOUS_API_KEY = managed.bailianMedia.previous.apiKey;
+      result.DASHSCOPE_MEDIA_PREVIOUS_CREDENTIAL_VERSION = managed.bailianMedia.previous.version;
+    }
+  }
+  if (managed.bailianSpeech) {
+    result.DASHSCOPE_TTS_API_KEY = managed.bailianSpeech.apiKey;
+    result.DASHSCOPE_TTS_WORKSPACE_ID = managed.bailianSpeech.workspaceId;
+    result.DASHSCOPE_TTS_CREDENTIAL_VERSION = managed.bailianSpeech.version;
+  }
   return result;
 }
 
 /** Effective presence for probes: managed key, or unmanaged env fallback. */
 export function mediaKeyPresent(managed: ManagedMediaKeys | null | undefined, slot: MediaKeySlot, environment: RealMediaEnvironment): boolean {
   const entry = managed?.slots[slot];
-  if (entry?.managed) return entry.apiKey !== null;
-  const value = environment[slot];
-  return typeof value === "string" && value.length >= 8 && value.length <= 512 && !/\s/.test(value);
+  const value = entry?.managed ? entry.apiKey : environment[slot];
+  return typeof value === "string" && value.length >= 8 && value.length <= 512 && !/\s/.test(value)
+    && (slot !== "DASHSCOPE_MEDIA_API_KEY" || !isBailianPlanKey(value));
 }
 
 /**
@@ -179,6 +208,12 @@ export class MediaKeyVault {
     this.file = resolve(options.path);
     this.masterKey = Buffer.from(options.masterKey);
     this.initial = checkedDocument({ saved: emptyManagedMediaKeys(), audit: [] });
+  }
+
+  /** Provisioning must not initialize or repair a missing vault even in plan mode. */
+  static async readExisting(options: { path: string; masterKey: Buffer }): Promise<ManagedMediaKeys> {
+    if (process.platform === "win32" || !isAbsolute(options.path) || options.masterKey.length !== 32) throw storageError();
+    return (await new MediaKeyVault(options).read()).saved;
   }
 
   static async open(options: { path: string; masterKey: Buffer }): Promise<MediaKeyVault> {
@@ -392,28 +427,61 @@ export class MediaKeyVault {
     return run;
   }
 
-  async updateSlot(body: AdminMediaKeyUpdate): Promise<ManagedMediaKeyDocument> {
+  async updateSlot(body: AdminMediaKeyUpdate, env: RealMediaEnvironment = {}): Promise<ManagedMediaKeyDocument> {
     const parsed = adminMediaKeyUpdateSchema.safeParse(body);
     if (!parsed.success) throw inputError();
     const input = parsed.data;
-    return this.locked(async (doc) => {
-      if (doc.saved.revision !== input.expectedRevision) {
-        throw new MediaKeyConfigError(409, "ADMIN_CONFIG_CONFLICT", "媒体密钥已更新，请重新读取后再保存。");
-      }
-      if (input.expectedRevision === Number.MAX_SAFE_INTEGER) throw storageError();
-      const slot = doc.saved.slots[input.slot];
+    return this.update(input.expectedRevision, input.slot, (saved) => {
+      const slot = saved.slots[input.slot];
       if (input.secretAction === "replace") {
+        if (input.slot === "DASHSCOPE_MEDIA_API_KEY") {
+          const previous = applyManagedMediaKeys(env, saved);
+          // Frozen jobs must never send with a replacement credential under an old version.
+          // Only retain a prior managed key for polling. Do not import process secrets.
+          if (previous.DASHSCOPE_MEDIA_API_KEY !== input.apiKey) {
+            const version = previous.DASHSCOPE_MEDIA_CREDENTIAL_VERSION ?? "v1";
+            saved.bailianMedia = {
+              version: "admin-" + randomUUID(),
+              ...(slot.apiKey && !isBailianPlanKey(slot.apiKey) ? { previous: { version, apiKey: slot.apiKey } } : {}),
+            };
+          }
+        }
         slot.managed = true;
         slot.apiKey = input.apiKey!;
       } else if (input.secretAction === "clear") {
+        if (input.slot === "DASHSCOPE_MEDIA_API_KEY") delete saved.bailianMedia;
         slot.managed = true;
         slot.apiKey = null;
       }
-      // keep: leave slot as-is (still bumps revision so CAS advances and clients resync).
+    });
+  }
+
+  async updateBailianSpeech(body: AdminBailianSpeechUpdate, env: RealMediaEnvironment = {}): Promise<ManagedMediaKeyDocument> {
+    const parsed = adminBailianSpeechUpdateSchema.safeParse(body);
+    if (!parsed.success) throw inputError();
+    const { expectedRevision, apiKey, workspaceId } = parsed.data;
+    return this.update(expectedRevision, "DASHSCOPE_TTS_API_KEY", (saved) => {
+      const previous = applyManagedMediaKeys(env, saved);
+      if (!safeBailianMediaWorkspace(previous, workspaceId)) throw inputError();
+      const same = previous.DASHSCOPE_TTS_API_KEY === apiKey && previous.DASHSCOPE_TTS_WORKSPACE_ID === workspaceId;
+      saved.bailianSpeech = {
+        apiKey, workspaceId,
+        version: same ? previous.DASHSCOPE_TTS_CREDENTIAL_VERSION ?? "v1" : "admin-" + randomUUID(),
+      };
+    });
+  }
+
+  private update(expectedRevision: number, slot: (typeof auditSlots)[number], change: (saved: ManagedMediaKeys) => void) {
+    return this.locked(async (doc) => {
+      if (doc.saved.revision !== expectedRevision) {
+        throw new MediaKeyConfigError(409, "ADMIN_CONFIG_CONFLICT", "媒体密钥已更新，请重新读取后再保存。");
+      }
+      if (expectedRevision === Number.MAX_SAFE_INTEGER) throw storageError();
+      change(doc.saved);
       doc.saved.revision += 1;
       doc.audit = [
         ...doc.audit,
-        { action: "slot_updated" as const, slot: input.slot, revision: doc.saved.revision, at: new Date().toISOString() },
+        { action: "slot_updated" as const, slot, revision: doc.saved.revision, at: new Date().toISOString() },
       ].slice(-50);
       await this.persist(doc);
       return structuredClone(doc);
