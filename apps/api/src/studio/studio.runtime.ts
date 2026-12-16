@@ -57,6 +57,7 @@ import { StorageSettingsService } from "../admin/storage-settings.service";
 import { VimaxPlanningService } from "./vimax-planning.service";
 import { RealMediaService } from "./real-media.service";
 import { SpeechService } from "./speech.service";
+import { LocalSpeech } from "./local-speech";
 import { VoiceComposeService } from "./voice-compose.service";
 import { AssetUploadService } from "./asset-upload.service";
 import { FilmProductionService } from "./film-production.service";
@@ -442,7 +443,8 @@ export class StudioRuntime implements OnModuleDestroy {
         readUpload: (asset, scope) => readVerifiedUploadObject(objectStore, asset, scope),
       },
     });
-    const speech = new SpeechService({ workspaceId, store: speechStore, batchStore: new PostgresSpeechBatchStore(pool, jobs), generation: null });
+    const speech = new SpeechService({ workspaceId, store: speechStore, batchStore: new PostgresSpeechBatchStore(pool, jobs),
+      local: LocalSpeech.fromEnv(env, siteLoginValid), generation: null });
     const voiceCompose = new VoiceComposeService({ workspaceId,
       enabled: realComposeAllowed && env.M4_LOCAL_COMPOSE_ENABLED && Boolean(composeObjectDir), jobs,
       store: new PostgresVoiceComposeStore(pool, jobs), speech: speechStore });

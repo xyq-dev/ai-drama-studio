@@ -5,8 +5,10 @@ import { DomainError, SpeechAudioOverflowError } from "@ai-drama/domain";
 import { PersistenceError, type SpeechPersistence, type SpeechBatchPersistence } from "@ai-drama/database";
 import type { StudioContext } from "./studio.service";
 import { SpeechBatchService } from "./speech-batch.service";
+import { ownerAccountFilter } from "../auth/creator-access";
+import { LocalSpeech } from "./local-speech";
 
-export interface SpeechServiceDependencies { workspaceId: string; store: SpeechPersistence; generation: SpeechGenerationPort | null; batchStore?: SpeechBatchPersistence }
+export interface SpeechServiceDependencies { local?: LocalSpeech; workspaceId: string; store: SpeechPersistence; generation: SpeechGenerationPort | null; batchStore?: SpeechBatchPersistence }
 export interface SpeechResult { status: number; body: unknown }
 const ERRORS: Record<string, { status: number; message: string }> = {
   SPEECH_DISABLED: { status: 409, message: "配音服务暂未启用，请联系管理员。这是服务尚未配置，不是这次任务失败，配置完成前请不要反复点击生成配音。" },
@@ -86,6 +88,21 @@ function body<T>(schema: z.ZodType<T>, value: unknown, maximumBytes = SPEECH_MAX
 /** Business orchestration only. Real paid submissions belong to the injected existing-Job port. */
 export class SpeechService {
   constructor(private readonly deps: SpeechServiceDependencies) {}
+  // Local WAV previews need project ownership, not the optional paid-media draft tables.
+  private localRequest(projectId: string, work: (engine: LocalSpeech, accountId: string) => Promise<SpeechResult>) {
+    return this.access(async () => {
+      const accountId = ownerAccountFilter();
+      if (!accountId) return failure("NOT_FOUND");
+      await this.deps.store.requireProject(this.deps.workspaceId, projectId, true);
+      return work(this.deps.local ?? new LocalSpeech(), accountId);
+    }, false);
+  }
+  localCatalog(projectId: string) {
+    return this.localRequest(projectId, (engine, accountId) => engine.catalog(accountId));
+  }
+  localGenerate(projectId: string, raw: unknown, signal?: AbortSignal) {
+    return this.localRequest(projectId, (engine) => engine.generate(raw, signal));
+  }
   private batch(): SpeechBatchService {
     if (!this.deps.batchStore) throw new PersistenceError("SPEECH_BATCH_STORAGE_UNAVAILABLE", "Batch store is not configured");
     return new SpeechBatchService({ workspaceId: this.deps.workspaceId, store: this.deps.batchStore, speech: this.deps.store, generation: this.deps.generation });

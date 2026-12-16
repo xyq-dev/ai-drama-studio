@@ -105,7 +105,7 @@ describe("creator shot board", () => {
     fireEvent.click(screen.getByRole("button", { name: /03 红色信封/ }));
     fireEvent.click(screen.getByRole("button", { name: "剧本" }));
     await screen.findByText("还没有分集。");
-    fireEvent.click(screen.getByRole("button", { name: "分镜与配音" }));
+    fireEvent.click(screen.getByRole("button", { name: "分镜" }));
     expect(screen.getByRole("button", { name: /03 红色信封/ }).getAttribute("aria-current")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "完整剧本" }));
     const dialog = await screen.findByRole("dialog", { name: "完整剧本" });

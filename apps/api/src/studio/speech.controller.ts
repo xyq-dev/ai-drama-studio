@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Inject, Param, Post, Put, Query, Res } from "@nestjs/common";
+import { Body, Controller, Get, Headers, Inject, Param, Post, Put, Query, Res, StreamableFile } from "@nestjs/common";
 import { PersistenceError, storeActorId } from "@ai-drama/database";
 import { createTraceId, type StudioContext } from "./studio.service";
 import type { SpeechResult, SpeechService } from "./speech.service";
@@ -32,6 +32,22 @@ export class SpeechController {
   @Post("speech-batches/:batchId/cancel")
   cancelBatch(@Param("batchId", UUID_PIPE) id: string, @Body() body: unknown, @Res({ passthrough: true }) res: Response,
     @Headers("idempotency-key") key?: string, @Headers("x-trace-id") trace?: string) { return this.send(res, this.speech.batchCancel(id, body, this.context(key, trace))); }
+  @Get("projects/:projectId/local-speech")
+  localCatalog(@Param("projectId", UUID_PIPE) id: string, @Res({ passthrough: true }) res: Response) {
+    return this.send(res, this.speech.localCatalog(id));
+  }
+  @Post("projects/:projectId/local-speech")
+  async localGenerate(@Param("projectId", UUID_PIPE) id: string, @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response & { once(event: "close", cb: () => void): void }) {
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+    const output = await this.send(res, this.speech.localGenerate(id, body, controller.signal));
+    if (!Buffer.isBuffer(output)) return output;
+    res.setHeader("Content-Type", "audio/wav");
+    res.setHeader("Content-Length", String(output.length));
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    return new StreamableFile(output);
+  }
   @Get("projects/:projectId/speech-capabilities")
   capabilities(@Param("projectId", UUID_PIPE) projectId: string, @Res({ passthrough: true }) res: Response) {
     return this.send(res, this.speech.capabilities(projectId));

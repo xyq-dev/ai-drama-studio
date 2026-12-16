@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { DubbingDirector } from "./dubbing-director";
 import { CreatorShell } from "./creator-shell";
 import { BoardLibrary } from "./board-library";
 import { BoardFrames, BoardHeader, BoardIcon, type BoardView } from "./board-navigation";
@@ -124,7 +125,7 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
     if (initial) return;
     const params = new URLSearchParams(window.location.search);
     const page = params.get("view");
-    if (page === "script" || page === "cast") setView(page);
+    if (page === "script" || page === "cast" || page === "dubbing") setView(page);
     setSelectedId(params.get("shot") ?? "");
   }, [initial]);
 
@@ -432,6 +433,12 @@ export function CreatorShotBoard({ projectId, initial, load, renderVoiceEditor }
     setSpeakerId(selected?.lines.find(line => line.speakerId)?.speakerId || speakers[0]?.[0] || "");
     setSettingsNotice(null);
     setSettingsOpen(true);
+  }
+
+  if (view === "dubbing") {
+    return <DubbingDirector key={projectId + ":" + selected?.episodeId} projectId={projectId}
+      board={board} selected={selected} error={error} onView={changeView} onShot={setSelectedId}
+      onRetry={() => { setError(null); setReloadKey(n => n + 1); }} />;
   }
 
   return (
