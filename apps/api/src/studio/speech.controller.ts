@@ -32,16 +32,17 @@ export class SpeechController {
   @Post("speech-batches/:batchId/cancel")
   cancelBatch(@Param("batchId", UUID_PIPE) id: string, @Body() body: unknown, @Res({ passthrough: true }) res: Response,
     @Headers("idempotency-key") key?: string, @Headers("x-trace-id") trace?: string) { return this.send(res, this.speech.batchCancel(id, body, this.context(key, trace))); }
-  @Get("projects/:projectId/local-speech")
-  localCatalog(@Param("projectId", UUID_PIPE) id: string, @Res({ passthrough: true }) res: Response) {
-    return this.send(res, this.speech.localCatalog(id));
+  @Get("projects/:projectId/bailian-speech")
+  bailianCatalog(@Param("projectId", UUID_PIPE) id: string, @Res({ passthrough: true }) res: Response) {
+    return this.send(res, this.speech.bailianCatalog(id));
   }
-  @Post("projects/:projectId/local-speech")
-  async localGenerate(@Param("projectId", UUID_PIPE) id: string, @Body() body: unknown,
-    @Res({ passthrough: true }) res: Response & { once(event: "close", cb: () => void): void }) {
+  @Post("projects/:projectId/bailian-speech")
+  async bailianGenerate(@Param("projectId", UUID_PIPE) id: string, @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response & { once(event: "close", cb: () => void): void },
+    @Headers("idempotency-key") key?: string) {
     const controller = new AbortController();
     res.once("close", () => controller.abort());
-    const output = await this.send(res, this.speech.localGenerate(id, body, controller.signal));
+    const output = await this.send(res, this.speech.bailianGenerate(id, body, key, controller.signal));
     if (!Buffer.isBuffer(output)) return output;
     res.setHeader("Content-Type", "audio/wav");
     res.setHeader("Content-Length", String(output.length));

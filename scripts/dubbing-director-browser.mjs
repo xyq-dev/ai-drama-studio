@@ -79,15 +79,33 @@ const list = items => ({ items, nextCursor: null });
 let accountId = randomUUID();
 let enabled = true;
 let failOnceFor;
-// Use the real catalog, request validator and WAV checks with only the CPU engine replaced.
+// The browser, catalog, validators and production SSE parser are real. Stub only storage and cloud transport.
 const apiRequire = createRequire(resolve("apps/api/package.json"));
-const { LocalSpeech } = apiRequire("tsx/cjs/api").require(resolve("apps/api/src/studio/local-speech.ts"), import.meta.url);
-const local = new LocalSpeech(async job => {
-  if (job.probe) return Buffer.from("ready");
-  return wav(job.text === dialogue[12][2] ? 2480 : 620, 7);
+const loadStudio = file => apiRequire("tsx/cjs/api").require(resolve("apps/api/src/studio", file + ".ts"), import.meta.url);
+const { BailianSpeech } = loadStudio("bailian-speech");
+const { renderBailianTts } = loadStudio("bailian-tts-transport");
+const requestIds = new Set();
+const sends = [];
+const cloud = new BailianSpeech({
+  reserve: async () => async () => {},
+  render: (input, signal) => renderBailianTts({ workspaceId: "ws-offline", apiKey: randomUUID() }, input, signal,
+    async (url, init) => {
+      assert.equal(new URL(url).hostname, "ws-offline.cn-beijing.maas.aliyuncs.com");
+      const payload = JSON.parse(init.body);
+      assert.equal(payload.model, "qwen-audio-3.1-tts-plus");
+      assert.equal(payload.input.voice, input.voiceId);
+      assert.equal(payload.input.rate, input.speed);
+      assert.equal(payload.input.instruction, input.instruction);
+      sends.push(payload.input);
+      const audio = wav(input.text === dialogue[12][2] ? 2480 : 620, 7).subarray(44).toString("base64");
+      const event = output => "event:result\ndata:" + JSON.stringify({ output }) + "\n\n";
+      return new Response(event({ type: "sentence-synthesis", audio: { data: audio }, finish_reason: "null" })
+        + event({ finish_reason: "stop" }), { headers: { "Content-Type": "text/event-stream" } });
+    }),
 });
-const disabled = new LocalSpeech();
-const { voices } = (await local.catalog(accountId)).body;
+const disabled = new BailianSpeech();
+const { voices } = (await cloud.catalog(accountId)).body;
+assert.equal(voices.length, 4);
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, origin).pathname.replace(/^\/api\/v1/, "");
   function send(data, status = 200, type = "application/json") {
@@ -98,25 +116,30 @@ const server = createServer(async (req, res) => {
   try {
     if (!req.headers.cookie?.includes("ads_session=" + session)) return send({ error: { code: "AUTH_REQUIRED" } }, 401);
     if (req.method === "POST") {
-      assert.equal(path, projectPath + "/local-speech");
+      assert.equal(path, projectPath + "/bailian-speech");
       assert.equal(req.headers["x-csrf-token"], csrf);
       assert(enabled);
+      const key = req.headers["idempotency-key"];
+      assert.match(key, /^[a-f0-9-]{36}$/);
+      assert(!requestIds.has(key));
+      requestIds.add(key);
       let raw = "";
       for await (const part of req) raw += part;
       const body = JSON.parse(raw);
       assert(voices.some(v => v.voiceId === body.voiceId));
-      if (body.sample) assert.deepEqual(Object.keys(body).sort(), ["sample", "voiceId"]);
+      assert.equal(body.confirmed, true);
+      if (body.sample) assert.deepEqual(Object.keys(body).sort(), ["confirmed", "sample", "voiceId"]);
       else {
-        assert.deepEqual(Object.keys(body).sort(), ["speed", "text", "voiceId"]);
+        assert.deepEqual(Object.keys(body).sort(), ["confirmed", ...(body.instruction ? ["instruction"] : []), "speed", "text", "voiceId"]);
         assert(dialogue.some(([, , text]) => text === body.text));
         assert(body.speed >= 0.7 && body.speed <= 1.4);
       }
       posts.push(body);
       if (failOnceFor && body.text === failOnceFor) {
         failOnceFor = undefined;
-        return send({ error: { code: "LOCAL_SPEECH_BUSY", message: "合成繁忙，请稍后重试。" } }, 429);
+        return send({ error: { code: "BAILIAN_SPEECH_BUSY", message: "合成繁忙，请稍后重试。" } }, 429);
       }
-      const generated = await local.generate(body);
+      const generated = await cloud.generate(body, { actorId: "creator:" + accountId, projectId: project.id, key });
       assert.equal(generated.status, 200);
       return send(generated.body, 200, "audio/wav");
     }
@@ -138,7 +161,7 @@ const server = createServer(async (req, res) => {
     if (path === projectPath + "/voice-bindings") return send(list(people.map((p, i) => ({
       speakerId: p.id, currentRevision: { id: p.binding, name: voices[i].name },
     }))));
-    if (path === projectPath + "/local-speech") return send((await (enabled ? local : disabled).catalog(accountId)).body);
+    if (path === projectPath + "/bailian-speech") return send((await (enabled ? cloud : disabled).catalog(accountId)).body);
     for (const s of shots) {
       if (path === "/shot-revisions/" + s.source.currentRevisionId + "/speech-plan") {
         return send({ projectId: project.id, shotRevisionId: s.source.currentRevisionId, currentRevision: s.plan });
@@ -218,12 +241,26 @@ try {
   assert.equal(await speed.inputValue(), "1.12");
   await button("AI 推荐").click();
   await dialog.getByText("按角色资料和表演要求匹配。", { exact: false }).waitFor();
-  const voice = dialog.getByRole("radio", { name: /清亮女声/ });
+  const voice = dialog.getByRole("radio", { name: /龙安灵心/ });
   assert(await voice.isChecked());
-  await button("试听清亮女声").click();
-  await button("停止试听清亮女声").waitFor();
-  await button("试听清亮女声").waitFor();
-  assert.deepEqual(posts, [{ voiceId: "kokoro:zf_005", sample: true }]);
+  // Declining a paid sample must leave both the application endpoint and provider untouched.
+  assert.equal(posts.length, 0);
+  let notice = "";
+  page.once("dialog", async modal => { notice = modal.message(); await modal.dismiss(); });
+  await button("试听龙安灵心").click();
+  await button("试听龙安灵心").waitFor();
+  assert.match(notice, /阿里云百炼/);
+  assert.match(notice, /1\.40/);
+  assert.equal(posts.length, 0);
+  page.once("dialog", modal => modal.accept());
+  await button("试听龙安灵心").click();
+  await button("停止试听龙安灵心").waitFor();
+  await button("试听龙安灵心").waitFor();
+  assert.deepEqual(posts, [{ voiceId: "longanlingxin_v3.1", sample: true, confirmed: true }]);
+  await button("试听龙安灵心").click();
+  await button("停止试听龙安灵心").waitFor();
+  await button("停止试听龙安灵心").click();
+  assert.equal(posts.length, 1);
   await button("选择音色").click();
   await dialog.waitFor({ state: "hidden" });
 
@@ -232,7 +269,8 @@ try {
   assert.equal(posts.length, 1);
   await button("开始生成本句").click();
   await button("返回试听").click();
-  assert.deepEqual(posts[1], { voiceId: "kokoro:zf_005", text: dialogue[12][2], speed: 1.12 });
+  assert.deepEqual(posts[1], { voiceId: "longanlingxin_v3.1", text: dialogue[12][2], speed: 1.12, instruction, confirmed: true });
+  assert.equal(sends[1].instruction, instruction);
   await button("一键配音").click();
   await button("开始生成本句").waitFor();
   await snapshot("single");
@@ -262,7 +300,7 @@ try {
   await assertCurrentLine();
   await snapshot("desktop");
   await button("AI 推荐").click();
-  await dialog.getByRole("radio", { name: /清亮女声/ }).waitFor();
+  await dialog.getByRole("radio", { name: /龙安灵心/ }).waitFor();
   await snapshot("recommend");
   await button("取消").click();
   await button("一键配音").click();
@@ -287,7 +325,7 @@ try {
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await snapshot("mobile-editor");
   await button("AI 推荐").click();
-  await dialog.getByRole("radio", { name: /清亮女声/ }).waitFor();
+  await dialog.getByRole("radio", { name: /龙安灵心/ }).waitFor();
   await snapshot("mobile-recommend");
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
@@ -348,7 +386,7 @@ try {
   assert(await button("AI 推荐").isDisabled());
   await snapshot("disabled");
   await button("一键配音").click();
-  await dialog.getByText("站内语音引擎未启用，可导入录音。").waitFor();
+  await dialog.getByText("阿里云百炼配音未启用，可导入录音。").waitFor();
   assert.equal(await button("开始生成本句").count(), 0);
   await button("关闭").click();
   accountId = randomUUID();
@@ -367,8 +405,10 @@ try {
   await button("移除 A 版").click();
   await page.getByText(/已采用\s*12\s*\/\s*20/).waitFor();
   assert.equal(posts.length, 10);
+  assert.equal(sends.length, 9);
+  assert.equal(requestIds.size, posts.length);
   assert.deepEqual(errors, []);
-  console.log("Dubbing browser checks passed. Synthetic local-speech requests:", posts.length);
+  console.log("Dubbing browser checks passed. Offline Bailian requests:", posts.length);
 } catch (e) {
   if (page && !page.isClosed()) {
     console.error(await page.locator("body").innerText({ timeout: 2500 }).catch(() => ""));

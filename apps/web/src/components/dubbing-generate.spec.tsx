@@ -1,22 +1,23 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../lib/studio-client";
 import type { BoardLine } from "../lib/creator-board";
-import { synthesizeLocal } from "../lib/local-speech";
+import { synthesizeBailian } from "../lib/bailian-speech";
 import { DubbingGenerate } from "./dubbing-generate";
 
-vi.mock("../lib/local-speech", async original => ({
-  ...await original<typeof import("../lib/local-speech")>(),
-  synthesizeLocal: vi.fn(),
+vi.mock("../lib/bailian-speech", async original => ({
+  ...await original<typeof import("../lib/bailian-speech")>(),
+  synthesizeBailian: vi.fn(),
 }));
-const synth = vi.mocked(synthesizeLocal);
-const wav = new Blob(["offline-fixture"], { type: "audio/wav" });
+const synth = vi.mocked(synthesizeBailian);
+const wav = new Blob(["cloud-fixture"], { type: "audio/wav" });
 const cue = (key: string): BoardLine => ({
   key, lineId: key, lineInputRevisionId: "rev-" + key, episodeId: "episode", shotRevisionId: "shot",
   speakerId: "cast", speakerName: "阿满", text: "台词" + key, delivery: "", assetId: null, durationMs: null, status: "missing",
 });
 const line = cue("1"), other = cue("2");
-const option = { voiceId: "kokoro:zf_005", voiceName: "清亮女声", speed: 1.12, hasAudio: false, full: false };
+const option = { voiceId: "longanlingxin_v3.1", voiceName: "龙安灵心", speed: 1.12, instruction: "语气急促", hasAudio: false, full: false };
 function fixture() {
   return {
     projectId: "project", line, lines: [line, other], available: true,
@@ -33,12 +34,12 @@ function defer<T>() {
 }
 
 beforeEach(() => { synth.mockReset().mockResolvedValue(wav); });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 describe("dubbing generation dialog", () => {
   it("opens without starting inference, explains disabled state and blocks a third take", async () => {
     const props = fixture();
     const view = render(<DubbingGenerate {...props} available={false} />);
-    expect(screen.getByText(/本地配音暂未启用/)).toBeTruthy();
+    expect(screen.getByText(/阿里云百炼配音未启用/)).toBeTruthy();
     expect(screen.queryByText("开始生成本句")).toBeNull();
     props.settings.mockReturnValue({ ...option, full: true, hasAudio: true });
     view.rerender(<DubbingGenerate {...props} />);
@@ -48,9 +49,14 @@ describe("dubbing generation dialog", () => {
     view.rerender(<DubbingGenerate {...props} />);
     expect(screen.getByText(/保留已有录音/)).toBeTruthy();
     expect(synth).not.toHaveBeenCalled();
+    expect(screen.getByText("台词共 5 个计费字符")).toBeTruthy();
+    expect(screen.getByText("预计费用 <¥0.01")).toBeTruthy();
+    expect(screen.getByText(/台词和表演指令发送至阿里云百炼/)).toBeTruthy();
+    expect(screen.getByText(/¥1.40/)).toBeTruthy();
     click("开始生成本句");
     await screen.findByText("生成完成");
-    expect(synth).toHaveBeenCalledExactlyOnceWith("project", { voiceId: option.voiceId, text: line.text, speed: option.speed }, expect.any(AbortSignal));
+    expect(synth).toHaveBeenCalledExactlyOnceWith("project",
+      { voiceId: option.voiceId, text: line.text, speed: option.speed, instruction: option.instruction, confirmed: true }, expect.any(AbortSignal));
     expect(props.onGenerated).toHaveBeenCalledExactlyOnceWith(line, wav);
     click("返回试听");
     expect(props.onClose).toHaveBeenCalledOnce();
@@ -66,6 +72,7 @@ describe("dubbing generation dialog", () => {
     click("本集缺音");
     expect(screen.getByText("已有录音 2 句")).toBeTruthy();
     expect(screen.getByText("另有 3 句将跳过")).toBeTruthy();
+    expect(screen.getByText("台词共 10 个计费字符")).toBeTruthy();
     expect(screen.getByText(/请先分配音色/)).toBeTruthy();
     expect(synth).not.toHaveBeenCalled();
     click("开始生成 2 句");
@@ -79,6 +86,8 @@ describe("dubbing generation dialog", () => {
   });
 
   it("aborts on stop, discards a late response, and resumes only unsaved lines", async () => {
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    vi.stubGlobal("confirm", confirm);
     const props = fixture(), pending = defer<Blob>();
     synth.mockResolvedValueOnce(wav).mockImplementationOnce(() => pending.promise);
     render(<DubbingGenerate {...props} />);
@@ -91,6 +100,9 @@ describe("dubbing generation dialog", () => {
     await screen.findByText("已停止");
     expect(props.onGenerated).toHaveBeenCalledOnce();
     click("继续生成 1 句");
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("重复费用"));
+    expect(synth).toHaveBeenCalledTimes(2);
+    click("继续生成 1 句");
     await screen.findByText("生成完成");
     expect(synth.mock.calls.map(([, input]) => "text" in input && input.text)).toEqual(["台词1", "台词2", "台词2"]);
     expect(props.onGenerated).toHaveBeenCalledTimes(2);
@@ -98,7 +110,7 @@ describe("dubbing generation dialog", () => {
 
   it("stops on failed inference, awaits explicit retry and retries persistence using the same blob", async () => {
     const props = fixture();
-    synth.mockRejectedValueOnce(new Error("引擎忙"));
+    synth.mockRejectedValueOnce(new ApiError(429, "BAILIAN_SPEECH_BUSY", "引擎忙"));
     props.onGenerated.mockRejectedValueOnce(new Error("存储已满"));
     render(<DubbingGenerate {...props} />);
     click("开始生成本句");
@@ -111,6 +123,28 @@ describe("dubbing generation dialog", () => {
     expect(synth).toHaveBeenCalledTimes(2);
     expect(props.onGenerated).toHaveBeenCalledTimes(2);
     expect(props.onGenerated.mock.calls[0]![1]).toBe(props.onGenerated.mock.calls[1]![1]);
+  });
+
+  it("requires explicit reauthorization after an ambiguous outcome and blocks duplicate or over-limit submissions", async () => {
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    vi.stubGlobal("confirm", confirm);
+    synth.mockRejectedValueOnce(new ApiError(502, "BAILIAN_SPEECH_UNKNOWN", "未收到录音"))
+      .mockRejectedValueOnce(new ApiError(409, "BAILIAN_SPEECH_DUPLICATE", "请勿重复提交"))
+      .mockRejectedValueOnce(new ApiError(429, "BAILIAN_SPEECH_LIMIT", "额度不足"));
+    const ui = render(<DubbingGenerate {...fixture()} />);
+    click("开始生成本句");
+    await screen.findByText("未收到录音");
+    click("继续生成 1 句");
+    expect(synth).toHaveBeenCalledOnce();
+    click("继续生成 1 句");
+    await screen.findByText("请勿重复提交");
+    expect(button("继续生成 1 句").disabled).toBe(true);
+    ui.unmount();
+    render(<DubbingGenerate {...fixture()} />);
+    click("开始生成本句");
+    await screen.findByText("额度不足");
+    expect(button("继续生成 1 句").disabled).toBe(true);
+    expect(synth).toHaveBeenCalledTimes(3);
   });
 
   it("does not attach a delayed response to different settings or a different project", async () => {

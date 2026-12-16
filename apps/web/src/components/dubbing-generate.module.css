@@ -55,6 +55,8 @@
 .line p, .queue p { width: 100%; white-space: pre-wrap; }
 .line strong { font-size: 17px; }
 .progress span, .price span, .line span, .queue span { font-size: 14px; color: var(--studio-muted); }
+.quote { display: grid; gap: 5px; font-size: 14px; color: var(--studio-muted); }
+.price strong { color: var(--studio-text); font-size: 16px; }
 .progress progress { width: 100%; height: 8px; accent-color: var(--studio-accent); }
 .warning { background: var(--studio-warning-bg); color: var(--studio-warning); }
 .warning[role="alert"] { background: var(--studio-error-bg); color: var(--studio-error); }

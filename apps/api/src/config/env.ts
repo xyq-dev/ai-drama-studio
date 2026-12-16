@@ -3,7 +3,9 @@ import { loadMediaArchiveEnvironment, RealMediaEnvironmentError, type RealMediaE
 
 const apiEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
-  LOCAL_SPEECH_ENABLED: z.enum(["true", "false"]).default("false"),
+  BAILIAN_TTS_ENABLED: z.enum(["true", "false"]).default("false"),
+  BAILIAN_TTS_ALLOW_PRODUCTION: z.enum(["true", "false"]).default("false"),
+  BAILIAN_TTS_MAX_CALLS_PER_DAY: z.coerce.number().int().min(1).max(10000).default(100),
   BIND_HOST: z.string().min(1).default("127.0.0.1"),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   DATABASE_URL: z.string().min(1),
@@ -58,10 +60,12 @@ export class EnvValidationError extends Error {
 }
 
 export interface ApiEnv {
-  /** Optional, process-only local speech renderer. Never enables a paid channel. */
-  LOCAL_SPEECH_ENABLED?: boolean;
-  LOCAL_SPEECH_PYTHON?: string;
-  LOCAL_SPEECH_MODEL_DIR?: string;
+  /** Independently gated, process-only cloud dubbing. No legacy media or writing key fallback. */
+  BAILIAN_TTS_ENABLED?: boolean;
+  BAILIAN_TTS_ALLOW_PRODUCTION?: boolean;
+  BAILIAN_TTS_API_KEY?: string;
+  BAILIAN_TTS_WORKSPACE_ID?: string;
+  BAILIAN_TTS_MAX_CALLS_PER_DAY?: number;
   STORAGE_SETTINGS_ENABLED?: string;
   STORAGE_SETTINGS_KEY?: string;
   STORAGE_SETTINGS_ALLOWED_ENDPOINTS?: string;
@@ -152,12 +156,12 @@ export interface ApiEnv {
 
 /** Provider secrets and endpoints are accepted only from the process environment. */
 /**
- * The retired providers' variables (DASHSCOPE_*, BAILIAN_*, QWEN_*) are not read at all, and neither are DEEPSEEK_*:
+ * Retired writing variables (DASHSCOPE_*, legacy BAILIAN_*, QWEN_*) are not read at all, and neither are DEEPSEEK_*:
  * DeepSeek is configured in the model console only, so a key left in an environment file from before the retirement is
  * never used again.
  */
 const PROCESS_ONLY_KEYS = [
-  "LOCAL_SPEECH_PYTHON", "LOCAL_SPEECH_MODEL_DIR",
+  "BAILIAN_TTS_API_KEY", "BAILIAN_TTS_WORKSPACE_ID",
   "FILM_VISION_MODELS", "FILM_MEDIA_WORK_DIR", "FILM_MEDIA_WORKER_ROOT",
   "STORAGE_SETTINGS_ENABLED", "STORAGE_SETTINGS_KEY", "STORAGE_SETTINGS_ALLOWED_ENDPOINTS",
   "OPENAI_API_KEY",
@@ -250,7 +254,9 @@ export function loadApiEnv(
 ): ApiEnv {
   const parsed = apiEnvSchema.safeParse({
     ...pickEnv(processEnv, fileEnv),
-    LOCAL_SPEECH_ENABLED: processEnv.LOCAL_SPEECH_ENABLED,
+    BAILIAN_TTS_ENABLED: processEnv.BAILIAN_TTS_ENABLED,
+    BAILIAN_TTS_ALLOW_PRODUCTION: processEnv.BAILIAN_TTS_ALLOW_PRODUCTION,
+    BAILIAN_TTS_MAX_CALLS_PER_DAY: processEnv.BAILIAN_TTS_MAX_CALLS_PER_DAY,
     // A release directory's .env must never authorize paid production execution.
     TITLE_WRITING_ALLOW_PRODUCTION: processEnv.TITLE_WRITING_ALLOW_PRODUCTION,
     VIMAX_ALLOW_PRODUCTION: processEnv.VIMAX_ALLOW_PRODUCTION,
@@ -283,7 +289,8 @@ export function loadApiEnv(
     ...(defaultProvider === "openai" || defaultProvider === "anthropic" || defaultProvider === "deepseek" ? { TITLE_WRITING_DEFAULT_PROVIDER: defaultProvider } : {}),
     ...(defaultProvider === "qwen" ? { TITLE_WRITING_RETIRED_DEFAULT_PROVIDER: defaultProvider } : {}),
     ...processOnly,
-    LOCAL_SPEECH_ENABLED: parsed.data.LOCAL_SPEECH_ENABLED === "true",
+    BAILIAN_TTS_ENABLED: parsed.data.BAILIAN_TTS_ENABLED === "true",
+    BAILIAN_TTS_ALLOW_PRODUCTION: parsed.data.BAILIAN_TTS_ALLOW_PRODUCTION === "true",
     S3_FORCE_PATH_STYLE: parsed.data.S3_FORCE_PATH_STYLE === "true",
     M3_MOCK_IMAGE_ENABLED: parsed.data.M3_MOCK_IMAGE_ENABLED === "true",
     M3_MOCK_AV_ENABLED: parsed.data.M3_MOCK_AV_ENABLED === "true",

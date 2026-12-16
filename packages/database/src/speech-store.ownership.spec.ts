@@ -9,7 +9,7 @@ import type { DatabasePool, JobPersistenceService } from "./job-service";
  * Migration 20261118000100_creator_account_plan (not executed by this PR against any shared DB).
  */
 describe("speech-store ownership filter wiring", () => {
-  it("requires an effective owner predicate for local speech, even when project ownership is not installed", async () => {
+  it("requires an effective owner predicate for cloud dubbing, even when project ownership is not installed", async () => {
     const owner = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
     const query = vi.fn(async (_sql: string, _values?: unknown[]) => ({ rows: [] as unknown[] }));
     const client = { query, release: vi.fn() };

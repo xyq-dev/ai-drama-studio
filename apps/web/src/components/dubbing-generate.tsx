@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { bailianBillableCharacters, bailianPriceLabel } from "@ai-drama/contracts";
+import { ApiError } from "../lib/studio-client";
 import type { BoardLine } from "../lib/creator-board";
-import { localSpeechIssue, synthesizeLocal } from "../lib/local-speech";
+import { BAILIAN_PRICE_NOTE, bailianChargeUncertain, bailianSpeechIssue, synthesizeBailian } from "../lib/bailian-speech";
 import { useModalKeyboard } from "../lib/modal-keyboard";
 import { BoardIcon } from "./board-navigation";
 import styles from "./dubbing-generate.module.css";
@@ -11,6 +13,7 @@ interface Settings {
   voiceId: string;
   voiceName?: string;
   speed: number;
+  instruction?: string;
   hasAudio: boolean;
   full: boolean;
 }
@@ -33,6 +36,8 @@ interface Progress {
   saved: number;
   state: "running" | "stopping" | "stopped" | "failed" | "done";
   error?: string;
+  uncertain?: boolean;
+  blocked?: boolean;
 }
 
 function inspect(line: BoardLine, settings: Settings, scope: Scope): Item {
@@ -42,7 +47,7 @@ function inspect(line: BoardLine, settings: Settings, scope: Scope): Item {
   else if (scope === "episode" && existing) issue = "已有录音";
   else if (settings.full) issue = "A、B 两版均有录音，请先移除一版。";
   else if (!settings.voiceId.trim()) issue = "请先分配音色。";
-  else issue = localSpeechIssue(line.text, settings.speed);
+  else issue = bailianSpeechIssue(line.text, settings.speed, settings.instruction);
   return { line, settings, existing, issue };
 }
 
@@ -54,7 +59,7 @@ function sameSource(item: Item, props: Props, scope: Scope): boolean {
     || line.text !== original.text || line.speakerId !== original.speakerId) return false;
   const settings = props.settings(line);
   return !inspect(line, settings, scope).issue && settings.speed === item.settings.speed && settings.voiceId === item.settings.voiceId
-    && settings.hasAudio === item.settings.hasAudio;
+    && settings.instruction === item.settings.instruction && settings.hasAudio === item.settings.hasAudio;
 }
 
 export function DubbingGenerate(props: Props) {
@@ -102,12 +107,17 @@ function GenerateDialog(props: Props) {
   const item = progress ? progress.queue[progress.saved] : all[0];
   const queue = progress?.queue ?? ready;
   const saved = progress?.saved ?? 0;
+  // A replay of a failed browser save reuses its Blob and has no new cloud cost.
+  const pending = queue.slice(saved + (unsaved.current ? 1 : 0));
+  const characters = pending.reduce((total, entry) => total + bailianBillableCharacters(entry.line.text), 0);
 
   async function run() {
-    if (current.current || !props.available || saved >= queue.length) return;
+    if (current.current || !props.available || saved >= queue.length || progress?.blocked) return;
+    if (progress?.uncertain && !window.confirm("上次请求结果未知，百炼可能已计费。确认再次提交并承担可能的重复费用？")) return;
     const controller = new AbortController();
     current.current = controller;
     let completed = saved;
+    let submitted = false;
     setProgress({ state: "running", queue, saved });
     try {
       // A batch always uses the previewed list. Do not read in new lines on a re-render.
@@ -116,25 +126,29 @@ function GenerateDialog(props: Props) {
         const changed = () => !sameSource(entry, latest.current, scope);
         if (changed()) throw new Error("台词、音色或录音已变化，请关闭后重新核对。");
         const { line, settings } = entry;
-        const blob = unsaved.current ?? await synthesizeLocal(props.projectId, {
-          voiceId: settings.voiceId, text: line.text, speed: settings.speed,
+        submitted = !unsaved.current;
+        const blob = unsaved.current ?? await synthesizeBailian(props.projectId, {
+          voiceId: settings.voiceId, text: line.text, speed: settings.speed, instruction: settings.instruction, confirmed: true,
         }, controller.signal);
         if (controller.signal.aborted) break;
         if (changed()) throw new Error("台词、音色或录音已变化，请关闭后重新核对。");
         // Let an in-flight save finish before stopping. A failed save retries this Blob without synthesizing it twice.
+        submitted = false;
         unsaved.current = blob;
         await latest.current.onGenerated(line, blob);
         unsaved.current = null;
         completed++;
         if (current.current === controller) setProgress({ state: controller.signal.aborted ? "stopping" : "running", queue, saved: completed });
       }
-      if (current.current === controller) setProgress({ state: completed === queue.length ? "done" : "stopped", queue, saved: completed });
+      if (current.current === controller) setProgress({ state: completed === queue.length ? "done" : "stopped", queue, saved: completed, uncertain: submitted });
     } catch (error) {
       if (current.current !== controller) return;
-      if (controller.signal.aborted && !unsaved.current) setProgress({ state: "stopped", queue, saved: completed });
-      else setProgress({ state: "failed", queue, saved: completed,
+      const uncertain = submitted && bailianChargeUncertain(error);
+      const blocked = error instanceof ApiError && ["BAILIAN_SPEECH_LIMIT", "BAILIAN_SPEECH_DUPLICATE"].includes(error.code);
+      if (controller.signal.aborted && !unsaved.current) setProgress({ state: "stopped", queue, saved: completed, uncertain });
+      else setProgress({ state: "failed", queue, saved: completed, uncertain, blocked,
         error: error instanceof Error && !(error instanceof TypeError)
-          ? error.message : unsaved.current ? "录音未能保存，请检查浏览器存储空间。" : "连接中断，请稍后重试。" });
+          ? error.message : unsaved.current ? "录音未能保存，请检查浏览器存储空间。" : "连接中断，未收到录音。" });
     } finally {
       if (current.current === controller) {
         current.current = null;
@@ -153,7 +167,7 @@ function GenerateDialog(props: Props) {
           </svg>
         </button>
       </header>
-      {!props.available ? <p className={styles.warning} role="status">{props.note || "本地配音暂未启用。你仍可导入录音。"}</p> : <>
+      {!props.available ? <p className={styles.warning} role="status">{props.note || "阿里云百炼配音未启用。你仍可导入录音。"}</p> : <>
         <div className={styles.scopes} role="group" aria-label="生成范围">
           {(["line", "episode"] as const).map(value => <button type="button" key={value} aria-pressed={scope === value}
             disabled={active} onClick={() => {
@@ -186,14 +200,20 @@ function GenerateDialog(props: Props) {
             <p>{line.text}</p></li>)}</ul>}
         </>}
         {progress?.error && <p className={styles.warning} role="alert">{progress.error}</p>}
-        {done ? <p>新录音已保存为候选版本，请试听后采用。</p>
-          : <p className={styles.price}><span>本地生成 · 不调用付费接口</span><strong>预计费用 ¥0.00</strong></p>}
+        {done && <p>新录音已保存为候选版本，请试听后采用。</p>}
+        {active && <p>停止后不会再提交后续台词。已提交的请求仍可能计费。</p>}
+        {progress?.uncertain && <p className={styles.warning}>上次请求可能已计费，请先核对百炼账单。</p>}
+        {!active && !done && pending.length > 0 && !progress?.blocked && <div className={styles.quote}>
+          <p className={styles.price}><span>台词共 {characters} 个计费字符</span><strong>预计费用 {bailianPriceLabel(characters)}</strong></p>
+          <p>确认后将台词和表演指令发送至阿里云百炼。会员每句使用 1 次配音额度。</p>
+          <p>{BAILIAN_PRICE_NOTE}</p>
+        </div>}
       </>}
       <footer className={styles.actions}>
         {active ? <button type="button" className="ui-button ui-button-secondary" disabled={progress?.state === "stopping"} onClick={stop}>停止生成</button>
           : <>
             <button type="button" className="ui-button ui-button-secondary" onClick={props.onClose}>{done ? "返回试听" : "关闭"}</button>
-            {props.available && !done && <button type="button" className="ui-button ui-button-primary" disabled={!queue.length} onClick={() => void run()}>
+            {props.available && !done && <button type="button" className="ui-button ui-button-primary" disabled={!queue.length || progress?.blocked} onClick={() => void run()}>
               {unsaved.current ? "重试保存并继续" : progress ? `继续生成 ${queue.length - saved} 句` : scope === "line" ? "开始生成本句" : `开始生成 ${queue.length} 句`}
             </button>}
           </>}

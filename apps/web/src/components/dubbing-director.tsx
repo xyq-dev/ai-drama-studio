@@ -6,7 +6,7 @@ import { assetContentUrl, playable, type BoardLine, type BoardShot, type Creator
 import { buildDubbingArchive, chosen, emptyDraft, episodeCues, inspectRecording, putRecording, timecode,
   type Cue, type Direction, type DubbingDraft, type Slot } from "../lib/dubbing-project";
 import { accessDraft, draftKey } from "../lib/dubbing-storage";
-import { fetchLocalVoices, synthesizeLocal, type LocalVoiceCatalog } from "../lib/local-speech";
+import { fetchBailianVoices, previewBailianVoice, type BailianVoiceCatalog } from "../lib/bailian-speech";
 import { BoardHeader, BoardIcon as Icon, type BoardView } from "./board-navigation";
 import { CreatorShell } from "./creator-shell";
 import { DubbingGenerate } from "./dubbing-generate";
@@ -44,7 +44,7 @@ function download(blob: Blob, name: string) {
 export function DubbingDirector({ projectId, board, selected, error, onView, onShot, onRetry }: Props) {
   const episode = selected?.episodeId;
   const shots = useMemo(() => board?.shots.filter(shot => shot.episodeId === episode) ?? [], [board, episode]);
-  const [catalog, setCatalog] = useState<LocalVoiceCatalog>();
+  const [catalog, setCatalog] = useState<BailianVoiceCatalog>();
   const [retry, setRetry] = useState(0);
   const [issue, setIssue] = useState("");
   const [savingError, setSavingError] = useState("");
@@ -63,6 +63,7 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
   const frame = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const player = useDubbingPlayer(setMessage);
+  const samples = useRef(new Map<string, Blob | null>());
 
   useEffect(() => {
     if (!episode) return;
@@ -70,7 +71,7 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
     const { signal } = controller;
     setIssue("");
     void (async () => {
-      const result = await fetchLocalVoices(projectId, signal);
+      const result = await fetchBailianVoices(projectId, signal);
       const data = await accessDraft(draftKey(result.accountId, projectId, episode));
       if (signal.aborted) return;
       latest.current = data;
@@ -124,15 +125,15 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
   const takes = direction?.takes;
   const focus = choice && takes?.[choice] ? choice : direction?.selected ?? (takes?.A ? "A" : takes?.B ? "B" : undefined);
   const voices = catalog?.available ? catalog.voices : [];
-  const selectedVoice = cue && draft.voices[cue.speakerId];
-  const voice = voices.find(item => item.voiceId === selectedVoice?.id);
+  // Resolve selections through the current catalog. A retired choice cannot authorize a new paid request.
+  const voice = voices.find(item => item.voiceId === (cue && draft.voices[cue.speakerId]?.id));
   const instruction = direction?.instruction ?? cue?.delivery ?? "";
   const speed = direction?.speed ?? 1;
   const activeRecording = focus && takes?.[focus];
   const adopted = cues.filter(item => chosen(draft.cues[item.key]) || playable(item));
   const percent = cues.length ? Math.round(adopted.length / cues.length * 100) : 0;
   const writeable = Boolean(catalog && !savingError);
-  const unavailable = !catalog?.available ? "站内语音引擎未启用，可导入录音。" : null;
+  const unavailable = !catalog?.available ? "阿里云百炼配音未启用，可导入录音。" : null;
   const editorQuery = cue && new URLSearchParams({ focus: "shot", episode: String(cue.shot.episodeNo),
     scene: cue.shot.sceneId ?? "", shot: cue.shot.shotId });
   useEffect(() => {
@@ -176,10 +177,15 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
     setPanel(null);
     void save(current => ({ ...current, voices: { ...current.voices, [cue.speakerId]: { id, name: item.name } } }));
   }
+  function preview(voiceId: string, signal: AbortSignal) {
+    const item = voices.find(entry => entry.voiceId === voiceId);
+    return item ? previewBailianVoice(projectId, item, samples.current, signal) : Promise.resolve(null);
+  }
   function settings(item: BoardLine) {
     const saved = draft.cues[item.key];
     const selected = voices.find(entry => entry.voiceId === draft.voices[item.speakerId]?.id);
     return { voiceId: selected?.voiceId ?? "", voiceName: selected?.name, speed: saved?.speed ?? 1,
+      instruction: saved?.instruction ?? item.delivery,
       hasAudio: Boolean(playable(item) || saved?.takes?.A || saved?.takes?.B), full: Boolean(saved?.takes?.A && saved.takes.B) };
   }
   async function add(item: BoardLine, blob: Blob, imported = false) {
@@ -201,14 +207,19 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
     if (!selected || !board) return;
     setExporting(true);
     try {
-      const blob = await buildDubbingArchive(board.title, selected.episodeNo, cues, draft);
+      const currentVoices: DubbingDraft["voices"] = {};
+      for (const [actor, saved] of Object.entries(draft.voices)) {
+        const current = voices.find(entry => entry.voiceId === saved.id);
+        if (current) currentVoices[actor] = { id: saved.id, name: current.name };
+      }
+      const blob = await buildDubbingArchive(board.title, selected.episodeNo, cues, { ...draft, voices: currentVoices });
       download(blob, board.title + "-第" + selected.episodeNo + "集-配音方案.zip");
     } catch (e) { setMessage(e instanceof Error ? e.message : "导出失败，请重试。"); }
     finally { setExporting(false); }
   }
   function copy() {
     if (!cue) return;
-    const value = [cue.speakerName + "：" + cue.text, selectedVoice?.name, "语速 " + speed.toFixed(2) + "×", instruction].filter(Boolean).join("\n");
+    const value = [cue.speakerName + "：" + cue.text, voice?.name, "语速 " + speed.toFixed(2) + "×", instruction].filter(Boolean).join("\n");
     void Promise.resolve().then(() => navigator.clipboard.writeText(value))
       .then(() => setMessage("已复制试音指令"), () => setMessage("剪贴板不可用，请手动复制。"));
   }
@@ -300,7 +311,7 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
               </div>
             </div>
             <div className={s.section}>
-              <div className={s.row}><h3>角色音色</h3>
+              <div className={s.row}><h3>百炼音色</h3>
                 <button className={s.ai} disabled={!writeable || !cue.speakerId || !voices.length}
                   onClick={() => { player.stop(); setPanel("ai"); }}><Icon name="spark" size={18} />AI 推荐</button>
                 <label className={s.switcher}>更换音色<Icon name="right" size={15} />
@@ -315,16 +326,16 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
                 <span><Icon name="wave" size={24} /></span>
                 {voice ? <><strong>{voice.name}</strong><small>中文 · {voice.description}</small>
                   <button className={s.text} onClick={() => player.key === "sample" ? player.stop() :
-                    void player.sample(signal => synthesizeLocal(projectId, { voiceId: voice.voiceId, sample: true }, signal))}>
+                    void player.sample(signal => preview(voice.voiceId, signal))}>
                     <Icon name={player.key === "sample" ? "pause" : "play"} size={16} />{player.key === "sample" ? "停止试听" : "试听样音"}
                   </button></> : <span>{unavailable ?? (!cue.speakerId ? "请先选择说话角色" : "为" + cue.speakerName + "选择本集音色")}</span>}
               </div>
             </div>
             <div className={s.section}>
-              <div className={s.row}><h3>表演指令</h3><small>仅作试音备注</small>
+              <div className={s.row}><h3>表演指令</h3><small>{unavailable ? "仅保存在本机" : "生成时发送至百炼"}</small>
                 <button className={s.text} disabled={!writeable} onClick={() => void update(cue.key, data => ({ ...data, speed: 1, instruction: undefined }))}>
                   <Icon name="reset" size={18} />重置</button></div>
-              <textarea aria-label="表演指令" maxLength={500} disabled={!writeable} placeholder="记录重音、情绪和停顿，供试音和选声参考" value={instruction}
+              <textarea aria-label="表演指令" maxLength={500} disabled={!writeable} placeholder="例如，压低声音，语气紧张，重读最后两个字" value={instruction}
                 onChange={e => { const instruction = e.target.value; void update(cue.key, data => ({ ...data, instruction })); }} />
               <label className={s.rate}>语速<input type="range" min={voice?.speedMin ?? 0.7} max={voice?.speedMax ?? 1.4} step="0.01" aria-label="语速"
                 disabled={!writeable} value={speed} onChange={e => { const speed = Number(e.target.value); void update(cue.key, data => ({ ...data, speed })); }} />
@@ -383,8 +394,8 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
             </div>
           </section>
           {panel === "ai" && <VoiceRecommendation projectId={projectId} line={cue} lines={cues} shots={shots} voices={voices}
-            currentVoiceId={selectedVoice?.id} instruction={instruction} speed={speed} onChoose={setVoice} onClose={() => setPanel(null)}
-            onPreview={(voiceId, signal) => synthesizeLocal(projectId, { voiceId, sample: true }, signal)} />}
+            currentVoiceId={voice?.voiceId} instruction={instruction} speed={speed} onChoose={setVoice} onClose={() => setPanel(null)}
+            onPreview={preview} />}
           {panel === "generate" && <DubbingGenerate projectId={projectId} line={cue} lines={cues} available={Boolean(catalog?.available && writeable)}
             note={savingError || unavailable} settings={settings} onGenerated={add} onClose={() => setPanel(null)} />}
         </div>}
