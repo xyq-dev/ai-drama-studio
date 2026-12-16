@@ -19,10 +19,13 @@ const dialog = page.getByRole("dialog");
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 const row = (name) => page.getByRole("article", { name });
 page.on("pageerror", () => errors.push("page error"));
+page.on("request", (r) => {
+  if (r.method() !== "GET" && r.url().includes("/api/v1/admin/")) writes.push(new URL(r.url()).pathname);
+});
 page.on("response", (r) => {
   if (!r.url().includes("/api/v1/admin/")) return;
   if (!r.ok()) errors.push("HTTP " + r.status() + " " + new URL(r.url()).pathname);
-  if (r.request().method() !== "GET") writes.push(new URL(r.url()).pathname);
+
   pending.push(
     r.text().then((body) => {
       if (keys.some((key) => body.includes(key))) errors.push("Unredacted response");
@@ -124,6 +127,7 @@ try {
     await button(row(name), "配置" + label).click();
     assert(await dialog.getByRole("combobox", { name: "调用渠道" }).isDisabled());
     await button(dialog, "保存草稿").click();
+    await dialog.getByText("草稿已保存 · 待验证").waitFor();
     const count = writes.length;
     await button(dialog, "验证草稿").click();
     await button(page, "确认验证").waitFor();
