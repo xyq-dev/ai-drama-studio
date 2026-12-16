@@ -20,6 +20,7 @@ export {
   FILM_MEDIA_UPLOAD_MIGRATION,
   OPERATOR_PERSONAL_OWNER_MIGRATION,
   SHOT_VIDEO_PROMPT_MIGRATION,
+  BAILIAN_WRITING_MIGRATION,
   runMigrations,
   type MigrationClient,
   type MigrationOptions,
