@@ -10,6 +10,7 @@ import {
   type FeatureVendor,
 } from "@ai-drama/contracts";
 import { AutoCreationStatus } from "./auto-creation-status";
+import { BailianTtsRow } from "./bailian-tts-admin";
 import { AiModelsHeader } from "./ai-models-header";
 import { AdminFrame, AdminGateView, useOperatorGate } from "./admin-access";
 import { SAVED_SECRET_MASK } from "../lib/ai-model-vendors";
@@ -91,7 +92,7 @@ function formError(caught: unknown) {
 }
 
 export function FeatureConfig() {
-  const { gate, reload } = useOperatorGate();
+  const { gate, reload, platformAdmin } = useOperatorGate();
   const client = useMemo(() => createFeatureConfigClient(), []);
   const [initial] = useState(readSelection);
   const [vendor, setVendor] = useState<FeatureVendor | null>(initial.vendor);
@@ -551,7 +552,9 @@ export function FeatureConfig() {
     <AdminFrame>
       <AiModelsHeader current="features" />
       <AutoCreationStatus />
-      <FeatureBindings card={card} onEdit={beginConfigure} />
+      <FeatureBindings card={card} onEdit={beginConfigure}>
+        {platformAdmin && <BailianTtsRow surface="feature" />}
+      </FeatureBindings>
       {dialogs}
       <AdminCreatorSkills client={client} onUpdated={refresh} />
     </AdminFrame>
@@ -568,7 +571,7 @@ function channelSummary(card: FeatureCardView) {
   return "可选 " + card.slots.map(({ label }) => label).join(" / ");
 }
 
-function FeatureBindings({ card, onEdit }: { card: FeatureCardView; onEdit: () => void }) {
+function FeatureBindings({ card, onEdit, children }: { card: FeatureCardView; onEdit: () => void; children: ReactNode }) {
   const live = card.live;
   const pending = !!pendingDraft(card);
   const status = live?.modelUnavailable
@@ -628,6 +631,7 @@ function FeatureBindings({ card, onEdit }: { card: FeatureCardView; onEdit: () =
             </button>
           </div>
         </div>
+        {children}
       </div>
     </section>
   );

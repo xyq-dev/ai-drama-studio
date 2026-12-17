@@ -19,6 +19,7 @@ import {
 } from "../lib/ai-model-vendors";
 import { createAdminModelsClient, AdminApiError } from "../lib/admin-models-client";
 import { useModalKeyboard } from "../lib/modal-keyboard";
+import { BailianTtsRow } from "./bailian-tts-admin";
 import { AiModelsHeader } from "./ai-models-header";
 import { FfApiConnectionCard, ffStatus, useChannelView } from "./ff-api-connection";
 import { ModelSelect } from "./model-select";
@@ -42,15 +43,11 @@ function SavedModel({ view }: { view: AdminVendorView }) {
 }
 
 export function AiModelCatalog() {
-  return (
-    <ChannelPage>
-      <ChannelKeysPanel />
-    </ChannelPage>
-  );
+  return <ChannelPage />;
 }
 
-function ChannelPage({ title, children }: { title?: string; children: ReactNode }) {
-  const { gate, reload } = useOperatorGate();
+function ChannelPage({ title, children }: { title?: string; children?: ReactNode }) {
+  const { gate, reload, platformAdmin } = useOperatorGate();
   return (
     <AdminFrame>
       {title ? (
@@ -64,7 +61,7 @@ function ChannelPage({ title, children }: { title?: string; children: ReactNode 
         <AiModelsHeader current="channels" />
       )}
       {gate === "ready" ? (
-        children
+        children ?? <ChannelKeysPanel platformAdmin={platformAdmin} />
       ) : (
         <AdminGateView gate={gate} onRetry={gate === "failed" ? reload : undefined} />
       )}
@@ -201,7 +198,7 @@ function DeepSeekKeyRow({ client }: { client: Client }) {
   );
 }
 
-function ChannelKeysPanel() {
+function ChannelKeysPanel({ platformAdmin }: { platformAdmin: boolean }) {
   const [client] = useState(() => createAdminModelsClient());
   return (
     <section className={styles.table} aria-label="渠道与密钥">
@@ -214,6 +211,7 @@ function ChannelKeysPanel() {
       <ul>
         <FfKeyRow client={client} />
         <DeepSeekKeyRow client={client} />
+        {platformAdmin && <BailianTtsRow surface="channel" />}
       </ul>
     </section>
   );

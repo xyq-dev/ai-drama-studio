@@ -1,5 +1,6 @@
 // Real Chrome -> production Next (page proxy) -> Nest site login + admin controller -> encrypted temporary file.
 // This isolated harness never connects to the application DB or a model provider.
+import { checkBailian } from "./admin-bailian-tts-browser.mjs";
 import { checkFfBindings } from "./admin-models-ff-browser.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -32,7 +33,7 @@ let browser;
 const evidence = {
   kind: "real-browser-real-site-login-admin-http-temporary-encrypted-file", database: false, modelCalls: 0,
   headSha: process.env.ADMIN_MODELS_HEAD_SHA || null,
-  routeFulfill: false, mockFetch: "server-ff-provider-only", screenshots: [], checks: {}, errors: [],
+  routeFulfill: false, mockFetch: "server-ff-and-bailian-fixtures", screenshots: [], checks: {}, errors: [],
 };
 await mkdir(output, { recursive: true });
 function launch(args, cwd = root) {
@@ -153,6 +154,7 @@ try {
   assert.equal(leaked.some((secret) => JSON.stringify(features.body).includes(secret)), false);
   assert.equal((await page.content()).includes(password), false);
   await checkFfBindings(page, output, evidence);
+  await checkBailian(page, output, evidence);
   await capture(page, "desktop-model-picker");
   await capture(page, "desktop-models-saved");
   await page.reload();

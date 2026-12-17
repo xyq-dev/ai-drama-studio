@@ -21,6 +21,7 @@ export interface StaffLoginAccount {
   status: "pending" | "active" | "disabled";
   permissions: readonly string[];
   totpEnabled: boolean;
+  isSuperAdmin?: boolean;
 }
 
 /** Staff passwords replace the env operator once a row exists for that username. */
@@ -80,6 +81,8 @@ export interface SiteSessionView {
   publicRegistrationEnabled: boolean;
   /** Null for the legacy env operator and for creators. Bound staff sessions re-read permissions on every request. */
   staffId: string | null;
+  /** Derived from the active built-in role. Custom permission sets cannot confer this flag. */
+  isSuperAdmin: boolean;
   permissions: readonly StaffPermission[];
 }
 
@@ -126,7 +129,7 @@ export class SiteAuth {
   private readonly now: () => number;
   private readonly creators: CreatorLoginDirectory | null;
   private staff: StaffLoginDirectory | null = null;
-  private readonly staffLive = new Map<string, { status: StaffLoginAccount["status"]; permissions: readonly string[] }>();
+  private readonly staffLive = new Map<string, Pick<StaffLoginAccount, "status" | "permissions" | "isSuperAdmin">>();
   private readonly challenges = new Map<string, { staffId: string; username: string; expires: number; attemptsLeft: number }>();
   private readonly publicRegistrationEnabled: boolean;
   readonly username: string;
@@ -182,7 +185,7 @@ export class SiteAuth {
     this.staff = directory;
   }
 
-  syncStaff(staffId: string, access: { status: StaffLoginAccount["status"]; permissions: readonly string[] }): void {
+  syncStaff(staffId: string, access: Pick<StaffLoginAccount, "status" | "permissions" | "isSuperAdmin">): void {
     this.staffLive.set(staffId, access);
     if (access.status !== "active") this.dropStaff(staffId);
   }
@@ -255,7 +258,7 @@ export class SiteAuth {
       }
       sessionUsername = staffAccount.username;
       staffId = staffAccount.id;
-      if (!this.staffLive.has(staffAccount.id)) this.staffLive.set(staffAccount.id, { status: "active", permissions: staffAccount.permissions });
+      if (!this.staffLive.has(staffAccount.id)) this.staffLive.set(staffAccount.id, { status: "active", permissions: staffAccount.permissions, isSuperAdmin: staffAccount.isSuperAdmin });
       await this.staff?.recordLogin(staffAccount.id);
       if (this.staffLive.get(staffAccount.id)?.status !== "active") throw new SiteAuthError(401, "AUTH_LOGIN_FAILED");
     } else if (!envOperator) {
@@ -286,7 +289,7 @@ export class SiteAuth {
     }
     const account = await this.staff.findByUsername(pending.username);
     if (!account || account.id !== pending.staffId || account.status !== "active") throw new SiteAuthError(401, "AUTH_LOGIN_FAILED");
-    this.staffLive.set(account.id, { status: "active", permissions: account.permissions });
+    this.staffLive.set(account.id, { status: "active", permissions: account.permissions, isSuperAdmin: account.isSuperAdmin });
     await this.staff.recordLogin(account.id);
     const issued = this.issueSession(headers, this.now(), {
       role: "operator", accountId: operatorPersonalOwnerId(account.id), username: account.username, staffId: account.id,
@@ -475,6 +478,7 @@ export class SiteAuth {
       expiresAt: new Date(this.expiresAt(value)).toISOString(),
       publicRegistrationEnabled: this.publicRegistrationEnabled,
       staffId: value.staffId,
+      isSuperAdmin: value.role === "operator" && (value.staffId === null || (live?.status === "active" && live.isSuperAdmin === true)),
       permissions,
     };
   }

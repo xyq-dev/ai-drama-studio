@@ -42,7 +42,7 @@ export interface StaffSessionInfo {
 }
 
 export interface StaffSessionControl {
-  sync(staffId: string, access: { status: StaffAccountStatus; permissions: readonly string[] }): void;
+  sync(staffId: string, access: { status: StaffAccountStatus; permissions: readonly string[]; isSuperAdmin: boolean }): void;
   revokeAccount(accountId: string): void;
   list(accountId: string): StaffSessionInfo[];
   revokeOne(accountId: string, publicId: string): boolean;
@@ -152,7 +152,7 @@ export class StaffAccessService {
       if (!existing) return;
     }
     const role = await this.deps.repository.getRole(existing.roleId);
-    this.deps.sessions.sync(existing.id, { status: existing.status, permissions: role?.permissions ?? [] });
+    this.deps.sessions.sync(existing.id, { status: existing.status, permissions: role?.permissions ?? [], isSuperAdmin: role?.code === SUPER_ADMIN_ROLE_CODE });
     this.ensured = true;
   }
 
@@ -164,6 +164,7 @@ export class StaffAccessService {
       status: StaffAccountStatus;
       permissions: StaffPermission[];
       totpEnabled: boolean;
+      isSuperAdmin: boolean;
     } | null>;
     recordLogin(staffId: string): Promise<void>;
     verifySecondFactor(staffId: string, code: string): Promise<boolean>;
@@ -175,7 +176,7 @@ export class StaffAccessService {
         const account = await this.deps.repository.findByUsername(this.deps.workspaceId, username);
         if (!account) return null;
         const role = await this.deps.repository.getRole(account.roleId);
-        this.deps.sessions.sync(account.id, { status: account.status, permissions: role?.permissions ?? [] });
+        this.deps.sessions.sync(account.id, { status: account.status, permissions: role?.permissions ?? [], isSuperAdmin: role?.code === SUPER_ADMIN_ROLE_CODE });
         return {
           id: account.id,
           username: account.username,
@@ -183,6 +184,7 @@ export class StaffAccessService {
           status: account.status,
           permissions: role?.permissions ?? [],
           totpEnabled: account.totpEnabled,
+          isSuperAdmin: role?.code === SUPER_ADMIN_ROLE_CODE,
         };
       },
       recordLogin: (staffId) => this.deps.repository.recordLogin(staffId, this.now().toISOString()),
@@ -301,7 +303,7 @@ export class StaffAccessService {
     const account = await this.deps.repository.activateInvite(invite.id, invite.staffId, passwordHash, this.now().toISOString());
     if (!account) throw new StaffAccessError(400, "INVITE_USED", "邀请已失效，请向管理员索取新的邀请。");
     const role = await this.deps.repository.getRole(account.roleId);
-    this.deps.sessions.sync(account.id, { status: "active", permissions: role?.permissions ?? [] });
+    this.deps.sessions.sync(account.id, { status: "active", permissions: role?.permissions ?? [], isSuperAdmin: role?.code === SUPER_ADMIN_ROLE_CODE });
     await this.audit({ id: account.id, username: account.username, permissions: role?.permissions ?? [] }, "激活管理员", account.username, "对方已自行设置密码。", [token, password]);
     return { username: account.username };
   }
@@ -331,7 +333,7 @@ export class StaffAccessService {
       displayName: input.displayName?.trim() || undefined, roleId: nextRole.id,
     });
     if (!changed) throw new StaffAccessError(409, "STAFF_CHANGED", "管理员信息已变更，请刷新后重试。");
-    this.deps.sessions.sync(account.id, { status: account.status, permissions: nextRole.permissions });
+    this.deps.sessions.sync(account.id, { status: account.status, permissions: nextRole.permissions, isSuperAdmin: nextRole.code === SUPER_ADMIN_ROLE_CODE });
     await this.audit(actor, "修改管理员", account.username, `角色 ${nextRole.name}。`);
     });
   }
@@ -350,7 +352,7 @@ export class StaffAccessService {
     if (role.code === SUPER_ADMIN_ROLE_CODE) await this.reauthenticate(actor.id, reauth?.currentPassword, reauth?.totpCode);
     const changed = await this.deps.repository.updateManagement(account.id, account.permissionVersion, { status });
     if (!changed) throw new StaffAccessError(409, "STAFF_CHANGED", "管理员信息已变更，请刷新后重试。");
-    this.deps.sessions.sync(account.id, { status, permissions: role.permissions });
+    this.deps.sessions.sync(account.id, { status, permissions: role.permissions, isSuperAdmin: role.code === SUPER_ADMIN_ROLE_CODE });
     if (status === "disabled") {
       const now = this.now().toISOString();
       for (const invite of await this.deps.repository.listInvites(this.deps.workspaceId, account.id)) {
@@ -518,7 +520,7 @@ export class StaffAccessService {
   private async syncRole(role: StaffRoleRecord): Promise<void> {
     const staff = await this.deps.repository.refreshRoleMembers(this.deps.workspaceId, role.id);
     for (const account of staff) {
-      this.deps.sessions.sync(account.id, { status: account.status, permissions: role.permissions });
+      this.deps.sessions.sync(account.id, { status: account.status, permissions: role.permissions, isSuperAdmin: role.code === SUPER_ADMIN_ROLE_CODE });
     }
   }
 

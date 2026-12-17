@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { ApiError } from "../lib/studio-client";
 import { assetContentUrl, playable, type BoardLine, type BoardShot, type CreatorBoard } from "../lib/creator-board";
 import { buildDubbingArchive, chosen, emptyDraft, episodeCues, inspectRecording, putRecording, timecode,
@@ -83,6 +83,46 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
     return () => controller.abort();
   }, [projectId, episode, retry]);
 
+  const accountChanged = useEffectEvent(() => {
+    player.stop();
+    samples.current.clear();
+    latest.current = emptyDraft();
+    setDraft(latest.current);
+    setChoice(undefined);
+    setFilter("");
+    setCatalog(undefined);
+    setIssue("账号或作品权限已变化，请重新读取。");
+  });
+
+  // Returning from another tab refreshes only the switches, never the edited draft or a paid operation in progress.
+  const accountId = catalog?.accountId;
+  useEffect(() => {
+    if (!episode || !accountId || panel) return;
+    let pending: AbortController | undefined;
+    const refresh = async () => {
+      pending?.abort();
+      pending = new AbortController();
+      const { signal } = pending;
+      try {
+        const next = await fetchBailianVoices(projectId, signal);
+        if (signal.aborted) return;
+        if (next.accountId === accountId) {
+          setCatalog(next);
+          return;
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        if (!(error instanceof ApiError) || ![401, 403, 404].includes(error.status)) {
+          setMessage("未能更新配音设置，请稍后刷新。");
+          return;
+        }
+      }
+      accountChanged();
+    };
+    window.addEventListener("focus", refresh);
+    return () => { window.removeEventListener("focus", refresh); pending?.abort(); };
+  }, [projectId, episode, accountId, panel]);
+
   useEffect(() => {
     if (!message) return;
     const id = window.setTimeout(() => setMessage(""), 3500);
@@ -134,6 +174,8 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
   const percent = cues.length ? Math.round(adopted.length / cues.length * 100) : 0;
   const writeable = Boolean(catalog && !savingError);
   const unavailable = !catalog?.available ? "阿里云百炼配音未启用，可导入录音。" : null;
+  const generationOff = catalog?.available && !catalog.generationEnabled;
+  const recommendationOff = catalog?.available && !catalog.recommendationEnabled;
   const editorQuery = cue && new URLSearchParams({ focus: "shot", episode: String(cue.shot.episodeNo),
     scene: cue.shot.sceneId ?? "", shot: cue.shot.shotId });
   useEffect(() => {
@@ -144,7 +186,7 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
     const container = list.getBoundingClientRect();
     list.scrollTop += box.top - container.top - (container.height - box.height) / 2;
     list.scrollLeft += box.left - container.left;
-  }, [cue?.key, filter, catalog]);
+  }, [cue?.key, filter, accountId]);
   useEffect(() => {
     if (cue && cue.shotRevisionId !== selected?.shotRevisionId) onShot(cue.shotRevisionId);
   }, [cue, selected, onShot]);
@@ -312,7 +354,8 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
             </div>
             <div className={s.section}>
               <div className={s.row}><h3>百炼音色</h3>
-                <button className={s.ai} disabled={!writeable || !cue.speakerId || !voices.length}
+                <button className={s.ai} disabled={!writeable || !cue.speakerId || !voices.length || recommendationOff}
+                  title={recommendationOff ? "AI 推荐已关闭，可手动更换音色" : undefined}
                   onClick={() => { player.stop(); setPanel("ai"); }}><Icon name="spark" size={18} />AI 推荐</button>
                 <label className={s.switcher}>更换音色<Icon name="right" size={15} />
                   <select aria-label="更换音色" value={voice?.voiceId ?? ""} disabled={!writeable || !cue.speakerId || !voices.length}
@@ -332,7 +375,7 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
               </div>
             </div>
             <div className={s.section}>
-              <div className={s.row}><h3>表演指令</h3><small>{unavailable ? "仅保存在本机" : "生成时发送至百炼"}</small>
+              <div className={s.row}><h3>表演指令</h3><small>{unavailable ? "仅保存在本机" : generationOff ? "一键配音已关闭" : "生成时发送至百炼"}</small>
                 <button className={s.text} disabled={!writeable} onClick={() => void update(cue.key, data => ({ ...data, speed: 1, instruction: undefined }))}>
                   <Icon name="reset" size={18} />重置</button></div>
               <textarea aria-label="表演指令" maxLength={500} disabled={!writeable} placeholder="例如，压低声音，语气紧张，重读最后两个字" value={instruction}
@@ -389,14 +432,14 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
               <button className={base.secondary} disabled={!writeable || !focus || direction?.selected === focus}
                 onClick={() => { if (focus) void update(cue.key, data => ({ ...data, selected: focus })); }}>
                 <Icon name="check" size={18} />{focus ? (direction?.selected === focus ? "已采用 " : "采用 ") + focus + " 版" : "采用录音"}</button>
-              <button className={base.primary} disabled={!writeable || importing} onClick={() => { player.stop(); setPanel("generate"); }}>
+              <button className={base.primary} disabled={!writeable || importing || generationOff} onClick={() => { player.stop(); setPanel("generate"); }}>
                 <Icon name="mic" size={18} />一键配音</button>
             </div>
           </section>
-          {panel === "ai" && <VoiceRecommendation projectId={projectId} line={cue} lines={cues} shots={shots} voices={voices}
+          {panel === "ai" && catalog?.recommendationEnabled && <VoiceRecommendation projectId={projectId} line={cue} lines={cues} shots={shots} voices={voices}
             currentVoiceId={voice?.voiceId} instruction={instruction} speed={speed} onChoose={setVoice} onClose={() => setPanel(null)}
             onPreview={preview} />}
-          {panel === "generate" && <DubbingGenerate projectId={projectId} line={cue} lines={cues} available={Boolean(catalog?.available && writeable)}
+          {panel === "generate" && <DubbingGenerate projectId={projectId} line={cue} lines={cues} available={Boolean(catalog?.generationEnabled && writeable)}
             note={savingError || unavailable} settings={settings} onGenerated={add} onClose={() => setPanel(null)} />}
         </div>}
     </main>

@@ -60,6 +60,7 @@ describe("staff administration", () => {
     const { auth, staff, audits } = await setup();
     const owner = await login(auth, "owner", "operator-pass");
     expect(owner.session.staffId).toBeTruthy();
+    expect(owner.session.isSuperAdmin).toBe(true);
     expect(owner.session.accountId).toBe(staffPersonalOwnerId(owner.session.staffId!));
     expect(owner.session.accountId).not.toBe(LEGACY_OWNER_ACCOUNT_ID);
     const roles = await staff.list();
@@ -74,6 +75,7 @@ describe("staff administration", () => {
     expect(audits.some((row) => row.includes("邀请管理员"))).toBe(true);
     await staff.acceptInvite(invited.inviteUrl.split("token=")[1]!, "ops-password");
     const opsLogin = await login(auth, "ops", "ops-password");
+    expect(opsLogin.session.isSuperAdmin).toBe(false);
     expect(opsLogin.session.permissions).toContain("review_works");
     expect(() => assertStaffPermission(opsLogin.session!, "maintain_model_keys")).toThrow(StaffAccessError);
     expect(() => assertStaffPermission(opsLogin.session!, "adjust_quota")).toThrow(StaffAccessError);

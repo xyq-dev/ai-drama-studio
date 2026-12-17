@@ -10,6 +10,8 @@ export interface BailianVoice extends CatalogVoiceChoice, SpeechVoice {
 export interface BailianVoiceCatalog {
   accountId: string;
   available: boolean;
+  recommendationEnabled: boolean;
+  generationEnabled: boolean;
   reasonCode: string | null;
   catalogVersion: string;
   voices: BailianVoice[];
@@ -54,12 +56,16 @@ export async function fetchBailianVoices(projectId: string, signal?: AbortSignal
   const response = await request(projectId, { method: "GET", signal, headers: { Accept: "application/json" } });
   const result = await response.json().catch(() => null) as BailianVoiceCatalog | null;
   if (!result || typeof result.accountId !== "string" || !result.accountId.trim() || typeof result.available !== "boolean"
+    || (result.recommendationEnabled !== undefined && typeof result.recommendationEnabled !== "boolean")
+    || (result.generationEnabled !== undefined && typeof result.generationEnabled !== "boolean")
     || result.catalogVersion !== BAILIAN_TTS_MODEL || !Array.isArray(result.voices)
     || !result.voices.every(validVoice) || result.available !== (result.voices.length > 0)
     || new Set(result.voices.map(v => v.voiceId)).size !== result.voices.length) {
     throw new ApiError(502, "INVALID_RESPONSE", "百炼音色目录无法核对，请刷新页面。");
   }
-  return result;
+  // Earlier deployments exposed only the master switch.
+  return { ...result, recommendationEnabled: result.available && result.recommendationEnabled !== false,
+    generationEnabled: result.available && result.generationEnabled !== false };
 }
 
 /** Send the selected line or a fixed sample request. Never send the script, project draft or provider credentials. */

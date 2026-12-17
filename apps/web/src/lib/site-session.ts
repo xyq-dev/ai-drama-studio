@@ -120,6 +120,7 @@ export interface SiteSession {
   authenticated: boolean;
   username?: string;
   role?: "operator" | "creator";
+  isSuperAdmin?: boolean;
   accountId?: string;
   csrfToken?: string;
   expiresAt?: string;
@@ -144,6 +145,7 @@ export async function readSession(fetchImpl: FetchLike = globalThis.fetch.bind(g
     authenticated: body.authenticated === true,
     username: body.username,
     role: body.role,
+    isSuperAdmin: body.isSuperAdmin === true ? true : undefined,
     accountId: body.accountId,
     csrfToken: body.csrfToken,
     expiresAt: body.expiresAt,
