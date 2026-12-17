@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { parseMigrateArgs } from "./migrate-cli";
 import {
   ADMIN_WORK_ACTIONS_MIGRATION,
+  DUBBING_ARCHIVE_MIGRATION,
   FF_API_WRITING_MIGRATION,
   FILM_PRODUCTION_MIGRATION,
   FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION,
@@ -70,6 +71,7 @@ describe("the provider migration", () => {
       [CREATOR]: BASE_MIGRATIONS, [UPLOAD]: BASE_MIGRATIONS, [STAFF]: [...BASE_MIGRATIONS, CREATOR],
       [FF_API_WRITING_MIGRATION]: [...BASE_MIGRATIONS, WRITING_PROVIDER_MIGRATION],
       [BAILIAN_WRITING_MIGRATION]: [...BASE_MIGRATIONS, WRITING_PROVIDER_MIGRATION, AUTO_CREATION_MIGRATION, FF_API_WRITING_MIGRATION],
+      [DUBBING_ARCHIVE_MIGRATION]: BASE_MIGRATIONS,
       [ADMIN]: [...BASE_MIGRATIONS, CANDIDATE, AUTO, SERIES, CREATOR, STAFF],
       [FILM_PRODUCTION_MIGRATION]: BASE_MIGRATIONS, [FILM_MEDIA_UPLOAD_MIGRATION]: [...BASE_MIGRATIONS, FILM_PRODUCTION_MIGRATION] });
     expect(BASE_MIGRATIONS).not.toContain(BREAKDOWN);
@@ -203,14 +205,46 @@ describe("guarded single migration", () => {
 });
 
 describe("migrate command arguments", () => {
-  it("defaults to every pending migration and accepts --only for the guarded provider migration only", () => {
+  it("defaults to every pending migration and accepts --only for guarded migrations only", () => {
     expect(parseMigrateArgs([])).toEqual({});
     expect(parseMigrateArgs(["--", "--only", WRITING_PROVIDER_MIGRATION])).toEqual({ only });
     expect(parseMigrateArgs(["--only", CANDIDATE])).toEqual({ only: { name: CANDIDATE, requires: BASE_MIGRATIONS } });
     expect(parseMigrateArgs(["--only", UPLOAD])).toEqual({ only: { name: UPLOAD, requires: BASE_MIGRATIONS } });
     expect(() => parseMigrateArgs(["--only", BREAKDOWN])).toThrow("Not a guarded single migration");
+    expect(() => parseMigrateArgs(["--only", "constructor"])).toThrow("Not a guarded single migration");
     expect(() => parseMigrateArgs(["--only"])).toThrow("Usage");
     expect(() => parseMigrateArgs(["--all"])).toThrow("Usage");
+  });
+});
+
+describe("guarded dubbing archive migration", () => {
+  const options = parseMigrateArgs(["--", "--only", "20261217000100_dubbing_archive"]);
+
+  it("applies only the archive once, preserving other pending migrations on rerun", async () => {
+    const name = DUBBING_ARCHIVE_MIGRATION;
+    expect(options).toEqual({ only: { name, requires: BASE_MIGRATIONS } });
+    const db = ledger(await realLedger(BASE_MIGRATIONS));
+    const sql = await readFile(join(REAL_DIRECTORY, name, "migration.sql"), "utf8");
+    const result = await runMigrations(db.pool, REAL_DIRECTORY, options);
+    expect(result.applied).toEqual([name]);
+    expect(result.leftPending).toEqual(expect.arrayContaining([BREAKDOWN, BAILIAN_WRITING_MIGRATION]));
+    expect(await runMigrations(db.pool, REAL_DIRECTORY, options)).toEqual({
+      applied: [], alreadyApplied: [name], leftPending: result.leftPending,
+    });
+    expect(db.statements.filter((statement) => statement === sql)).toHaveLength(1);
+    expect(db.recorded).toEqual(await realLedger([...BASE_MIGRATIONS, name]));
+  });
+
+  it("refuses to start a transaction without the media asset schema or with a different archive checksum", async () => {
+    const media = "20260928000200_m3a_media_assets";
+    const missing = ledger(await realLedger(BASE_MIGRATIONS.filter((name) => name !== media)));
+    await expect(runMigrations(missing.pool, REAL_DIRECTORY, options)).rejects.toThrow(`Required migrations not applied: ${media}`);
+    expect(missing.statements).not.toContain("BEGIN");
+
+    const name = DUBBING_ARCHIVE_MIGRATION;
+    const changed = ledger([...await realLedger(BASE_MIGRATIONS), { name, checksum: "0".repeat(64) }]);
+    await expect(runMigrations(changed.pool, REAL_DIRECTORY, options)).rejects.toThrow(`checksum mismatch: ${name}`);
+    expect(changed.statements).not.toContain("BEGIN");
   });
 });
 

@@ -88,6 +88,7 @@ CREATE TABLE dubbing_task_line (
   line_text text NOT NULL CHECK (length(line_text) BETWEEN 1 AND 160),
   voice_id text NOT NULL CHECK (length(voice_id) BETWEEN 1 AND 64),
   speed double precision NOT NULL CHECK (speed >= 0.7 AND speed <= 1.4),
+  instruction text NOT NULL DEFAULT '' CHECK (length(instruction) <= 500),
   character_id text NOT NULL CHECK (length(character_id) BETWEEN 1 AND 80),
   episode_id text NOT NULL CHECK (length(episode_id) BETWEEN 1 AND 80),
   shot_id text NOT NULL CHECK (length(shot_id) BETWEEN 1 AND 80),
@@ -141,7 +142,8 @@ BEGIN
     RAISE EXCEPTION 'invalid dubbing line transition';
   END IF;
   IF OLD.speech_key IS DISTINCT FROM NEW.speech_key OR OLD.line_id IS DISTINCT FROM NEW.line_id
-     OR OLD.line_text IS DISTINCT FROM NEW.line_text OR OLD.voice_id IS DISTINCT FROM NEW.voice_id THEN
+     OR OLD.line_text IS DISTINCT FROM NEW.line_text OR OLD.voice_id IS DISTINCT FROM NEW.voice_id
+     OR OLD.speed IS DISTINCT FROM NEW.speed OR OLD.instruction IS DISTINCT FROM NEW.instruction THEN
     RAISE EXCEPTION 'dubbing line input is frozen';
   END IF;
   IF OLD.billing IS DISTINCT FROM NEW.billing AND NOT (

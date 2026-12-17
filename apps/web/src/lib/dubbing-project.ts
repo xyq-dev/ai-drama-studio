@@ -3,6 +3,10 @@ import { DUBBING_MAX_AUDIO_BYTES, exportDubbing, type DubbingExport } from "./du
 
 export type Slot = "A" | "B";
 export interface Recording {
+  takeId?: string;
+  engine?: "kokoro" | "bailian" | "import";
+  model?: string;
+  voiceId?: string;
   blob: Blob;
   durationMs: number;
   voiceName: string;
@@ -17,6 +21,7 @@ export interface Direction {
   assigned?: { id: string; name: string };
   takes?: Partial<Record<Slot, Recording>>;
   selected?: Slot;
+  synced?: Recording;
 }
 export interface DubbingDraft {
   revision: number;
@@ -71,7 +76,7 @@ export function episodeCues(shots: BoardShot[], draft: DubbingDraft) {
 }
 
 export function chosen(direction?: Direction) {
-  return direction?.selected ? direction.takes?.[direction.selected] : undefined;
+  return direction?.synced ?? (direction?.selected ? direction.takes?.[direction.selected] : undefined);
 }
 export function putRecording(direction: Direction, recording: Recording): Direction {
   const takes = direction.takes ?? {};
@@ -122,6 +127,11 @@ export async function buildDubbingArchive(title: string, episodeNo: number, cues
       if (take) takes.push({ label, blob: take.blob, durationMs: take.durationMs, voiceName: take.voiceName, speed: take.speed });
     }
     let selected: DubbingExport["lines"][number]["selected"] = data?.selected ?? null;
+    if (data?.synced) {
+      const { blob, durationMs, voiceName, speed } = data.synced;
+      takes.push({ label: "同步版", blob, durationMs, voiceName, speed });
+      selected = "同步版";
+    }
     if (!selected && playable(cue) && cue.assetId) {
       const response = await fetch(assetContentUrl(cue.assetId), { cache: "no-store" });
       if (!response.ok || !response.headers.get("content-type")?.startsWith("audio/")) {

@@ -11,7 +11,7 @@ export function parseMigrateArgs(argv: readonly string[]): MigrationOptions {
   if (args.length !== 2 || args[0] !== "--only") throw new Error("Usage: migrate [--only <migration>]");
   const name = args[1]!;
   const requires = GUARDED_SINGLE_MIGRATIONS[name];
-  if (!requires) throw new Error(`Not a guarded single migration: ${name}`);
+  if (!Object.hasOwn(GUARDED_SINGLE_MIGRATIONS, name) || !requires) throw new Error(`Not a guarded single migration: ${name}`);
   return { only: { name, requires } };
 }
 

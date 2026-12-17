@@ -83,7 +83,7 @@ export const dubbingCostSchema = z.object({
   confirmBeforePaid: z.literal(true),
   showBatchPreview: z.boolean(),
   unavailable: z.literal("pause"),
-  perTaskLimit: z.number().int().min(1).max(100),
+  perTaskLimit: z.number().int().min(1).max(40),
 }).strict();
 
 export const agentRecommendationSchema = z.object({

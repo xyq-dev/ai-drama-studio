@@ -3,7 +3,10 @@ import { createServer, type Server } from "node:http";
 import { readFile } from "node:fs/promises";
 import { createPostgresPool, runMigrations } from "@ai-drama/database";
 import { MediaS3Client } from "@ai-drama/providers";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { DubbingDirectorService } from "./dubbing-director.service";
+import { DubbingDirectorStore } from "./dubbing-director-store";
+import { KokoroSpeech } from "./kokoro-speech";
 import { DubbingLibrary } from "./dubbing-library";
 import { DubbingArchive, DubbingSqlStore, type DubbingObjects } from "./dubbing-sql";
 
@@ -225,6 +228,89 @@ isolatedIt("reclaims an orphaned object, reports a stale lease, and refuses a se
      VALUES ($1,$2,'IMAGE','s3',$3,'image/png',1,$4,'DUBBING')`,
     [workspaceId, projectId, `dubbing/${workspaceId}/${projectId}/${randomUUID()}/${"ab".repeat(32)}.png`, "ab".repeat(32)],
   )).rejects.toThrow(/asset_source_kind_check/);
+});
+
+isolatedIt("keeps cancellation sticky across late SQL progress, heartbeat and completion writes", async () => {
+  const store = new DubbingSqlStore(pool, workspaceId, objects);
+  const id = randomUUID();
+  const running = await store.putJob(projectId, {
+    id, projectId, engine: "bailian", model: "cloud", idempotencyKey: id,
+    status: "running", createdAt: new Date().toISOString(), leaseExpiresAt: new Date(Date.now() + 20_000).toISOString(),
+    lines: [{ lineId: "inflight", text: "台词", voiceId: "cloud", characterId, speed: 1, status: "pending" }],
+  });
+  const cancel = new DubbingSqlStore(pool, workspaceId, objects);
+  expect(await cancel.cancelJob(projectId, id)).toMatchObject({ status: "cancelled" });
+  running.lines[0]!.status = "done";
+  expect(await store.putJob(projectId, running)).toMatchObject({ status: "cancelled" });
+  await store.touchLease(projectId, id);
+  expect(await store.putJob(projectId, { ...running, status: "done" })).toMatchObject({ status: "cancelled" });
+  const saved = await store.findJob(projectId, id);
+  expect(saved).toMatchObject({ status: "cancelled", lines: [{ status: "done" }] });
+  expect(saved?.leaseExpiresAt).toBeUndefined();
+  expect(await store.putJob(projectId, running, true)).toMatchObject({ status: "running" });
+  expect(await store.putJob(projectId, { ...running, status: "done" })).toMatchObject({ status: "done" });
+  expect(await cancel.cancelJob(projectId, id)).toMatchObject({ status: "done" });
+});
+
+function directorWithStore(records: DubbingSqlStore) {
+  return new DubbingDirectorService({
+    store: new DubbingDirectorStore(null), kokoro: new KokoroSpeech(), records,
+    bailian: async () => ({ ready: true, keyConfigured: true, reason: null, maxCallsPerDay: 100, revision: 1 }),
+    textBinding: async () => null,
+  });
+}
+
+isolatedIt("restores the frozen Bailian direction from SQL before resubmitting an unsent line", async () => {
+  const created = await pool.query("INSERT INTO project (workspace_id, title) VALUES ($1, 'frozen-instruction') RETURNING id", [workspaceId]);
+  const project = String((created as { rows: Array<{ id: string }> }).rows[0]!.id);
+  const store = new DubbingSqlStore(pool, workspaceId, objects);
+  const id = randomUUID();
+  const instruction = "语气放轻，停半拍。";
+  const attempts: unknown[] = [];
+  const send = async (body: unknown) => {
+    attempts.push(body);
+    return attempts.length === 1 ? { status: 429, body: {} } : { status: 200, body: wav() };
+  };
+  const task = await directorWithStore(store).createJob("actor", project, {
+    idempotencyKey: id, confirmed: true,
+    lines: [{ lineId: "freeze", text: "等一下", characterId, voiceId: "longanlingxin_v3.1", speed: 0.95, instruction }],
+  }, undefined, send);
+  expect(task).toMatchObject({ body: { status: "partial" } });
+  await expect(pool.query("UPDATE dubbing_task_line SET instruction = '新指导' WHERE task_id = $1", [id]))
+    .rejects.toThrow(/input is frozen/);
+  const reopened = new DubbingSqlStore(pool, workspaceId, objects);
+  expect((await reopened.findJob(project, id))?.lines[0]?.instruction).toBe(instruction);
+  const resumed = await directorWithStore(reopened).resumeJob("actor", project, id, undefined, send, true);
+  expect(resumed).toMatchObject({ body: { status: "done" } });
+  expect(attempts).toMatchObject([{ instruction, speed: 0.95 }, { instruction, speed: 0.95 }]);
+});
+
+isolatedIt("recovers an orphaned paid batch through the real SQL line trigger without sending or writing twice", async () => {
+  const created = await pool.query("INSERT INTO project (workspace_id, title) VALUES ($1, 'paid-recovery') RETURNING id", [workspaceId]);
+  const project = String((created as { rows: Array<{ id: string }> }).rows[0]!.id);
+  const store = new DubbingSqlStore(pool, workspaceId, objects);
+  const adopt = store.adopt.bind(store);
+  // Reject this INSERT after PUT. Recovery must use the original valid episodeId.
+  vi.spyOn(store, "adopt").mockImplementationOnce((id, input, bytes) => adopt(id, { ...input, episodeId: "x".repeat(81) }, bytes));
+  const send = vi.fn(async () => ({ status: 200, body: wav() }));
+  const id = randomUUID();
+  const before = bucket.size;
+  const task = await directorWithStore(store).createJob("actor", project, {
+    idempotencyKey: id, confirmed: true,
+    lines: [{ lineId: "paid-recovery", text: "付费句子", characterId, voiceId: "longanlingxin_v3.1", speed: 1 }],
+  }, undefined, send);
+  expect(task).toMatchObject({ body: { status: "partial", lines: [{ status: "failed", billing: "submitted" }] } });
+  expect(bucket.size).toBe(before + 1);
+  const key = (await store.findJob(project, id))?.lines[0]?.speechKey;
+  expect(key).toBeTruthy();
+  const resumed = await directorWithStore(store).resumeJob("actor", project, id, undefined, send);
+  expect(resumed).toMatchObject({ status: 200, body: { status: "done" } });
+  const persisted = await store.findJob(project, id);
+  expect(persisted).toMatchObject({ status: "done", lines: [{ status: "done", speechKey: key, takeId: expect.any(String) }] });
+  expect((await store.readTake(project, persisted!.lines[0]!.takeId!))?.wav).toEqual(wav());
+  expect((await pool.query("SELECT * FROM dubbing_unreferenced_object WHERE speech_key = $1", [key])).rows).toHaveLength(0);
+  expect(send).toHaveBeenCalledOnce();
+  expect(bucket.size).toBe(before + 1);
 });
 
 isolatedIt("drops only the dubbing tables on the second disposable database", async () => {

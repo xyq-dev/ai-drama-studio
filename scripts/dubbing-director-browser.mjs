@@ -122,9 +122,23 @@ const server = createServer(async (req, res) => {
       for await (const part of req) raw += part;
       return send({ ok: true, body: raw ? JSON.parse(raw) : null });
     }
+    if (req.method === "POST" && path.endsWith("/dubbing-takes/audio")) {
+      assert.equal(req.headers["content-type"], "application/octet-stream");
+      const meta = JSON.parse(Buffer.from(req.headers["x-dubbing-metadata"], "base64").toString("utf8"));
+      const chunks = [];
+      for await (const part of req) chunks.push(part);
+      const audio = Buffer.concat(chunks);
+      assert(audio.length > 0 && meta.lineId);
+      const id = randomUUID();
+      takeAudio.set(id, audio);
+      return send({ ...meta, id }, 201);
+    }
     if (req.method === "POST" && path.endsWith("/dubbing-takes")) {
-      for await (const part of req) void part;
-      return send({ id: "00000000-0000-4000-8000-0000000000aa" }, 201);
+      let raw = "";
+      for await (const part of req) raw += part;
+      const { takeId, lineId } = JSON.parse(raw);
+      assert(takeAudio.has(takeId) && lineId);
+      return send({ id: takeId, lineId, adopted: true });
     }
     if (req.method === "POST" && (path.endsWith("/dubbing-jobs") || path.endsWith("/resume"))) {
       assert.equal(req.headers["x-csrf-token"], csrf);
@@ -132,9 +146,10 @@ const server = createServer(async (req, res) => {
       for await (const part of req) raw += part;
       const body = raw ? JSON.parse(raw) : {};
       const id = path.endsWith("/resume") ? path.split("/").at(-2) : body.idempotencyKey;
+      assert.equal(body.confirmed, true);
       let job = jobs.get(id);
       if (!job) {
-        job = { id, status: "running", lines: (body.lines ?? []).map(line => ({ ...line, status: "pending" })) };
+        job = { id, engine: "bailian", model: "qwen-audio-3.1-tts-plus", status: "running", lines: (body.lines ?? []).map(line => ({ ...line, status: "pending" })) };
         jobs.set(id, job);
       }
       for (const line of job.lines) {
@@ -216,7 +231,8 @@ const server = createServer(async (req, res) => {
       return send({
         engine: "bailian", engineLabel: "阿里云百炼 · 云端", available: catalog.available, reason: null,
         recommendationEnabled: catalog.recommendationEnabled, generationEnabled: catalog.generationEnabled,
-        videoUnderstanding: false, voices: [], accountId,
+        performanceEnabled: true, lockEnabled: true, perTaskLimit: 20, showBatchPreview: true,
+        videoUnderstanding: false, voices: catalog.voices, accountId,
       });
     }
     if (path === projectPath + "/dubbing-voices") return send({ voices: [] });
@@ -432,6 +448,13 @@ try {
   await dialog.getByRole("alert").waitFor();
   await dialog.getByText("已保存 1 / 7 句").waitFor();
   assert.equal(posts.length, 4);
+  await Promise.all([
+    page.waitForEvent("dialog").then(async modal => { notice = modal.message(); await modal.dismiss(); }),
+    button("继续生成 6 句").click(),
+  ]);
+  assert.match(notice, /百炼.*发送 6 句.*费用/);
+  assert.equal(posts.length, 4);
+  page.once("dialog", modal => modal.accept());
   await button("继续生成 6 句").click();
   await button("返回试听").click();
   assert.deepEqual(posts.slice(2).map(p => p.text), [dialogue[13][2], dialogue[14][2], ...dialogue.slice(14).map(d => d[2])]);

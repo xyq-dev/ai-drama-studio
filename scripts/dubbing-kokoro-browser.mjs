@@ -10,7 +10,7 @@ import { resolve } from "node:path";
 import { chromium } from "playwright";
 
 const origin = "http://127.0.0.1:3362";
-const shotsDir = resolve("docs/design/ai-dubbing-director/screenshots");
+const shotsDir = resolve(process.env.SCREENSHOT_DIR || "docs/design/ai-dubbing-director/screenshots");
 const csrf = "e".repeat(43);
 const project = { id: randomUUID(), title: "灯塔", writingMode: "short" };
 const episode = { id: randomUUID(), episodeNo: 1, title: "灯塔" };
@@ -112,6 +112,24 @@ const server = createServer(async (req, res) => {
   };
   try {
     if (!req.headers.cookie?.includes("ads_session=")) return send({ error: { code: "AUTH_REQUIRED" } }, 401);
+    if (req.method === "POST" && path.endsWith("/dubbing-takes/audio")) {
+      assert.equal(req.headers["content-type"], "application/octet-stream");
+      const meta = JSON.parse(Buffer.from(req.headers["x-dubbing-metadata"], "base64").toString("utf8"));
+      const chunks = [];
+      for await (const part of req) chunks.push(part);
+      const audio = Buffer.concat(chunks);
+      assert(audio.length > 0 && meta.lineId);
+      const id = randomUUID();
+      takeAudio.set(id, audio);
+      return send({ ...meta, id }, 201);
+    }
+    if (req.method === "POST" && path.endsWith("/dubbing-takes")) {
+      let raw = "";
+      for await (const part of req) raw += part;
+      const { takeId, lineId } = JSON.parse(raw);
+      assert(takeAudio.has(takeId) && lineId);
+      return send({ id: takeId, lineId, adopted: true });
+    }
     if (req.method === "POST" || req.method === "PUT") {
       let raw = "";
       for await (const part of req) raw += part;
@@ -125,24 +143,32 @@ const server = createServer(async (req, res) => {
         savedVoices.splice(0, savedVoices.length, { characterId: body.characterId, voiceId: body.voiceId, locked: body.locked });
         return send({ ok: true });
       }
-      if (path.endsWith("/dubbing-takes")) return send({ id: randomUUID() }, 201);
-      if (path.endsWith("/cancel")) { jobs = []; return send({ ok: true }); }
-      if (path.endsWith("/resume")) return send({ ok: true });
+      if (path.endsWith("/cancel") || path.endsWith("/resume")) {
+        const task = jobs.find(job => job.id === path.split("/").at(-2));
+        if (!task) return send({ error: { message: "未找到配音任务。" } }, 404);
+        task.status = path.endsWith("/cancel") ? "cancelled" : "partial";
+        task.detached = false;
+        return send(task);
+      }
       if (path.endsWith("/dubbing-jobs")) {
+        assert.equal(body.confirmed, false);
         const id = body.idempotencyKey;
         const lines = (body.lines ?? []).map(line => {
           speechPosts += 1;
           const takeId = randomUUID();
           takeAudio.set(takeId, wav());
-          return { lineId: line.lineId, status: "done", takeId };
+          return { ...line, status: "done", takeId };
         });
-        jobs = [{ id, status: "done", lines }, ...jobs];
-        return send({ id, status: "done", lines });
+        const task = { id, engine: "kokoro", model: "kokoro-multi-lang-v1_1", status: "done", lines };
+        jobs = [task, ...jobs];
+        return send(task);
       }
       if (path.endsWith("/bailian-speech")) { bailianPosts += 1; return send({ error: { message: "验收夹具拒绝百炼语音。" } }, 409); }
       if (path.endsWith("/dubbing-speech")) {
         speechPosts += 1;
-        if (!body.sample) jobs = [{ id: randomUUID(), status: "partial", lines: [{ status: "failed" }, { status: "pending" }] }];
+        if (!body.sample) jobs = [{ id: randomUUID(), engine: "kokoro", model: "kokoro-multi-lang-v1_1", status: "running", detached: true,
+          lines: shots.map(({ plan }, index) => ({ episodeId: episode.id, lineId: plan.lines[0].lineId,
+            text: plan.lines[0].displayText, status: index ? "pending" : "failed" })) }];
         return send(wav(), 200, "audio/wav");
       }
       return send({ error: { message: "未实现 " + path } }, 404);
@@ -165,7 +191,8 @@ const server = createServer(async (req, res) => {
     if (path === projectPath + "/dubbing-studio") return send({
       engine, engineLabel: engine === "kokoro" ? "Kokoro · 本地" : "阿里云百炼 · 云端", available: true, reason: null,
       recommendationEnabled: true, generationEnabled: true, videoUnderstanding: false,
-      voices: engine === "kokoro" ? kokoroVoices : [], accountId,
+      performanceEnabled: true, lockEnabled: true, perTaskLimit: 20, showBatchPreview: true,
+      voices: engine === "kokoro" ? kokoroVoices : catalogBody.voices, accountId,
     });
     if (path.endsWith("/dubbing-voices")) return send({ voices: savedVoices });
     if (path.endsWith("/dubbing-takes")) return send({ takes: [] });
@@ -284,6 +311,8 @@ try {
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.reload();
   await button("继续未完成任务").waitFor();
+  await page.getByText("配音任务 执行已中断").scrollIntoViewIfNeeded();
+  await shoot("creator-recovery-1440x960", 1440, 960);
   await button("取消任务").click();
   await page.getByText("配音任务 已停止").waitFor();
   await button("继续未完成任务").waitFor();

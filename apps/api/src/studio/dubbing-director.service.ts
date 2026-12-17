@@ -9,7 +9,8 @@ import { noteOperation } from "../admin/operation-log-store";
 import { analyzeDubbing, type DubbingAnalysisInput } from "./dubbing-agent";
 import { completeDubbingText } from "./dubbing-text";
 import { DubbingDirectorStore, type DubbingDirectorFile } from "./dubbing-director-store";
-import { DubbingLibrary, type DubbingJobRecord } from "./dubbing-library";
+import { DubbingLibrary, dubbingDurationMs, validDubbingUpload, type DubbingJobRecord } from "./dubbing-library";
+import { DubbingReplies, type ReplyScope } from "./dubbing-replies";
 import { DubbingArchive, type DubbingSqlStore } from "./dubbing-sql";
 import type { KokoroSpeech } from "./kokoro-speech";
 import type { SpeechResult } from "./speech.service";
@@ -61,7 +62,7 @@ export class DubbingDirectorService {
     library?: DubbingLibrary;
     records?: DubbingSqlStore;
   }) {}
-  private readonly replies = new Map<string, SpeechResult & { engine: DubbingEngineId }>();
+  private readonly replies = new DubbingReplies();
   private readonly owned = new DubbingLibrary(null);
   private library() {
     const file = this.deps.library ?? this.owned;
@@ -83,7 +84,7 @@ export class DubbingDirectorService {
     const bailian = await this.deps.bailian();
     const saved = file.defaultEngine;
     // An existing Bailian deployment stays the engine until an administrator saves another default.
-    const effective: DubbingEngineId | null = saved ?? (file.revision === 0 && bailian.ready ? "bailian" : null);
+    const effective: DubbingEngineId | null = saved ?? (bailian.ready ? "bailian" : null);
     return {
       kokoro, bailian, effective,
       list: [
@@ -188,6 +189,9 @@ export class DubbingDirectorService {
     if (engines.effective !== "kokoro") {
       return failure(409, "DUBBING_ENGINE_MISMATCH", "当前默认引擎不是 Kokoro。本地合成失败时不会改用阿里云百炼。");
     }
+    if (!file.strategies.oneClick && !(raw && typeof raw === "object" && "sample" in raw && raw.sample === true)) {
+      return failure(403, "DUBBING_GENERATION_DISABLED", "管理员已关闭一键配音。");
+    }
     const instruction = raw && typeof raw === "object" && "instruction" in raw ? raw.instruction : undefined;
     if (typeof instruction === "string" && instruction.trim()) {
       return failure(400, "DUBBING_INSTRUCTION_UNSUPPORTED", "Kokoro 当前不能按表演指令合成。指令只保存在导演建议里，没有传给合成器。");
@@ -208,7 +212,7 @@ export class DubbingDirectorService {
     const body = view.body as {
       defaultEngine: DubbingEngineId | null; strategies: DubbingDirectorFile["strategies"]; voices: Array<DubbingVoiceOption & { model: string }>;
       engines: Array<{ id: DubbingEngineId; ready: boolean; reason: string | null; label: string }>; textModel: { configured: boolean; priced: boolean; provider: string | null };
-      videoUnderstanding: false;
+      cost: DubbingDirectorFile["cost"]; videoUnderstanding: false;
     };
     const engine = body.defaultEngine;
     const current = body.engines.find(item => item.id === engine);
@@ -220,6 +224,8 @@ export class DubbingDirectorService {
       recommendationEnabled: body.strategies.recommend,
       generationEnabled: body.strategies.oneClick,
       lockEnabled: body.strategies.lockVoice,
+      perTaskLimit: body.cost.perTaskLimit,
+      showBatchPreview: body.cost.showBatchPreview,
       performanceEnabled: body.strategies.performance,
       videoUnderstanding: false,
       textModel: body.textModel,
@@ -260,6 +266,12 @@ export class DubbingDirectorService {
           fetchImpl: this.deps.fetchImpl ?? fetch, signal,
         }), { priced: true, provider: binding.provider })
         : await analyzeDubbing(input, null);
+      if (!file.strategies.performance) {
+        analysis.result.sceneEmotion = "";
+        analysis.result.recommendations = analysis.result.recommendations.map(item => ({
+          ...item, speed: 1, performanceGuide: "", emotion: "",
+        }));
+      }
       if (file.strategies.visual) analysis.result.warnings.unshift("已打开结合画面，但当前没有视频理解模型，本次没有观看视频。");
       return { status: 200, body: analysis };
     } catch (error) {
@@ -268,7 +280,7 @@ export class DubbingDirectorService {
     }
   }
 
-  async routeSpeech(raw: unknown, signal: AbortSignal | undefined, bailian: (body: unknown, signal?: AbortSignal) => Promise<SpeechResult>, frozen?: DubbingEngineId): Promise<SpeechResult> {
+  async routeSpeech(raw: unknown, signal: AbortSignal | undefined, bailian: (body: unknown, signal?: AbortSignal) => Promise<SpeechResult>, frozen?: DubbingEngineId, scope?: ReplyScope): Promise<SpeechResult> {
     const parsed = z.object({
       voiceId: z.string().min(1).max(64),
       confirmed: z.boolean().optional(),
@@ -291,22 +303,26 @@ export class DubbingDirectorService {
     if (!voice || voice.provider !== engine) {
       return failure(409, "DUBBING_VOICE_MISMATCH", "这个音色不属于当前配音引擎，请重新匹配。没有自动改用另一个引擎。");
     }
-    const cached = parsed.data.idempotencyKey ? this.replies.get(parsed.data.idempotencyKey) : undefined;
-    if (cached) return cached;
-    const headers = { "X-Dubbing-Engine": engine, "X-Dubbing-Model": engine === "kokoro" ? KOKORO_MODEL : BAILIAN_TTS_MODEL };
-    const result = engine === "kokoro"
-      ? await this.deps.kokoro.generate(parsed.data.sample ? { voiceId: voice.voiceId, sample: true } : {
-        voiceId: voice.voiceId, text: parsed.data.text!.trim(), speed: parsed.data.speed ?? 1,
-      }, signal)
-      : parsed.data.confirmed === true
-        ? await bailian(parsed.data.sample ? { voiceId: voice.voiceId, sample: true, confirmed: true } : {
-          voiceId: voice.voiceId, text: parsed.data.text!.trim(), speed: parsed.data.speed ?? 1, confirmed: true,
-          instruction: parsed.data.instruction?.trim() || undefined,
-        }, signal)
-        : failure(409, "DUBBING_COST_CONFIRMATION", "百炼配音会产生费用。确认后才会发送。");
-    const stamped = { ...result, headers: { ...headers, ...result.headers } };
-    if (parsed.data.idempotencyKey && result.status === 200) this.replies.set(parsed.data.idempotencyKey, { ...stamped, engine });
-    return stamped;
+    if (!file.strategies.oneClick && !parsed.data.sample) {
+      return failure(403, "DUBBING_GENERATION_DISABLED", "管理员已关闭一键配音。");
+    }
+    if (engine === "bailian" && parsed.data.confirmed !== true) {
+      return failure(409, "DUBBING_COST_CONFIRMATION", "百炼配音会产生费用。确认后才会发送。");
+    }
+    const model = engine === "kokoro" ? KOKORO_MODEL : BAILIAN_TTS_MODEL;
+    const input = parsed.data.sample ? { voiceId: voice.voiceId, sample: true } : {
+      voiceId: voice.voiceId, text: parsed.data.text!.trim(), speed: parsed.data.speed ?? 1,
+      ...(engine === "bailian" ? { instruction: parsed.data.instruction?.trim() || undefined } : {}),
+    };
+    const generate = async () => {
+      const result = engine === "kokoro"
+        ? await this.deps.kokoro.generate(input, signal)
+        : await bailian({ ...input, confirmed: true }, signal);
+      return { ...result, headers: { "X-Dubbing-Engine": engine, "X-Dubbing-Model": model, ...result.headers } };
+    };
+    return scope && parsed.data.idempotencyKey
+      ? this.replies.run(scope, engine, parsed.data.idempotencyKey, [model, input], generate)
+      : generate();
   }
 
   async listVoices(accountId: string, projectId: string): Promise<SpeechResult> {
@@ -323,6 +339,9 @@ export class DubbingDirectorService {
     }).strict().safeParse(raw);
     if (!parsed.success) return failure(400, "DUBBING_VOICE_INVALID", "角色音色资料不完整。");
     const file = await this.deps.store.read();
+    if (parsed.data.locked && !file.strategies.lockVoice) {
+      return failure(403, "DUBBING_LOCK_DISABLED", "管理员已关闭跨集锁定。");
+    }
     const engines = await this.engines(file);
     const voice = this.catalog(file).find(item => item.voiceId === parsed.data.voiceId && item.enabled);
     if (!engines.effective || !voice || voice.provider !== engines.effective) {
@@ -342,23 +361,57 @@ export class DubbingDirectorService {
     return { status: 200, body: { jobs: (await this.library().jobs(accountId, projectId)).map(job => this.present(job)) } };
   }
 
-  async exportArchive(projectId: string): Promise<SpeechResult> {
+  async exportArchive(projectId: string, episodeId?: string): Promise<SpeechResult> {
     const library = this.library();
     if (!(library instanceof DubbingArchive)) return failure(404, "DUBBING_EXPORT_UNAVAILABLE", "正式录音导出需要已迁移的数据库。");
-    return { status: 200, body: await library.exportZip(projectId), headers: { "Content-Type": "application/zip", "Content-Disposition": "attachment; filename=\"dubbing.zip\"" } };
+    if (episodeId !== undefined && !z.string().min(1).max(80).safeParse(episodeId).success) {
+      return failure(400, "DUBBING_EPISODE_INVALID", "分集编号无效。");
+    }
+    try {
+      return { status: 200, body: await library.exportZip(projectId, episodeId), headers: { "Content-Type": "application/zip", "Content-Disposition": "attachment; filename=\"dubbing.zip\"" } };
+    } catch (error) {
+      if (error && typeof error === "object" && "code" in error && error.code === "DUBBING_EXPORT_TOO_LARGE") {
+        return failure(413, "DUBBING_EXPORT_TOO_LARGE", "导出录音过多，请分集下载。");
+      }
+      return failure(503, "DUBBING_EXPORT_UNAVAILABLE", "正式录音读取失败，请稍后重新导出。");
+    }
   }
 
-  async adoptTake(accountId: string, projectId: string, raw: unknown): Promise<SpeechResult> {
+  async adoptTake(accountId: string, projectId: string, raw: unknown, wav?: Buffer): Promise<SpeechResult> {
+    // Never allow a client to replace the binary or attribution of an existing take.
+    const selection = z.object({ takeId: z.string().uuid(), lineId: z.string().min(1).max(240) }).strict().safeParse(raw);
+    if (selection.success && wav === undefined) {
+      const selected = await this.library().selectTake(accountId, projectId, selection.data.takeId, selection.data.lineId);
+      if (!selected) return failure(404, "DUBBING_TAKE_NOT_FOUND", "这句台词没有对应的录音版本。");
+      return { status: 200, body: selected };
+    }
     const parsed = z.object({
       episodeId: z.string().min(1).max(80), shotId: z.string().min(1).max(80), lineId: z.string().min(1).max(240),
-      characterId: z.string().min(1).max(80), voiceId: z.string().min(1).max(64), engine: z.enum(["kokoro", "bailian"]),
+      characterId: z.string().min(1).max(80), voiceId: z.string().min(1).max(64), engine: z.enum(["kokoro", "bailian", "import"]),
       model: z.string().min(1).max(80), adopted: z.boolean(), durationMs: z.number().int().nonnegative(),
-      wavBase64: z.string().min(16).max(2_000_000),
+      wavBase64: z.string().min(16).max(2_000_000).optional(),
     }).strict().safeParse(raw);
-    if (!parsed.success) return failure(400, "DUBBING_TAKE_INVALID", "正式录音缺少台词或音频。");
+    if (!parsed.success || (wav === undefined) === (parsed.data.wavBase64 === undefined)) {
+      return failure(400, "DUBBING_TAKE_INVALID", "请提供一份录音和对应的台词信息。");
+    }
     const { wavBase64, ...meta } = parsed.data;
-    const record = await this.library().adopt(accountId, projectId, meta, Buffer.from(wavBase64, "base64"));
-    return { status: 201, body: record };
+    const bytes = wav ?? Buffer.from(wavBase64!, "base64");
+    if (!validDubbingUpload(bytes)) return failure(400, "DUBBING_TAKE_INVALID", "请上传 120 秒以内的 24 kHz 单声道 PCM16 WAV。");
+    if (meta.engine === "import" || meta.voiceId === "imported") {
+      meta.engine = "import";
+      meta.model = "import";
+      meta.voiceId = "imported";
+    } else if (meta.engine === "kokoro"
+      ? meta.model !== KOKORO_MODEL || !KOKORO_VERIFIED_VOICES.some(item => item.voiceId === meta.voiceId)
+      : meta.model !== BAILIAN_TTS_MODEL || !BAILIAN_VOICES.some(item => item.voiceId === meta.voiceId)) {
+      return failure(400, "DUBBING_VOICE_MISMATCH", "请核对录音原本使用的引擎和音色，或选择导入录音。");
+    }
+    try {
+      const record = await this.library().adopt(accountId, projectId, { ...meta, durationMs: dubbingDurationMs(bytes) }, bytes);
+      return { status: 201, body: record };
+    } catch {
+      return failure(503, "DUBBING_ARCHIVE_UNAVAILABLE", "录音未能保存到服务器，请稍后重试。");
+    }
   }
 
   async readTake(accountId: string, projectId: string, takeId: string): Promise<SpeechResult> {
@@ -373,120 +426,166 @@ export class DubbingDirectorService {
   }
 
   async cancelJob(accountId: string, projectId: string, jobId: string): Promise<SpeechResult> {
-    const job = await this.library().findJob(accountId, projectId, jobId);
+    const job = await this.library().cancelJob(accountId, projectId, jobId);
     if (!job) return failure(404, "DUBBING_JOB_NOT_FOUND", "没有找到这个配音任务。");
-    job.status = "cancelled";
-    return { status: 200, body: await this.library().putJob(accountId, projectId, job) };
+    if (job.status !== "cancelled") return failure(409, "DUBBING_JOB_FINISHED", "任务已结束，无需取消。");
+    return { status: 200, body: this.present(job) };
+  }
+
+  // A second tab may use a different idempotency key. Serialize admission and
+  // execution per project, but let cancellation update the task independently.
+  private async withProjectRunner(projectId: string, work: () => Promise<SpeechResult>): Promise<SpeechResult> {
+    const unlock = await this.library().tryLock(projectId);
+    if (!unlock) return failure(409, "DUBBING_JOB_BUSY", "作品已有任务在执行，没有再次开始。");
+    try { return await work(); }
+    finally { await unlock(); }
   }
 
   async createJob(accountId: string, projectId: string, raw: unknown, signal: AbortSignal | undefined, bailian: DubbingSynth): Promise<SpeechResult> {
     const parsed = jobSchema.safeParse(raw);
-    if (!parsed.success) return failure(400, "DUBBING_JOB_INVALID", "请选择要生成的台词。");
-    const existing = await this.library().findJob(accountId, projectId, parsed.data.idempotencyKey);
-    if (existing) return { status: 200, body: existing };
-    const file = await this.deps.store.read();
-    const engines = await this.engines(file);
-    if (!engines.effective) return failure(409, "DUBBING_ENGINE_UNAVAILABLE", "尚未设置可用的默认配音引擎。");
-    if (engines.effective === "bailian" && parsed.data.confirmed !== true) {
-      return failure(409, "DUBBING_COST_CONFIRMATION", "百炼配音会产生费用。确认后才会创建任务。");
-    }
-    const open = (await this.library().jobs(accountId, projectId)).find(job => job.status === "queued" || job.status === "running");
-    if (open) {
-      return failure(409, "DUBBING_JOB_ACTIVE", this.present(open).detached
-        ? "上一次配音任务的执行已经中断。可以继续或取消，没有再创建一个。"
-        : "已有配音任务在执行。可以恢复该任务，没有再创建一个。");
-    }
-    const adopted = new Set((await this.library().takes(accountId, projectId)).filter(item => item.adopted).map(item => item.lineId));
-    const job: DubbingJobRecord = {
-      id: parsed.data.idempotencyKey, projectId, engine: engines.effective,
-      model: engines.effective === "kokoro" ? KOKORO_MODEL : BAILIAN_TTS_MODEL,
-      idempotencyKey: parsed.data.idempotencyKey, status: "queued", createdAt: new Date().toISOString(),
-      lines: parsed.data.lines.map(line => ({
-        ...line, speechKey: randomUUID(),
-        status: !parsed.data.regenerate && adopted.has(line.lineId) ? "skipped" : "pending",
-      })),
-    };
-    await this.library().putJob(accountId, projectId, job);
-    return this.runJob(accountId, projectId, job.id, signal, bailian);
-  }
-
-  async resumeJob(accountId: string, projectId: string, jobId: string, signal: AbortSignal | undefined, bailian: DubbingSynth): Promise<SpeechResult> {
-    const job = await this.library().findJob(accountId, projectId, jobId);
-    if (!job) return failure(404, "DUBBING_JOB_NOT_FOUND", "没有找到这个配音任务。");
-    if (job.status === "done") return { status: 200, body: this.present(job) };
-    return this.runJob(accountId, projectId, job.id, signal, bailian, true);
-  }
-
-  private async runJob(accountId: string, projectId: string, jobId: string, signal: AbortSignal | undefined, bailian: DubbingSynth, resume = false): Promise<SpeechResult> {
+    if (!parsed.success) return failure(400, "DUBBING_JOB_INVALID", "请在同一集内选择不重复的台词，每次最多 40 句。");
     const library = this.library();
-    const unlock = "tryLock" in library && typeof library.tryLock === "function" ? await library.tryLock(jobId) : async () => {};
-    if (!unlock) return failure(409, "DUBBING_JOB_BUSY", "任务仍在执行，没有再次开始。");
-    const beat = setInterval(() => { void library.touchLease(accountId, projectId, jobId).catch(() => undefined); }, 5_000);
-    try {
-    const job = await library.findJob(accountId, projectId, jobId);
-    if (!job) return failure(404, "DUBBING_JOB_NOT_FOUND", "没有找到这个配音任务。");
-    if (resume) {
-      for (const line of job.lines) {
-        if (line.status === "failed" && line.billing !== "submitted" && line.billing !== "unarchived") line.status = "pending";
+    const request = parsed.data;
+    const existing = await library.findJob(accountId, projectId, request.idempotencyKey);
+    if (existing) return { status: 200, body: this.present(existing) };
+    return this.withProjectRunner(projectId, async () => {
+      const jobs = await library.jobs(accountId, projectId);
+      const replay = jobs.find(job => job.idempotencyKey === request.idempotencyKey);
+      if (replay) return { status: 200, body: this.present(replay) };
+      const open = jobs.find(job => job.status === "queued" || job.status === "running");
+      if (open) {
+        return failure(409, "DUBBING_JOB_ACTIVE", this.present(open).detached
+          ? "上一次配音任务的执行已经中断。可以继续或取消，没有再创建一个。"
+          : "已有配音任务在执行。可以恢复该任务，没有再创建一个。");
       }
-      if (job.status === "cancelled") job.status = "queued";
-    }
-    if (job.status === "done") return { status: 200, body: this.present(job) };
-    job.status = "running";
-    job.leaseExpiresAt = new Date(Date.now() + 20_000).toISOString();
-    await library.putJob(accountId, projectId, job);
-    for (const line of job.lines) {
-      const latest = await library.findJob(accountId, projectId, jobId);
-      if (!latest || latest.status === "cancelled" || signal?.aborted) {
-        job.status = "cancelled";
-        break;
+      const file = await this.deps.store.read();
+      if (!file.strategies.oneClick) return failure(403, "DUBBING_GENERATION_DISABLED", "管理员已关闭一键配音。");
+      const limit = Math.min(40, file.cost.perTaskLimit);
+      if (request.lines.length > limit) return failure(400, "DUBBING_TASK_LIMIT", `每次最多生成 ${limit} 句，请减少台词数量。`);
+      const engines = await this.engines(file);
+      if (!engines.effective) return failure(409, "DUBBING_ENGINE_UNAVAILABLE", "尚未设置可用的默认配音引擎。");
+      if (engines.effective === "bailian" && request.confirmed !== true) {
+        return failure(409, "DUBBING_COST_CONFIRMATION", "百炼配音会产生费用。确认后才会创建任务。");
       }
-      if (line.status === "done" || line.status === "skipped") continue;
-      if (line.billing === "submitted" || line.billing === "unarchived") {
-        await this.recoverChargedLine(library, projectId, job, line);
-        await library.putJob(accountId, projectId, job);
-        continue;
+      const voices = new Set(this.catalog(file).filter(v => v.enabled && v.provider === engines.effective).map(v => v.voiceId));
+      if (request.lines.some(line => !voices.has(line.voiceId))) {
+        return failure(409, "DUBBING_VOICE_MISMATCH", "任务包含当前引擎不可用的音色，请重新匹配。");
       }
-      const spoken = await this.routeSpeech({
-        voiceId: line.voiceId, text: line.text, speed: line.speed, confirmed: true, idempotencyKey: line.speechKey,
-      }, signal, (body, next) => bailian(body, next, line.speechKey), job.engine);
-      const code = speechCode(spoken);
-      if (spoken.status === 200 && Buffer.isBuffer(spoken.body)) {
-        try {
-          const take = await library.adopt(accountId, projectId, {
-            episodeId: line.episodeId || "episode", shotId: line.shotId || line.lineId, lineId: line.lineId,
-            characterId: line.characterId, engine: job.engine, model: job.model, voiceId: line.voiceId,
-            adopted: false, durationMs: 1, speechKey: line.speechKey,
-          }, spoken.body);
-          line.status = "done";
-          line.takeId = take.id;
-          line.error = undefined;
-        } catch (error) {
-          const failed = error as { code?: string; message?: string };
-          line.status = "failed";
-          if (job.engine === "bailian" && failed.code === "DUBBING_ARCHIVE_INCOMPLETE") line.billing = "submitted";
-          else if (job.engine === "bailian") line.billing = "unarchived";
-          line.error = failed.code === "DUBBING_ARCHIVE_INCOMPLETE"
-            ? failed.message
-            : job.engine === "bailian"
-              ? "百炼已返回录音，但没有写入对象存储。没有再次扣费。重新生成需要再次确认费用。"
-              : (failed.message ?? "这句没有归档。");
-        }
-      } else if (job.engine === "bailian" && code && CHARGED_SPEECH.has(code)) {
-        line.billing = "submitted";
-        await this.recoverChargedLine(library, projectId, job, line);
-      } else {
-        line.status = "failed";
-        line.error = speechMessage(spoken) ?? "这句没有生成。";
-      }
+      const adopted = new Set((await library.takes(accountId, projectId)).filter(item => item.adopted).map(item => item.lineId));
+      const job: DubbingJobRecord = {
+        id: request.idempotencyKey, projectId, engine: engines.effective,
+        model: engines.effective === "kokoro" ? KOKORO_MODEL : BAILIAN_TTS_MODEL,
+        idempotencyKey: request.idempotencyKey, status: "queued", createdAt: new Date().toISOString(),
+        leaseExpiresAt: new Date(Date.now() + 20_000).toISOString(),
+        lines: request.lines.map(line => ({
+          ...line, speechKey: randomUUID(),
+          status: !request.regenerate && adopted.has(line.lineId) ? "skipped" : "pending",
+        })),
+      };
       await library.putJob(accountId, projectId, job);
-    }
-    const failed = job.lines.some(line => line.status === "failed");
-    const pending = job.lines.some(line => line.status === "pending");
-    if (job.status !== "cancelled") job.status = failed ? "partial" : pending ? "queued" : "done";
-    job.leaseExpiresAt = undefined;
-    return { status: 200, body: this.present(await library.putJob(accountId, projectId, job)) };
-    } finally { clearInterval(beat); await unlock(); }
+      return this.runJob(accountId, projectId, job, signal, bailian);
+    });
+  }
+
+  async resumeJob(accountId: string, projectId: string, jobId: string, signal: AbortSignal | undefined, bailian: DubbingSynth, confirmed = false): Promise<SpeechResult> {
+    return this.withProjectRunner(projectId, async () => {
+      const library = this.library();
+      const job = await library.findJob(accountId, projectId, jobId);
+      if (!job) return failure(404, "DUBBING_JOB_NOT_FOUND", "没有找到这个配音任务。");
+      if (job.status === "done") return { status: 200, body: this.present(job) };
+      const jobs = await library.jobs(accountId, projectId);
+      if (jobs.some(other => other.id !== job.id && (other.status === "running" || other.status === "queued"))) {
+        return failure(409, "DUBBING_JOB_ACTIVE", "请先处理当前作品中尚未完成的配音任务。");
+      }
+      const outgoing = job.lines.filter(line => (line.status === "pending" || line.status === "failed")
+        && line.billing !== "submitted" && line.billing !== "unarchived");
+      if (outgoing.length) {
+        const file = await this.deps.store.read();
+        if (!file.strategies.oneClick) return failure(403, "DUBBING_GENERATION_DISABLED", "管理员已关闭一键配音。");
+        if (outgoing.length > Math.min(40, file.cost.perTaskLimit)) return failure(400, "DUBBING_TASK_LIMIT", "剩余台词超过当前单次任务上限。");
+        if (job.engine === "bailian" && confirmed !== true) {
+          return failure(409, "DUBBING_COST_CONFIRMATION", "原任务使用百炼，继续生成可能产生费用。请确认后再继续。");
+        }
+      }
+      // Persist failed → pending before reclaiming an orphan, including paid lines.
+      // Keep the billing marker and speech key intact so reclaim never resubmits.
+      for (const line of job.lines) {
+        if (line.status === "failed") line.status = "pending";
+      }
+      return this.runJob(accountId, projectId, job, signal, bailian, job.status === "cancelled");
+    });
+  }
+
+  private async runJob(accountId: string, projectId: string, job: DubbingJobRecord, signal: AbortSignal | undefined, bailian: DubbingSynth, reopenCancelled = false): Promise<SpeechResult> {
+    const library = this.library();
+    const beat = setInterval(() => { void library.touchLease(accountId, projectId, job.id).catch(() => undefined); }, 5_000);
+    const cancelled = async () => {
+      const latest = await library.findJob(accountId, projectId, job.id);
+      return !latest || latest.status === "cancelled" || signal?.aborted;
+    };
+    const save = async (reopen = false) => {
+      job.leaseExpiresAt = job.status === "running" ? new Date(Date.now() + 20_000).toISOString() : undefined;
+      return this.present(await library.putJob(accountId, projectId, job, reopen));
+    };
+    try {
+      job.status = "running";
+      const started = await save(reopenCancelled);
+      if (started.status === "cancelled") return { status: 200, body: started };
+      for (const line of job.lines) {
+        if (line.status === "done" || line.status === "skipped") continue;
+        if (await cancelled()) {
+          job.status = "cancelled";
+          break;
+        }
+        if (line.billing === "submitted" || line.billing === "unarchived") {
+          await this.recoverChargedLine(library, projectId, job, line);
+        } else {
+          const spoken = await this.routeSpeech({
+            voiceId: line.voiceId, text: line.text, speed: line.speed, confirmed: true, idempotencyKey: line.speechKey,
+            ...(job.engine === "bailian" && line.instruction ? { instruction: line.instruction } : {}),
+          }, signal, async (body, next) => await cancelled()
+            ? failure(409, "DUBBING_JOB_CANCELLED", "任务已取消，没有发送到百炼。")
+            : bailian(body, next, line.speechKey), job.engine, { accountId, projectId });
+          const code = speechCode(spoken);
+          if (code === "DUBBING_JOB_CANCELLED") {
+            job.status = "cancelled";
+            break;
+          }
+          if (spoken.status === 200 && Buffer.isBuffer(spoken.body)) {
+            try {
+              const take = await library.adopt(accountId, projectId, {
+                episodeId: line.episodeId || "episode", shotId: line.shotId || line.lineId, lineId: line.lineId,
+                characterId: line.characterId, engine: job.engine, model: job.model, voiceId: line.voiceId,
+                adopted: false, durationMs: 1, speechKey: line.speechKey,
+              }, spoken.body);
+              line.status = "done";
+              line.takeId = take.id;
+              line.error = undefined;
+            } catch (error) {
+              const failed = error as { code?: string; message?: string };
+              line.status = "failed";
+              if (job.engine === "bailian" && failed.code === "DUBBING_ARCHIVE_INCOMPLETE") line.billing = "submitted";
+              else if (job.engine === "bailian") line.billing = "unarchived";
+              line.error = failed.code === "DUBBING_ARCHIVE_INCOMPLETE"
+                ? failed.message
+                : job.engine === "bailian"
+                  ? "百炼已返回录音，但没有写入对象存储。没有再次扣费。重新生成需要再次确认费用。"
+                  : (failed.message ?? "这句没有归档。");
+            }
+          } else if (job.engine === "bailian" && code && CHARGED_SPEECH.has(code)) {
+            line.billing = "submitted";
+            await this.recoverChargedLine(library, projectId, job, line);
+          } else {
+            line.status = "failed";
+            line.error = speechMessage(spoken) ?? "这句没有生成。";
+          }
+        }
+        const saved = await save();
+        if (saved.status === "cancelled") return { status: 200, body: saved };
+      }
+      if (job.status !== "cancelled") job.status = job.lines.some(line => line.status === "failed") ? "partial" : "done";
+      return { status: 200, body: await save() };
+    } finally { clearInterval(beat); }
   }
 
   private async recoverChargedLine(library: ReturnType<DubbingDirectorService["library"]>, projectId: string, job: DubbingJobRecord, line: DubbingJobRecord["lines"][number]) {
@@ -536,8 +635,10 @@ const jobSchema = z.object({
     text: z.string().min(1).max(160),
     voiceId: z.string().min(1).max(64),
     speed: z.number().min(0.7).max(1.4),
+    instruction: z.string().max(500).trim().refine(value => !/[\p{Cc}\p{Cs}]/u.test(value.replace(/[\r\n\t]/g, ""))).optional(),
     characterId: z.string().min(1).max(80),
     episodeId: z.string().min(1).max(80).default("episode"),
     shotId: z.string().min(1).max(80).default("shot"),
   }).strict()).min(1).max(40),
-}).strict();
+}).strict().refine(({ lines }) => new Set(lines.map(line => line.episodeId)).size === 1
+  && new Set(lines.map(line => line.lineId)).size === lines.length);

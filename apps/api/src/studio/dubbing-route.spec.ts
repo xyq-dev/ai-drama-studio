@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DubbingDirectorService } from "./dubbing-director.service";
-import { DubbingDirectorStore } from "./dubbing-director-store";
+import { DubbingDirectorStore, EMPTY_DIRECTOR_FILE } from "./dubbing-director-store";
 import { DubbingLibrary } from "./dubbing-library";
 import { KokoroGate } from "./kokoro-gate";
 import { KokoroSpeech, type KokoroRunner } from "./kokoro-speech";
@@ -47,6 +47,7 @@ describe("dubbing engine route", () => {
     const bailian = vi.fn(async (): Promise<SpeechResult> => ({ status: 500, body: { error: { code: "SHOULD_NOT_RUN" } } }));
     const api = await service(async job => {
       if ("probe" in job) return probe;
+      expect(job).not.toHaveProperty("instruction");
       calls.push(job.text);
       return wav();
     });
@@ -60,7 +61,7 @@ describe("dubbing engine route", () => {
     const job = await api.createJob(account, project, {
       idempotencyKey: "22222222-2222-4222-8222-222222222222",
       lines: [
-        { lineId: "a", text: "整集一句。", voiceId: voice, speed: 1, characterId: "hero" },
+        { lineId: "a", text: "整集一句。", voiceId: voice, speed: 1, characterId: "hero", instruction: "仅供本地试音参考" },
         { lineId: "b", text: "整集二句。", voiceId: voice, speed: 1, characterId: "hero" },
       ],
     }, undefined, bailian);
@@ -237,6 +238,88 @@ describe("dubbing engine route", () => {
     }, undefined, bailian);
     expect(repaid.status).toBe(200);
     expect(bailian).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a cancellation made during cloud rendering, saves the paid take and requires explicit paid resume", async () => {
+    const api = await service(async () => probe);
+    const key = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const lines = ["one", "two"].map(lineId => ({ lineId, text: lineId, voiceId: cloudVoice, speed: 1, characterId: "hero" }));
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let signalStarted!: () => void;
+    const started = new Promise<void>(resolve => { signalStarted = resolve; });
+    const bailian = vi.fn(async (): Promise<SpeechResult> => {
+      signalStarted();
+      await held;
+      return { status: 200, body: wav() };
+    });
+    const run = api.createJob(account, project, { idempotencyKey: key, confirmed: true, lines }, undefined, bailian);
+    await started;
+    try {
+      expect(await api.cancelJob(account, project, key)).toMatchObject({ status: 200, body: { status: "cancelled" } });
+      // A cancelled runner still owns the project until its in-flight take settles.
+      expect(await api.createJob(account, project, { idempotencyKey: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", confirmed: true, lines }, undefined, bailian))
+        .toMatchObject({ status: 409, body: { error: { code: "DUBBING_JOB_BUSY" } } });
+    } finally { release(); }
+    expect(await run).toMatchObject({ body: { status: "cancelled", lines: [{ status: "done" }, { status: "pending" }] } });
+    expect(await api.readJob(account, project, key)).toMatchObject({ body: { status: "cancelled" } });
+    await api.setDefault({ revision: 0, engine: "kokoro" }, "管理员");
+    expect(await api.resumeJob(account, project, key, undefined, bailian))
+      .toMatchObject({ status: 409, body: { error: { code: "DUBBING_COST_CONFIRMATION" } } });
+    expect(bailian).toHaveBeenCalledOnce();
+    expect(await api.resumeJob(account, project, key, undefined, bailian, true))
+      .toMatchObject({ body: { status: "done", engine: "bailian", lines: [{ status: "done" }, { status: "done" }] } });
+    expect(bailian).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves distinct Bailian directions through a file-library reload and rejects oversized instructions", async () => {
+    const root = await mkdtemp(join(tmpdir(), "dubbing-directions-"));
+    dirs.push(root);
+    const director = () => service(async () => probe, new DubbingLibrary(root));
+    const first = await director();
+    const key = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const received: unknown[] = [];
+    const send = async (body: unknown): Promise<SpeechResult> => {
+      received.push(body);
+      return received.length === 2 ? { status: 429, body: {} } : { status: 200, body: wav() };
+    };
+    const lines = ["轻声问", "停半拍再回答"].map((instruction, i) => ({
+      lineId: String(i), text: `台词${i}`, voiceId: cloudVoice, speed: 1, characterId: "hero", instruction,
+    }));
+    const input = { idempotencyKey: key, confirmed: true, lines };
+    const invalid = { ...input, lines: [{ ...lines[0], instruction: "轻".repeat(501) }] };
+    expect((await first.createJob(account, project, invalid, undefined, send)).status).toBe(400);
+    expect(received).toHaveLength(0);
+    expect(await first.createJob(account, project, input, undefined, send)).toMatchObject({ body: { status: "partial" } });
+    const second = await director();
+    expect(await second.resumeJob(account, project, key, undefined, send, true)).toMatchObject({ body: { status: "done" } });
+    expect(received).toMatchObject([
+      { text: "台词0", instruction: "轻声问" },
+      { text: "台词1", instruction: "停半拍再回答" },
+      { text: "台词1", instruction: "停半拍再回答" },
+    ]);
+  });
+
+  it("enforces generation policy and rejects mixed episodes and duplicate lines before creating a batch", async () => {
+    const api = await service(async () => probe);
+    const bailian = vi.fn(async (): Promise<SpeechResult> => ({ status: 200, body: wav() }));
+    const lines = ["one", "two"].map(lineId => ({ lineId, text: lineId, voiceId: cloudVoice, speed: 1, characterId: "hero" }));
+    const create = (list: unknown[]) => api.createJob(account, project, {
+      idempotencyKey: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", confirmed: true, lines: list,
+    }, undefined, bailian);
+    await api.setDefault({ revision: 0, engine: "bailian" }, "管理员");
+    const policy = (revision: number, oneClick: boolean) => api.save({
+      revision, sampleText: EMPTY_DIRECTOR_FILE.sampleText, strategies: { ...EMPTY_DIRECTOR_FILE.strategies, oneClick },
+      cost: { ...EMPTY_DIRECTOR_FILE.cost, perTaskLimit: 1 },
+    }, "管理员");
+    expect((await policy(1, false)).status).toBe(200);
+    expect((await create(lines.slice(0, 1))).status).toBe(403);
+    expect((await policy(2, true)).status).toBe(200);
+    expect(await create(lines)).toMatchObject({ status: 400, body: { error: { code: "DUBBING_TASK_LIMIT" } } });
+    expect(await create([lines[0], { ...lines[1], episodeId: "another" }])).toMatchObject({ status: 400, body: { error: { code: "DUBBING_JOB_INVALID" } } });
+    expect(await create([lines[0], lines[0]])).toMatchObject({ status: 400, body: { error: { code: "DUBBING_JOB_INVALID" } } });
+    expect(await api.listJobs(account, project)).toMatchObject({ body: { jobs: [] } });
+    expect(bailian).not.toHaveBeenCalled();
   });
 
   it("I: a running task with an expired lease is detached and a second runner does not start", async () => {

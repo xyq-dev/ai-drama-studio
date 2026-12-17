@@ -21,6 +21,7 @@ export {
   OPERATOR_PERSONAL_OWNER_MIGRATION,
   SHOT_VIDEO_PROMPT_MIGRATION,
   BAILIAN_WRITING_MIGRATION,
+  DUBBING_ARCHIVE_MIGRATION,
   runMigrations,
   type MigrationClient,
   type MigrationOptions,

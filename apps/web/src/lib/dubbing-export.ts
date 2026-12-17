@@ -1,6 +1,6 @@
 export const DUBBING_MAX_AUDIO_BYTES = 128 * 1024 * 1024;
 export const DUBBING_MAX_LINES = 1_000;
-type Version = "A" | "B" | "原音";
+type Version = "A" | "B" | "同步版" | "原音";
 
 export interface DubbingExport {
   title: string;
@@ -107,7 +107,7 @@ export async function exportDubbing(input: DubbingExport): Promise<Blob> {
     const takes = [];
     for (const take of line.takes) {
       const { label, blob, durationMs, voiceName, speed } = take;
-      if (!["A", "B", "原音"].includes(label) || versions.has(label) || !blob.size) {
+      if (!["A", "B", "同步版", "原音"].includes(label) || versions.has(label) || !blob.size) {
         throw new Error(`第 ${number} 句的录音版本无效，请重新载入。`);
       }
       versions.add(label);

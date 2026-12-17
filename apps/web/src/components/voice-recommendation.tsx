@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { DubbingAgentResult } from "@ai-drama/contracts";
 import { castList, loadLibrary, loadProfile } from "../lib/board-library";
 import { assetContentUrl, type BoardShot } from "../lib/creator-board";
 import { useModalKeyboard } from "../lib/modal-keyboard";
@@ -9,17 +10,23 @@ import { recommendVoices, type RecommendationInput } from "../lib/voice-recommen
 import { BoardIcon } from "./board-navigation";
 import styles from "./voice-recommendation.module.css";
 
+export type VoiceSuggestion = DubbingAgentResult["recommendations"][number];
+export type VoiceAnalysis = { source: "text-model" | "local-match"; result: DubbingAgentResult };
+
 interface Props extends RecommendationInput {
   projectId: string;
   shots: BoardShot[];
   inline?: boolean;
   priced?: boolean;
-  onChoose: (catalogVoiceId: string) => void;
+  analysis?: VoiceAnalysis;
+  lockedVoiceId?: string;
+  performanceEnabled?: boolean;
+  onChoose: (catalogVoiceId: string, suggestion?: VoiceSuggestion) => void;
   onClose: () => void;
   onPreview?: (catalogVoiceId: string, signal: AbortSignal) => Promise<Blob | null>;
 }
 
-async function readRole(projectId: string, speakerId: string, shots: BoardShot[], signal: AbortSignal) {
+export async function readRole(projectId: string, speakerId: string, shots: BoardShot[], signal: AbortSignal) {
   const data = await loadLibrary(projectId, true, signal);
   const person = castList(data, shots).find(item => item.id === speakerId);
   if (!person) return "";
@@ -30,7 +37,8 @@ async function readRole(projectId: string, speakerId: string, shots: BoardShot[]
 
 export function VoiceRecommendation(props: Props) {
   const { line, projectId } = props;
-  return <VoiceDialog key={[projectId, line.episodeId, line.key, line.speakerId].join(":")} {...props} />;
+  const key = JSON.stringify([projectId, line.episodeId, line.key, line.speakerId, props.lockedVoiceId, props.analysis?.result.recommendations]);
+  return <VoiceDialog key={key} {...props} />;
 }
 
 async function wavePeaks(blob: Blob) {
@@ -56,6 +64,7 @@ async function wavePeaks(blob: Blob) {
 
 function VoiceDialog(props: Props) {
   const { line, lines, voices, profile, instruction, speed, currentVoiceId, projectId, shots, inline, priced = true, onChoose, onClose, onPreview } = props;
+  const { analysis, lockedVoiceId, performanceEnabled = true } = props;
   const heading = useId();
   const panel = useRef<HTMLDivElement>(null);
   const preview = useRef<AbortController | null>(null);
@@ -67,7 +76,7 @@ function VoiceDialog(props: Props) {
   const [expanded, setExpanded] = useState(false);
   const [detail, setDetail] = useState<string>();
   const [profileFailed, setProfileFailed] = useState(false);
-  const needsProfile = profile === undefined && Boolean(line.speakerId && line.speakerId !== "narrator" && voices.length);
+  const needsProfile = !analysis && profile === undefined && Boolean(line.speakerId && line.speakerId !== "narrator" && voices.length);
   const loading = needsProfile && detail === undefined;
 
   const trigger = useRef<Element | null>(null);
@@ -99,13 +108,34 @@ function VoiceDialog(props: Props) {
     return () => controller.abort();
   }, [needsProfile, line.speakerId, projectId, shots]);
 
-  const choices = useMemo(() => recommendVoices({
-    line, lines, voices, profile: profile ?? detail, instruction, speed, currentVoiceId,
-  }), [line, lines, voices, profile, detail, instruction, speed, currentVoiceId]);
-  const matched = choices.some(item => item.score > 0);
-  const selected = selection === undefined && matched ? choices[0] : choices.find(item => item.voice.catalogVoiceId === selection);
+  const { choices, suggestions } = useMemo(() => {
+    const suggestions = new Map<string, VoiceSuggestion>();
+    for (const entry of analysis?.result.recommendations ?? []) {
+      const voice = voices.find(item => item.catalogVoiceId === entry.voiceId);
+      if (!voice || entry.speed < voice.speedMin || entry.speed > voice.speedMax || suggestions.has(entry.voiceId)) continue;
+      if (!lockedVoiceId || lockedVoiceId === entry.voiceId) suggestions.set(entry.voiceId, entry);
+    }
+    // Preserve the director's order. Local matches fill only the remaining places.
+    const local = recommendVoices({ line, lines, voices, profile: profile ?? detail, instruction, currentVoiceId });
+    const priority = lockedVoiceId ? [lockedVoiceId] : [...suggestions.keys()];
+    const first = priority.flatMap(id => local.filter(item => item.voice.catalogVoiceId === id));
+    const rest = local.filter(({ voice }) => !priority.includes(voice.catalogVoiceId)
+      && (speed === undefined || (speed >= voice.speedMin && speed <= voice.speedMax)));
+    return { choices: [...first, ...rest], suggestions };
+  }, [line, lines, voices, profile, detail, instruction, speed, currentVoiceId, analysis, lockedVoiceId]);
+  const matched = Boolean(lockedVoiceId || suggestions.size || choices.some(item => item.score > 0));
   const showAll = expanded || !matched;
-  const visible = showAll ? choices : [...choices, ...choices].slice(rotate, rotate + 3);
+  const offset = rotate >= choices.length ? 0 : rotate;
+  const visible = showAll ? choices : choices.slice(offset, offset + 3);
+  const selected = lockedVoiceId || selection ? visible.find(item => item.voice.catalogVoiceId === (lockedVoiceId || selection))
+    : matched ? visible[0] : undefined;
+  const suggestion = selected && suggestions.get(selected.voice.catalogVoiceId);
+  const showingSuggestions = analysis && visible.some(item => suggestions.has(item.voice.catalogVoiceId));
+  function choose() {
+    if (!selected || loading) return;
+    if (suggestion) onChoose(selected.voice.catalogVoiceId, suggestion);
+    else onChoose(selected.voice.catalogVoiceId);
+  }
 
   async function listen(item: typeof choices[number]) {
     const id = item.voice.catalogVoiceId;
@@ -151,20 +181,28 @@ function VoiceDialog(props: Props) {
   const body = <>
       <div className={styles.header}>
         <h2 id={heading}>推荐音色</h2>
-        <button type="button" onClick={() => setRotate(value => (value + 3) % Math.max(choices.length, 1))}>换一组</button>
+        {!showAll && choices.length > 3 && <button type="button" onClick={() => {
+          setSelection(undefined);
+          setRotate(offset + 3 < choices.length ? offset + 3 : 0);
+        }}>换一组</button>}
       </div>
       <div className={styles.body}>
         {loading ? <p role="status">正在读取角色资料…</p>
           : !voices.length ? <p role="status">暂无可用音色，请检查配音服务。</p>
           : !choices.length ? <p role="status">没有音色支持当前语速，请先调整语速。</p>
           : <>
-            <p>{profileFailed ? "角色资料读取失败，已按本集对白和表演要求匹配。" :
-              profile || detail ? "按角色资料和表演要求匹配。" : "按本集对白和表演要求匹配。"}{priced && onPreview ? "生成新样音需付费。" : ""}</p>
+            <p>{showingSuggestions
+              ? (analysis.source === "text-model" ? "文本模型推荐" : "本地匹配") + " · " + (suggestion ? "确认选择后应用本句建议。" : "当前选择来自本地匹配。")
+              : "本地匹配 · " + (profileFailed ? "角色资料读取失败，已按本集对白和表演要求匹配。" :
+                profile || detail ? "按角色资料和表演要求匹配。" : "按本集对白和表演要求匹配。")}
+              {priced && onPreview ? "生成新样音需付费。" : ""}</p>
+            {lockedVoiceId && <p>角色音色已锁定，解锁后可更换。</p>}
             {!matched && <p role="status">匹配信息不足，请试听后手动选择。</p>}
             <div role="radiogroup" aria-label="可用音色" className={styles.list}>
-              {(visible).map(item => {
+              {visible.map(item => {
                 const { catalogVoiceId: id, name } = item.voice;
                 const active = selected === item;
+                const entry = suggestions.get(id);
                 const listening = playing === id;
                 const canListen = Boolean(item.sample?.assetId || onPreview);
                 const action = listening ? "停止试听" : canListen ? "试听" : "暂无录音";
@@ -175,10 +213,12 @@ function VoiceDialog(props: Props) {
                   </button>
                   <label>
                     <span><strong>{name}</strong>{item.current && <em>当前</em>}
-                      <small>{item.reason}{item.used && " · 本角色已用"}</small>
+                      <small>{entry?.reason ?? (analysis ? "本地匹配 · " : "") + item.reason}{item.used && " · 本角色已用"}</small>
+                      {entry && <small>建议语速 {entry.speed.toFixed(2)}×{performanceEnabled && entry.emotion && " · " + entry.emotion}</small>}
+                      {performanceEnabled && entry?.performanceGuide && <small>{entry.performanceGuide}</small>}
                     </span>
                     <span className={styles.wave} aria-hidden="true">{(peaks[id] ?? []).map((value, index) => <i key={index} style={{ height: 4 + 22 * value }} />)}</span>
-                    <input type="radio" name={heading} checked={active} onChange={() => setSelection(id)} />
+                    <input type="radio" name={heading} disabled={Boolean(lockedVoiceId && lockedVoiceId !== id)} checked={active} onChange={() => setSelection(id)} />
                   </label>
                   {failed?.id === id && <p role="alert">{failed.message}</p>}
                 </div>;
@@ -192,10 +232,10 @@ function VoiceDialog(props: Props) {
       <div className={styles.actions}>
         <button className="ui-button ui-button-secondary" type="button" onClick={onClose}>取消</button>
         <button className="ui-button ui-button-primary" type="button" disabled={loading || !selected}
-          onClick={() => { if (selected && !loading) onChoose(selected.voice.catalogVoiceId); }}>选择音色</button>
+          onClick={choose}>选择音色</button>
       </div>
     </>;
-  if (inline) return <section aria-label="推荐音色"><div ref={panel}>{body}</div></section>;
+  if (inline) return <section className={styles.inline} aria-label="推荐音色"><div ref={panel}>{body}</div></section>;
   return <div className={styles.backdrop}>
     <div className={styles.panel} tabIndex={-1} ref={panel} role="dialog" aria-modal="true" aria-labelledby={heading}>{body}</div>
   </div>;

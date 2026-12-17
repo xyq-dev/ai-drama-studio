@@ -16,7 +16,7 @@ const origin = "http://127.0.0.1:3362";
 const apiOrigin = "http://127.0.0.1:3862";
 const databaseUrl = "postgresql://dubbing_test:disposable-only@127.0.0.1:5432/dubbing_director_disposable";
 if (process.env.DATABASE_URL === databaseUrl) throw new Error("Refusing to use the application database.");
-const shotsDir = resolve("docs/design/ai-dubbing-director/screenshots");
+const shotsDir = resolve(process.env.SCREENSHOT_DIR || "docs/design/ai-dubbing-director/screenshots");
 const csrf = "e".repeat(43);
 const owner = randomUUID();
 const stranger = randomUUID();
@@ -111,14 +111,19 @@ const objects = {
   get: key => media.get(key),
 };
 let releaseHold = () => {};
-const hold = new Promise(resolve => { releaseHold = resolve; setTimeout(resolve, 25_000); });
+// Start the safety timeout only when synthesis begins, after any cold web build.
+const hold = () => new Promise(resolve => {
+  const timeout = setTimeout(resolve, 45_000);
+  timeout.unref();
+  releaseHold = () => { clearTimeout(timeout); resolve(); };
+});
 let syntheses = 0;
 let bailianCalls = 0;
 const probe = Buffer.from(JSON.stringify({ ok: true, speakers: 103, sampleRate: 24000 }));
 const runner = async job => {
   if (job.probe) return probe;
   syntheses += 1;
-  if (syntheses === 1) await hold;
+  if (syntheses === 1) await hold();
   return wav();
 };
 const kokoro = new KokoroSpeech(runner, new KokoroGate(join(tmpdir(), "episode-acceptance-" + randomUUID() + ".lock")), join(tmpdir(), "episode-acceptance-" + randomUUID()));
@@ -155,6 +160,12 @@ const server = createServer(async (req, res) => {
     if (!accountId) return send({ error: { code: "AUTH_REQUIRED" } }, 401);
     if (path.startsWith(projectPath) && accountId !== owner) return send({ error: { code: "PROJECT_FORBIDDEN", message: "不能查看其他账号的作品。" } }, 403);
     if (req.method === "POST" || req.method === "PUT") {
+      if (path.endsWith("/dubbing-takes/audio")) {
+        const meta = JSON.parse(Buffer.from(req.headers["x-dubbing-metadata"], "base64").toString("utf8"));
+        const chunks = [];
+        for await (const part of req) chunks.push(part);
+        return sendResult(res, await director.adoptTake(accountId, projectId, meta, Buffer.concat(chunks)));
+      }
       let raw = "";
       for await (const part of req) raw += part;
       const body = raw ? JSON.parse(raw) : {};
@@ -162,10 +173,10 @@ const server = createServer(async (req, res) => {
       if (path.endsWith("/dubbing-jobs") && !path.endsWith("/resume") && !path.endsWith("/cancel")) {
         return sendResult(res, await director.createJob(accountId, projectId, body, undefined, bailian));
       }
-      if (path.endsWith("/resume")) return sendResult(res, await director.resumeJob(accountId, projectId, path.split("/").at(-2), undefined, bailian));
+      if (path.endsWith("/resume")) return sendResult(res, await director.resumeJob(accountId, projectId, path.split("/").at(-2), undefined, bailian, body.confirmed === true));
       if (path.endsWith("/cancel")) return sendResult(res, await director.cancelJob(accountId, projectId, path.split("/").at(-2)));
       if (path.endsWith("/dubbing-speech")) return sendResult(res, await director.routeSpeech(body, undefined, bailian));
-      if (path.endsWith("/dubbing-takes")) return send({ id: randomUUID() }, 201);
+      if (path.endsWith("/dubbing-takes")) return sendResult(res, await director.adoptTake(accountId, projectId, body));
       return send({ error: { message: "未实现 " + path } }, 404);
     }
     if (path === "/auth/session") return send({ enabled: true, authenticated: true, username: accountId === owner ? "配音验收" : "其他账号", role: "creator", accountId });

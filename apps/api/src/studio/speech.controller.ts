@@ -72,8 +72,8 @@ export class SpeechController {
     return this.send(res, this.speech.dubbingJobs(id));
   }
   @Get("projects/:projectId/dubbing-export")
-  async dubbingExport(@Param("projectId", UUID_PIPE) id: string, @Res({ passthrough: true }) res: Response) {
-    const output = await this.send(res, this.speech.dubbingExport(id));
+  async dubbingExport(@Param("projectId", UUID_PIPE) id: string, @Res({ passthrough: true }) res: Response, @Query("episodeId") episodeId?: string) {
+    const output = await this.send(res, this.speech.dubbingExport(id, episodeId));
     if (!Buffer.isBuffer(output)) return output;
     res.setHeader("Content-Type", "application/zip");
     res.setHeader("Content-Disposition", "attachment; filename=\"dubbing.zip\"");
@@ -82,6 +82,18 @@ export class SpeechController {
   @Post("projects/:projectId/dubbing-takes")
   adoptDubbingTake(@Param("projectId", UUID_PIPE) id: string, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
     return this.send(res, this.speech.adoptDubbingTake(id, body));
+  }
+  // Reuse the bounded binary parser. Metadata travels in a small header, never in the URL.
+  @Post("projects/:projectId/dubbing-takes/audio")
+  uploadDubbingTake(@Param("projectId", UUID_PIPE) id: string, @Body() body: unknown,
+    @Headers("x-dubbing-metadata") meta: string | undefined, @Res({ passthrough: true }) res: Response) {
+    if (!Buffer.isBuffer(body) || body.length > 44 + 48_000 * 120 || !meta || meta.length > 6144) {
+      throw new PersistenceError("VALIDATION_ERROR", "录音格式或长度不正确。");
+    }
+    let parsed: unknown;
+    try { parsed = JSON.parse(Buffer.from(meta, "base64").toString("utf8")); }
+    catch { throw new PersistenceError("VALIDATION_ERROR", "录音资料不完整。"); }
+    return this.send(res, this.speech.adoptDubbingTake(id, parsed, body));
   }
   @Get("projects/:projectId/dubbing-takes/:takeId")
   async dubbingTake(@Param("projectId", UUID_PIPE) id: string, @Param("takeId", UUID_PIPE) takeId: string, @Res({ passthrough: true }) res: Response) {
@@ -104,8 +116,9 @@ export class SpeechController {
     return this.send(res, this.speech.cancelDubbingJob(id, jobId));
   }
   @Post("projects/:projectId/dubbing-jobs/:jobId/resume")
-  resumeDubbingJob(@Param("projectId", UUID_PIPE) id: string, @Param("jobId", UUID_PIPE) jobId: string, @Res({ passthrough: true }) res: Response) {
-    return this.send(res, this.speech.resumeDubbingJob(id, jobId));
+  resumeDubbingJob(@Param("projectId", UUID_PIPE) id: string, @Param("jobId", UUID_PIPE) jobId: string, @Res({ passthrough: true }) res: Response, @Body() body?: unknown) {
+    const confirmed = Boolean(body && typeof body === "object" && "confirmed" in body && body.confirmed === true);
+    return this.send(res, this.speech.resumeDubbingJob(id, jobId, undefined, confirmed));
   }
   @Post("projects/:projectId/kokoro-speech")
   async kokoroGenerate(@Param("projectId", UUID_PIPE) id: string, @Body() body: unknown,

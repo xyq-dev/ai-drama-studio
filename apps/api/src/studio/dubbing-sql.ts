@@ -1,5 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { DubbingJobRecord, DubbingTakeRecord, DubbingVoiceRecord } from "./dubbing-library";
+import {
+  DUBBING_MAX_WAV_BYTES, dubbingDurationMs as durationMs,
+  type DubbingJobRecord, type DubbingTakeRecord, type DubbingVoiceRecord,
+} from "./dubbing-library";
 
 export interface DubbingClient {
   query<T = Record<string, unknown>>(sql: string, values?: unknown[]): Promise<{ rows: T[] }>;
@@ -16,10 +19,6 @@ export interface DubbingObjects {
 
 const STORAGE = "s3";
 
-function durationMs(wav: Buffer) {
-  return Math.max(1, Math.round((wav.length - 44) / 2 / 24_000 * 1000));
-}
-
 async function readObject(store: DubbingObjects, key: string, checksum: string, byteSize: number) {
   const chunks: Buffer[] = [];
   const hash = createHash("sha256");
@@ -27,6 +26,9 @@ async function readObject(store: DubbingObjects, key: string, checksum: string, 
   for await (const chunk of await store.get(key)) {
     const bytes = Buffer.from(chunk);
     size += bytes.length;
+    if (size > DUBBING_MAX_WAV_BYTES || size > byteSize) {
+      throw Object.assign(new Error("正式录音大小与归档不符。"), { status: 502, code: "DUBBING_OBJECT_MISMATCH" });
+    }
     hash.update(bytes);
     chunks.push(bytes);
   }
@@ -82,22 +84,67 @@ export class DubbingSqlStore {
     } finally { client.release(); }
   }
 
-  async takes(projectId: string): Promise<DubbingTakeRecord[]> {
+  async takes(projectId: string, episodeId?: string): Promise<DubbingTakeRecord[]> {
     const client = await this.pool.connect();
     try {
       const result = await client.query<Record<string, unknown>>(
         `SELECT r.id, r.episode_id, r.shot_id, r.line_id, r.character_id, r.engine, r.model, r.voice_id,
                 r.adopted, r.duration_ms, a.checksum_sha256, r.created_at
            FROM dubbing_recording r JOIN asset a ON a.id = r.asset_id
-          WHERE r.workspace_id = $1 AND r.project_id = $2 ORDER BY r.created_at`,
-        [this.workspaceId, projectId],
+          WHERE r.workspace_id = $1 AND r.project_id = $2 AND ($3::text IS NULL OR r.episode_id = $3)
+          ORDER BY r.created_at, r.id`,
+        [this.workspaceId, projectId, episodeId ?? null],
       );
       return result.rows.map(row => this.take(projectId, row));
     } finally { client.release(); }
   }
 
+  // A new upload and choosing an existing recording must serialize on the same dialogue line.
+  private async lockSelection(client: DubbingClient, projectId: string, lineId: string) {
+    await client.query("SELECT pg_advisory_xact_lock(842171, hashtext($1))", [JSON.stringify([this.workspaceId, projectId, lineId])]);
+  }
+
+  private async clearSelection(client: DubbingClient, projectId: string, lineId: string) {
+    await client.query(
+      `UPDATE dubbing_recording SET adopted = false
+        WHERE workspace_id = $1 AND project_id = $2 AND line_id = $3 AND adopted`,
+      [this.workspaceId, projectId, lineId],
+    );
+  }
+
+  /** Adopt a saved version without moving any audio or accepting replacement attribution. */
+  async selectTake(projectId: string, id: string, lineId: string) {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await this.lockSelection(client, projectId, lineId);
+      const selected = await client.query<Record<string, unknown>>(
+        `SELECT r.id, r.episode_id, r.shot_id, r.line_id, r.character_id, r.engine, r.model, r.voice_id,
+                r.adopted, r.duration_ms, a.checksum_sha256, r.created_at
+           FROM dubbing_recording r JOIN asset a ON a.id = r.asset_id
+          WHERE r.workspace_id = $1 AND r.project_id = $2 AND r.id = $3 AND r.line_id = $4
+          FOR UPDATE OF r`,
+        [this.workspaceId, projectId, id, lineId],
+      );
+      const row = selected.rows[0];
+      if (row && !row.adopted) {
+        await this.clearSelection(client, projectId, lineId);
+        await client.query(
+          `UPDATE dubbing_recording SET adopted = true
+            WHERE workspace_id = $1 AND project_id = $2 AND id = $3 AND line_id = $4`,
+          [this.workspaceId, projectId, id, lineId],
+        );
+      }
+      await client.query("COMMIT");
+      return row ? this.take(projectId, { ...row, adopted: true }) : null;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+  }
+
   async adopt(projectId: string, input: Omit<DubbingTakeRecord, "id" | "projectId" | "checksum" | "createdAt"> & { speechKey?: string }, wav: Buffer) {
-    if (wav.length < 44 || wav.length > 44 + 48_000 * 96 || wav.toString("ascii", 0, 4) !== "RIFF") {
+    if (wav.length <= 44 || wav.length > DUBBING_MAX_WAV_BYTES || wav.toString("ascii", 0, 4) !== "RIFF") {
       throw Object.assign(new Error("录音文件无效。"), { status: 400, code: "DUBBING_TAKE_INVALID" });
     }
     const id = randomUUID();
@@ -112,21 +159,19 @@ export class DubbingSqlStore {
     try {
       await client.query("BEGIN");
       if (input.adopted) {
-        await client.query(
-          `UPDATE dubbing_recording SET adopted = false
-            WHERE workspace_id = $1 AND project_id = $2 AND line_id = $3 AND adopted`,
-          [this.workspaceId, projectId, input.lineId],
-        );
+        await this.lockSelection(client, projectId, input.lineId);
+        await this.clearSelection(client, projectId, input.lineId);
       }
       const asset = await client.query<{ id: string }>(
         `INSERT INTO asset
            (workspace_id, project_id, kind, storage_provider, object_key, mime_type, byte_size,
             checksum_sha256, duration_ms, source_kind, metadata_json)
-         VALUES ($1,$2,'AUDIO',$3,$4,'audio/wav',$5,$6,$7,'DUBBING',$8::jsonb)
+         VALUES ($1,$2,'AUDIO',$3,$4,'audio/wav',$5,$6,$7,$9,$8::jsonb)
          RETURNING id`,
         [this.workspaceId, projectId, STORAGE, key, wav.length, checksum, durationMs(wav), JSON.stringify({
-          schema: "dubbing-recording.v1", origin: "dubbing-director", engine: input.engine, model: input.model, voiceId: input.voiceId,
-        })],
+          schema: "dubbing-recording.v1", origin: input.engine === "import" ? "user-upload" : "dubbing-director",
+          engine: input.engine, model: input.model, voiceId: input.voiceId,
+        }), input.engine === "import" ? "UPLOAD" : "DUBBING"],
       );
       const created = await client.query<{ created_at: Date }>(
         `INSERT INTO dubbing_recording
@@ -143,13 +188,14 @@ export class DubbingSqlStore {
       } satisfies DubbingTakeRecord;
     } catch (error) {
       await client.query("ROLLBACK");
-      await this.noteOrphan(projectId, key, checksum, wav.length, input.speechKey);
+      await this.noteOrphan(client, projectId, key, checksum, wav.length, input.speechKey);
       throw Object.assign(new Error("对象已经写入，但归档没有完成。可以重试。这次没有重复合成。"), { status: 502, code: "DUBBING_ARCHIVE_INCOMPLETE", cause: error });
     } finally { client.release(); }
   }
 
   async readTake(projectId: string, id: string) {
     const client = await this.pool.connect();
+    let row: Record<string, unknown> | undefined;
     try {
       const result = await client.query<Record<string, unknown>>(
         `SELECT r.id, r.episode_id, r.shot_id, r.line_id, r.character_id, r.engine, r.model, r.voice_id,
@@ -158,11 +204,11 @@ export class DubbingSqlStore {
           WHERE r.workspace_id = $1 AND r.project_id = $2 AND r.id = $3`,
         [this.workspaceId, projectId, id],
       );
-      const row = result.rows[0];
-      if (!row) return null;
-      const wav = await readObject(this.objects, String(row.object_key), String(row.checksum_sha256), Number(row.byte_size ?? 0));
-      return { record: this.take(projectId, row), wav };
+      row = result.rows[0];
     } finally { client.release(); }
+    if (!row) return null;
+    const wav = await readObject(this.objects, String(row.object_key), String(row.checksum_sha256), Number(row.byte_size));
+    return { record: this.take(projectId, row), wav };
   }
 
   async jobs(projectId: string) {
@@ -187,33 +233,54 @@ export class DubbingSqlStore {
     finally { client.release(); }
   }
 
-  async putJob(projectId: string, job: DubbingJobRecord) {
+  async cancelJob(projectId: string, jobId: string) {
+    const client = await this.pool.connect();
+    try {
+      // Do not write a stale snapshot of lines while an in-flight take is being archived.
+      await client.query(
+        `UPDATE dubbing_task SET status = 'cancelled', lease_expires_at = NULL, updated_at = now()
+          WHERE workspace_id = $1 AND project_id = $2 AND id = $3 AND status IN ('queued','running')`,
+        [this.workspaceId, projectId, jobId],
+      );
+      return await this.readJob(client, projectId, jobId);
+    } finally { client.release(); }
+  }
+
+  async putJob(projectId: string, job: DubbingJobRecord, reopenCancelled = false) {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query(
+      // Cancellation can land while a provider is returning an already-paid take.
+      // Commit its line progress without implicitly restarting the cancelled batch.
+      const updated = await client.query<{ status: DubbingJobRecord["status"] }>(
         `INSERT INTO dubbing_task (id, workspace_id, project_id, idempotency_key, engine, model, status, lease_expires_at, created_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-         ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, lease_expires_at = EXCLUDED.lease_expires_at, updated_at = now()`,
-        [job.id, this.workspaceId, projectId, job.idempotencyKey, job.engine, job.model, job.status, job.leaseExpiresAt ?? null, job.createdAt],
+         ON CONFLICT (id) DO UPDATE SET
+           status = CASE WHEN dubbing_task.status = 'cancelled' AND NOT $10 THEN 'cancelled' ELSE EXCLUDED.status END,
+           lease_expires_at = CASE WHEN dubbing_task.status = 'cancelled' AND NOT $10 THEN NULL ELSE EXCLUDED.lease_expires_at END,
+           updated_at = now()
+         WHERE dubbing_task.workspace_id = EXCLUDED.workspace_id AND dubbing_task.project_id = EXCLUDED.project_id
+         RETURNING status`,
+        [job.id, this.workspaceId, projectId, job.idempotencyKey, job.engine, job.model, job.status, job.leaseExpiresAt ?? null, job.createdAt, reopenCancelled],
       );
+      if (!updated.rows[0]) throw Object.assign(new Error("配音任务编号冲突。"), { status: 409, code: "DUBBING_JOB_CONFLICT" });
       for (const [index, line] of job.lines.entries()) {
         const saved = await client.query<{ speech_key: string }>(
           `INSERT INTO dubbing_task_line
              (task_id, workspace_id, project_id, ordinal, line_id, line_text, voice_id, speed, character_id,
-              episode_id, shot_id, speech_key, status, billing, error, recording_id)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+              episode_id, shot_id, speech_key, status, billing, error, recording_id, instruction)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
            ON CONFLICT (task_id, ordinal) DO UPDATE SET
              status = EXCLUDED.status, billing = EXCLUDED.billing, error = EXCLUDED.error, recording_id = EXCLUDED.recording_id
            RETURNING speech_key`,
           [job.id, this.workspaceId, projectId, index + 1, line.lineId, line.text, line.voiceId, line.speed,
             line.characterId, line.episodeId || "episode", line.shotId || line.lineId, line.speechKey ?? randomUUID(),
-            line.status, line.billing ?? "open", line.error ?? null, line.takeId ?? null],
+            line.status, line.billing ?? "open", line.error ?? null, line.takeId ?? null, line.instruction ?? ""],
         );
         line.speechKey = saved.rows[0]!.speech_key;
       }
       await client.query("COMMIT");
-      return job;
+      return updated.rows[0].status === "cancelled" ? { ...job, status: "cancelled" as const, leaseExpiresAt: undefined } : job;
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -225,7 +292,7 @@ export class DubbingSqlStore {
     try {
       await client.query(
         `UPDATE dubbing_task SET lease_expires_at = now() + interval '20 seconds', updated_at = now()
-          WHERE workspace_id = $1 AND project_id = $2 AND id = $3`,
+          WHERE workspace_id = $1 AND project_id = $2 AND id = $3 AND status = 'running'`,
         [this.workspaceId, projectId, jobId],
       );
     } finally { client.release(); }
@@ -298,18 +365,20 @@ export class DubbingSqlStore {
     } finally { client.release(); }
   }
 
-  async tryLock(jobId: string): Promise<(() => Promise<void>) | null> {
+  async tryLock(projectId: string): Promise<(() => Promise<void>) | null> {
     const client = await this.pool.connect();
-    const locked = await client.query<{ locked: boolean }>("SELECT pg_try_advisory_lock($1, hashtext($2)) AS locked", [842170, jobId]);
-    if (!locked.rows[0]?.locked) { client.release(); return null; }
-    return async () => {
-      await client.query("SELECT pg_advisory_unlock($1, hashtext($2))", [842170, jobId]);
-      client.release();
-    };
+    const key = [842170, this.workspaceId + ":" + projectId.toLowerCase()];
+    try {
+      const locked = await client.query<{ locked: boolean }>("SELECT pg_try_advisory_lock($1, hashtext($2)) AS locked", key);
+      if (!locked.rows[0]?.locked) { client.release(); return null; }
+      return async () => {
+        try { await client.query("SELECT pg_advisory_unlock($1, hashtext($2))", key); }
+        finally { client.release(); }
+      };
+    } catch (error) { client.release(); throw error; }
   }
 
-  private async noteOrphan(projectId: string, key: string, checksum: string, byteSize: number, speechKey?: string) {
-    const client = await this.pool.connect();
+  private async noteOrphan(client: DubbingClient, projectId: string, key: string, checksum: string, byteSize: number, speechKey?: string) {
     try {
       await client.query(
         `INSERT INTO dubbing_unreferenced_object (workspace_id, project_id, object_key, checksum_sha256, byte_size, speech_key)
@@ -317,15 +386,21 @@ export class DubbingSqlStore {
         [this.workspaceId, projectId, key, checksum, byteSize, speechKey ?? null],
       );
     } catch { /* The caller still reports the archive failure. */ }
-    finally { client.release(); }
   }
 
-  async exportZip(projectId: string) {
-    const takes = (await this.takes(projectId)).filter(item => item.adopted);
+  async exportZip(projectId: string, episodeId?: string) {
+    const takes = (await this.takes(projectId, episodeId)).filter(item => item.adopted);
     const files: Array<{ name: string; bytes: Buffer }> = [];
+    let total = 0;
     for (const take of takes) {
       const found = await this.readTake(projectId, take.id);
-      if (found) files.push({ name: `${take.lineId}-${take.id}.wav`, bytes: found.wav });
+      if (!found) throw Object.assign(new Error("正式录音读取失败，请刷新后重新导出。"), { status: 409, code: "DUBBING_TAKE_NOT_FOUND" });
+      total += found.wav.length;
+      if (total > 128 * 1024 * 1024 || files.length >= 65_534) {
+        throw Object.assign(new Error("导出录音过多，请分集下载。"), { status: 413, code: "DUBBING_EXPORT_TOO_LARGE" });
+      }
+      // lineId can contain the entire script line including path separators. Use only the server UUID.
+      files.push({ name: `${String(files.length + 1).padStart(4, "0")}-${take.id}.wav`, bytes: found.wav });
     }
     return zipStore(files);
   }
@@ -351,7 +426,7 @@ export class DubbingSqlStore {
     const row = task.rows[0];
     if (!row) return null;
     const lines = await client.query<Record<string, unknown>>(
-      `SELECT line_id, line_text, voice_id, speed, character_id, episode_id, shot_id, speech_key, status, billing, error, recording_id
+      `SELECT line_id, line_text, voice_id, speed, instruction, character_id, episode_id, shot_id, speech_key, status, billing, error, recording_id
          FROM dubbing_task_line WHERE task_id = $1 ORDER BY ordinal`,
       [row.id],
     );
@@ -364,6 +439,7 @@ export class DubbingSqlStore {
       lines: lines.rows.map(line => ({
         lineId: String(line.line_id), text: String(line.line_text), voiceId: String(line.voice_id),
         speed: Number(line.speed), characterId: String(line.character_id),
+        ...(line.instruction ? { instruction: String(line.instruction) } : {}),
         episodeId: String(line.episode_id), shotId: String(line.shot_id), speechKey: String(line.speech_key),
         status: line.status as DubbingJobRecord["lines"][number]["status"],
         billing: line.billing as DubbingJobRecord["lines"][number]["billing"],
@@ -417,7 +493,7 @@ function missingRelation(error: unknown) {
   return Boolean(error && typeof error === "object" && "code" in error && (error as { code?: string }).code === "42P01");
 }
 
-/** SQL is the durable copy. The file library stays readable and is still written. */
+/** Old file recordings remain readable. New audio is persisted only in SQL and the object store. */
 export class DubbingArchive {
   constructor(private readonly file: import("./dubbing-library").DubbingLibrary, private readonly sql: DubbingSqlStore) {}
 
@@ -444,20 +520,30 @@ export class DubbingArchive {
     const local = await this.file.takes(accountId, projectId);
     try {
       const remote = await this.sql.takes(projectId);
+      const selected = new Set(remote.filter(item => item.adopted).map(item => item.lineId));
       return [...remote, ...local.filter(item => !remote.some(saved =>
-        saved.id === item.id || (saved.lineId === item.lineId && saved.checksum === item.checksum)))];
+        saved.id === item.id || (saved.lineId === item.lineId && saved.checksum === item.checksum)))
+        .map(item => selected.has(item.lineId) ? { ...item, adopted: false } : item)];
     } catch (error) { if (missingRelation(error)) return local; throw error; }
   }
 
-  async adopt(accountId: string, projectId: string, input: Omit<DubbingTakeRecord, "id" | "projectId" | "checksum" | "createdAt"> & { speechKey?: string }, wav: Buffer) {
-    try {
-      const saved = await this.sql.adopt(projectId, input, wav);
-      await this.file.adopt(accountId, projectId, input, wav).catch(() => undefined);
-      return saved;
-    } catch (error) {
-      if (missingRelation(error)) return this.file.adopt(accountId, projectId, input, wav);
-      throw error;
+  adopt(_accountId: string, projectId: string, input: Omit<DubbingTakeRecord, "id" | "projectId" | "checksum" | "createdAt"> & { speechKey?: string }, wav: Buffer) {
+    return this.sql.adopt(projectId, input, wav);
+  }
+
+  async selectTake(accountId: string, projectId: string, id: string, lineId: string) {
+    const selected = await this.sql.selectTake(projectId, id, lineId);
+    if (selected) return selected;
+    // A file-only selection predating the archive must become durable before reporting success.
+    const legacy = await this.file.readTake(accountId, projectId, id);
+    if (!legacy || legacy.record.projectId !== projectId || legacy.record.lineId !== lineId) return null;
+    const { episodeId, shotId, characterId, engine, model, voiceId, durationMs, checksum } = legacy.record;
+    if (createHash("sha256").update(legacy.wav).digest("hex") !== checksum) {
+      throw Object.assign(new Error("历史录音与原始校验值不一致。"), { status: 502, code: "DUBBING_OBJECT_MISMATCH" });
     }
+    const same = (await this.sql.takes(projectId, episodeId)).find(take => take.lineId === lineId && take.checksum === checksum);
+    if (same) return this.sql.selectTake(projectId, same.id, lineId);
+    return this.sql.adopt(projectId, { episodeId, shotId, lineId, characterId, engine, model, voiceId, durationMs, adopted: true }, legacy.wav);
   }
 
   async touchLease(accountId: string, projectId: string, jobId: string) {
@@ -491,18 +577,33 @@ export class DubbingArchive {
     return this.file.findJob(accountId, projectId, key);
   }
 
-  async tryLock(jobId: string) {
-    try { return await this.sql.tryLock(jobId); }
-    catch (error) { if (missingRelation(error)) return async () => {}; throw error; }
+  async tryLock(projectId: string) {
+    return this.sql.tryLock(projectId);
   }
 
-  async putJob(accountId: string, projectId: string, job: DubbingJobRecord) {
-    await this.file.putJob(accountId, projectId, job);
-    try { return await this.sql.putJob(projectId, job); }
-    catch (error) { if (missingRelation(error)) return job; throw error; }
+  async cancelJob(accountId: string, projectId: string, jobId: string) {
+    try {
+      const saved = await this.sql.cancelJob(projectId, jobId);
+      if (saved?.status === "cancelled") await this.file.cancelJob(accountId, projectId, jobId).catch(() => undefined);
+      return saved;
+    } catch (error) {
+      if (missingRelation(error)) return this.file.cancelJob(accountId, projectId, jobId);
+      throw error;
+    }
   }
 
-  exportZip(projectId: string) { return this.sql.exportZip(projectId); }
+  async putJob(accountId: string, projectId: string, job: DubbingJobRecord, reopenCancelled = false) {
+    try {
+      const saved = await this.sql.putJob(projectId, job, reopenCancelled);
+      await this.file.putJob(accountId, projectId, saved, reopenCancelled).catch(() => undefined);
+      return saved;
+    } catch (error) {
+      if (missingRelation(error)) return this.file.putJob(accountId, projectId, job, reopenCancelled);
+      throw error;
+    }
+  }
+
+  exportZip(projectId: string, episodeId?: string) { return this.sql.exportZip(projectId, episodeId); }
 }
 
 function crc32(bytes: Buffer) {

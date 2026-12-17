@@ -170,7 +170,7 @@ export function DubbingDirectorAdmin() {
             </label>
             <p className={s.locked}>付费调用前确认始终开启。未知价格显示尚未计价。</p>
             <label className={s.quota}>单次任务句数上限
-              <input aria-label="单次任务句数上限" type="number" min={1} max={100} value={draft.cost.perTaskLimit}
+              <input aria-label="单次任务句数上限" type="number" min={1} max={40} value={draft.cost.perTaskLimit}
                 onChange={event => setDraft({ ...draft, cost: { ...draft.cost, perTaskLimit: Number(event.target.value) } })} />
             </label>
             <div className={s.switch}>

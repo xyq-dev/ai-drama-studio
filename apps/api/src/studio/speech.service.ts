@@ -116,9 +116,9 @@ export class SpeechService {
   }
   dubbingSpeak(projectId: string, raw: unknown, key: string | undefined, signal?: AbortSignal) {
     const payload = raw && typeof raw === "object" ? { ...raw, idempotencyKey: key } : raw;
-    return this.bailianRequest(projectId, engine => this.directorCall(api => api.routeSpeech(payload, signal, (body, next) => engine.generate(body, {
+    return this.bailianRequest(projectId, (engine, accountId) => this.directorCall(api => api.routeSpeech(payload, signal, (body, next) => engine.generate(body, {
       projectId, actorId: actorIdForAccess(), key,
-    }, next))));
+    }, next), undefined, { accountId, projectId })));
   }
   dubbingVoices(projectId: string) {
     return this.bailianRequest(projectId, (_engine, accountId) => this.directorCall(api => api.listVoices(accountId, projectId)));
@@ -132,11 +132,11 @@ export class SpeechService {
   dubbingJobs(projectId: string) {
     return this.bailianRequest(projectId, (_engine, accountId) => this.directorCall(api => api.listJobs(accountId, projectId)));
   }
-  dubbingExport(projectId: string) {
-    return this.bailianRequest(projectId, () => this.directorCall(api => api.exportArchive(projectId)));
+  dubbingExport(projectId: string, episodeId?: string) {
+    return this.bailianRequest(projectId, () => this.directorCall(api => api.exportArchive(projectId, episodeId)));
   }
-  adoptDubbingTake(projectId: string, raw: unknown) {
-    return this.bailianRequest(projectId, (_engine, accountId) => this.directorCall(api => api.adoptTake(accountId, projectId, raw)));
+  adoptDubbingTake(projectId: string, raw: unknown, wav?: Buffer) {
+    return this.bailianRequest(projectId, (_engine, accountId) => this.directorCall(api => api.adoptTake(accountId, projectId, raw, wav)));
   }
   dubbingTake(projectId: string, takeId: string) {
     return this.bailianRequest(projectId, (_engine, accountId) => this.directorCall(api => api.readTake(accountId, projectId, takeId)));
@@ -152,10 +152,10 @@ export class SpeechService {
   cancelDubbingJob(projectId: string, jobId: string) {
     return this.bailianRequest(projectId, (_engine, accountId) => this.directorCall(api => api.cancelJob(accountId, projectId, jobId)));
   }
-  resumeDubbingJob(projectId: string, jobId: string, signal?: AbortSignal) {
+  resumeDubbingJob(projectId: string, jobId: string, signal?: AbortSignal, confirmed = false) {
     return this.bailianRequest(projectId, (engine, accountId) => this.directorCall(api => api.resumeJob(accountId, projectId, jobId, signal, (body, next, key) => engine.generate(body, {
       projectId, actorId: actorIdForAccess(), key,
-    }, next))));
+    }, next), confirmed)));
   }
   private directorCall(work: (api: DubbingDirectorService) => Promise<SpeechResult>) {
     const api = this.deps.director;

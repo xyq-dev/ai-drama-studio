@@ -13,7 +13,8 @@ const fileSchema = z.object({
   revision: z.number().int().nonnegative(),
   defaultEngine: z.enum(["kokoro", "bailian"]).nullable(),
   strategies: dubbingStrategiesSchema,
-  cost: dubbingCostSchema,
+  // Old settings allowed up to 100. The task store supports at most 40 lines.
+  cost: dubbingCostSchema.extend({ perTaskLimit: z.number().int().min(1).max(100).transform(n => Math.min(n, 40)) }),
   voices: z.array(dubbingVoiceEditSchema).max(80),
   sampleText: z.string().trim().min(1).max(80),
 }).strict();

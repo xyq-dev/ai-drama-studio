@@ -1,18 +1,20 @@
 "use client";
 
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { agentResultSchema } from "@ai-drama/contracts";
 import { withSession } from "../lib/site-session";
 import { ApiError } from "../lib/studio-client";
 import { assetContentUrl, playable, type BoardLine, type BoardShot, type CreatorBoard } from "../lib/creator-board";
 import { buildDubbingArchive, chosen, emptyDraft, episodeCues, inspectRecording, putRecording, timecode, assessRecording,
   type Cue, type Direction, type DubbingDraft, type Slot } from "../lib/dubbing-project";
+import { rememberTake, syncRecordings } from "../lib/dubbing-archive-client";
 import { accessDraft, draftKey, memoryKey } from "../lib/dubbing-storage";
 import { fetchBailianVoices, previewBailianVoice, previewDubbingVoice, synthesizeDubbing, type BailianVoiceCatalog } from "../lib/bailian-speech";
 import { BoardHeader, BoardIcon as Icon, type BoardView } from "./board-navigation";
 import { CreatorShell } from "./creator-shell";
-import { DubbingGenerate } from "./dubbing-generate";
+import { DubbingGenerate, cancelDubbingJob, confirmJobResume, isEpisodeJob, jobProgress, type DubbingJob, type GeneratedVoice } from "./dubbing-generate";
 import { useDubbingPlayer, type PlayItem } from "./dubbing-player";
-import { VoiceRecommendation } from "./voice-recommendation";
+import { readRole, VoiceRecommendation, type VoiceAnalysis, type VoiceSuggestion } from "./voice-recommendation";
 import base from "./creator-shot-board.module.css";
 import s from "./dubbing-director.module.css";
 
@@ -27,6 +29,10 @@ type StudioView = {
   reason: string | null;
   recommendationEnabled: boolean;
   generationEnabled: boolean;
+  lockEnabled: boolean;
+  performanceEnabled: boolean;
+  perTaskLimit: number;
+  showBatchPreview: boolean;
   voices: Array<{ voiceId: string; name: string; description?: string; traits?: string[] }>;
 };
 function fetchStudio(projectId: string, signal: AbortSignal): Promise<StudioView | null> {
@@ -42,30 +48,13 @@ function fetchStudio(projectId: string, signal: AbortSignal): Promise<StudioView
       reason: typeof body.reason === "string" ? body.reason : null,
       recommendationEnabled: body.recommendationEnabled !== false,
       generationEnabled: body.generationEnabled !== false,
+      lockEnabled: body.lockEnabled !== false,
+      performanceEnabled: body.performanceEnabled !== false,
+      perTaskLimit: Number.isInteger(body.perTaskLimit) ? Math.max(1, Math.min(40, body.perTaskLimit)) : 20,
+      showBatchPreview: body.showBatchPreview !== false,
       voices: Array.isArray(body.voices) ? body.voices : [],
     };
   }).catch(() => null);
-}
-
-async function rememberTake(projectId: string, cue: { key: string; speakerId: string; episodeId: string; shot: { episodeId: string; shotId: string } }, recording: { blob: Blob; durationMs: number }, voiceId: string, engine: "kokoro" | "bailian") {
-  const bytes = new Uint8Array(await recording.blob.arrayBuffer());
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  const response = await withSession(globalThis.fetch.bind(globalThis))(
-    `/api/v1/projects/${encodeURIComponent(projectId)}/dubbing-takes`,
-    { method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error",
-      headers: { Accept: "application/json", "Content-Type": "application/json" },
-      body: JSON.stringify({
-        episodeId: cue.shot.episodeId || cue.episodeId, shotId: cue.shot.shotId, lineId: cue.key,
-        characterId: cue.speakerId || "narrator", voiceId, engine,
-        model: engine === "kokoro" ? "kokoro-multi-lang-v1_1" : "qwen-audio-3.1-tts-plus",
-        adopted: true, durationMs: recording.durationMs, wavBase64: btoa(binary),
-      }) },
-  );
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.error?.message === "string" ? body.error.message : "正式录音没有保存到服务器。本机记录仍在。");
-  }
 }
 
 async function rememberVoice(projectId: string, characterId: string, voiceId: string, speed: number, instruction: string, locked: boolean) {
@@ -91,24 +80,69 @@ async function remoteVoices(projectId: string, signal: AbortSignal) {
   return Array.isArray(body?.voices) ? body.voices as Array<{ characterId?: string; voiceId?: string; locked?: boolean }> : [];
 }
 
-async function remoteTakes(projectId: string, signal?: AbortSignal) {
-  const response = await withSession(globalThis.fetch.bind(globalThis))(
-    `/api/v1/projects/${encodeURIComponent(projectId)}/dubbing-takes`,
-    { method: "GET", signal, credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } },
-  );
-  if (!response.ok) return [];
-  const body = await response.json().catch(() => null);
-  return Array.isArray(body?.takes) ? body.takes as Array<{ id?: string; lineId?: string; voiceId?: string; adopted?: boolean }> : [];
-}
-
-async function remoteJobs(projectId: string, signal: AbortSignal) {
+async function remoteJobs(projectId: string, episode: string, signal: AbortSignal) {
   const response = await withSession(globalThis.fetch.bind(globalThis))(
     `/api/v1/projects/${encodeURIComponent(projectId)}/dubbing-jobs`,
     { method: "GET", signal, credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } },
   );
   if (!response.ok) return [];
   const body = await response.json().catch(() => null);
-  return Array.isArray(body?.jobs) ? body.jobs as Array<{ id: string; status: string; detached?: boolean; lines?: Array<{ status: string; error?: string }> }> : [];
+  const jobs: DubbingJob[] = Array.isArray(body?.jobs) ? body.jobs : [];
+  return jobs.filter(job => isEpisodeJob(job, episode));
+}
+
+function JobBanner({ projectId, job, studio, onChange }: {
+  projectId: string; job: DubbingJob; studio: StudioView; onChange: (result: DubbingJob) => void;
+}) {
+  const [action, setAction] = useState<"resume" | "cancel" | null>(null);
+  const [error, setError] = useState("");
+  const { pending, recover, saved, failed, active } = jobProgress(job);
+  const overLimit = pending.length > studio.perTaskLimit;
+  const engine = job.engine === "kokoro" ? "Kokoro" : "阿里云百炼";
+  async function change(command: "resume" | "cancel") {
+    const confirmed = command === "resume" && confirmJobResume(job, studio.showBatchPreview);
+    if (confirmed === null) return;
+    setAction(command);
+    setError("");
+    try {
+      if (command === "cancel") {
+        onChange(await cancelDubbingJob(projectId, job.id, job.lines[0]!.episodeId));
+        return;
+      }
+      const response = await withSession(globalThis.fetch.bind(globalThis))(
+        `/api/v1/projects/${encodeURIComponent(projectId)}/dubbing-jobs/${encodeURIComponent(job.id)}/resume`,
+        { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirmed }) },
+      );
+      const body = await response.json().catch(() => null);
+      if (!response.ok || body?.id !== job.id || !isEpisodeJob(body, job.lines[0]!.episodeId)) {
+        throw new Error(body?.error?.message || "未能确认任务进度，请刷新查看。");
+      }
+      onChange(body);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "未能确认任务进度，请刷新查看。");
+    } finally {
+      setAction(null);
+    }
+  }
+  return <div className={s.advice}>
+    <strong>配音任务 {job.detached ? "执行已中断" : job.status === "cancelled" ? "已停止" : active ? "进行中" : "未完成"}</strong>
+    <p>已保存 {saved} / {job.lines.length} 句。已完成的台词不会重新生成。</p>
+    <p>原任务引擎 {engine} · {job.model}，待发送 {pending.length} 句。</p>
+    {job.engine !== studio.engine && <p>当前默认引擎已切换为{studio.engine === "kokoro" ? " Kokoro" : "阿里云百炼"}，本任务仍使用{engine}。</p>}
+    {job.engine === "bailian" && pending.length > 0 && <p>向百炼发送台词可能产生费用。</p>}
+    {recover > 0 && <p>另有 {recover} 句已提交，只尝试恢复录音，不再次计费。</p>}
+    {job.detached && <p>执行进程已不在。可以继续未完成的句子，或取消。不会自动重新开始。</p>}
+    {overLimit && <p>待发送台词超过当前单次任务上限 {studio.perTaskLimit} 句。</p>}
+    {(error || failed) && <p role="alert">{error || failed}</p>}
+    <div className={s.jobActions}>
+      {!active && <button type="button" className={base.primary}
+        disabled={Boolean(action) || overLimit || (pending.length > 0 && !studio.generationEnabled)}
+        onClick={() => void change("resume")}>{action === "resume" ? "正在恢复" : "继续未完成任务"}</button>}
+      {(job.status === "running" || job.status === "queued" || action === "resume") && <button type="button" className={base.secondary}
+        disabled={action === "cancel"} onClick={() => void change("cancel")}>{action === "cancel" ? "正在取消" : "取消任务"}</button>}
+    </div>
+  </div>;
 }
 
 async function previewKokoro(projectId: string, voiceId: string, cache: Map<string, Blob | null>, signal: AbortSignal) {
@@ -154,7 +188,8 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
   const shots = useMemo(() => board?.shots.filter(shot => shot.episodeId === episode) ?? [], [board, episode]);
   const [catalog, setCatalog] = useState<BailianVoiceCatalog>();
   const [studio, setStudio] = useState<StudioView | null>(null);
-  const [openJob, setOpenJob] = useState<{ id: string; status: string; saved: number; total: number; error?: string; detached?: boolean } | null>(null);
+  const [jobState, setJobState] = useState<{ projectId: string; episode: string; job: DubbingJob } | null>(null);
+  const openJob = jobState?.projectId === projectId && jobState.episode === episode ? jobState.job : null;
   const [retry, setRetry] = useState(0);
   const [issue, setIssue] = useState("");
   const [savingError, setSavingError] = useState("");
@@ -167,10 +202,11 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
   const [panel, setPanel] = useState<"ai" | "generate" | null>(null);
   const [choice, setChoice] = useState<Slot>();
   const [importing, setImporting] = useState(false);
+  const [adopting, setAdopting] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [failedImage, setFailedImage] = useState("");
-  const [advice, setAdvice] = useState("");
-  const [basis, setBasis] = useState<string[]>(["当前未启用视频理解"]);
+  const [analysis, setAnalysis] = useState<{ key: string; data?: VoiceAnalysis }>();
+  const analysisRequest = useRef<AbortController | null>(null);
   const selectedRow = useRef<HTMLButtonElement>(null);
   const frame = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -178,6 +214,7 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
   const samples = useRef(new Map<string, Blob | null>());
 
   useEffect(() => {
+    setJobState(null);
     if (!episode) return;
     const controller = new AbortController();
     const { signal } = controller;
@@ -189,62 +226,46 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
       const memory = await accessDraft(memoryKey(result.accountId, projectId)).catch(() => emptyDraft());
       if (signal.aborted) return;
       const voices = { ...data.voices };
-      for (const [id, saved] of Object.entries(memory.voices)) if (saved.locked && !voices[id]) voices[id] = saved;
+      for (const [id, saved] of Object.entries(memory.voices)) if (studio?.lockEnabled !== false && saved.locked && !voices[id]) voices[id] = saved;
       if (studio?.engine) {
         const remote = await remoteVoices(projectId, signal);
         for (const saved of remote) {
-          if (!saved.locked || !saved.characterId || !saved.voiceId) continue;
+          if (!saved.characterId || !saved.voiceId) continue;
+          if (!studio.lockEnabled || !saved.locked) {
+            const prior = data.voices[saved.characterId];
+            if (prior) voices[saved.characterId] = { ...prior, locked: false };
+            else delete voices[saved.characterId];
+            continue;
+          }
           const current = voices[saved.characterId];
           voices[saved.characterId] = { id: saved.voiceId, name: current?.name || saved.voiceId, locked: true };
         }
       }
+      if (signal.aborted) return;
       const merged = { ...data, voices };
       latest.current = merged;
-      setDraft(current => {
-        const next = { ...merged, cues: { ...merged.cues, ...current.cues } };
-        latest.current = next;
-        return next;
-      });
+      setDraft(merged);
       setCatalog(result);
       setStudio(studio);
       if (studio?.engine) {
-        const jobs = await remoteJobs(projectId, signal);
-        const pending = jobs.find(job => ["queued", "running", "partial", "cancelled", "failed"].includes(job.status)
-          && (job.lines ?? []).some(line => line.status === "pending" || line.status === "failed"));
-        if (!signal.aborted) setOpenJob(pending ? {
-          id: pending.id, status: pending.status, detached: Boolean(pending.detached),
-          saved: (pending.lines ?? []).filter(line => line.status === "done" || line.status === "skipped").length,
-          total: pending.lines?.length ?? 0,
-          error: pending.lines?.find(line => line.status === "failed")?.error,
-        } : null);
-        const savedTakes = await remoteTakes(projectId, signal);
-        const chosenTakes = new Map<string, (typeof savedTakes)[number]>();
-        for (const take of savedTakes) {
-          if (!take.id || !take.lineId) continue;
-          const current = chosenTakes.get(take.lineId);
-          if (!current || take.adopted) chosenTakes.set(take.lineId, take);
+        const jobs = await remoteJobs(projectId, episode, signal);
+        const pending = jobs.find(job => jobProgress(job).active || job.detached)
+          ?? jobs.find(job => job.status !== "done" && job.lines.some(line => line.status === "pending" || line.status === "failed"));
+        if (!signal.aborted && pending) setJobState({ projectId, episode, job: pending });
+        if (signal.aborted) return;
+        const before = latest.current;
+        const fresh = await syncRecordings(projectId, episode, before, signal).catch(error => {
+          if (!signal.aborted) setMessage(error instanceof Error ? error.message : "未能同步已采用录音。");
+          return null;
+        });
+        if (!fresh || signal.aborted) return;
+        const current = latest.current;
+        const next = { ...current, cues: { ...current.cues } };
+        for (const [id, entry] of Object.entries(fresh.cues)) {
+          if (current.cues[id] === before.cues[id]) next.cues[id] = entry;
         }
-        for (const take of chosenTakes.values()) {
-          if (!take.id || !take.lineId || signal.aborted) continue;
-          const lineId = take.lineId;
-          const local = merged.cues[lineId];
-          if (local?.takes?.A || local?.takes?.B) continue;
-          const audio = await withSession(globalThis.fetch.bind(globalThis))(
-            `/api/v1/projects/${encodeURIComponent(projectId)}/dubbing-takes/${take.id}`,
-            { method: "GET", signal, credentials: "same-origin", cache: "no-store", headers: { Accept: "audio/wav" } },
-          );
-          if (!audio.ok || signal.aborted) continue;
-          const recording = await inspectRecording(await audio.blob(), take.voiceId || "配音", 1).catch(() => null);
-          if (!recording || signal.aborted) continue;
-          const direction = putRecording({}, recording);
-          const saved = take.adopted ? { ...direction, selected: "A" as const } : direction;
-          setDraft(current => {
-            if (current.cues[lineId]?.takes?.A || current.cues[lineId]?.takes?.B) return current;
-            const next = { ...current, cues: { ...current.cues, [lineId]: saved } };
-            latest.current = next;
-            return next;
-          });
-        }
+        latest.current = next;
+        setDraft(next);
       }
     })().catch((error: unknown) => {
       if (!signal.aborted) setIssue(error instanceof ApiError && error.code === "SERIES_MEDIA_NOT_ENABLED" ? "系列作品当前只开放文本创作。" : "未能读取音色或本机录音，请确认已登录并允许浏览器存储。");
@@ -253,26 +274,24 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
   }, [projectId, episode, retry]);
 
   useEffect(() => {
-    if (!openJob || openJob.detached || !["queued", "running"].includes(openJob.status)) return;
+    if (!episode || !openJob || !jobProgress(openJob).active) return;
     const controller = new AbortController();
-    const timer = window.setInterval(() => {
-      void remoteJobs(projectId, controller.signal).then(jobs => {
+    const timer = window.setTimeout(() => {
+      void remoteJobs(projectId, episode, controller.signal).then(jobs => {
         const job = jobs.find(item => item.id === openJob.id);
-        if (!job || controller.signal.aborted) return;
-        const failed = job.lines?.find(line => line.status === "failed");
-        setOpenJob({
-          id: job.id, status: job.status, detached: Boolean(job.detached),
-          saved: (job.lines ?? []).filter(line => line.status === "done" || line.status === "skipped").length,
-          total: job.lines?.length ?? 0,
-          error: failed?.error,
-        });
-        if (job.status === "done" || job.status === "partial" || job.status === "failed") setRetry(value => value + 1);
-      }).catch(() => undefined);
+        if (controller.signal.aborted) return;
+        if (!job || job.status === "done") setJobState(null);
+        else setJobState({ projectId, episode, job });
+        if (job && !jobProgress(job).active) setRetry(value => value + 1);
+      }).catch(() => {
+        if (!controller.signal.aborted) setMessage("未能更新配音任务进度，请刷新查看。");
+      });
     }, 1000);
-    return () => { controller.abort(); window.clearInterval(timer); };
-  }, [openJob?.id, openJob?.status, openJob?.detached, projectId]);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [openJob, projectId, episode]);
 
   const accountChanged = useEffectEvent(() => {
+    setJobState(null);
     player.stop();
     samples.current.clear();
     latest.current = emptyDraft();
@@ -329,10 +348,17 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
     setDraft(next);
     const promise = writes.current.then(async () => {
       await accessDraft(draftKey(catalog.accountId, projectId, episode), next);
-      const locked = Object.fromEntries(Object.entries(next.voices).filter(([, item]) => item.locked));
-      if (!Object.keys(locked).length) return;
-      const prior = await accessDraft(memoryKey(catalog.accountId, projectId));
-      await accessDraft(memoryKey(catalog.accountId, projectId), { revision: prior.revision + 1, voices: { ...prior.voices, ...locked }, cues: {} });
+      const changes = Object.entries(next.voices).filter(([id, item]) =>
+        item !== current.voices[id] && (item.locked || current.voices[id]?.locked));
+      if (!changes.length) return;
+      const key = memoryKey(catalog.accountId, projectId);
+      const prior = await accessDraft(key);
+      const remembered = { ...prior.voices };
+      for (const [id, item] of changes) {
+        if (item.locked) remembered[id] = item;
+        else delete remembered[id];
+      }
+      await accessDraft(key, { revision: prior.revision + 1, voices: remembered, cues: {} });
     });
     writes.current = promise;
     void promise.catch(() => setSavingError("本机保存失败，可能存储已满或其他页面修改了本集。请先导出当前方案，再刷新。"));
@@ -367,7 +393,7 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
       providerKey: "local-kokoro", model: "kokoro-multi-lang-v1_1", modelVersion: "kokoro-multi-lang-v1_1", rightsRef: "local",
       speedMin: 0.7, speedMax: 1.4, capabilities: { emotions: item.traits ?? [], speedMin: 0.7, speedMax: 1.4, maxTextCharacters: 160 },
     }))
-    : catalog?.available ? catalog.voices : [];
+    : catalog?.available ? catalog.voices.filter(v => !studio || studio.voices.some(item => item.voiceId === v.voiceId)) : [];
   const voice = voices.find(item => item.voiceId === (cue && draft.voices[cue.speakerId]?.id));
   const instruction = direction?.instruction ?? cue?.delivery ?? "";
   const speed = direction?.speed ?? 1;
@@ -417,46 +443,88 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
     if (!items.length) { setMessage(whole ? "本集还没有采用的录音。" : "请先生成或导入录音。"); return; }
     player.play(items);
   }
-  function setVoice(id: string) {
+  const lockedVoiceId = cue && studio?.lockEnabled !== false && draft.voices[cue.speakerId]?.locked ? voice?.voiceId : undefined;
+  const analysisKey = JSON.stringify([accountId, projectId, episode, cue?.key, cue?.speakerId, cue?.text, studio?.engine, lockedVoiceId, recommendationOff]);
+  const advice = analysis?.key === analysisKey ? analysis.data : undefined;
+  const analyzing = analysis?.key === analysisKey && !advice;
+  useEffect(() => () => {
+    analysisRequest.current?.abort();
+    analysisRequest.current = null;
+    setAnalysis(undefined);
+  }, [analysisKey]);
+
+  function setVoice(id: string, suggestion?: VoiceSuggestion) {
     const item = voices.find(entry => entry.voiceId === id);
-    if (!cue || !item) return;
+    if (!cue || !item || !writeable) return;
+    if (lockedVoiceId && id !== lockedVoiceId) {
+      setMessage("请先解除跨集音色锁定。");
+      return;
+    }
+    const guide = suggestion && studio?.performanceEnabled !== false
+      ? [suggestion.emotion, suggestion.performanceGuide].filter(Boolean).join("，") : "";
     player.stop();
     setPanel(null);
-    void save(current => ({ ...current, voices: { ...current.voices, [cue.speakerId]: { id, name: item.name, locked: current.voices[cue.speakerId]?.locked } } }));
+    void save(current => ({
+      ...current,
+      voices: { ...current.voices, [cue.speakerId]: { id, name: item.name, locked: Boolean(lockedVoiceId) } },
+      cues: suggestion ? { ...current.cues, [cue.key]: {
+        ...current.cues[cue.key], speed: suggestion.speed, ...(guide && { instruction: guide }),
+      } } : current.cues,
+    }));
   }
-  async function analyzeLine(confirmText: boolean, scope: "character" | "line" | "scene" | "episode" | "video" = "video") {
-    if (!cue) return;
-    setAdvice("正在分析角色与台词…");
+  async function analyzeLine(scope: "character" | "line" | "scene" | "episode" | "video") {
+    if (!cue || analysisRequest.current || recommendationOff) return;
+    const controller = new AbortController();
+    analysisRequest.current = controller;
+    const { signal } = controller;
+    setAnalysis({ key: analysisKey });
+    setPanel(null);
     const sameEpisode = cues.filter(item => item.shot.episodeId === cue.shot.episodeId);
     const context = (scope === "episode" ? sameEpisode : scope === "character" ? sameEpisode.filter(item => item.speakerId === cue.speakerId) : [])
       .map(item => item.speakerName + "：" + item.text).join(" ").slice(0, 400);
     try {
-      const response = await withSession(globalThis.fetch.bind(globalThis))(
+      const profile = cue.speakerId === "narrator" ? "" : await readRole(projectId, cue.speakerId, shots, signal).catch(() => "");
+      if (signal.aborted) return;
+      const send = (confirmTextCost: boolean) => withSession(globalThis.fetch.bind(globalThis))(
         `/api/v1/projects/${encodeURIComponent(projectId)}/dubbing-director/analyze`,
-        { method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error",
+        { method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error", signal,
           headers: { Accept: "application/json", "Content-Type": "application/json" },
           body: JSON.stringify({
-            confirmTextCost: confirmText, characterId: cue.speakerId, characterName: cue.speakerName, profile: "",
-            line: cue.text, context, scene: scope === "line" ? "" : (cue.shot.action || ""), durationMs: cue.shot.plannedDurationMs ?? null,
-            lockedVoiceId: draft.voices[cue.speakerId]?.locked ? voice?.voiceId : undefined,
-            usedVoiceIds: Object.values(draft.voices).map(item => item.id).filter(id => id && id !== voice?.voiceId),
+            confirmTextCost, characterId: cue.speakerId, characterName: cue.speakerName, profile: profile.slice(0, 800),
+            line: cue.text, context, scene: scope === "line" ? "" : (cue.shot.action || "").slice(0, 400), durationMs: cue.shot.plannedDurationMs ?? null,
+            lockedVoiceId,
+            usedVoiceIds: Object.values(draft.voices).map(item => item.id).filter(id => id && id !== voice?.voiceId).slice(0, 12),
             exclude: [], disliked: [],
           }) },
       );
-      const body = await response.json().catch(() => null);
+      let response = await send(false);
+      let body = await response.json().catch(() => null);
+      if (signal.aborted) return;
       if (response.status === 409 && body?.error?.code === "DUBBING_TEXT_CONFIRMATION") {
-        if (window.confirm("这次分析会调用文本模型，可能产生费用。确认后才会发送。")) return analyzeLine(true, scope);
-        setAdvice("");
-        return;
+        if (!window.confirm("将向文本模型发送本次分析涉及的角色资料、台词和分镜描述，可能产生费用。确认后才会发送。")) {
+          setAnalysis(undefined);
+          return;
+        }
+        response = await send(true);
+        body = await response.json().catch(() => null);
+        if (signal.aborted) return;
       }
       if (!response.ok) throw new Error(typeof body?.error?.message === "string" ? body.error.message : "这次没有得到音色推荐。");
-      const result = body?.result;
-      const basis = Array.isArray(result?.analysisBasis) && result.analysisBasis.length ? result.analysisBasis as string[] : ["角色与台词"];
-      setBasis(basis.includes("视频画面") ? basis : [...basis, "目前仅使用剧本、角色及分镜分析"]);
-      setAdvice(typeof result?.directorAdvice === "string" ? result.directorAdvice : "已根据角色与台词给出建议。");
+      const parsed = agentResultSchema.safeParse(body?.result);
+      if (!parsed.success || parsed.data.characterId !== cue.speakerId || (body.source !== "text-model" && body.source !== "local-match")) {
+        throw new Error("分析结果与当前角色不匹配，未应用建议。");
+      }
+      const recommendations = parsed.data.recommendations.filter(entry => entry.provider === (studio?.engine ?? "bailian")
+        && (!lockedVoiceId || entry.voiceId === lockedVoiceId) && voices.some(item => item.voiceId === entry.voiceId));
+      if (!recommendations.length) throw new Error(lockedVoiceId ? "保留已锁定音色，没有适用的建议。" : "推荐音色当前不可用。");
+      setAnalysis({ key: analysisKey, data: { source: body.source, result: { ...parsed.data, recommendations } } });
+      setPanel(current => current === "generate" ? current : "ai");
     } catch (reason) {
-      setAdvice("");
+      if (signal.aborted) return;
+      setAnalysis(undefined);
       setMessage(reason instanceof Error ? reason.message : "分析失败，请稍后重试。");
+    } finally {
+      if (analysisRequest.current === controller) analysisRequest.current = null;
     }
   }
   function preview(voiceId: string, signal: AbortSignal) {
@@ -471,11 +539,13 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
     const selected = voices.find(entry => entry.voiceId === draft.voices[item.speakerId]?.id);
     return { voiceId: selected?.voiceId ?? "", voiceName: selected?.name, speed: saved?.speed ?? 1,
       instruction: saved?.instruction ?? item.delivery,
-      hasAudio: Boolean(playable(item) || saved?.takes?.A || saved?.takes?.B), full: Boolean(saved?.takes?.A && saved.takes.B) };
+      hasAudio: Boolean(playable(item) || saved?.synced || saved?.takes?.A || saved?.takes?.B), full: Boolean(saved?.takes?.A && saved.takes.B) };
   }
-  async function add(item: BoardLine, blob: Blob, imported = false) {
-    const options = settings(item);
-    const take = await inspectRecording(blob, imported ? "导入录音" : options.voiceName ?? "", imported ? 1 : options.speed);
+  async function add(item: BoardLine, blob: Blob, source?: GeneratedVoice, takeId?: string) {
+    const take = {
+      ...await inspectRecording(blob, source ? source.voiceName || source.voiceId : "导入录音", source?.speed ?? 1),
+      takeId, engine: source?.engine ?? "import" as const, voiceId: source?.voiceId ?? "imported", model: source?.model ?? "import",
+    };
     const owner = cues.find(entry => entry.key === item.key);
     const notes = assessRecording(take, owner?.shot.plannedDurationMs ?? null);
     if (notes[0]) setMessage(notes[0]);
@@ -487,7 +557,7 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
     if (!cue || !file) return;
     setImporting(true);
     player.stop();
-    try { await add(cue, file, true); }
+    try { await add(cue, file); }
     catch (e) { setMessage(e instanceof Error ? e.message : "无法导入录音"); }
     finally { setImporting(false); }
   }
@@ -500,7 +570,12 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
         const current = voices.find(entry => entry.voiceId === saved.id);
         if (current) currentVoices[actor] = { id: saved.id, name: current.name };
       }
-      const blob = await buildDubbingArchive(board.title, selected.episodeNo, cues, { ...draft, voices: currentVoices });
+      const before = latest.current;
+      const synced = studio ? await syncRecordings(projectId, selected.episodeId, before) : before;
+      if (before !== latest.current) throw new Error("本集录音刚刚更新，请重新导出。");
+      latest.current = synced;
+      setDraft(synced);
+      const blob = await buildDubbingArchive(board.title, selected.episodeNo, episodeCues(shots, synced).cues, { ...synced, voices: currentVoices });
       download(blob, board.title + "-第" + selected.episodeNo + "集-配音方案.zip");
     } catch (e) { setMessage(e instanceof Error ? e.message : "导出失败，请重试。"); }
     finally { setExporting(false); }
@@ -602,7 +677,7 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
             </div>
             <div className={s.section}>
               <div className={s.row}><h3>{studio?.engine === "kokoro" ? "Kokoro 音色" : "百炼音色"}</h3>
-                <button className={s.ai} disabled={!writeable || !cue.speakerId || !voices.length || recommendationOff}
+                <button className={s.ai} disabled={!writeable || !cue.speakerId || !voices.length || recommendationOff || analyzing}
                   title={recommendationOff ? "AI 推荐已关闭，可手动更换音色" : undefined}
                   onClick={() => { player.stop(); setPanel("ai"); }}><Icon name="spark" size={18} />AI 推荐</button>
                 <label className={s.switcher}>更换音色<Icon name="right" size={15} />
@@ -614,12 +689,12 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
                 </label>
               </div>
               <div className={s.analyses}>
-                <button className={s.text} disabled={!writeable || !cue.speakerId || recommendationOff} onClick={() => void analyzeLine(false, "character")}>分析当前角色</button>
-                <button className={s.text} disabled={!writeable || !cue.speakerId || recommendationOff} onClick={() => void analyzeLine(false, "line")}>分析当前台词</button>
-                <button className={s.text} disabled={!writeable || !cue.speakerId || recommendationOff} onClick={() => void analyzeLine(false, "scene")}>分析当前场景</button>
-                <button className={s.text} disabled={!writeable || !cue.speakerId || recommendationOff} onClick={() => void analyzeLine(false, "episode")}>分析整集</button>
-                <button className={s.ai} disabled={!writeable || !cue.speakerId || recommendationOff}
-                  onClick={() => { player.stop(); void analyzeLine(false, "video"); }}>分析视频</button>
+                <button className={s.text} disabled={!writeable || !cue.speakerId || recommendationOff || analyzing} onClick={() => void analyzeLine("character")}>分析当前角色</button>
+                <button className={s.text} disabled={!writeable || !cue.speakerId || recommendationOff || analyzing} onClick={() => void analyzeLine("line")}>分析当前台词</button>
+                <button className={s.text} disabled={!writeable || !cue.speakerId || recommendationOff || analyzing} onClick={() => void analyzeLine("scene")}>分析当前场景</button>
+                <button className={s.text} disabled={!writeable || !cue.speakerId || recommendationOff || analyzing} onClick={() => void analyzeLine("episode")}>分析整集</button>
+                <button className={s.ai} disabled={!writeable || !cue.speakerId || recommendationOff || analyzing}
+                  onClick={() => { player.stop(); void analyzeLine("video"); }}>分析视频</button>
               </div>
               <div className={s.voice}>
                 <span><Icon name="wave" size={24} /></span>
@@ -631,29 +706,25 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
               </div>
               <div className={s.advice}>
                 <strong>导演建议</strong>
-                <p>{advice || "分析后显示建议。目前仅使用剧本、角色及分镜，没有观看视频。"}{advice ? "依据：" + basis.join("、") + "。" : ""}</p>
+                {advice ? <>
+                  <p>{advice.source === "text-model" ? "文本模型" : "本地匹配"} · {advice.result.directorAdvice}</p>
+                  {studio?.performanceEnabled !== false && advice.result.sceneEmotion && <p>场景情绪 · {advice.result.sceneEmotion}</p>}
+                  <p>依据 · {advice.result.analysisBasis.join("、") || "角色与台词"}。没有观看视频。</p>
+                </> : <p>{analyzing ? "正在分析角色与台词…" : "分析后显示建议。目前仅使用剧本、角色及分镜，没有观看视频。"}</p>}
               </div>
-              {openJob && <div className={s.advice}>
-                <strong>配音任务 {openJob.detached ? "执行已中断" : openJob.status === "cancelled" ? "已停止" : openJob.status === "running" || openJob.status === "queued" ? "进行中" : "未完成"}</strong>
-                <p>已保存 {openJob.saved} / {openJob.total} 句。已完成的台词不会重新生成。</p>
-                {openJob.detached && <p>执行进程已不在。可以继续未完成的句子，或取消。不会自动重新开始。</p>}
-                {openJob.error && <p role="alert">{openJob.error}</p>}
-                <button type="button" onClick={() => void withSession(globalThis.fetch.bind(globalThis))(`/api/v1/projects/${projectId}/dubbing-jobs/${openJob.id}/resume`, { method: "POST", credentials: "same-origin" }).then(async response => {
-                  if (!response.ok) {
-                    const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
-                    setOpenJob(current => current ? { ...current, error: body?.error?.message || "任务仍在执行，没有再次开始。" } : current);
-                    return;
-                  }
-                  setRetry(value => value + 1);
-                })}>继续未完成任务</button>
-                <button type="button" onClick={() => void withSession(globalThis.fetch.bind(globalThis))(`/api/v1/projects/${projectId}/dubbing-jobs/${openJob.id}/cancel`, { method: "POST", credentials: "same-origin" }).then(() => setOpenJob(current => current ? { ...current, status: "cancelled" } : current))}>取消任务</button>
-              </div>}
+              {openJob && studio && <JobBanner key={openJob.id} projectId={projectId} job={openJob} studio={studio}
+                onChange={result => {
+                  setJobState(current => current?.job.id === result.id && current.episode === episode && current.projectId === projectId
+                    ? result.status === "done" ? null : { ...current, job: result } : current);
+                  if (result.status === "done" || result.status === "partial") setRetry(value => value + 1);
+                }} />}
               {panel === "ai" && !recommendationOff && <VoiceRecommendation projectId={projectId} inline
                 line={cue} lines={cues} shots={shots} voices={voices} priced={studio?.engine !== "kokoro"}
+                analysis={advice} lockedVoiceId={lockedVoiceId} performanceEnabled={studio?.performanceEnabled}
                 currentVoiceId={voice?.voiceId} instruction={instruction} speed={speed} onChoose={setVoice} onClose={() => setPanel(null)}
                 onPreview={preview} />}
               <label className={s.lock}>跨集锁定音色
-                <input type="checkbox" role="switch" aria-label="跨集锁定音色" checked={Boolean(draft.voices[cue.speakerId]?.locked)} disabled={!voice || !writeable}
+                <input type="checkbox" role="switch" aria-label="跨集锁定音色" checked={studio?.lockEnabled !== false && Boolean(draft.voices[cue.speakerId]?.locked)} disabled={!voice || !writeable || studio?.lockEnabled === false}
                   onChange={event => {
                     if (!voice) return;
                     const locked = event.target.checked;
@@ -700,6 +771,10 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
                   </label>
                 </div>;
               })}
+              {direction?.synced && <div className={s.tools}>
+                <small>已采用服务器同步版 · {(direction.synced.durationMs / 1000).toFixed(2)} 秒</small>
+                <button onClick={() => player.play([{ key: cue.key, source: direction.synced!.blob }])}>试听同步版</button>
+              </div>}
               <div className={s.tools}><small>{direction?.selected ? "已采用 " + direction.selected + " 版 · " : ""}{studio?.engine ? "正式录音会保存到服务器" : "仅存此浏览器"}</small>
                 {activeRecording && focus && <>
                   <Download blob={activeRecording.blob} name={padded(cue.number) + "-" + focus + "." +
@@ -719,21 +794,28 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
             </div>
             <div className={s.actions}>
               <button className={base.secondary} onClick={copy}><Icon name="copy" size={18} /><span>复制<span className={s.longCopy}>试音</span>指令</span></button>
-              <button className={base.secondary} disabled={!writeable || !focus || direction?.selected === focus}
-                onClick={() => {
+              <button className={base.secondary} disabled={adopting || !writeable || !focus || direction?.selected === focus}
+                onClick={async () => {
                   if (!focus || !activeRecording) return;
-                  const recording = activeRecording;
-                  const engine = studio?.engine;
-                  const voiceId = voice?.voiceId || "imported";
-                  void update(cue.key, data => ({ ...data, selected: focus })).then(() => {
-                    if (engine) return rememberTake(projectId, cue, recording, voiceId, engine);
-                  }).catch(error => setMessage(error instanceof Error ? error.message : "正式录音没有保存到服务器。本机记录仍在。"));
+                  setAdopting(true);
+                  try {
+                    const recording = studio ? await rememberTake(projectId, cue, activeRecording) : activeRecording;
+                    if (latest.current.cues[cue.key]?.takes?.[focus] !== activeRecording) {
+                      setMessage("录音已更新，请刷新核对采用版本。");
+                      return;
+                    }
+                    await update(cue.key, data => ({ ...data, selected: focus, synced: undefined, takes: { ...data.takes, [focus]: recording } }));
+                    setMessage("已采用 " + focus + " 版");
+                  } catch (error) {
+                    setMessage(error instanceof Error ? error.message : "正式录音没有保存，请重新采用。");
+                  } finally { setAdopting(false); }
                 }}>
                 <Icon name="check" size={18} />{focus ? (direction?.selected === focus ? "已采用 " : "采用 ") + focus + " 版" : "采用录音"}</button>
               <button className={base.secondary} disabled={!writeable || !voice} onClick={() => {
                 if (!voice || !cue) return;
-                void save(current => ({ ...current, voices: { ...current.voices, [cue.speakerId]: { id: voice.voiceId, name: voice.name, locked: true } } }));
-                if (studio?.engine) void rememberVoice(projectId, cue.speakerId, voice.voiceId, speed, instruction, true).catch(error => {
+                const locked = studio?.lockEnabled !== false;
+                void save(current => ({ ...current, voices: { ...current.voices, [cue.speakerId]: { id: voice.voiceId, name: voice.name, locked } } }));
+                if (studio?.engine) void rememberVoice(projectId, cue.speakerId, voice.voiceId, speed, instruction, locked).catch(error => {
                   setMessage(error instanceof Error ? error.message : "角色音色没有保存到服务器。本机记录仍在。");
                 });
               }}>采用音色</button>
@@ -743,6 +825,7 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
           </section>
           {panel === "generate" && <DubbingGenerate projectId={projectId} line={cue} lines={cues}
             available={(studio ? studio.generationEnabled : Boolean(catalog?.generationEnabled)) && writeable}
+            perTaskLimit={studio?.perTaskLimit} showBatchPreview={studio?.showBatchPreview}
             local={studio?.engine === "kokoro"} synthesize={studio?.engine ? synthesizeDubbing : undefined}
             note={savingError || unavailable} settings={settings} onGenerated={add} onClose={() => setPanel(null)} />}
         </div>}
