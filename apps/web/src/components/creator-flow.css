@@ -397,6 +397,49 @@
   .creator-app .creator-script-actions { flex-direction: column-reverse; gap: 4px; }
 }
 
-@media (min-width: 1024px) {
-  .creator-app .creator-placement-jump { display: none; }
+/* Keep the writing surface and its actions together, including on phones. */
+.creator-app .creator-flow[data-quick-writing] { max-width: 1100px; padding-block: 18px 40px; }
+.creator-app [data-quick-writing] .creator-project-heading { padding-bottom: 12px; }
+.creator-app [data-quick-writing] .creator-back { margin: 0; }
+.creator-app [data-quick-writing] .creator-steps { padding-block: 10px 4px; }
+.creator-app [data-quick-writing] .creator-step-state { display: none; }
+.creator-app [data-quick-writing] .creator-flow-body { margin-top: 12px; }
+.creator-app [data-quick-writing] .creator-editor-grid { grid-template-columns: minmax(0, 1fr); }
+.creator-app [data-quick-writing] .creator-body-field { min-height: 240px; height: clamp(240px, 37vh, 490px); line-height: 1.9; }
+.creator-app :is(.quick-head, .quick-tools, .quick-footer, .quick-line, .quick-audition header) {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 12px; justify-content: space-between;
+}
+.creator-app .quick-head { margin-bottom: 10px; }
+.creator-app .quick-head h2 { font-size: 20px; font-weight: 700; }
+.creator-app .quick-tools { gap: 6px; }
+.creator-app .quick-tools > span { display: inline-flex; }
+.creator-app .quick-tools > span:empty { display: none; }
+.creator-app .quick-tools button {
+  display: inline-flex; align-items: center; gap: 6px; padding: 0 12px;
+  font-size: 14px; font-weight: 550; color: var(--studio-text); background: var(--studio-raised);
+  border-radius: var(--studio-control-radius); border: 1px solid var(--studio-line);
+}
+.creator-app .quick-tools button:hover, .creator-app .quick-tools button[aria-expanded=true] {
+  color: var(--studio-accent-hover); background: var(--studio-selected); border-color: var(--studio-accent-line);
+}
+.creator-app .quick-tools svg { color: var(--studio-accent); }
+.creator-app .quick-footer { margin-top: 14px; }
+.creator-app .quick-footer small { margin-right: auto; color: var(--studio-muted); }
+.creator-app .quick-save, .creator-app .quick-assistant summary, .creator-app .quick-audition header button {
+  font-size: 14px; color: var(--studio-muted); padding: 0 6px;
+}
+.creator-app .quick-scenes, .creator-app .quick-assistant summary { min-height: 44px; font-size: 14px; color: var(--studio-muted); line-height: 44px; }
+.creator-app .quick-audition { padding: 6px 16px 16px; background: var(--studio-bg); border-radius: var(--studio-radius); margin-bottom: 12px; }
+.creator-app .quick-line { margin-top: 8px; }
+.creator-app .quick-line :is(input, audio) { flex: 1 1 220px; min-width: 0; }
+.creator-app .quick-line select { width: auto; }
+.creator-app .quick-line small { color: var(--studio-muted); overflow-wrap: anywhere; }
+.creator-app .quick-line a { text-decoration: underline; color: var(--studio-accent-hover); }
+@media (max-width: 639px) {
+  .creator-app [data-quick-writing] .creator-flow-body { margin-top: 8px; }
+  .creator-app .quick-tools button { padding: 0 8px; gap: 4px; }
+  .creator-app .quick-footer { gap: 6px; }
+  .creator-app .quick-footer .ui-button { padding-inline: 10px; font-size: 14px; }
+  .creator-app .quick-audition { padding-inline: 10px; }
+  .creator-app .quick-line :is(select, .ui-button) { width: 100%; }
 }

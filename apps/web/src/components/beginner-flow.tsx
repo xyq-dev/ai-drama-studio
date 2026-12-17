@@ -373,7 +373,7 @@ export function BeginnerFlow({ projectId }: { projectId: string }) {
     window.scrollTo({ top: 0 });
   }
 
-  const { entry, awaitingWrite } = useAutoRunEntry(projectId,
+  const { entry, awaitingWrite, placeOnConfirm } = useAutoRunEntry(projectId,
     project?.id === projectId && !error && !textOnly && (step === "story" || step === "script") ? {
       story: facts.story,
       stale: base.refreshFailed,
@@ -383,7 +383,7 @@ export function BeginnerFlow({ projectId }: { projectId: string }) {
       refresh: base.reloadAfterWrite,
       open: no => { choose("script"); selectEpisode(no); },
     } : undefined);
-  const guideToEntry = awaitingWrite && (step === "story" || (step === "script" && !episode?.currentScriptRevisionId));
+  const quick = !textOnly && (step === "story" || step === "script");
 
   function openTasks() {
     tasksReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -512,7 +512,7 @@ export function BeginnerFlow({ projectId }: { projectId: string }) {
 
   return (
     <BeginnerShell active="/studio">
-      <main className="creator-flow mx-auto max-w-6xl px-4 pb-28 pt-6 lg:pb-10">
+      <main data-quick-writing={quick || undefined} className="creator-flow mx-auto max-w-6xl px-4 pb-28 pt-6 lg:pb-10">
         <div className="creator-project-heading flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <a className="creator-back" href="/studio"><span aria-hidden="true">← </span>我的作品</a>
@@ -571,7 +571,8 @@ export function BeginnerFlow({ projectId }: { projectId: string }) {
           </ol>
         </nav>}
 
-        {step && ready ? (
+        {step && ready && quick && <h2 className="sr-only">第 {info.no} 步 · {info.title}</h2>}
+        {step && ready && !quick ? (
           <section className="creator-step-overview mt-5 rounded-[12px] border border-[#E7E5E0] bg-white p-5 shadow-sm" aria-labelledby="step-title">
             <div className="flex flex-wrap items-center gap-3">
               <h2 id="step-title" className="text-xl font-semibold">第 {info.no} 步 · {info.title}</h2>
@@ -582,7 +583,7 @@ export function BeginnerFlow({ projectId }: { projectId: string }) {
               <div><dt className="text-[#5F5D66]">你需要决定</dt><dd>{info.decide}</dd></div>
               <div><dt className="text-[#5F5D66]">完成后得到</dt><dd>{info.result}</dd></div>
             </dl>
-            {!guideToEntry && <StepGuide step={info.key} state={state} />}
+            <StepGuide step={info.key} state={state} />
             {unfinished !== null ? (
               <button className="mt-3 rounded-[12px] border bg-white px-4 py-2 text-[15px]" type="button"
                 onClick={() => { selectEpisode(unfinished); setPendingFocus({ target: info.key === "sample" ? "candidates" : info.key === "final" ? "compose" : "editor", nonce: ++nonce.current }); }}>
@@ -590,13 +591,7 @@ export function BeginnerFlow({ projectId }: { projectId: string }) {
               </button>
             ) : null}
             <div className="creator-primary-bar fixed inset-x-0 bottom-0 z-10 border-t border-[#E7E5E0] bg-white p-3 lg:static lg:mt-4 lg:border-0 lg:p-0">
-              {guideToEntry ? (
-                <button className="creator-placement-jump ui-button ui-button-secondary w-full" type="button" onClick={() => {
-                  const card = document.getElementById("auto-run-entry");
-                  card?.focus({ preventScroll: true });
-                  card?.scrollIntoView?.({ block: "start" });
-                }}>前往分集写入</button>
-              ) : backToSeries ? (
+              {backToSeries ? (
                 <a className="block w-full rounded-[12px] bg-[var(--studio-accent)] px-5 py-3 text-center font-medium text-white lg:inline-block lg:w-auto"
                   href={`/projects/${projectId}/series`}>返回系列编剧页</a>
               ) : (
@@ -612,26 +607,26 @@ export function BeginnerFlow({ projectId }: { projectId: string }) {
         <CreatorSkillContext.Provider value={activeLaunch}>
         <div ref={body} className="creator-flow-body mt-5 space-y-4" data-step={step ?? undefined}>
           {project && step === "story" ? (
-            <StoryPane project={project} stories={stories} onMore={() => void base.more("stories")} onSaved={base.reloadAfterWrite} onStatus={onStatus} />
+            <StoryPane key={project.id} quick={quick ? { stale: base.refreshFailed, placeScripts: placeOnConfirm,
+              onNext: awaitingWrite ? undefined : () => choose("script") } : undefined} project={project} stories={stories} onMore={() => void base.more("stories")} onSaved={base.reloadAfterWrite} onStatus={onStatus} />
           ) : null}
 
           {project && step === "script" ? (
             episodes.length === 0 ? (
-              <p className="rounded-[12px] border bg-white p-4">故事确认通过后，服务器会按作品设置建立 {episodeNumbers(facts).length} 集。请先完成第 1 步。</p>
+              textOnly ? <p className="rounded-[12px] border bg-white p-4">故事确认通过后，服务器会按作品设置建立 {episodeNumbers(facts).length} 集。请先完成第 1 步。</p>
+                : <button type="button" className="ui-button ui-button-primary" onClick={() => choose("story")}>先确认故事</button>
             ) : (
               <>
-                <EpisodeTabs numbers={episodeNumbers(facts)} label="选择剧集" value={episodeNo} onChange={selectEpisode}
-                  state={(no) => scriptState(episodes.find((item) => item.episodeNo === no))} />
-                {assistantPanel}
+                {(!quick || episodeNumbers(facts).length > 1) && <EpisodeTabs numbers={episodeNumbers(facts)} label="选择剧集" value={episodeNo} onChange={selectEpisode}
+                  state={(no) => scriptState(episodes.find((item) => item.episodeNo === no))} />}
+                {!quick && assistantPanel}
                 {!textOnly && episode?.approvedScriptRevisionId && scriptState(episode) === "done" && (
                   <a className="inline-flex min-h-11 items-center rounded-[12px] border bg-white px-4" href={storyboardPlanHref(projectId, episode.episodeNo, episode.approvedScriptRevisionId)}>
                     从定稿制作分镜
                   </a>
                 )}
-                <p className="text-[15px] text-[#5F5D66]">审核只针对当前展示的这一集、这一个版本；其他集要分别打开检查。{textOnly
-                  ? "系列作品只做文本：剧本不会拆成场景或镜头。"
-                  : "本集定稿后即可制作分镜。"}</p>
-                <ScriptPane projectId={projectId} projectVersion={project.version} episodeCount={episodeNumbers(facts).length} episode={episode}
+                {textOnly && <p className="text-[15px] text-[#5F5D66]">审核只针对当前展示的这一集、这一个版本；其他集要分别打开检查。系列作品只做文本：剧本不会拆成场景或镜头。</p>}
+                <ScriptPane quick={quick ? { stale: base.refreshFailed } : undefined} projectId={projectId} projectVersion={project.version} episodeCount={episodeNumbers(facts).length} episode={episode}
                   storyCurrent={currentStoryRevision(stories?.items ?? [])} premise={project.premise} refreshEpoch={refreshEpoch}
                   onSaved={base.reloadAfterWrite} onStatus={onStatus} textOnly={textOnly}
                   onOpenScene={(id) => {
@@ -641,6 +636,9 @@ export function BeginnerFlow({ projectId }: { projectId: string }) {
                     setAssistantLaunch(null);
                     setStep("sample");
                   }} />
+                {quick && assistantPanel && <details className="quick-assistant"><summary>更多创作工具</summary>{assistantPanel}</details>}
+                {quick && action.target === "editor" && episodeForAction("script", facts, episodeNo) !== episodeNo &&
+                  <button type="button" className="ui-button ui-button-secondary" onClick={runPrimary}>{action.label}</button>}
               </>
             )
           ) : null}
