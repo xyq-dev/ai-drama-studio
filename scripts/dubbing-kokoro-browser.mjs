@@ -21,16 +21,11 @@ const imageId = randomUUID();
 const person = { id: randomUUID(), name: "阿满", assetId: randomUUID(), revision: randomUUID(), binding: randomUUID() };
 const lineText = "别往东开！东边有暗礁！";
 const secondText = "我给你开灯，跟着光往西走！";
-const kokoroVoices = [
-  ["kokoro:zf_005", "清亮女声", "female", ["清亮"]],
-  ["kokoro:zf_045", "温柔女声", "female", ["温柔"]],
-  ["kokoro:zf_003", "活泼女声", "female", ["活泼"]],
-  ["kokoro:zm_064", "浑厚男声", "male", ["浑厚"]],
-  ["kokoro:zm_080", "清朗男声", "male", ["清朗"]],
-  ["kokoro:zm_072", "低沉男声", "male", ["低沉"]],
-].map(([voiceId, name, gender, traits]) => ({
-  voiceId, name, provider: "kokoro", model: "kokoro-multi-lang-v1_1", gender, ageFeeling: "",
-  traits, roles: [], description: traits[0], enabled: true, verified: true,
+const apiRequire = createRequire(resolve("apps/api/package.json"));
+const { KOKORO_MODEL, KOKORO_CAPABILITIES, KOKORO_VERIFIED_VOICES, dubbingVoiceEditSchema } = apiRequire("@ai-drama/contracts");
+const kokoroVoices = KOKORO_VERIFIED_VOICES.map(({ voiceId, name, gender, ageFeeling, traits, roles }) => ({
+  voiceId, name, provider: "kokoro", model: KOKORO_MODEL, gender, ageFeeling, traits, roles,
+  description: traits[0], enabled: true, verified: true, capabilities: KOKORO_CAPABILITIES, verifiedLabel: "已验证音色",
 }));
 const shotId = randomUUID();
 const planId = randomUUID();
@@ -80,7 +75,6 @@ let bailianPosts = 0;
 let speechPosts = 0;
 const errors = [];
 const accountId = randomUUID();
-const apiRequire = createRequire(resolve("apps/api/package.json"));
 const { BailianSpeech } = apiRequire("tsx/cjs/api").require(resolve("apps/api/src/studio/bailian-speech.ts"), import.meta.url);
 const catalogBody = (await new BailianSpeech({
   reserve: async () => async () => {},
@@ -134,6 +128,17 @@ const server = createServer(async (req, res) => {
       let raw = "";
       for await (const part of req) raw += part;
       const body = raw ? JSON.parse(raw) : {};
+      if (path === "/admin/dubbing-director/voices" && req.method === "PUT") {
+        assert.equal(req.headers["x-csrf-token"], csrf);
+        const { revision: expected, ...edit } = body;
+        const parsed = dubbingVoiceEditSchema.safeParse(edit);
+        const voice = kokoroVoices.find(row => row.voiceId === edit.voiceId);
+        if (!parsed.success || !voice) return send({ error: { message: "提交了无效音色资料。" } }, 400);
+        if (expected !== revision) return send({ error: { message: "音色资料已更新，请重新读取。" } }, 409);
+        Object.assign(voice, parsed.data);
+        revision += 1;
+        return send({ revision });
+      }
       if (path === "/admin/dubbing-director/default") {
         engine = body.engine;
         revision += 1;
@@ -258,6 +263,19 @@ try {
   await page.getByRole("tab", { name: "音色库" }).click();
   await page.getByText("清亮女声").waitFor();
   await shoot("admin-voices-1440x960", 1440, 960);
+  // Save through the strict update endpoint, read back and restore the fixture for creation checks.
+  const voiceRow = page.getByRole("listitem").filter({ hasText: "kokoro:zf_005" });
+  for (const name of ["清亮女声试改", "清亮女声"]) {
+    const prior = revision;
+    await voiceRow.getByRole("button", { name: "编辑" }).click();
+    await page.getByLabel("显示名称").fill(name);
+    const reloaded = page.waitForResponse(response => response.url().endsWith("/admin/dubbing-director") && response.request().method() === "GET");
+    await button("保存音色").click();
+    const fresh = await (await reloaded).json();
+    assert.equal(fresh.revision, prior + 1);
+    assert.equal(fresh.voices.find(row => row.voiceId === "kokoro:zf_005").name, name);
+    await voiceRow.getByText(name, { exact: true }).waitFor();
+  }
 
   await page.goto(origin + boardPath, { timeout: 60000 });
   await page.getByText("Kokoro · 本地").waitFor().catch(async error => {

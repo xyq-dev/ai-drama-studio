@@ -1,4 +1,4 @@
-import { DUBBING_SAMPLE_TEXT, type DubbingStrategies } from "@ai-drama/contracts";
+import { DUBBING_SAMPLE_TEXT, dubbingVoiceEditSchema, type DubbingStrategies, type DubbingVoiceEdit } from "@ai-drama/contracts";
 import { withSession } from "./site-session";
 
 export interface DirectorEngineCard {
@@ -14,17 +14,9 @@ export interface DirectorEngineCard {
   keyConfigured?: boolean;
   maxCallsPerDay?: number | null;
 }
-export interface DirectorVoiceRow {
-  voiceId: string;
-  name: string;
+export interface DirectorVoiceRow extends DubbingVoiceEdit {
   provider: "kokoro" | "bailian";
   model: string;
-  gender: "female" | "male" | "unknown";
-  ageFeeling: string;
-  traits: string[];
-  roles: string[];
-  description: string;
-  enabled: boolean;
   verified: boolean;
 }
 export interface DirectorAdminView {
@@ -58,7 +50,13 @@ export const dubbingDirectorAdmin = {
   read: () => request("", "GET") as Promise<DirectorAdminView>,
   save: (body: object) => request("/settings", "PUT", body) as Promise<{ revision: number }>,
   setDefault: (revision: number, engine: "kokoro" | "bailian") => request("/default", "POST", { revision, engine }) as Promise<{ revision: number }>,
-  saveVoice: (body: object) => request("/voices", "PUT", body) as Promise<{ revision: number }>,
+  async saveVoice(revision: number, voice: DubbingVoiceEdit): Promise<{ revision: number }> {
+    // adminView includes read-only provider, model and verification metadata.
+    const { voiceId, name, gender, ageFeeling, traits, roles, description, enabled } = voice;
+    const edit = dubbingVoiceEditSchema.safeParse({ voiceId, name, gender, ageFeeling, traits, roles, description, enabled });
+    if (!edit.success) throw new DirectorAdminError(400, "请检查音色名称、描述和角色标签。");
+    return request("/voices", "PUT", { revision, ...edit.data });
+  },
   async preview(voiceId: string) {
     const response = await withSession(globalThis.fetch.bind(globalThis))("/api/v1/admin/dubbing-director/preview", {
       method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error",

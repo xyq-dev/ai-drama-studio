@@ -260,6 +260,35 @@ function directorWithStore(records: DubbingSqlStore) {
   });
 }
 
+isolatedIt("round-trips complete 160-character unplanned cue keys through batch, recording and adoption", async () => {
+  const created = await pool.query("INSERT INTO project (workspace_id, title) VALUES ($1, 'long-cue') RETURNING id", [workspaceId]);
+  const project = String((created as { rows: Array<{ id: string }> }).rows[0]!.id);
+  const store = new DubbingSqlStore(pool, workspaceId, objects);
+  const api = directorWithStore(store);
+  const shotId = randomUUID();
+  const episodeId = randomUUID();
+  const idempotencyKey = randomUUID();
+  const lines = ["台".repeat(160), '字' + '"'.repeat(159)].map((text, i) => ({
+    lineId: JSON.stringify([shotId, "unassigned:" + shotId + ":" + i, text]),
+    text, shotId, episodeId, characterId, voiceId: "longanlingxin_v3.1", speed: 1,
+  }));
+  expect(lines.map(item => item.lineId.length)).toEqual([255, 414]);
+  const send = vi.fn(async () => ({ status: 200, body: wav() }));
+  const body = { idempotencyKey, confirmed: true, lines };
+  const rejected = await api.createJob("actor", project, { ...body, lines: [{ ...lines[0], lineId: "x".repeat(513) }] }, undefined, send);
+  expect(rejected.status).toBe(400);
+  expect(send).not.toHaveBeenCalled();
+  expect((await store.findJob(project, idempotencyKey))).toBeNull();
+  expect(await api.createJob("actor", project, body, undefined, send)).toMatchObject({ body: { status: "done" } });
+  const recovered = await store.findJob(project, idempotencyKey);
+  expect(recovered?.lines.map(line => line.lineId)).toEqual(lines.map(line => line.lineId));
+  for (const { lineId, takeId } of recovered!.lines) {
+    expect(await api.adoptTake("actor", project, { lineId, takeId })).toMatchObject({ status: 200, body: { lineId, adopted: true } });
+  }
+  expect((await store.takes(project, episodeId)).filter(row => row.adopted)).toHaveLength(2);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
 isolatedIt("restores the frozen Bailian direction from SQL before resubmitting an unsent line", async () => {
   const created = await pool.query("INSERT INTO project (workspace_id, title) VALUES ($1, 'frozen-instruction') RETURNING id", [workspaceId]);
   const project = String((created as { rows: Array<{ id: string }> }).rows[0]!.id);

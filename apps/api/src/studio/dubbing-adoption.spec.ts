@@ -88,8 +88,11 @@ describe("recording adoption", () => {
       const cookie = login.headers.getSetCookie().map(item => item.split(";", 1)[0]).join("; ");
       const csrf = (await login.json() as { csrfToken: string }).csrfToken;
       const headers = { origin, cookie, "x-csrf-token": csrf, "content-type": "application/json" };
+      const shotRevision = randomUUID();
+      const lineId = JSON.stringify([shotRevision, "unassigned:" + shotRevision + ":0", "台".repeat(160)]);
+      expect(lineId).toHaveLength(255);
       const uploadHeaders = { ...headers, "content-type": "application/octet-stream",
-        "x-dubbing-metadata": Buffer.from(JSON.stringify({ ...meta, adopted: false })).toString("base64") };
+        "x-dubbing-metadata": Buffer.from(JSON.stringify({ ...meta, lineId, adopted: false })).toString("base64") };
       const upload = (seconds: number, target = url) => fetch(target + "/audio", {
         method: "POST", headers: uploadHeaders, body: voice(seconds),
       });
@@ -100,7 +103,7 @@ describe("recording adoption", () => {
         const response = await upload(seconds);
         expect(response.status).toBe(201);
         const take = await response.json() as DubbingTakeRecord;
-        expect(take).toMatchObject({ adopted: false, durationMs: seconds * 1000 });
+        expect(take).toMatchObject({ lineId, adopted: false, durationMs: seconds * 1000 });
         const selection = await fetch(url, {
           method: "POST", headers, body: JSON.stringify({ takeId: take.id, lineId: take.lineId }),
         });
@@ -120,6 +123,7 @@ describe("recording adoption", () => {
   it("selects a nine-second recording by id without uploading or reassigning it to the currently selected voice", async () => {
     const library = new DubbingLibrary(null);
     const api = director(library);
+    expect((await api.adoptTake(account, projectId, { ...meta, lineId: "x".repeat(513) }, voice(1))).status).toBe(400);
     const original = await api.adoptTake(account, projectId, meta, voice(9));
     expect(original).toMatchObject({ status: 201, body: { adopted: true, durationMs: 9000 } });
     const saved = await api.adoptTake(account, projectId, { ...meta, adopted: false, voiceId: "kokoro:zm_072" }, voice(10));

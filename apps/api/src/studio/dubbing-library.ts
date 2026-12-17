@@ -15,12 +15,14 @@ const voiceSchema = z.object({
   locked: z.boolean(),
   updatedAt: z.string(),
 }).strict();
+// Keep episodeCues keys intact, including the shot revision and escaped 160-character dialogue.
+export const dubbingLineIdSchema = z.string().min(1).max(512);
 const takeSchema = z.object({
   id: z.string().uuid(),
   projectId: z.string().uuid(),
   episodeId: z.string().max(80),
   shotId: z.string().max(80),
-  lineId: z.string().max(240),
+  lineId: dubbingLineIdSchema,
   characterId: z.string().max(80),
   engine: z.enum(["kokoro", "bailian", "import"]),
   model: z.string().max(80),

@@ -9,7 +9,7 @@ import { noteOperation } from "../admin/operation-log-store";
 import { analyzeDubbing, type DubbingAnalysisInput } from "./dubbing-agent";
 import { completeDubbingText } from "./dubbing-text";
 import { DubbingDirectorStore, type DubbingDirectorFile } from "./dubbing-director-store";
-import { DubbingLibrary, dubbingDurationMs, validDubbingUpload, type DubbingJobRecord } from "./dubbing-library";
+import { DubbingLibrary, dubbingDurationMs, dubbingLineIdSchema, validDubbingUpload, type DubbingJobRecord } from "./dubbing-library";
 import { DubbingReplies, type ReplyScope } from "./dubbing-replies";
 import { DubbingArchive, type DubbingSqlStore } from "./dubbing-sql";
 import type { KokoroSpeech } from "./kokoro-speech";
@@ -379,14 +379,14 @@ export class DubbingDirectorService {
 
   async adoptTake(accountId: string, projectId: string, raw: unknown, wav?: Buffer): Promise<SpeechResult> {
     // Never allow a client to replace the binary or attribution of an existing take.
-    const selection = z.object({ takeId: z.string().uuid(), lineId: z.string().min(1).max(240) }).strict().safeParse(raw);
+    const selection = z.object({ takeId: z.string().uuid(), lineId: dubbingLineIdSchema }).strict().safeParse(raw);
     if (selection.success && wav === undefined) {
       const selected = await this.library().selectTake(accountId, projectId, selection.data.takeId, selection.data.lineId);
       if (!selected) return failure(404, "DUBBING_TAKE_NOT_FOUND", "这句台词没有对应的录音版本。");
       return { status: 200, body: selected };
     }
     const parsed = z.object({
-      episodeId: z.string().min(1).max(80), shotId: z.string().min(1).max(80), lineId: z.string().min(1).max(240),
+      episodeId: z.string().min(1).max(80), shotId: z.string().min(1).max(80), lineId: dubbingLineIdSchema,
       characterId: z.string().min(1).max(80), voiceId: z.string().min(1).max(64), engine: z.enum(["kokoro", "bailian", "import"]),
       model: z.string().min(1).max(80), adopted: z.boolean(), durationMs: z.number().int().nonnegative(),
       wavBase64: z.string().min(16).max(2_000_000).optional(),
@@ -631,7 +631,7 @@ const jobSchema = z.object({
   regenerate: z.boolean().default(false),
   confirmed: z.boolean().optional(),
   lines: z.array(z.object({
-    lineId: z.string().min(1).max(240),
+    lineId: dubbingLineIdSchema,
     text: z.string().min(1).max(160),
     voiceId: z.string().min(1).max(64),
     speed: z.number().min(0.7).max(1.4),

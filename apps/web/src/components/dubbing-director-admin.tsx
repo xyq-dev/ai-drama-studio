@@ -95,8 +95,10 @@ export function DubbingDirectorAdmin() {
   async function saveVoice() {
     if (!editing || !draft) return;
     setBusy("音色");
+    setError("");
+    setMessage("");
     try {
-      const saved = await dubbingDirectorAdmin.saveVoice({ ...editing, revision: draft.revision });
+      const saved = await dubbingDirectorAdmin.saveVoice(draft.revision, editing);
       setDraft({ ...draft, revision: saved.revision });
       setEditing(null);
       setMessage("音色资料已保存");
