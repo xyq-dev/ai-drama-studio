@@ -119,7 +119,7 @@ export async function checkFfBindings(page, output, evidence) {
   const deepseek = page.locator('[data-channel="deepseek"]');
   await deepseek.getByRole("button", {name:"添加密钥"}).waitFor();
   const channelIds = () => page.locator("[data-channel]").evaluateAll(items => items.map(item => item.dataset.channel));
-  assert.deepEqual(await channelIds(), ["ff-api", "deepseek"]);
+  assert.deepEqual(await channelIds(), ["ff-api", "deepseek", "bailian-tts"]);
   await deepseek.getByRole("button", {name:"添加密钥"}).click();
   await page.getByLabel("API Key", {exact: true}).fill("fake-deepseek-admin-browser-key-not-real");
   await button("保存密钥").click();
@@ -147,10 +147,10 @@ export async function checkFfBindings(page, output, evidence) {
     await page.goto(origin + "/admin/" + path);
     await page.waitForURL(origin + "/admin/ai-models");
     await deepseek.getByRole("button", {name:"管理密钥"}).waitFor();
-    assert.deepEqual(await channelIds(), ["ff-api", "deepseek"]);
+    assert.deepEqual(await channelIds(), ["ff-api", "deepseek", "bailian-tts"]);
   }
   await page.goto(start);
   assert.equal((await live()).model, models[0]);
-  evidence.checks.channels = { visible: ["ff-api", "deepseek"], retiredLinksRedirected: true, isolatedKeys: true };
+  evidence.checks.channels = { visible: ["ff-api", "deepseek", "bailian-tts"], retiredLinksRedirected: true, isolatedKeys: true };
   evidence.checks.ffApi = { model: models[0], mockDirectoryCalls:1, mockWritingCalls:1, realProviderCalls:0, costCancel:true, survivesReload:true };
 }

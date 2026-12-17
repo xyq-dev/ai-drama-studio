@@ -110,3 +110,78 @@ describe("Bailian director boundaries", () => {
     expect(render).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Bailian live settings", () => {
+  const initial = { apiKey: "sk-test-one", workspaceId: "ws-first", maxCallsPerDay: 100,
+    recommendationEnabled: true, generationEnabled: true };
+  const sample = { confirmed: true, voiceId: line.voiceId, sample: true };
+  function live() {
+    const { reserve, settle } = setup();
+    const resolve = vi.fn<() => Promise<typeof initial | null>>().mockResolvedValue(initial);
+    const reserveFor = vi.fn((_limit: number) => reserve);
+    const render = vi.fn(async () => audio);
+    const service = BailianSpeech.dynamic(resolve, reserveFor, render);
+    return { resolve, reserveFor, render, settle, service };
+  }
+  it("reads updates on each request and uses the newly selected limit and credentials without exposing them", async () => {
+    const { resolve, reserveFor, render, service } = live();
+    const first = await service.catalog("actor");
+    expect(first.body).toMatchObject({ available: true, recommendationEnabled: true, generationEnabled: true });
+    expect(JSON.stringify(first)).not.toMatch(/sk-test|ws-first|apiKey|workspaceId|maxCallsPerDay/);
+    expect(reserveFor).not.toHaveBeenCalled();
+    expect((await service.generate(line, caller)).status).toBe(200);
+    expect(reserveFor).toHaveBeenLastCalledWith(100);
+    const changed = { ...initial, apiKey: "sk-test-two", workspaceId: "ws-second", maxCallsPerDay: 7, recommendationEnabled: false };
+    resolve.mockResolvedValue(changed);
+    expect((await service.generate(line, { ...caller, key: randomUUID() })).status).toBe(200);
+    expect(reserveFor).toHaveBeenLastCalledWith(7);
+    expect(render).toHaveBeenLastCalledWith({ apiKey: changed.apiKey, workspaceId: changed.workspaceId }, expect.objectContaining({ text: line.text }), undefined);
+    const next = await service.catalog("actor");
+    expect(next.body).toMatchObject({ recommendationEnabled: false, generationEnabled: true, available: true });
+    expect(resolve).toHaveBeenCalledTimes(4);
+    expect(render).toHaveBeenCalledTimes(2);
+  });
+  it("allows only the fixed sample when one-click generation is off and stops both when disabled", async () => {
+    const { resolve, reserveFor, render, service } = live();
+    resolve.mockResolvedValue({ ...initial, generationEnabled: false });
+    expect((await service.catalog("actor")).body).toMatchObject({ available: true, generationEnabled: false, recommendationEnabled: true });
+    expect(await service.generate(line, caller)).toMatchObject({ status: 403, body: { error: { code: "BAILIAN_GENERATION_DISABLED" } } });
+    expect(reserveFor).not.toHaveBeenCalled();
+    expect((await service.generate(sample, caller)).status).toBe(200);
+    expect(render).toHaveBeenCalledExactlyOnceWith(expect.any(Object), { voiceId: line.voiceId, text: BAILIAN_SAMPLE_TEXT, speed: 1 }, undefined);
+    resolve.mockResolvedValue(null);
+    expect((await service.generate(sample, { ...caller, key: randomUUID() })).status).toBe(503);
+    expect((await service.catalog("actor")).body).toMatchObject({
+      accountId: "actor", available: false, voices: [], generationEnabled: false, recommendationEnabled: false,
+    });
+    expect(reserveFor).toHaveBeenCalledOnce();
+  });
+  it("fails closed after a storage error or invalid configuration even after successful reads", async () => {
+    const { resolve, reserveFor, render, service } = live();
+    expect((await service.catalog("actor")).body).toMatchObject({ available: true });
+    resolve.mockRejectedValue(new Error("private path and key"));
+    expect(JSON.stringify(await service.catalog("actor"))).not.toContain("private");
+    expect((await service.generate(line, caller)).status).toBe(503);
+    for (const patch of [{ apiKey: "sk-sp-test-key" }, { workspaceId: "a.bad.test" }, { maxCallsPerDay: NaN },
+      { maxCallsPerDay: 0 }, { maxCallsPerDay: 10_001 }, { maxCallsPerDay: 1.1 }, { generationEnabled: undefined }]) {
+      resolve.mockResolvedValue({ ...initial, ...patch } as typeof initial);
+      expect((await service.catalog("actor")).body).toMatchObject({ available: false });
+      expect((await service.generate(sample, caller)).status).toBe(503);
+    }
+    expect(render).not.toHaveBeenCalled();
+    expect(reserveFor).not.toHaveBeenCalled();
+  });
+  it("keeps the same actor lock while resolving settings, and aborts before a quota hold", async () => {
+    const { resolve, service, reserveFor } = live();
+    const controller = new AbortController();
+    const first = service.generate(line, caller, controller.signal);
+    resolve.mockResolvedValue({ ...initial, maxCallsPerDay: 2 });
+    const overlapping = service.generate(line, { ...caller, key: randomUUID() });
+    controller.abort();
+    expect((await overlapping).status).toBe(429);
+    expect((await first).status).toBe(409);
+    expect(reserveFor).not.toHaveBeenCalled();
+    expect((await service.generate(line, caller)).status).toBe(200);
+    expect(reserveFor).toHaveBeenCalledExactlyOnceWith(2);
+  });
+});

@@ -31,10 +31,25 @@ describe("project Bailian speech", () => {
       .mockResolvedValueOnce(Response.json({ ...catalog, voices: [{ ...voice, providerKey: "retired" }] }))
       .mockResolvedValueOnce(Response.json({ ...catalog, voices: [{ ...voice, model: "old" }] }));
     vi.stubGlobal("fetch", fetch);
-    expect(await fetchBailianVoices("p")).toEqual(catalog);
-    expect(await fetchBailianVoices("p")).toEqual(off);
+    expect(await fetchBailianVoices("p")).toEqual({ ...catalog, recommendationEnabled: true, generationEnabled: true });
+    expect(await fetchBailianVoices("p")).toEqual({ ...off, recommendationEnabled: false, generationEnabled: false });
     for (let i = 0; i < 6; i++) await expect(fetchBailianVoices("p")).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
     expect(fetch).toHaveBeenCalledWith("/api/v1/projects/p/bailian-speech", expect.objectContaining({ method: "GET", cache: "no-store" }));
+  });
+
+  it("applies each flag independently, validates types and lets the master switch override both", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ...catalog, recommendationEnabled: false, generationEnabled: true }))
+      .mockResolvedValueOnce(Response.json({ ...catalog, recommendationEnabled: true, generationEnabled: false }))
+      .mockResolvedValueOnce(Response.json({ ...catalog, available: false, voices: [], recommendationEnabled: true, generationEnabled: true }))
+      .mockResolvedValueOnce(Response.json({ ...catalog, generationEnabled: "false" }))
+      .mockResolvedValueOnce(Response.json({ ...catalog, recommendationEnabled: null }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await fetchBailianVoices("p")).toMatchObject({ ...catalog, recommendationEnabled: false, generationEnabled: true });
+    expect(await fetchBailianVoices("p")).toMatchObject({ ...catalog, recommendationEnabled: true, generationEnabled: false });
+    expect(await fetchBailianVoices("p")).toMatchObject({ available: false, recommendationEnabled: false, generationEnabled: false });
+    await expect(fetchBailianVoices("p")).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    await expect(fetchBailianVoices("p")).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });
 
   it("only sends the selected line or sample flag with CSRF and forwards cancellation", async () => {

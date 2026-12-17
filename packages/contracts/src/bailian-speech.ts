@@ -14,3 +14,18 @@ export function bailianPriceLabel(characters: number): string {
   if (fen > 0 && fen < 1) return "<¥0.01";
   return "¥" + (Math.round(fen) / 100).toFixed(2);
 }
+
+/** Public admin projection. Never include credentials, fingerprints, or provider payloads. */
+export interface BailianTtsAdminView {
+  revision: number;
+  workspaceId: string;
+  keyConfigured: boolean;
+  enabled: boolean;
+  recommendationEnabled: boolean;
+  generationEnabled: boolean;
+  maxCallsPerDay: number;
+  verification: "untested" | "passed" | "failed" | "unknown";
+  verifiedAt: string | null;
+  source: "none" | "environment" | "console";
+  productionAllowed: boolean;
+}

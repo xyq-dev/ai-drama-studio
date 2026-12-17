@@ -1,6 +1,6 @@
 # AI Drama Studio
 
-[配音工作台](docs/design/dubbing-director/README.md)支持 AI 音色推荐、单句配音、本集缺音补齐和 A/B 录音导出。样音和生成使用[阿里云百炼云端配音](docs/BAILIAN_SPEECH.md)，需单独启用。AI 选声在浏览器完成，提交前显示费用。草稿和录音仅保存在当前浏览器。
+[配音工作台](docs/design/dubbing-director/README.md)支持 AI 音色推荐、单句配音、本集缺音补齐和 A/B 录音导出。样音和生成使用[阿里云百炼云端配音](docs/BAILIAN_SPEECH.md)，由平台管理员在[后台接入、试音并启用](docs/design/bailian-voice-admin/README.md)。AI 选声在浏览器完成，提交前显示费用。草稿和录音仅保存在当前浏览器。
 
 **编剧渠道保留 FF API 和 DeepSeek。百炼仅用于配音工作台。** [功能范围和桌面、手机截图](docs/design/ffapi-deepseek-only/README.md)记录了可用入口、旧任务处理及发布前检查。本文及早期文档中涉及其他供应商的记录仅用于了解历史版本。
 

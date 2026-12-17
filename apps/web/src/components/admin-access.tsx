@@ -9,8 +9,9 @@ type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 export type AdminGate = "loading" | "forbidden" | "unavailable" | "failed" | "ready";
 
 /** Session gate shared by feature configuration and call records. Creators never reach the data request. */
-export function useOperatorGate(fetchImpl?: FetchLike): { gate: AdminGate; reload: () => void } {
+export function useOperatorGate(fetchImpl?: FetchLike): { gate: AdminGate; reload: () => void; platformAdmin: boolean } {
   const [gate, setGate] = useState<AdminGate>("loading");
+  const [platformAdmin, setPlatformAdmin] = useState(false);
   const [epoch, setEpoch] = useState(0);
   useEffect(() => {
     let live = true;
@@ -20,12 +21,15 @@ export function useOperatorGate(fetchImpl?: FetchLike): { gate: AdminGate; reloa
         if (!live) return;
         if (!session.enabled) setGate("unavailable");
         else if (!session.authenticated || session.role !== "operator") setGate("forbidden");
-        else setGate("ready");
+        else {
+          setPlatformAdmin(session.isSuperAdmin === true);
+          setGate("ready");
+        }
       })
       .catch(() => { if (live) setGate("failed"); });
     return () => { live = false; };
   }, [fetchImpl, epoch]);
-  return { gate, reload: () => setEpoch((value) => value + 1) };
+  return { gate, platformAdmin: gate === "ready" && platformAdmin, reload: () => setEpoch((value) => value + 1) };
 }
 
 export function AdminGateView({ gate, onRetry }: { gate: Exclude<AdminGate, "ready">; onRetry?: () => void }) {

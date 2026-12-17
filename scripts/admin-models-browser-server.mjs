@@ -1,5 +1,6 @@
 // Isolated browser fixture: real site login, admin HTTP and encrypted storage; no application DB, model or paid transport.
 // The test password comes from ADMIN_MODELS_TEST_PASSWORD (generated per run by the acceptance script).
+import { ttsFixture } from "./admin-bailian-tts-browser.mjs";
 import { ffFixture } from "./admin-models-ff-browser.mjs";
 import { createRequire } from "node:module";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
@@ -86,9 +87,14 @@ const auto = new AutoCreationService({
   providers: managedProviderConfigs(backend.runtimeSettings()),
   ...writingFeatureBinding(featureConfig, env.APP_WORKSPACE_ID).service,
 });
+const { BailianTtsVault } = require(join(root, "apps/api/dist/admin/bailian-tts-vault.js"));
+const { BailianTtsAdminService } = require(join(root, "apps/api/dist/admin/bailian-tts-admin.service.js"));
+const { BailianTtsAdminController, BAILIAN_TTS_ADMIN } = require(join(root, "apps/api/dist/admin/bailian-tts-admin.controller.js"));
+const tts = new BailianTtsAdminService({ env, loginEnabled: true, vault: new BailianTtsVault(bootstrap), ...ttsFixture() });
 class AcceptanceModule {}
-Module({ imports: [AuthModule.register(env, siteAuth)], controllers: [AdminModelsController, FeatureConfigController, AutoCreationController], providers: [
+Module({ imports: [AuthModule.register(env, siteAuth)], controllers: [BailianTtsAdminController, AdminModelsController, FeatureConfigController, AutoCreationController], providers: [
   { provide: AUTO_CREATION_SERVICE, useValue: { options: auto.options.bind(auto) } },
+  { provide: BAILIAN_TTS_ADMIN, useValue: tts },
   { provide: ADMIN_MODELS_SERVICE, useValue: backend },
   { provide: FEATURE_CONFIG_SERVICE, useValue: featureConfig },
 ] })(AcceptanceModule);

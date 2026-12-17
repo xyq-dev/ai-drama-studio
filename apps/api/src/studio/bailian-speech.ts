@@ -31,6 +31,9 @@ const request = z.union([
   }).strict(),
 ]);
 type Render = (input: Parameters<typeof renderBailianTts>[1], signal?: AbortSignal) => Promise<Buffer>;
+type Features = { recommendationEnabled: boolean; generationEnabled: boolean };
+export type BailianSpeechRuntime = Features & { apiKey: string; workspaceId: string; maxCallsPerDay: number };
+type Options = { render: Render; reserve: SpeechReservation } & Partial<Features>;
 type Caller = { actorId: string; projectId: string; key?: string };
 function error(status: number, code: string, message: string): SpeechResult {
   return { status, body: { error: { code, message } } };
@@ -38,7 +41,29 @@ function error(status: number, code: string, message: string): SpeechResult {
 
 export class BailianSpeech {
   private readonly busy = new Set<string>();
-  constructor(private readonly options?: { render: Render; reserve: SpeechReservation }) {}
+  constructor(private readonly options?: Options | (() => Promise<Options | null>)) {}
+
+  /** Resolve once per request. A failed read must never reuse credentials from a previous request. */
+  static dynamic(resolve: () => Promise<BailianSpeechRuntime | null>, reserveFor: (limit: number) => SpeechReservation,
+    render: typeof renderBailianTts = renderBailianTts): BailianSpeech {
+    return new BailianSpeech(async () => {
+      try {
+        const settings = await resolve();
+        if (!settings) return null;
+        const { apiKey, workspaceId, maxCallsPerDay, recommendationEnabled, generationEnabled } = settings;
+        const config = { apiKey, workspaceId };
+        if (!isBailianTtsConfig(config) || !Number.isInteger(maxCallsPerDay) || maxCallsPerDay < 1 || maxCallsPerDay > 10_000
+          || typeof recommendationEnabled !== "boolean" || typeof generationEnabled !== "boolean") return null;
+        return {
+          recommendationEnabled, generationEnabled,
+          render: (input, signal) => render(config, input, signal),
+          reserve: request => reserveFor(maxCallsPerDay)(request),
+        };
+      } catch {
+        return null;
+      }
+    });
+  }
 
   static fromEnv(env: ApiEnv, loginEnabled: boolean, reserve: SpeechReservation): BailianSpeech {
     const config = { apiKey: env.BAILIAN_TTS_API_KEY, workspaceId: env.BAILIAN_TTS_WORKSPACE_ID };
@@ -48,8 +73,11 @@ export class BailianSpeech {
   }
 
   async catalog(accountId: string): Promise<SpeechResult> {
-    const available = Boolean(this.options);
+    const current = typeof this.options === "function" ? await this.options() : this.options;
+    const available = Boolean(current);
     return { status: 200, body: { accountId, available, reasonCode: available ? null : "BAILIAN_SPEECH_UNAVAILABLE",
+      recommendationEnabled: available && current?.recommendationEnabled !== false,
+      generationEnabled: available && current?.generationEnabled !== false,
       catalogVersion: BAILIAN_TTS_MODEL, voices: available ? catalog : [] } };
   }
 
@@ -59,7 +87,6 @@ export class BailianSpeech {
     if (!parsed.success || !id.success) {
       return error(400, "BAILIAN_SPEECH_INVALID", "请核对音色、台词、表演指令和语速，并确认百炼配音费用。");
     }
-    if (!this.options) return error(503, "BAILIAN_SPEECH_UNAVAILABLE", "阿里云百炼配音未启用，可导入录音。");
     const { actorId, projectId } = caller;
     if (this.busy.has(actorId)) return error(429, "BAILIAN_SPEECH_BUSY", "正在生成其他录音，本次未提交。");
     const cancelled = () => error(409, "BAILIAN_SPEECH_CANCELLED", "操作已取消，未发送到百炼。");
@@ -70,9 +97,15 @@ export class BailianSpeech {
     const requestHash = createHash("sha256").update(JSON.stringify([BAILIAN_TTS_MODEL, projectId, data])).digest("hex");
     this.busy.add(actorId);
     try {
+      const current = typeof this.options === "function" ? await this.options() : this.options;
+      if (!current) return error(503, "BAILIAN_SPEECH_UNAVAILABLE", "阿里云百炼配音未启用，可导入录音。");
+      if (!("sample" in data) && current.generationEnabled === false) {
+        return error(403, "BAILIAN_GENERATION_DISABLED", "管理员已关闭一键配音，可试听样音或导入录音。");
+      }
+      if (signal?.aborted) return cancelled();
       let settle: Awaited<ReturnType<SpeechReservation>>;
       try {
-        settle = await this.options.reserve({ actorId, projectId, key: id.data.toLowerCase(), requestHash,
+        settle = await current.reserve({ actorId, projectId, key: id.data.toLowerCase(), requestHash,
           characters: bailianBillableCharacters(input.text), sample: "sample" in data });
       } catch (reason) {
         if (reason instanceof SpeechRefusal) return error(reason.status, reason.code, reason.message);
@@ -84,7 +117,7 @@ export class BailianSpeech {
       }
       let wav: Buffer;
       try {
-        wav = await this.options.render(input, signal);
+        wav = await current.render(input, signal);
       } catch (reason) {
         if (reason instanceof BailianTtsRejected) {
           await settle("unsent");

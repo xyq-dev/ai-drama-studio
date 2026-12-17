@@ -57,6 +57,8 @@ import { StorageSettingsService } from "../admin/storage-settings.service";
 import { VimaxPlanningService } from "./vimax-planning.service";
 import { RealMediaService } from "./real-media.service";
 import { SpeechService } from "./speech.service";
+import { BailianTtsAdminService } from "../admin/bailian-tts-admin.service";
+import { BailianTtsVault } from "../admin/bailian-tts-vault";
 import { BailianSpeech } from "./bailian-speech";
 import { reserveBailianSpeech } from "./bailian-speech-budget";
 import { VoiceComposeService } from "./voice-compose.service";
@@ -114,6 +116,7 @@ export class StudioRuntime implements OnModuleDestroy {
     readonly featureConfig: FeatureConfigService | null = null,
     readonly filmProduction: FilmProductionService | null = null,
     readonly filmMedia: FilmMediaService | null = null,
+    readonly bailianTtsAdmin: BailianTtsAdminService | null = null,
   ) {
     this.service = service;
     this.store = store;
@@ -444,9 +447,13 @@ export class StudioRuntime implements OnModuleDestroy {
         readUpload: (asset, scope) => readVerifiedUploadObject(objectStore, asset, scope),
       },
     });
+    const reserveFor = (limit: number) => reserveBailianSpeech(workspaceId, jobs, membership, limit);
+    const bailianTtsAdmin = admin ? new BailianTtsAdminService({
+      vault: new BailianTtsVault(admin), env, loginEnabled: siteLoginValid, reserveFor,
+    }) : null;
     const speech = new SpeechService({ workspaceId, store: speechStore, batchStore: new PostgresSpeechBatchStore(pool, jobs),
-      bailian: BailianSpeech.fromEnv(env, siteLoginValid, reserveBailianSpeech(
-        workspaceId, jobs, membership, env.BAILIAN_TTS_MAX_CALLS_PER_DAY ?? 100)), generation: null });
+      bailian: bailianTtsAdmin ? BailianSpeech.dynamic(() => bailianTtsAdmin.runtime(), reserveFor)
+        : BailianSpeech.fromEnv(env, siteLoginValid, reserveFor(env.BAILIAN_TTS_MAX_CALLS_PER_DAY ?? 100)), generation: null });
     const voiceCompose = new VoiceComposeService({ workspaceId,
       enabled: realComposeAllowed && env.M4_LOCAL_COMPOSE_ENABLED && Boolean(composeObjectDir), jobs,
       store: new PostgresVoiceComposeStore(pool, jobs), speech: speechStore });
@@ -485,7 +492,7 @@ export class StudioRuntime implements OnModuleDestroy {
       new VimaxPreviewService({ workspaceId, nodeEnv: env.NODE_ENV, allowProduction: vimaxProductionAllowed, source: new VimaxPreviewSourceStore(pool) }),
       new VimaxCandidateService({ workspaceId, nodeEnv: env.NODE_ENV, allowProduction: vimaxProductionAllowed, store: new VimaxCandidateStore(pool, textChain) }),
       vimaxPlanning, realMedia, speech, voiceCompose, () => objectStore.destroy(), storageSettings,
-      shortSequelAi, assetUpload, featureConfig, filmProduction, filmMedia);
+      shortSequelAi, assetUpload, featureConfig, filmProduction, filmMedia, bailianTtsAdmin);
   }
 
   async onModuleDestroy(): Promise<void> {
