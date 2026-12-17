@@ -12,6 +12,21 @@ const probe = Buffer.from(JSON.stringify({ ok: true, speakers: 103, sampleRate: 
 const bailianReady = { ready: true, reason: null, keyConfigured: true, maxCallsPerDay: 100, revision: 3 };
 
 describe("dubbing director service", () => {
+  it("rejects an outdated snapshot even after the competing process releases the lock", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "director-race-"));
+    try {
+      const path = join(dir, "director.json");
+      const first = new DubbingDirectorStore(path);
+      const second = new DubbingDirectorStore(path);
+      const stale = await second.read();
+      await first.update(0, current => ({ ...current, defaultEngine: "kokoro" }));
+      const load = vi.spyOn(second as unknown as { load(): Promise<typeof stale> }, "load").mockResolvedValueOnce(stale);
+      await expect(second.update(0, current => current)).rejects.toMatchObject({ status: 409 });
+      load.mockRestore();
+      expect(await second.read()).toMatchObject({ revision: 1, defaultEngine: "kokoro" });
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
   it("keeps an existing Bailian deployment as the default until an administrator saves Kokoro", async () => {
     const dir = await mkdtemp(join(tmpdir(), "director-"));
     const kokoro = new KokoroSpeech(async () => probe, new KokoroGate(join(dir, "lock")), join(dir, "cache"));

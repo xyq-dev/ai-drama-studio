@@ -23,6 +23,7 @@ export class KokoroGate {
   constructor(private readonly lockPath = join(tmpdir(), "ai-drama-kokoro.lock"), private readonly staleMs = STALE_MS) {}
 
   async run<T>(work: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal, timeoutMs = 60_000): Promise<T> {
+    if (signal?.aborted) throw new KokoroGateError("cancelled");
     const controller = new AbortController();
     let reason: "cancelled" | "timeout" | null = null;
     const onAbort = () => { reason = reason ?? "cancelled"; controller.abort(); };

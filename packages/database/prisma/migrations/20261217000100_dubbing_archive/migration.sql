@@ -141,7 +141,13 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'invalid dubbing line transition';
   END IF;
-  IF OLD.speech_key IS DISTINCT FROM NEW.speech_key OR OLD.line_id IS DISTINCT FROM NEW.line_id
+  -- Only a failed, unbilled attempt can prepare a new reservation for retry.
+  IF OLD.speech_key IS DISTINCT FROM NEW.speech_key AND NOT (
+    OLD.status = 'pending' AND NEW.status = 'failed' AND OLD.billing = 'open' AND NEW.billing = 'open'
+  ) THEN
+    RAISE EXCEPTION 'dubbing speech key is frozen';
+  END IF;
+  IF OLD.line_id IS DISTINCT FROM NEW.line_id
      OR OLD.line_text IS DISTINCT FROM NEW.line_text OR OLD.voice_id IS DISTINCT FROM NEW.voice_id
      OR OLD.speed IS DISTINCT FROM NEW.speed OR OLD.instruction IS DISTINCT FROM NEW.instruction THEN
     RAISE EXCEPTION 'dubbing line input is frozen';

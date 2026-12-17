@@ -81,11 +81,18 @@ export class DubbingDirectorStore {
       this.memory = next;
       return;
     }
+    await fs.mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
     const lock = this.file + ".lock";
-    const handle = await fs.open(lock, CREATE, 0o600);
+    const handle = await fs.open(lock, CREATE, 0o600).catch(error => {
+      if (error.code !== "EEXIST") throw error;
+      throw Object.assign(new Error("其他管理员正在保存，请重新读取后再保存。"), { status: 409, code: "DUBBING_DIRECTOR_CONFLICT" });
+    });
     const temporary = `${this.file}.${randomUUID()}.tmp`;
     try {
-      await fs.mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
+      // A different API process may have committed since update() read its snapshot.
+      if ((await this.load()).revision !== next.revision - 1) {
+        throw Object.assign(new Error("配置已更新，请重新读取后再保存。"), { status: 409, code: "DUBBING_DIRECTOR_CONFLICT" });
+      }
       await fs.writeFile(temporary, JSON.stringify(next), { mode: 0o600 });
       await fs.rename(temporary, this.file);
     } catch (error) {

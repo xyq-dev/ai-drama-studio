@@ -154,7 +154,7 @@ export class KokoroSpeech {
     const key = createHash("sha256").update(JSON.stringify([KOKORO_MODEL, job])).digest("hex");
     const cached = this.cache.get(key) ?? await this.readCache(key);
     if (cached) {
-      this.cache.set(key, cached);
+      this.remember(key, cached);
       return cached;
     }
     const pending = this.inflight.get(key);

@@ -393,7 +393,11 @@ export function DubbingDirector({ projectId, board, selected, error, onView, onS
       providerKey: "local-kokoro", model: "kokoro-multi-lang-v1_1", modelVersion: "kokoro-multi-lang-v1_1", rightsRef: "local",
       speedMin: 0.7, speedMax: 1.4, capabilities: { emotions: item.traits ?? [], speedMin: 0.7, speedMax: 1.4, maxTextCharacters: 160 },
     }))
-    : catalog?.available ? catalog.voices.filter(v => !studio || studio.voices.some(item => item.voiceId === v.voiceId)) : [];
+    : catalog?.available ? catalog.voices.flatMap(voice => {
+      if (!studio) return [voice];
+      const saved = studio.voices.find(item => item.voiceId === voice.voiceId);
+      return saved ? [{ ...voice, name: saved.name, description: saved.description ?? voice.description }] : [];
+    }) : [];
   const voice = voices.find(item => item.voiceId === (cue && draft.voices[cue.speakerId]?.id));
   const instruction = direction?.instruction ?? cue?.delivery ?? "";
   const speed = direction?.speed ?? 1;

@@ -52,6 +52,21 @@ describe("Kokoro speech", () => {
     expect(runs).toBe(1);
   });
 
+  it("limits memory to 32 entries when replaying recordings from disk", async () => {
+    let runs = 0;
+    const speech = await engine(async job => {
+      if ("probe" in job) return probe;
+      runs++;
+      return wav();
+    });
+    const play = (i: number) => speech.generate({ voiceId: "kokoro:zm_072", text: "第" + i + "句", speed: 1 });
+    for (let i = 0; i < 33; i++) expect((await play(i)).status).toBe(200);
+    speech["cache"].clear();
+    for (let i = 0; i < 33; i++) expect((await play(i)).status).toBe(200);
+    expect(runs).toBe(33);
+    expect(speech["cache"].size).toBe(32);
+  });
+
   it("reports a local failure without a second provider", async () => {
     const speech = await engine(async job => {
       if ("probe" in job) return probe;

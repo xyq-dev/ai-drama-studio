@@ -150,13 +150,23 @@ export class DubbingSqlStore {
     const id = randomUUID();
     const checksum = createHash("sha256").update(wav).digest("hex");
     const key = `dubbing/${this.workspaceId}/${projectId}/${id}/${checksum}.wav`;
+    // Commit the recovery pointer before PUT, independently of the archive transaction.
+    // A connection outage after PUT must not strand a paid recording.
+    const journal = input.engine === "bailian" && !!input.speechKey;
+    if (journal) {
+      const writer = await this.pool.connect();
+      try {
+        await this.noteOrphan(writer, projectId, key, checksum, wav.length, input.speechKey);
+      } finally { writer.release(); }
+    }
     try {
       await this.objects.put({ key, bytes: wav, contentType: "audio/wav", checksumSha256: checksum, ifNoneMatch: "*" });
     } catch {
       throw Object.assign(new Error("正式录音没有写入对象存储，没有记为已保存。"), { status: 502, code: "DUBBING_OBJECT_FAILED" });
     }
-    const client = await this.pool.connect();
+    let client: DubbingClient | undefined;
     try {
+      client = await this.pool.connect();
       await client.query("BEGIN");
       if (input.adopted) {
         await this.lockSelection(client, projectId, input.lineId);
@@ -181,16 +191,21 @@ export class DubbingSqlStore {
         [id, this.workspaceId, projectId, asset.rows[0]!.id, input.episodeId, input.shotId, input.lineId,
           input.characterId, input.engine, input.model, input.voiceId, input.adopted, durationMs(wav), input.speechKey ?? null],
       );
+      if (journal) {
+        await client.query("DELETE FROM dubbing_unreferenced_object WHERE workspace_id = $1 AND object_key = $2", [this.workspaceId, key]);
+      }
       await client.query("COMMIT");
       return {
         ...input, id, projectId, checksum, durationMs: durationMs(wav),
         createdAt: new Date(created.rows[0]!.created_at).toISOString(),
       } satisfies DubbingTakeRecord;
     } catch (error) {
-      await client.query("ROLLBACK");
-      await this.noteOrphan(client, projectId, key, checksum, wav.length, input.speechKey);
+      await client?.query("ROLLBACK").catch(() => undefined);
+      if (!journal && client) {
+        await this.noteOrphan(client, projectId, key, checksum, wav.length, input.speechKey).catch(() => undefined);
+      }
       throw Object.assign(new Error("对象已经写入，但归档没有完成。可以重试。这次没有重复合成。"), { status: 502, code: "DUBBING_ARCHIVE_INCOMPLETE", cause: error });
-    } finally { client.release(); }
+    } finally { client?.release(); }
   }
 
   async readTake(projectId: string, id: string) {
@@ -271,7 +286,7 @@ export class DubbingSqlStore {
               episode_id, shot_id, speech_key, status, billing, error, recording_id, instruction)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
            ON CONFLICT (task_id, ordinal) DO UPDATE SET
-             status = EXCLUDED.status, billing = EXCLUDED.billing, error = EXCLUDED.error, recording_id = EXCLUDED.recording_id
+             speech_key = EXCLUDED.speech_key, status = EXCLUDED.status, billing = EXCLUDED.billing, error = EXCLUDED.error, recording_id = EXCLUDED.recording_id
            RETURNING speech_key`,
           [job.id, this.workspaceId, projectId, index + 1, line.lineId, line.text, line.voiceId, line.speed,
             line.characterId, line.episodeId || "episode", line.shotId || line.lineId, line.speechKey ?? randomUUID(),
@@ -379,13 +394,11 @@ export class DubbingSqlStore {
   }
 
   private async noteOrphan(client: DubbingClient, projectId: string, key: string, checksum: string, byteSize: number, speechKey?: string) {
-    try {
-      await client.query(
-        `INSERT INTO dubbing_unreferenced_object (workspace_id, project_id, object_key, checksum_sha256, byte_size, speech_key)
-         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (workspace_id, object_key) DO NOTHING`,
-        [this.workspaceId, projectId, key, checksum, byteSize, speechKey ?? null],
-      );
-    } catch { /* The caller still reports the archive failure. */ }
+    await client.query(
+      `INSERT INTO dubbing_unreferenced_object (workspace_id, project_id, object_key, checksum_sha256, byte_size, speech_key)
+       VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (workspace_id, object_key) DO NOTHING`,
+      [this.workspaceId, projectId, key, checksum, byteSize, speechKey ?? null],
+    );
   }
 
   async exportZip(projectId: string, episodeId?: string) {

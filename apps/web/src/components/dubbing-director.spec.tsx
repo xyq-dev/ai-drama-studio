@@ -172,7 +172,7 @@ describe("Cross-episode voice memory", () => {
     });
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       if (url.endsWith("/bailian-speech")) return Response.json(catalog);
-      if (url.endsWith("/dubbing-studio")) return Response.json({ ...catalog, engine: "bailian", lockEnabled: true });
+      if (url.endsWith("/dubbing-studio")) return Response.json({ ...catalog, engine: "bailian", lockEnabled: true, voices: [{ voiceId, name: "灯塔旁白", description: "沉稳温和" }] });
       if (url.endsWith("/dubbing-voices")) {
         if (init?.method === "PUT") serverLocked = JSON.parse(String(init.body)).locked;
         return Response.json({ voices: [{ characterId: "narrator", voiceId, locked: serverLocked }] });
@@ -182,6 +182,7 @@ describe("Cross-episode voice memory", () => {
     open();
     const toggle = await screen.findByRole<HTMLInputElement>("switch", { name: "跨集锁定音色" });
     expect(toggle.checked).toBe(true);
+    expect(screen.getByRole("option", { name: "灯塔旁白 · 沉稳温和" })).toBeTruthy();
     fireEvent.click(toggle);
     await waitFor(() => expect(memory.voices).toEqual({ other: locked }));
     expect(serverLocked).toBe(false);

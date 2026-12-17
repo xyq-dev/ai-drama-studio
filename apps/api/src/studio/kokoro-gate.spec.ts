@@ -8,6 +8,12 @@ describe("Kokoro gate", () => {
   const dirs: string[] = [];
   afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
 
+  it("rejects an already cancelled request without entering the queue", async () => {
+    let called = false;
+    await expect(new KokoroGate().run(async () => { called = true; }, AbortSignal.abort())).rejects.toMatchObject({ code: "cancelled" });
+    expect(called).toBe(false);
+  });
+
   it("runs one synthesis at a time across two gate instances", async () => {
     const dir = await mkdtemp(join(tmpdir(), "kokoro-gate-"));
     dirs.push(dir);

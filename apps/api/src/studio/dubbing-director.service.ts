@@ -577,6 +577,11 @@ export class DubbingDirectorService {
             await this.recoverChargedLine(library, projectId, job, line);
           } else {
             line.status = "failed";
+            // Only these responses prove that the provider did not accept the request.
+            // Persist a fresh reservation key before a user-confirmed retry.
+            if (job.engine === "bailian" && (code === "BAILIAN_SPEECH_REJECTED" || code === "BAILIAN_SPEECH_CANCELLED")) {
+              line.speechKey = randomUUID();
+            }
             line.error = speechMessage(spoken) ?? "这句没有生成。";
           }
         }

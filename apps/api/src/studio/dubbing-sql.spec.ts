@@ -314,6 +314,52 @@ isolatedIt("restores the frozen Bailian direction from SQL before resubmitting a
   expect(attempts).toMatchObject([{ instruction, speed: 0.95 }, { instruction, speed: 0.95 }]);
 });
 
+isolatedIt("retries a confirmed refusal with a fresh persisted key and never retries an ambiguous submission", async () => {
+  const created = await pool.query("INSERT INTO project (workspace_id, title) VALUES ($1, 'retry') RETURNING id", [workspaceId]);
+  const project = String((created as { rows: Array<{ id: string }> }).rows[0]!.id);
+  const store = new DubbingSqlStore(pool, workspaceId, objects);
+  const api = directorWithStore(store);
+  const id = randomUUID();
+  const keys: Array<string | undefined> = [];
+  const send = vi.fn(async (_body: unknown, _signal?: AbortSignal, key?: string) => {
+    keys.push(key);
+    const code = keys.length === 1 ? "BAILIAN_SPEECH_REJECTED" : "BAILIAN_SPEECH_UNKNOWN";
+    return { status: 503, body: { error: { code, message: "模拟服务响应" } } };
+  });
+  await api.createJob("actor", project, {
+    idempotencyKey: id, confirmed: true,
+    lines: [{ lineId: "retry", text: "再次确认", characterId, voiceId: "longanlingxin_v3.1", speed: 1 }],
+  }, undefined, send);
+  const retryKey = (await store.findJob(project, id))!.lines[0]!.speechKey;
+  expect(keys[0]).toBeTruthy();
+  expect(retryKey).not.toBe(keys[0]);
+  expect((await api.resumeJob("actor", project, id, undefined, send)).status).toBe(409);
+  await api.resumeJob("actor", project, id, undefined, send, true);
+  await api.resumeJob("actor", project, id, undefined, send, true);
+  expect(keys).toEqual([expect.any(String), retryKey]);
+  expect((await store.findJob(project, id))!.lines[0]!.speechKey).toBe(retryKey);
+});
+
+isolatedIt("recovers paid audio after losing the connection immediately after PUT", async () => {
+  const speechKey = randomUUID();
+  const input = { episodeId: "e", shotId: "s", lineId: "connection", characterId, engine: "bailian" as const,
+    model: "cloud", voiceId: "longanlingxin_v3.1", adopted: false, durationMs: 20, speechKey };
+  let offline = false;
+  const put = vi.fn(async (args: Parameters<DubbingObjects["put"]>[0]) => {
+    const result = await objects.put(args);
+    offline = true;
+    return result;
+  });
+  const store = new DubbingSqlStore({ connect: async () => {
+    if (offline) throw new Error("database offline");
+    return pool.connect();
+  } }, workspaceId, { put, get: key => objects.get(key) });
+  await expect(store.adopt(projectId, input, wav())).rejects.toMatchObject({ code: "DUBBING_ARCHIVE_INCOMPLETE" });
+  const recovered = await new DubbingSqlStore(pool, workspaceId, objects).reclaim(projectId, speechKey, input);
+  expect(recovered?.lineId).toBe("connection");
+  expect(put).toHaveBeenCalledOnce();
+});
+
 isolatedIt("recovers an orphaned paid batch through the real SQL line trigger without sending or writing twice", async () => {
   const created = await pool.query("INSERT INTO project (workspace_id, title) VALUES ($1, 'paid-recovery') RETURNING id", [workspaceId]);
   const project = String((created as { rows: Array<{ id: string }> }).rows[0]!.id);
