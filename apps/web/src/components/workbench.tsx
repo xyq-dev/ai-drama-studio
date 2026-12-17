@@ -1,5 +1,7 @@
 "use client";
 
+import { confirmWriting, type CreatedText, type WritingTarget } from "../lib/confirm-writing";
+import { LineAudition, auditionLine } from "./line-audition";
 import { createPortal } from "react-dom";
 import { useModalKeyboard } from "../lib/modal-keyboard";
 import { CreatorShell } from "./creator-shell";
@@ -209,9 +211,9 @@ const InspectContext = createContext<{
   unregisterInspect: () => undefined,
 });
 
-function EditorGrid({ children }: { children: ReactNode }) {
+function EditorGrid({ children, simple }: { children: ReactNode; simple?: boolean }) {
   const { visible } = useContext(InspectContext);
-  return <div className={`creator-editor-grid grid gap-4 ${visible ? "xl:grid-cols-[minmax(0,1fr)_20rem]" : ""}`}>{children}</div>;
+  return <div className={`creator-editor-grid grid gap-4 ${visible && !simple ? "xl:grid-cols-[minmax(0,1fr)_20rem]" : ""}`}>{children}</div>;
 }
 
 function InspectSlot({ children, status }: { children: ReactNode; status?: string | null }) {
@@ -440,7 +442,15 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
   );
 }
 
+interface QuickWriting {
+  stale: boolean;
+  onNext?: () => void;
+  placeScripts?: () => Promise<void>;
+  finalActions?: ReactNode;
+}
+
 export function StoryPane(props: {
+  quick?: QuickWriting;
   project: ProjectRecord;
   stories: PageState<StoryRevision> | null;
   onMore: () => void;
@@ -450,8 +460,10 @@ export function StoryPane(props: {
   const current = currentStoryRevision(props.stories?.items ?? []);
   const episodeCount = projectEpisodeNumbers(props.project).length;
   return (
-    <EditorGrid>
+    <EditorGrid simple={!!props.quick}>
         <ContentEditor
+          quick={props.quick}
+          current={current}
           title="故事"
           projectId={props.project.id}
           workbenchRevision={{ revisionNo: current?.revisionNo ?? 0, status: current?.reviewStatus ?? "DRAFT", freshness: current?.freshnessStatus }}
@@ -470,12 +482,12 @@ export function StoryPane(props: {
           }}
         onStatus={props.onStatus}
           onSubmit={async (content, draft) => {
-          await client.write({
+          return (await client.write<CreatedText>({
             path: `/projects/${props.project.id}/stories`,
             body: { content },
             idempotencyKey: draft.idempotencyKey,
             ifMatch: draft.ifMatch ?? undefined,
-          });
+          })).body;
         }}
         onSaved={props.onSaved}
         assistantUnavailableReason={episodeCount > TITLE_WRITING_MAX_EPISODES
@@ -490,7 +502,7 @@ export function StoryPane(props: {
           loaded: props.stories !== null,
         }}
       />
-      <InspectSlot status={current?.reviewStatus}>
+      {!props.quick && <InspectSlot status={current?.reviewStatus}>
       <RevisionColumn
         items={(props.stories?.items ?? []).map((item) => ({
           id: item.id,
@@ -510,7 +522,7 @@ export function StoryPane(props: {
         reviewPath={(revisionId) => `/projects/${props.project.id}/stories/${revisionId}/review`}
         onSaved={props.onSaved}
       />
-      </InspectSlot>
+      </InspectSlot>}
     </EditorGrid>
   );
 }
@@ -520,6 +532,7 @@ export function usesSeriesWritingPage(episodeCount: number, episodeNo: number): 
 }
 
 interface ScriptPaneProps {
+  quick?: QuickWriting;
   projectId: string;
   projectVersion: number;
   episodeCount: number;
@@ -550,6 +563,7 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
   const [scenesExpanded, setScenesExpanded] = useState(false);
   const episode = props.episode;
   const episodeId = episode.id;
+  const skipScenes = !!props.quick && !scenesExpanded;
   const scriptScope = `${props.projectId}:${episodeId}:${episode.currentScriptRevisionId ?? "new"}`;
 
   const activeScriptScope = useRef<string | null>(scriptScope);
@@ -563,7 +577,7 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
     });
     const [scriptPage, scenePage] = await Promise.allSettled([
       scriptRead,
-      props.textOnly ? null : client.get<{ items: Aggregate[]; nextCursor: string | null }>(`${path}/scenes`),
+      props.textOnly || skipScenes ? null : client.get<{ items: Aggregate[]; nextCursor: string | null }>(`${path}/scenes`),
     ]);
     if (!shouldApplyLoad(request, loadToken.current)) return;
     if (scenePage.status === "fulfilled" && scenePage.value) {
@@ -574,7 +588,7 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
       setError(message);
       throw new Error(message);
     }
-  }, [props.projectId, episodeId, scriptScope, props.textOnly]);
+  }, [props.projectId, episodeId, scriptScope, props.textOnly, skipScenes]);
 
   useEffect(() => {
     activeScriptScope.current = scriptScope;
@@ -620,12 +634,17 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
   return (
     <div className="space-y-4">
       {readError}
-      <EditorGrid>
+      <EditorGrid simple={!!props.quick}>
         {currentNotLoaded ? (
           <p role="status">当前剧本不在已加载的版本里。{scripts.nextCursor ? "请加载更多版本。" : (
             <button type="button" className="underline" onClick={() => { void load().catch(() => undefined); }}>重新读取剧本</button>
           )}</p>
         ) : <ContentEditor
+          quick={props.quick && { ...props.quick, stale: props.quick.stale || error === "剧本读取失败" ||
+            (!!current && (current.reviewStatus !== episode.currentScriptReviewStatus ||
+              current.freshnessStatus !== episode.currentScriptFreshnessStatus ||
+              (current.reviewStatus === "APPROVED" && !scriptReady))) }}
+          current={current}
           title={writing ? [`第 ${episode.episodeNo} 集`, episode.title].filter(Boolean).join(" · ") : `第 ${episode.episodeNo} 集剧本`}
           workbenchRevision={{ revisionNo: current?.revisionNo ?? 0, status: current?.reviewStatus ?? "DRAFT", freshness: current?.freshnessStatus }}
           projectId={props.projectId}
@@ -649,12 +668,12 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
           onStatus={props.onStatus}
           onSubmit={async (content, draft) => {
             if (!source.usable || !props.storyCurrent) throw new ApiError(400, "SOURCE_UNAVAILABLE", source.reason);
-            await client.write({
+            return (await client.write<CreatedText>({
               path: `/projects/${props.projectId}/episodes/${episodeId}/scripts`,
               body: { storyRevisionId: props.storyCurrent.id, sourceStoryRevisionId: props.storyCurrent.id, content },
               idempotencyKey: draft.idempotencyKey,
               ifMatch: draft.ifMatch ?? undefined,
-            });
+            })).body;
           }}
           assistantUnavailableReason={usesSeriesWritingPage(props.episodeCount, episode.episodeNo)
             ? "请在系列编剧页生成本集剧本，或在下方编辑并保存。"
@@ -674,7 +693,7 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
             await load();
           }}
         />}
-        <InspectSlot status={current?.reviewStatus}>
+        {(!props.quick || currentNotLoaded) && <InspectSlot status={current?.reviewStatus}>
         <RevisionColumn
           episodeNo={episode.episodeNo}
           items={scripts.items.map((item) => ({
@@ -713,9 +732,14 @@ function EpisodeScript(props: ScriptPaneProps & { episode: EpisodeRecord }) {
             await load();
           }}
         />
-        </InspectSlot>
+        </InspectSlot>}
       </EditorGrid>
-      {props.textOnly || !scenes ? null : (
+      {props.quick && scriptReady && !props.textOnly && (
+        <button type="button" className="quick-scenes" aria-expanded={scenesExpanded}
+          aria-controls={scenesExpanded && scenes ? `wb-scenes-${episodeId}` : undefined}
+          onClick={() => setScenesExpanded(open => !open)}>{scenesExpanded ? "收起场景与分镜" : "场景与分镜"}</button>
+      )}
+      {skipScenes || (props.quick && !scriptReady) || props.textOnly || !scenes ? null : (
         <section className={writing ? "wb-scene-fold" : undefined} data-expanded={scenesExpanded}>
           {writing && <button className="wb-scene-toggle" type="button" aria-expanded={scenesExpanded}
             aria-controls={`wb-scenes-${episodeId}`} onClick={() => setScenesExpanded(open => !open)}>
@@ -1003,6 +1027,8 @@ function draftDiffersFromSaved(draft: EditorDraft, saved: unknown): boolean {
 }
 
 function ContentEditor(props: {
+  quick?: QuickWriting;
+  current?: WritingTarget | null;
   title: string;
   workbenchRevision?: WritingRevision;
   projectId: string;
@@ -1016,7 +1042,7 @@ function ContentEditor(props: {
   initialSourceId?: string | null;
   readConflict: () => Promise<SeenBaseline>;
   onStatus: (value: string) => void;
-  onSubmit: (content: Record<string, unknown>, draft: { idempotencyKey: string; ifMatch: number | null }, sourceId: string | null) => Promise<void>;
+  onSubmit: (content: Record<string, unknown>, draft: { idempotencyKey: string; ifMatch: number | null }, sourceId: string | null) => Promise<void | CreatedText>;
   onSaved: () => Promise<void>;
   assistantUnavailableReason?: string;
   assistant?: {
@@ -1203,7 +1229,7 @@ function ContentEditor(props: {
       if (revision) writing?.setSavedVersion(((force ? serverNo : revision.revisionNo) ?? revision.revisionNo) + 1);
       await props.onSaved();
     } catch (caught) {
-      if (revision && committed) {
+      if ((revision || props.quick) && committed) {
         setSaveNeedsReload(true);
         setError("版本已保存，暂未读取最新状态。");
         props.onStatus("已保存，待重新读取");
@@ -1230,7 +1256,8 @@ function ContentEditor(props: {
   const isSaved = Boolean(revision && writing?.savedVersion === loadedVersion);
   const submitSaved = episodeWriting && !dirty && !shownConflict && loadedVersion > 0 && revision?.status === "DRAFT" && !staleCurrent;
   const reportEditor = writing?.setEditor;
-  const blocked = pending.busy || saveNeedsReload;
+  const [auditionBusy, setAuditionBusy] = useState(false);
+  const blocked = pending.busy || saveNeedsReload || auditionBusy;
   useEffect(() => {
     if (workbenchEditor) reportEditor?.({ dirty, conflict: Boolean(shownConflict), busy: blocked, serverNo: shownConflict ? serverNo : null });
   }, [workbenchEditor, reportEditor, dirty, shownConflict, blocked, serverNo]);
@@ -1249,6 +1276,13 @@ function ContentEditor(props: {
     <span ref={setAssistantTarget} />{button}
   </div>;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [listening, setListening] = useState<{ entity: string; line: string } | null>(null);
+  const audition = listening?.entity === props.entityKey ? listening.line : null;
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -1278,14 +1312,100 @@ function ContentEditor(props: {
     }
   }
 
+  function updateText(nextText: string) {
+    const next = applyTextContent(parsed ?? props.content, nextText);
+    const raw = JSON.stringify(next, null, 2);
+    setText(nextText);
+    setParsed(next);
+    setRaw(raw);
+    remember(currentDraft({ mode: "text", text: nextText, raw, parsed: next }));
+  }
+
+  const quick = props.quick;
+  const story = props.entityKey === "story";
+  const approved = props.current?.reviewStatus === "APPROVED" && props.current.freshnessStatus === "CURRENT" && !dirty;
+  const needsSave = dirty || !props.current;
+  const canPlace = !needsSave && !approved && !!quick?.placeScripts;
+  const structured = complex || advanced;
+  const restricted = !needsSave && !approved && (props.current?.freshnessStatus !== "CURRENT" ||
+    !["DRAFT", "IN_REVIEW"].includes(props.current.reviewStatus));
+  const readyToConfirm = !!quick && !blocked && !quick.stale && !shownConflict && !props.extra &&
+    !restricted && !!text.trim() && validBody && props.assistant?.loaded && (!structured || !dirty);
+  const actionLabel = approved ? "打开剧本"
+    : story ? (canPlace ? "确认故事并写入剧本" : "确认故事，写剧本") : "本集定稿";
+
+  async function finish() {
+    if (!quick || !readyToConfirm || approved) return;
+    const existing = readDraft(window.sessionStorage, storageKey);
+    if (displayedConflict(existing, props.ifMatch, props.content).blocked) {
+      await beginConflict();
+      return;
+    }
+    let target = props.current;
+    let version = props.ifMatch;
+    setError(null);
+    props.onStatus("保存中");
+    let stage = needsSave ? "保存" : "确认";
+    try {
+      if (needsSave) {
+        const snapshot = currentDraft();
+        const draft = nextDraft(existing, snapshot, version, () => crypto.randomUUID());
+        writeDraft(window.sessionStorage, storageKey, draft);
+        rememberActiveDraft(window.sessionStorage, props.projectId, props.entityKey, storageKey);
+        const receipt = await props.onSubmit(contentFromDraft(snapshot, props.content), draft, snapshot.sourceId);
+        if (!receipt || !receipt.revisionId || receipt.rowVersion !== version + 1) throw new Error();
+        if (!releaseSubmittedDraft(window.sessionStorage, storageKey, draft)) throw new Error();
+        clearActiveDraft(window.sessionStorage, props.projectId, props.entityKey);
+        version = receipt.rowVersion;
+        target = { id: receipt.revisionId, reviewStatus: "DRAFT", freshnessStatus: "CURRENT", reviewVersion: 1 };
+      }
+      if (!target || !mounted.current) return;
+      stage = "确认";
+      const base = "/projects/" + props.projectId;
+      await confirmWriting(story ? base + "/stories" : base + "/episodes/" + props.assistant!.episodeId + "/scripts", target, version);
+      if (!needsSave && existing && releaseSubmittedDraft(window.sessionStorage, storageKey, existing)) {
+        clearActiveDraft(window.sessionStorage, props.projectId, props.entityKey);
+      }
+      if (canPlace && mounted.current) {
+        stage = "写入分集";
+        await quick.placeScripts!();
+      }
+      stage = "刷新";
+      await props.onSaved();
+      props.onStatus("已保存");
+      if (mounted.current && story) quick.onNext?.();
+    } catch (cause) {
+      if (!mounted.current) return;
+      if (stage === "保存" && isRevisionConflict(cause)) {
+        await beginConflict();
+        return;
+      }
+      const detail = cause instanceof ApiError ? cause.detail : "请先重新读取，核对当前进度。";
+      setError(stage + "未完成。" + detail);
+      props.onStatus("请重新读取");
+      setSaveNeedsReload(true);
+    }
+  }
+
   return (
     <form data-keyboard-open={keyboardOpen || undefined} data-writing-mode={revision && (episodeWriting ? "episode" : "story")} className={`creator-editor-card rounded-lg bg-white p-4${revision ? " wb-writing-editor" : ""}`}
       onSubmit={(event) => {
         event.preventDefault();
+        if (quick) return;
         if (revision && (submitDisabled || submitSaved)) return;
         void pending.run(() => save(Boolean(revision && shownConflict)));
       }}>
-      {revision ? <>
+      {quick ? <header className="quick-head">
+        <h2>{props.title}</h2>
+        <div className="quick-tools">
+          <span ref={setAssistantTarget} />
+          <button type="button" className="quick-listen" aria-expanded={audition !== null}
+            disabled={pending.busy || auditionBusy}
+            onClick={() => setListening(audition === null ? { entity: props.entityKey, line: auditionLine(text, textareaRef.current) } : null)}>
+            <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M4 10v4m4-8v12m4-15v18m4-15v12m4-8v4"/></svg>单句试音
+          </button>
+        </div>
+      </header> : revision ? <>
         <header className="wb-writing-heading">
           <h2>{props.title}</h2>
           {!episodeWriting && loadedVersion > 0 && <WritingBadge status={revision.status}>第 {loadedVersion} 版 · {writingStatus(revision.status)}</WritingBadge>}
@@ -1307,7 +1427,9 @@ function ContentEditor(props: {
           blocked={Boolean(shownConflict || dirty || staleCurrent || blocked || writing.reviewBlocked || props.extra || !validBody)}
           note={writing.reviewNote} onNote={revision.status === "REJECTED" ? null : writing.setReviewNote}
         />, writing.reviewSlot)}
-      {props.assistantUnavailableReason ? <p className="mt-2 text-sm" role="status">{props.assistantUnavailableReason}</p> : props.assistant ? (
+      {quick && audition !== null && <LineAudition key={props.projectId + props.entityKey} projectId={props.projectId}
+        initial={audition} onBusy={setAuditionBusy} disabled={pending.busy} onClose={() => setListening(null)} />}
+      {quick && structured ? null : props.assistantUnavailableReason ? <p className="mt-2 text-sm" role="status">{props.assistantUnavailableReason}</p> : props.assistant ? (
         <WritingAssistant
           mode={props.assistant.mode}
           episodeCount={props.assistant.episodeCount}
@@ -1320,10 +1442,10 @@ function ContentEditor(props: {
           loaded={props.assistant.loaded}
           capture={captureTarget}
           onAdopt={adoptText}
-          toggleTarget={revision ? assistantTarget : undefined}
+          toggleTarget={revision || quick ? assistantTarget : undefined}
         />
       ) : null}
-      {props.empty ? <p className="mt-2 text-sm">尚无版本。保存将创建第一版。</p> : null}
+      {props.empty && !quick ? <p className="mt-2 text-sm">尚无版本。保存将创建第一版。</p> : null}
       {props.extra ? <p className="mt-2 text-sm">{props.extra}</p> : null}
       {props.sources ? (
         <>
@@ -1340,7 +1462,10 @@ function ContentEditor(props: {
           </select>
         </>
       ) : null}
-      {complex || advanced ? (
+      {quick && structured ? <>
+        <textarea className={BODY_FIELD} aria-label="正文" ref={textareaRef} readOnly rows={10} value={text} />
+        <a className="underline" href={advanced ? `/projects/${props.projectId}?focus=${story ? "story" : "script&episode=" + props.assistant?.episodeNo}` : `/projects/${props.projectId}/script`}>编辑结构化稿件</a>
+      </> : complex || advanced ? (
         <>
           <label className="mt-3 block text-sm" htmlFor={`${storageKey}-json`}>高级 JSON</label>
           <textarea ref={textareaRef} id={`${storageKey}-json`} className={`${BODY_FIELD} font-mono text-sm`} rows={12} value={raw} onChange={(event) => {
@@ -1360,20 +1485,27 @@ function ContentEditor(props: {
         </>
       ) : (
         <>
-          <label className="mt-3 block text-sm" htmlFor={`${storageKey}-text`}>正文{revision && <small>{episodeWriting
+          {!quick && <label className="mt-3 block text-sm" htmlFor={`${storageKey}-text`}>正文{revision && <small>{episodeWriting
             ? `${changes.length === 1 ? `第 ${changes[0]!.no} 行已修改 · ` : changes.length ? `${changes.length} 行已修改 · ` : ""}共 ${text ? text.split("\n").length : 0} 行`
-            : `${Array.from(text).length} 字`}</small>}</label>
-          <textarea ref={textareaRef} aria-label="正文" id={`${storageKey}-text`} className={BODY_FIELD} rows={12} value={text} onChange={(event) => {
-            const nextText = event.target.value;
-            const next = applyTextContent(parsed ?? props.content, nextText);
-            setText(nextText);
-            setParsed(next);
-            setRaw(JSON.stringify(next, null, 2));
-            remember(currentDraft({ mode: "text", text: nextText, raw: JSON.stringify(next, null, 2), parsed: next }));
-          }} />
+            : `${Array.from(text).length} 字`}</small>}</label>}
+          <textarea ref={textareaRef} aria-label="正文" disabled={!!quick && blocked}
+            placeholder={quick ? (story ? "写下故事，或粘贴已有的故事梗概…" : "写下这一集的动作和对白，或直接粘贴剧本…") : undefined} id={`${storageKey}-text`} className={BODY_FIELD} rows={12} value={text} onChange={event => updateText(event.target.value)} />
         </>
       )}
-      {complex ? <p className="mt-2 text-sm">已有字段会原样保留，不会改成纯文本。</p> : (
+      {quick ? <>
+        {restricted && <p role="status">{props.current?.reviewNote?.trim() || "这份稿件需要修改。"} 请更新正文再确认。</p>}
+        <footer className="quick-footer">
+          <small>{Array.from(text).length} 字</small>
+          {story && !text && !structured && !shownConflict && props.assistant?.premise.trim() &&
+            <button type="button" className="quick-save" disabled={blocked} onClick={() => updateText(props.assistant!.premise)}>填入作品简介</button>}
+          {dirty && !structured && !shownConflict && <button type="button" className="quick-save" disabled={blocked || quick.stale || !!props.extra || !text.trim()}
+            onClick={() => void pending.run(() => save(false))}>保存草稿</button>}
+          {approved && !story ? readyToConfirm && quick.finalActions
+            : !(approved && story && !quick.onNext) && <button type="button" className="ui-button ui-button-primary"
+              disabled={!readyToConfirm} onClick={() => approved ? quick.onNext?.() : void pending.run(finish)}>
+              {pending.busy ? "处理中…" : actionLabel}</button>}
+        </footer>
+      </> : complex ? <p className="mt-2 text-sm">已有字段会原样保留，不会改成纯文本。</p> : (
         <button className="mt-2 text-sm underline" type="button" onClick={() => {
           if (advanced) {
             try {
@@ -1396,7 +1528,7 @@ function ContentEditor(props: {
           remember(currentDraft({ mode: "json", text: textOf(next), raw: nextRaw, parsed: next }));
         }}>{advanced ? "返回正文" : "高级 JSON"}</button>
       )}
-      {!revision && <button className="mt-3 rounded bg-red-700 px-4 py-2 text-white disabled:opacity-50" type="submit" disabled={pending.busy || Boolean(shownConflict) || sourceBlocked}>保存新版本</button>}
+      {!quick && !revision && <button className="mt-3 rounded bg-red-700 px-4 py-2 text-white disabled:opacity-50" type="submit" disabled={pending.busy || Boolean(shownConflict) || sourceBlocked}>保存新版本</button>}
       {saveNeedsReload && <button type="button" disabled={pending.busy} onClick={() => void pending.run(async () => {
         try { await props.onSaved(); setSaveNeedsReload(false); setError(null); }
         catch { setError("暂未读取最新状态，请重新读取。"); }

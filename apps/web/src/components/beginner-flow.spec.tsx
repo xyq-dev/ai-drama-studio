@@ -199,17 +199,20 @@ describe("beginner flow", () => {
     expect(screen.queryByText("只有一个版本，无法比较。")).toBeNull();
     await act(async () => { release(); });
     expect((await screen.findByLabelText("正文") as HTMLTextAreaElement).value).toBe(saved);
-    expect(screen.getByText(/第 1 版 · .*当前/)).toBeTruthy();
+    expect(screen.queryByText(/第 1 版 · .*当前/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "去配音" })).toBeNull();
     expect(screen.getByText("保存状态：没有未保存的修改")).toBeTruthy();
     expect(screen.getByRole("link", { name: "从定稿制作分镜" }).getAttribute("href"))
       .toBe(`/projects/${P1}?focus=script&episode=1&fromScript=script-1#storyboard-plan`);
   });
 
-  it("opens the first step that needs the user and explains it", async () => {
-    install({ [P1]: { title: "夜班", story: story("DRAFT"), episodes: [] } });
+  it("opens directly on the text and keeps the review and version tools out of the editor", async () => {
+    const calls = install({ [P1]: { title: "夜班", story: story("DRAFT"), episodes: [] } });
     render(<BeginnerFlow projectId={P1} />);
     expect(await screen.findByRole("heading", { name: "第 1 步 · 定故事" })).toBeTruthy();
-    expect(screen.getByText("你需要决定")).toBeTruthy();
+    for (const label of ["你需要决定", "提交审核", "版本", "高级 JSON", "检查并确认当前版本", "保存新版本", "比较"]) {
+      expect(screen.queryByText(label)).toBeNull();
+    }
     expect(screen.getAllByText(/待确认/).length).toBeGreaterThan(0);
     expect(window.location.search).toBe("?step=story");
     // Step buttons keep their title in the accessible name even where the title text is hidden (390px).
@@ -217,10 +220,214 @@ describe("beginner flow", () => {
     expect(screen.getByRole("button", { name: "第 4 步 试一段：未开始" })).toBeTruthy();
     // The existing story editor is mounted, not a copy.
     expect(await screen.findByRole("heading", { name: "故事" })).toBeTruthy();
-    const primary = screen.getByRole("button", { name: "检查并确认当前版本" });
-    fireEvent.click(primary);
-    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "确认故事，写剧本" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "单句试音" })).toBeTruthy();
+    expect(calls.every(call => call.startsWith("GET "))).toBe(true);
     expect(screen.getByRole("link", { name: "高级编辑" }).getAttribute("href")).toBe(`/projects/${P1}?focus=story`);
+  });
+
+  it("confirms the visible story and opens the already generated script in one click", async () => {
+    const place = vi.fn(async (init: RequestInit) => {
+      expect(JSON.parse(String(init.body))).toEqual({ acceptStoryChanged: false });
+      world.episodes = [episode(1, "DRAFT")];
+      world.scriptText = "少年：我赶上了！";
+      return json({ run: automatic("saved") });
+    });
+    const world: World = { title: "夜班", story: story("DRAFT"), episodes: [], autoRun: automatic("pending"), place };
+    install({ [P1]: world });
+    const read = globalThis.fetch;
+    const writes: unknown[] = [];
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (!path.endsWith("/stories/story-1/review")) return read(path, init);
+      const { to, expectedReviewVersion } = JSON.parse(String(init?.body));
+      writes.push([new Headers(init?.headers).get("If-Match"), to, expectedReviewVersion]);
+      if (to === "APPROVED") world.story = story("APPROVED");
+      return json({ rowVersion: 3 + writes.length, reviewVersion: expectedReviewVersion + 1 });
+    });
+    render(<BeginnerFlow projectId={P1} />);
+    const confirm = await screen.findByRole("button", { name: "确认故事并写入剧本" });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await screen.findByDisplayValue("少年：我赶上了！");
+    expect(writes).toEqual([["3", "IN_REVIEW", 1], ["4", "APPROVED", 2]]);
+    expect(place).toHaveBeenCalledTimes(1);
+    expect(window.location.search).toBe("?step=script");
+  });
+
+  it("saves an edit and confirms only its returned revision, never the earlier AI package", async () => {
+    const world: World = { title: "夜班", story: story("DRAFT"), episodes: [], autoRun: automatic("pending") };
+    const calls = install({ [P1]: world });
+    const read = globalThis.fetch;
+    const writes: unknown[] = [];
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method !== "POST" || !path.includes("/stories")) return read(path, init);
+      const body = JSON.parse(String(init.body));
+      writes.push([path.split("/stories")[1], new Headers(init.headers).get("If-Match"), body.to ?? body.content.text]);
+      if (path.endsWith("/stories")) return json({ revisionId: "edited", rowVersion: 4 });
+      if (body.to === "APPROVED") {
+        world.story = { ...story("APPROVED"), id: "edited", content: { text: "换个开头" } };
+        world.episodes = [episode(1, null)];
+      }
+      return json({ rowVersion: 3 + writes.length, reviewVersion: body.expectedReviewVersion + 1 });
+    });
+    render(<BeginnerFlow projectId={P1} />);
+    await screen.findByTestId("auto-run-entry");
+    fireEvent.change(await screen.findByLabelText("正文"), { target: { value: "换个开头" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认故事，写剧本" }));
+    await screen.findByRole("heading", { name: "第 1 集剧本" });
+    expect(writes).toEqual([["", "3", "换个开头"], ["/edited/review", "4", "IN_REVIEW"], ["/edited/review", "5", "APPROVED"]]);
+    expect(calls.some(call => call.startsWith("POST ") && call.includes("/auto-runs/"))).toBe(false);
+  });
+
+  it.each([409, 200])("stops after a conflict or incomplete receipt (%i) without advancing", async status => {
+    install({ [P1]: { title: "夜班", story: story("DRAFT"), episodes: [] } });
+    const read = globalThis.fetch;
+    const review = vi.fn(() => json({ rowVersion: 4 }, status));
+    vi.stubGlobal("fetch", (path: string, init?: RequestInit) => path.endsWith("/review") ? review() : read(path, init));
+    render(<BeginnerFlow projectId={P1} />);
+    fireEvent.click(await screen.findByRole("button", { name: "确认故事，写剧本" }));
+    await screen.findByText(/确认未完成/);
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(window.location.search).toBe("?step=story");
+    expect((screen.getByRole("button", { name: "确认故事，写剧本" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("fills a blank story from the project premise without writing to the server", async () => {
+    const calls = install({ [P1]: { title: "夜班", story: null, episodes: [] } });
+    render(<BeginnerFlow projectId={P1} />);
+    fireEvent.click(await screen.findByRole("button", { name: "填入作品简介" }));
+    expect((screen.getByLabelText("正文") as HTMLTextAreaElement).value).toBe("梗概");
+    expect(calls.every(call => call.startsWith("GET "))).toBe(true);
+    expect(screen.queryByRole("button", { name: "填入作品简介" })).toBeNull();
+  });
+
+  it("reads the first dialogue with an installed Chinese voice, including when Bailian is disabled", async () => {
+    const local = { localService: true, lang: "zh-CN" };
+    const speak = vi.fn();
+    const synth = Object.assign(new EventTarget(), {
+      getVoices: () => [{ localService: false, lang: "zh-CN" }, local], speak, cancel: vi.fn(),
+    });
+    vi.stubGlobal("speechSynthesis", synth);
+    vi.stubGlobal("SpeechSynthesisUtterance", class { constructor(public text: string) {} });
+    const calls = install({ [P1]: { title: "夜班", story: story("DRAFT"), episodes: [] } });
+    const read = globalThis.fetch;
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => path.endsWith("/bailian-speech") && init.method === "GET"
+      ? Promise.resolve(json({ available: false, voices: [], catalogVersion: "qwen-audio-3.1-tts-plus", accountId: "creator" }))
+      : read(path, init));
+    render(<BeginnerFlow projectId={P1} />);
+    fireEvent.change(await screen.findByLabelText("正文"), { target: { value: "夜。\n阿晴：爸，你看见了吗？" } });
+    fireEvent.click(screen.getByRole("button", { name: "单句试音" }));
+    await screen.findByText("百炼配音未开启。");
+    expect(speak).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /本机朗读/ }));
+    expect(speak).toHaveBeenCalledWith(expect.objectContaining({ voice: local, text: "爸，你看见了吗？" }));
+    expect(calls.every(call => call.startsWith("GET "))).toBe(true);
+  });
+
+  it("opens dubbing on this episode's first current dialogue and ignores silent or stale shots", async () => {
+    window.history.replaceState(null, "", `/projects/${P1}/create?step=script`);
+    install({ [P1]: { title: "夜班", story: story("APPROVED"), episodes: [episode(1, null), episode(2, "APPROVED")] } });
+    const read = globalThis.fetch;
+    const episodePath = `/api/v1/projects/${P1}/episodes/episode-2`;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path === episodePath + "/scripts") return json({ items: [{ ...story("APPROVED"), id: "script-2",
+        sourceStoryRevisionId: "story-1" }], nextCursor: null });
+      if (path.startsWith(episodePath + "/scenes?")) return json({ items: [aggregate("s", "APPROVED")], nextCursor: null });
+      if (path.startsWith(episodePath + "/scenes/s/shots?view=storyboard")) return json({ items: [
+        { ...aggregate("silent", "APPROVED"), storyboard: { dialogue: "  " } },
+        { ...aggregate("old", "APPROVED", { freshness: "STALE" }), storyboard: { dialogue: "旧台词" } },
+        { ...aggregate("next", "APPROVED"), storyboard: { dialogue: "你终于回来了。" } },
+      ], nextCursor: null });
+      return read(path, init);
+    });
+    render(<BeginnerFlow projectId={P1} />);
+    fireEvent.click(await screen.findByRole("tab", { name: /第 2 集/ }));
+    expect((await screen.findByRole("link", { name: "去配音" })).getAttribute("href"))
+      .toBe(`/projects/${P1}/board?view=dubbing&shot=next-r`);
+    fireEvent.click(screen.getByRole("tab", { name: /第 1 集/ }));
+    expect(screen.queryByRole("link", { name: "去配音" })).toBeNull();
+  });
+
+  it("finalizes only the active episode and keeps trial reading available before any shots exist", async () => {
+    const world: World = { title: "夜班", story: story("APPROVED"), episodes: [episode(1, null)], project: { episodeCount: 1 } };
+    install({ [P1]: world });
+    const read = globalThis.fetch;
+    const scriptPath = `/api/v1/projects/${P1}/episodes/episode-1/scripts`;
+    const writes: unknown[] = [];
+    const text = "少年：师傅，等一等！";
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        writes.push([path, new Headers(init.headers).get("If-Match"), body.to ?? body.content.text]);
+        if (path === scriptPath) {
+          expect(body.sourceStoryRevisionId).toBe("story-1");
+          return json({ revisionId: "script-1", rowVersion: 2 });
+        }
+        if (body.to === "APPROVED") world.episodes = [{ ...episode(1, "APPROVED"), rowVersion: 4 }];
+        return json({ rowVersion: writes.length + 1, reviewVersion: body.expectedReviewVersion + 1 });
+      }
+      if (path === scriptPath && world.episodes[0]?.approvedScriptRevisionId) {
+        return json({ items: [{ ...story("APPROVED"), id: "script-1", content: { text }, sourceStoryRevisionId: "story-1" }], nextCursor: null });
+      }
+      return read(path, init);
+    });
+    render(<BeginnerFlow projectId={P1} />);
+    fireEvent.change(await screen.findByLabelText("正文"), { target: { value: text } });
+    fireEvent.click(screen.getByRole("button", { name: "本集定稿" }));
+    await screen.findByRole("link", { name: "从定稿制作分镜" });
+    expect(screen.queryByRole("link", { name: "去配音" })).toBeNull();
+    expect(screen.getByRole("button", { name: "单句试音" })).toBeTruthy();
+    expect(writes).toEqual([[scriptPath, "1", text], [scriptPath + "/script-1/review", "2", "IN_REVIEW"],
+      [scriptPath + "/script-1/review", "3", "APPROVED"]]);
+    expect((screen.getByLabelText("正文") as HTMLTextAreaElement).value).toBe(text);
+    expect(document.querySelector("#scene-heading")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "场景与分镜" }));
+    await waitFor(() => expect(document.querySelector("#scene-heading")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "收起场景与分镜" }));
+    expect(document.querySelector("#scene-heading")).toBeNull();
+  });
+
+  it.each([200, 502])("sends only the selected draft line, never auto-charges or repeats a request (%i)", async status => {
+    const calls = install({ [P1]: { title: "夜班", story: story("DRAFT"), episodes: [] } });
+    const read = globalThis.fetch;
+    const model = "qwen-audio-3.1-tts-plus";
+    const voiceId = "longanlingxin_v3.1";
+    const speech = vi.fn(async (init: RequestInit) => {
+      if (init.method === "POST") {
+        if (status !== 200) return json({}, status);
+        const bytes = Buffer.from("524946462600000057415645666d74201000000001000100c05d000080bb00000200100064617461020000000000", "hex");
+        return new Response(bytes, { headers: { "Content-Type": "audio/wav" } });
+      }
+      return json({ accountId: "creator", available: true, catalogVersion: model, voices: [{
+        name: "龙安灵心", description: "自然", locale: "zh-CN", voiceId, catalogVoiceId: voiceId,
+        providerConfigurationId: P1, providerConfigurationVersion: "1", providerKey: "bailian-tts",
+        model, modelVersion: model, rightsRef: "fixture", speedMin: 0.7, speedMax: 1.4,
+        capabilities: { emotions: ["neutral"], speedMin: 0.7, speedMax: 1.4, maxTextCharacters: 160 },
+      }] });
+    });
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => path.endsWith("/bailian-speech") ? speech(init) : read(path, init));
+    render(<BeginnerFlow projectId={P1} />);
+    const area = await screen.findByLabelText("正文") as HTMLTextAreaElement;
+    fireEvent.change(area, { target: { value: "少年：等一等！\n司机：上来吧。" } });
+    area.setSelectionRange(11, 15);
+    fireEvent.click(screen.getByRole("button", { name: "单句试音" }));
+    expect((await screen.findByLabelText("试音台词") as HTMLInputElement).value).toBe("上来吧。");
+    expect(speech).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/按量付费，不使用套餐/)).toBeTruthy();
+    const generate = screen.getByRole("button", { name: /确认生成/ });
+    fireEvent.click(generate);
+    fireEvent.click(generate);
+    if (status === 200) {
+      await screen.findByLabelText("试听录音");
+      expect(screen.getByRole("link", { name: "下载 WAV" }).getAttribute("href")).toMatch(/^blob:/);
+      expect(screen.queryByRole("button", { name: /确认生成/ })).toBeNull();
+    } else {
+      await screen.findByText(/可能已计费/);
+      expect((generate as HTMLButtonElement).disabled).toBe(true);
+    }
+    expect(speech).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(speech.mock.calls[1]![0].body))).toEqual({ text: "上来吧。", speed: 1, voiceId, confirmed: true });
+    expect(calls.some(call => call.startsWith("POST "))).toBe(false);
   });
 
   it("a work made by automatic creation always offers the way back to its run; reading it starts nothing", async () => {
@@ -361,7 +568,7 @@ describe("beginner flow", () => {
     expect(screen.getByRole("tab", { name: /第 1 集 · ✓ 已完成/ })).toBeTruthy();
     expect(screen.getByRole("tab", { name: /第 2 集 · ？ 待确认/ })).toBeTruthy();
     expect(screen.getByRole("tab", { name: /第 3 集 · ＋ 待补充/ })).toBeTruthy();
-    expect(screen.getByText(/审核只针对当前展示的这一集、这一个版本/)).toBeTruthy();
+    expect(screen.queryByText(/审核只针对当前展示的这一集、这一个版本/)).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: /第 2 集/ }));
     expect(screen.getByRole("link", { name: "高级编辑" }).getAttribute("href")).toBe(`/projects/${P1}?focus=script&episode=2`);
   });
@@ -371,7 +578,7 @@ describe("beginner flow", () => {
     install({ [P1]: { title: "夜班", story: story("APPROVED"), episodes: [episode(1, null), episode(2, null), episode(3, null)] } });
     render(<BeginnerFlow projectId={P1} />);
     expect(await screen.findByRole("heading", { name: "第 1 步 · 定故事" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "继续下一步" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开剧本" }));
     expect(await screen.findByRole("heading", { name: "第 2 步 · 看剧本" })).toBeTruthy();
     expect(window.location.search).toBe("?step=script");
   });

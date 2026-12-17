@@ -330,7 +330,7 @@ async function importCandidate(candidate) {
   await page.getByRole("button", { name: "校验并预览" }).click();
   await page.getByLabel("候选正文").waitFor();
   await page.getByRole("button", { name: "采纳到草稿" }).click();
-  await page.getByText("已放入编辑草稿。还没有保存，请使用原来的保存新版本。").waitFor();
+  await page.getByText("已采纳到草稿，保存后才会生成新版本。").waitFor();
 }
 
 function reviewResponse() {
@@ -506,18 +506,18 @@ async function main() {
       await page.getByRole("heading", { name: "第 1 步 · 定故事" }).waitFor();
       await importCandidate(storyPlan);
       const save = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith(`/projects/${world.projectId}/stories`));
-      await page.getByRole("button", { name: "保存新版本", exact: true }).first().click();
+      await page.getByRole("button", { name: "保存草稿", exact: true }).click();
       if ((await save).status() !== 201) throw new Error("story save failed");
       await page.getByText("保存状态：服务器已保存").waitFor();
       await shot("02-step1-saved-1440");
-      await reviewInColumn(inspectColumns().first(), "APPROVED", "story");
-      await page.getByRole("button", { name: "继续下一步" }).waitFor();
+      if (await inspectColumns().count()) throw new Error("story review column visible in the simple editor");
+      await page.getByRole("button", { name: "确认故事，写剧本", exact: true }).click();
+      await page.waitForURL(url => url.searchParams.get("step") === "script");
       if ((await api("GET", `/projects/${world.projectId}/stories`)).body.items[0]?.reviewStatus !== "APPROVED") throw new Error("story not approved");
       browserDid("step 1: imported, adopted, saved and approved the story");
     });
 
     await stage("step2-script", async () => {
-      await page.getByRole("button", { name: "继续下一步" }).click();
       await page.getByRole("heading", { name: "第 2 步 · 看剧本" }).waitFor();
       await page.getByRole("tab", { name: /第 1 集/ }).click();
       await importCandidate(episodeDraft);
@@ -541,9 +541,32 @@ async function main() {
       }
       await page.setViewportSize({ width: 1440, height: 900 });
       const save = page.waitForResponse((response) => response.request().method() === "POST" && response.url().includes("/scripts"));
-      await page.getByRole("button", { name: "保存新版本", exact: true }).first().click();
+      await page.getByRole("button", { name: "本集定稿", exact: true }).click();
       if ((await save).status() !== 201) throw new Error("script save failed");
-      await reviewInColumn(inspectColumns().first(), "APPROVED", "episode 1 script");
+      await page.getByRole("link", { name: "从定稿制作分镜", exact: true }).waitFor();
+      if (await page.getByRole("link", { name: "去配音", exact: true }).count()) throw new Error("empty dubbing destination");
+      // Opening trial reading may read the catalog. No text should be submitted to a provider.
+      const speechRequests = [];
+      const trackSpeech = request => {
+        if (request.url().endsWith("/bailian-speech")) speechRequests.push(request.method());
+      };
+      page.on("request", trackSpeech);
+      const body = page.getByRole("textbox", { name: "正文", exact: true });
+      const sample = await body.evaluate(field => {
+        const text = field.value.split("\n").find(line => line.trim())?.trim().slice(0, 8);
+        if (!text) throw new Error("empty script after finalization");
+        const start = field.value.indexOf(text);
+        field.setSelectionRange(start, start + text.length);
+        return text;
+      });
+      await page.getByRole("button", { name: "单句试音", exact: true }).click();
+      if (await page.getByLabel("试音台词").inputValue() !== sample) throw new Error("trial reading lost the selected line");
+      await shot("02b-trial-reading-1440");
+      await page.getByRole("region", { name: "单句试音" }).getByRole("button", { name: "收起", exact: true }).click();
+      page.off("request", trackSpeech);
+      if (speechRequests.join() !== "GET") throw new Error("trial reading made unexpected requests: " + speechRequests);
+      evidence.checks.trialReading = { requests: speechRequests, selectionPreserved: true };
+      if (await inspectColumns().count()) throw new Error("script review column visible in the simple editor");
       await page.getByRole("tab", { name: /第 1 集 · ✓ 已完成/ }).waitFor();
       // Issue #52 item 1: with episode 1 done in place, the primary action goes to the episode that needs a script.
       await page.getByRole("button", { name: "补齐剧本并保存" }).click();
@@ -553,7 +576,11 @@ async function main() {
       const episodes = (await api("GET", `/projects/${world.projectId}/episodes`)).body.items;
       world.episode = episodes.find((item) => item.episodeNo === 1);
       if (episodes.some((item) => item.episodeNo !== 1 && item.currentScriptRevisionId !== null)) throw new Error("other episodes changed");
-      // The scene is a separate record: create it with the scene form on this step.
+      if (!world.episode?.approvedScriptRevisionId || world.episode.currentScriptRevisionId !== world.episode.approvedScriptRevisionId) {
+        throw new Error("episode 1 script was not approved");
+      }
+      // The optional scene form remains on this step, folded until the writer requests it.
+      await page.getByRole("button", { name: "场景与分镜", exact: true }).click();
       await page.locator("#scene-heading").fill("店内 夜");
       await page.locator("#scene-summary").fill("店员和店长在柜台前对峙");
       const sceneSave = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/scenes"));

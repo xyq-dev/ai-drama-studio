@@ -477,12 +477,12 @@ describe("online writing in a real browser with the site login, real web and API
     // The person reviews the story, then places the scripts (the existing human gates are unchanged).
     await page.getByRole("link", { name: "查看和修改故事草稿" }).click();
     await page.getByRole("heading", { name: "第 1 步 · 定故事" }).waitFor({ timeout: 30_000 });
-    const column = page.getByRole("complementary", { name: "检查面板" }).first();
-    for (const name of ["提交审核", "通过"]) {
-      const answered = page.waitForResponse((response) => response.request().method() === "POST" && response.url().includes("/review"), { timeout: 20_000 });
-      await column.getByRole("button", { name, exact: true }).click();
-      expect((await answered).status()).toBe(200);
-    }
+    const reviews = ["IN_REVIEW", "APPROVED"].map(to => page.waitForResponse(response =>
+          response.request().method() === "POST" && response.url().includes(`/projects/${projectId}/stories/`)
+          && response.url().endsWith("/review") && response.request().postDataJSON().to === to, { timeout: 20_000 }));
+    await page.getByRole("button", { name: "确认故事，写剧本", exact: true }).click();
+    expect((await Promise.all(reviews)).map(response => response.status())).toEqual([200, 200]);
+    await page.waitForURL(`${WEB}/projects/${projectId}/create?step=script`, { timeout: 30_000 });
     await page.goto(`${WEB}/projects/${projectId}/writing`, { waitUntil: "domcontentloaded" });
     await page.getByRole("button", { name: "写入剧本草稿" }).click();
     await expect.poll(async () => await page.locator("summary").filter({ hasText: "已写入剧本草稿" }).count(), { timeout: 30_000 }).toBe(3);

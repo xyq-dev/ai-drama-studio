@@ -34,6 +34,17 @@ export function useAutoRunEntry(projectId: string, flow?: Flow) {
   const placement = run && flow ? scriptPlacement(run) : null;
   const approved = flow?.story?.reviewStatus === "APPROVED" && flow.story.freshnessStatus === "CURRENT";
   const awaitingWrite = !!placement?.pending.length && approved;
+  // Offer the combined action only for an exact, unchanged, ready story.
+  // A changed story still needs the existing explicit mismatch acknowledgement.
+  const placeOnConfirm = run && flow && placement?.pending.length && !placement.changed && !approved
+    && !flow.stale && !flow.unsaved && run.storyRevisionId === flow.story?.id && flow.story?.freshnessStatus === "CURRENT"
+    ? async () => {
+        const receipt = await client.placeScripts(projectId, run.runId, false);
+        const result = receipt?.projectId === projectId && receipt.runId === run.runId
+          && receipt.episodeCount === run.episodeCount ? scriptPlacement(receipt) : null;
+        if (!result || result.pending.length) throw new Error("分集写入结果尚未确认。");
+        setLatest(receipt);
+      } : undefined;
   const entry = run && (
     <section className="creator-script-entry" aria-label="自动创作进度" data-testid="auto-run-entry" id="auto-run-entry" tabIndex={-1}>
       {flow && placement ? (
@@ -47,7 +58,7 @@ export function useAutoRunEntry(projectId: string, flow?: Flow) {
       )}
     </section>
   );
-  return { entry, awaitingWrite };
+  return { entry, awaitingWrite, placeOnConfirm };
 }
 
 function ScriptEntry({ run, flow, placement, approved, onReceipt }: {
@@ -133,7 +144,7 @@ function ScriptEntry({ run, flow, placement, approved, onReceipt }: {
     ? `第 ${existing.join("、")} 集已有内容，未覆盖。请在「看剧本」中核对。`
     : changed ? "当前故事与生成剧本时的版本不同，请在「看剧本」中核对情节和对白。"
       : `${count}已保存，可在「看剧本」中检查和修改。`
-    : !approved ? `${count}已生成。审核通过后，可在这里直接写入分集草稿。`
+    : !approved ? `${count}已生成，确认故事后即可查看剧本。`
       : changed ? "当前故事与生成剧本时的版本不同，写入后请核对情节和对白。"
         : `${count}已生成。写入草稿后可在「看剧本」中编辑，不会重新调用模型。`;
   return (

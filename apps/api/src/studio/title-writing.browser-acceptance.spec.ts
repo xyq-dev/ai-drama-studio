@@ -302,20 +302,17 @@ async function startOnPage(title: string): Promise<string> {
   return projectId;
 }
 
-/** On the beginner story step the run linked to: 提交审核, then 通过, in the version column. */
+/** One click confirms the displayed story through both review transitions. */
 async function approveStoryOnPage(projectId: string): Promise<void> {
   await page.getByRole("link", { name: "查看和修改故事草稿" }).click();
   await page.waitForURL(`${WEB}/projects/${projectId}/create?step=story`, { timeout: 30_000 });
   await page.getByRole("heading", { name: "第 1 步 · 定故事" }).waitFor({ timeout: 30_000 });
-  const column = page.getByRole("complementary", { name: "检查面板" }).first();
-  for (const [name, to] of [["提交审核", "IN_REVIEW"], ["通过", "APPROVED"]] as const) {
-    const action = column.getByRole("button", { name, exact: true });
-    await action.waitFor({ timeout: 20_000 });
-    const answered = page.waitForResponse((response) => response.request().method() === "POST" && response.url().includes("/review"), { timeout: 20_000 });
-    await action.click();
-    const response = await answered;
-    expect(response.status(), `story review to ${to}`).toBe(200);
-  }
+  const reviews = ["IN_REVIEW", "APPROVED"].map(to => page.waitForResponse(response =>
+        response.request().method() === "POST" && response.url().includes(`/projects/${projectId}/stories/`)
+        && response.url().endsWith("/review") && response.request().postDataJSON().to === to, { timeout: 20_000 }));
+  await page.getByRole("button", { name: "确认故事，写剧本", exact: true }).click();
+  expect((await Promise.all(reviews)).map(response => response.status())).toEqual([200, 200]);
+  await page.waitForURL(`${WEB}/projects/${projectId}/create?step=script`, { timeout: 30_000 });
 }
 
 async function openRunPage(projectId: string): Promise<void> {
@@ -579,7 +576,7 @@ describe("title writing in a real browser, real web and API, isolated PostgreSQL
     flows.conflict = {
       projectId, runId: done.runId, perEpisode: ["saved", "conflict", "saved"], humanRevisionId, humanTextKept: true, humanStillCurrent: true,
       scriptRevisions: 3, stubSends: sends(CONFLICT_TITLE),
-      byPage: ["start", "approve story (提交审核, 通过)", "写入剧本草稿"], byApi: ["the person's script on episode 2 (preparation)"],
+      byPage: ["start", "确认故事，写剧本", "写入剧本草稿"], byApi: ["the person's script on episode 2 (preparation)"],
     };
   }, 240_000);
 
