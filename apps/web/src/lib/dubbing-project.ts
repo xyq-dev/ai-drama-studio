@@ -8,6 +8,8 @@ export interface Recording {
   voiceName: string;
   speed: number;
   peaks: number[];
+  /** Loudest sample before normalization. Missing on recordings saved before this field existed. */
+  peak?: number;
 }
 export interface Direction {
   instruction?: string;
@@ -18,7 +20,7 @@ export interface Direction {
 }
 export interface DubbingDraft {
   revision: number;
-  voices: Record<string, { id: string; name: string }>;
+  voices: Record<string, { id: string; name: string; locked?: boolean }>;
   cues: Record<string, Direction>;
 }
 export interface Cue extends BoardLine { startMs: number | null; shot: BoardShot; number: number }
@@ -94,8 +96,19 @@ export async function inspectRecording(blob: Blob, voiceName: string, speed: num
     }
     return peak;
   });
-  const maximum = Math.max(0.0001, ...peaks);
-  return { blob, voiceName, speed, durationMs: Math.round(audio.duration * 1000), peaks: peaks.map(value => value / maximum) };
+  const peak = Math.max(0, ...peaks);
+  const scale = Math.max(0.0001, peak);
+  return { blob, voiceName, speed, durationMs: Math.round(audio.duration * 1000), peak, peaks: peaks.map(value => value / scale) };
+}
+
+export function assessRecording(recording: Pick<Recording, "durationMs" | "peak">, plannedMs: number | null) {
+  const notes: string[] = [];
+  if (recording.peak != null && recording.peak < 0.01) notes.push("这段录音几乎没有声音，请重试或更换音色。");
+  if (recording.peak != null && recording.peak > 0.98) notes.push("这段录音可能已经削波，可以降低音量后重试。");
+  if (plannedMs != null && recording.durationMs > plannedMs + 800) {
+    notes.push("这句配音比镜头长 " + ((recording.durationMs - plannedMs) / 1000).toFixed(1) + " 秒，可以提高语速或调整台词。");
+  }
+  return notes;
 }
 
 export async function buildDubbingArchive(title: string, episodeNo: number, cues: Cue[], draft: DubbingDraft) {

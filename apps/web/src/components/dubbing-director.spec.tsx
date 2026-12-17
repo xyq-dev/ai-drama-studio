@@ -42,7 +42,9 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.cle
 describe("Director feature permissions", () => {
   it("preserves manual voices, samples and drafts when recommendation and generation are toggled independently", async () => {
     const get = vi.fn().mockResolvedValueOnce(Response.json(catalog))
-      .mockResolvedValueOnce(Response.json({ ...catalog, recommendationEnabled: true, generationEnabled: false }));
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(Response.json({ ...catalog, recommendationEnabled: true, generationEnabled: false }))
+      .mockResolvedValueOnce(Response.json({}));
     vi.stubGlobal("fetch", get);
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);
@@ -52,12 +54,12 @@ describe("Director feature permissions", () => {
     expect(button("一键配音").disabled).toBe(false);
     expect(picker.disabled).toBe(false);
     fireEvent.change(picker, { target: { value: voiceId } });
-    await waitFor(() => expect(vi.mocked(accessDraft)).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(vi.mocked(accessDraft)).toHaveBeenCalledTimes(3));
     expect(button("试听样音").disabled).toBe(false);
     fireEvent.focus(window);
     await screen.findByText("一键配音已关闭");
     expect(picker.value).toBe(voiceId);
-    expect(accessDraft).toHaveBeenCalledTimes(2);
+    expect(accessDraft).toHaveBeenCalledTimes(3);
     expect(button("AI 推荐").disabled).toBe(false);
     expect(button("一键配音").disabled).toBe(true);
     fireEvent.click(button("一键配音"));
@@ -65,16 +67,18 @@ describe("Director feature permissions", () => {
     expect(button("导入录音").disabled).toBe(false);
     fireEvent.click(button("试听样音"));
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledTimes(4);
   });
   it("does not reuse the open account's draft under a different account when refocusing", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(catalog))
-      .mockResolvedValueOnce(Response.json({ ...catalog, accountId: "another" })));
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(Response.json({ ...catalog, accountId: "another" }))
+      .mockResolvedValueOnce(Response.json({})));
     open();
     await screen.findByLabelText("更换音色");
     fireEvent.focus(window);
     await screen.findByText("账号或作品权限已变化，请重新读取。");
-    expect(accessDraft).toHaveBeenCalledOnce();
+    expect(accessDraft).toHaveBeenCalledTimes(2);
     expect(screen.queryByText("一键配音")).toBeNull();
     expect(button("导出方案").disabled).toBe(true);
   });

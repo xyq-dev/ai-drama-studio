@@ -15,6 +15,7 @@ import {
   WRITING_CANDIDATE_SERVICE, VIMAX_PREVIEW_SERVICE, VIMAX_CANDIDATE_SERVICE, PRODUCTION_STATE_READONLY_SERVICE,
 } from "./tokens";
 import { BAILIAN_TTS_ADMIN, BailianTtsAdminController } from "../admin/bailian-tts-admin.controller";
+import { DUBBING_DIRECTOR_ADMIN, DubbingDirectorAdminController } from "../admin/dubbing-director-admin.controller";
 import { ADMIN_MODELS_SERVICE, AdminModelsController } from "../admin/admin-models.controller";
 import { FEATURE_CONFIG_SERVICE, FeatureConfigController } from "../admin/feature-config.controller";
 import { VIMAX_PLANNING_SERVICE, VimaxPlanningController } from "./vimax-planning.controller";
@@ -48,7 +49,7 @@ export class StudioModule {
       controllers: [
         CreatorAssistantController,
         StudioController, EventsController, TitleWritingController, ScriptBreakdownController, WritingCandidateController,
-        AdminModelsController, BailianTtsAdminController, FeatureConfigController, AutoCreationController, SeriesWritingController, VimaxPreviewController, VimaxCandidateController,
+        AdminModelsController, BailianTtsAdminController, DubbingDirectorAdminController, FeatureConfigController, AutoCreationController, SeriesWritingController, VimaxPreviewController, VimaxCandidateController,
         VimaxPlanningController, RealMediaController, SpeechController, VoiceComposeController,
         ProjectLibraryController, StorageSettingsController, ScriptWorkbenchController, ProductionStateReadonlyController,
         ShortSequelController, ShortSequelAiController, AssetUploadController, AdminDirectoryController,
@@ -122,6 +123,11 @@ export class StudioModule {
           provide: BAILIAN_TTS_ADMIN,
           inject: [STUDIO_RUNTIME],
           useFactory: (runtime: StudioRuntime) => (runtime.adminConsoleEnabled ? runtime.bailianTtsAdmin : null),
+        },
+        {
+          provide: DUBBING_DIRECTOR_ADMIN,
+          inject: [STUDIO_RUNTIME],
+          useFactory: (runtime: StudioRuntime) => (runtime.adminConsoleEnabled ? runtime.speech : null),
         },
         {
           provide: ADMIN_MODELS_SERVICE,

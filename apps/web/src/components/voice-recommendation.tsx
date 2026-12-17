@@ -12,6 +12,8 @@ import styles from "./voice-recommendation.module.css";
 interface Props extends RecommendationInput {
   projectId: string;
   shots: BoardShot[];
+  inline?: boolean;
+  priced?: boolean;
   onChoose: (catalogVoiceId: string) => void;
   onClose: () => void;
   onPreview?: (catalogVoiceId: string, signal: AbortSignal) => Promise<Blob | null>;
@@ -31,14 +33,37 @@ export function VoiceRecommendation(props: Props) {
   return <VoiceDialog key={[projectId, line.episodeId, line.key, line.speakerId].join(":")} {...props} />;
 }
 
+async function wavePeaks(blob: Blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (bytes.length < 46) return;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const samples = Math.floor((bytes.length - 44) / 2);
+  const bars = 28;
+  const step = Math.max(1, Math.floor(samples / bars));
+  const peaks: number[] = [];
+  for (let i = 0; i < bars; i++) {
+    let peak = 0;
+    for (let j = 0; j < step; j++) {
+      const index = 44 + (i * step + j) * 2;
+      if (index + 1 >= bytes.length) break;
+      peak = Math.max(peak, Math.abs(view.getInt16(index, true)) / 32768);
+    }
+    peaks.push(peak);
+  }
+  const top = Math.max(...peaks, 0.01);
+  return peaks.map(value => Math.min(1, value / top));
+}
+
 function VoiceDialog(props: Props) {
-  const { line, lines, voices, profile, instruction, speed, currentVoiceId, projectId, shots, onChoose, onClose, onPreview } = props;
+  const { line, lines, voices, profile, instruction, speed, currentVoiceId, projectId, shots, inline, priced = true, onChoose, onClose, onPreview } = props;
   const heading = useId();
   const panel = useRef<HTMLDivElement>(null);
   const preview = useRef<AbortController | null>(null);
   const [playing, setPlaying] = useState<string>();
   const [failed, setFailed] = useState<{ id: string; message: string }>();
+  const [peaks, setPeaks] = useState<Record<string, number[]>>({});
   const [selection, setSelection] = useState<string>();
+  const [rotate, setRotate] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const [detail, setDetail] = useState<string>();
   const [profileFailed, setProfileFailed] = useState(false);
@@ -50,7 +75,13 @@ function VoiceDialog(props: Props) {
     if (!trigger.current) trigger.current = document.activeElement;
     panel.current?.focus({ preventScroll: true });
   }, []);
-  useModalKeyboard(true, panel, onClose);
+  useModalKeyboard(!inline, panel, onClose);
+  useEffect(() => {
+    if (!inline) return;
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [inline, onClose]);
   useEffect(() => () => {
     preview.current?.abort();
     const opener = trigger.current;
@@ -74,6 +105,7 @@ function VoiceDialog(props: Props) {
   const matched = choices.some(item => item.score > 0);
   const selected = selection === undefined && matched ? choices[0] : choices.find(item => item.voice.catalogVoiceId === selection);
   const showAll = expanded || !matched;
+  const visible = showAll ? choices : [...choices, ...choices].slice(rotate, rotate + 3);
 
   async function listen(item: typeof choices[number]) {
     const id = item.voice.catalogVoiceId;
@@ -105,6 +137,8 @@ function VoiceDialog(props: Props) {
         const sample = await onPreview(id, signal);
         if (signal.aborted) return;
         if (!sample) return finish();
+        const measured = await wavePeaks(sample);
+        if (measured) setPeaks(current => ({ ...current, [id]: measured }));
         url = URL.createObjectURL(sample);
         audio.src = url;
       } else return finish("该音色暂无样音。");
@@ -114,11 +148,10 @@ function VoiceDialog(props: Props) {
     }
   }
 
-  return <div className={styles.backdrop}>
-    <div className={styles.panel} tabIndex={-1} ref={panel} role="dialog" aria-modal="true" aria-labelledby={heading}>
+  const body = <>
       <div className={styles.header}>
-        <h2 id={heading}>AI 音色推荐</h2>
-        <span>{line.speakerName} · 百炼音色</span>
+        <h2 id={heading}>推荐音色</h2>
+        <button type="button" onClick={() => setRotate(value => (value + 3) % Math.max(choices.length, 1))}>换一组</button>
       </div>
       <div className={styles.body}>
         {loading ? <p role="status">正在读取角色资料…</p>
@@ -126,26 +159,27 @@ function VoiceDialog(props: Props) {
           : !choices.length ? <p role="status">没有音色支持当前语速，请先调整语速。</p>
           : <>
             <p>{profileFailed ? "角色资料读取失败，已按本集对白和表演要求匹配。" :
-              profile || detail ? "按角色资料和表演要求匹配。" : "按本集对白和表演要求匹配。"}{onPreview && "生成新样音需付费。"}</p>
+              profile || detail ? "按角色资料和表演要求匹配。" : "按本集对白和表演要求匹配。"}{priced && onPreview ? "生成新样音需付费。" : ""}</p>
             {!matched && <p role="status">匹配信息不足，请试听后手动选择。</p>}
             <div role="radiogroup" aria-label="可用音色" className={styles.list}>
-              {(showAll ? choices : choices.slice(0, 3)).map(item => {
+              {(visible).map(item => {
                 const { catalogVoiceId: id, name } = item.voice;
                 const active = selected === item;
                 const listening = playing === id;
                 const canListen = Boolean(item.sample?.assetId || onPreview);
                 const action = listening ? "停止试听" : canListen ? "试听" : "暂无录音";
                 return <div key={id} className={styles.row} data-selected={active}>
+                  <button type="button" disabled={!canListen} aria-label={action + name}
+                    title={item.sample ? "本集已选录音" : onPreview ? (priced ? "百炼样音" : "本地样音") : undefined} onClick={() => void listen(item)}>
+                    {canListen && <BoardIcon name={listening ? "pause" : "play"} size={16} />}{action}
+                  </button>
                   <label>
-                    <input type="radio" name={heading} checked={active} onChange={() => setSelection(id)} />
                     <span><strong>{name}</strong>{item.current && <em>当前</em>}
                       <small>{item.reason}{item.used && " · 本角色已用"}</small>
                     </span>
+                    <span className={styles.wave} aria-hidden="true">{(peaks[id] ?? []).map((value, index) => <i key={index} style={{ height: 4 + 22 * value }} />)}</span>
+                    <input type="radio" name={heading} checked={active} onChange={() => setSelection(id)} />
                   </label>
-                  <button type="button" disabled={!canListen} aria-label={action + name}
-                    title={item.sample ? "本集已选录音" : onPreview ? "百炼样音" : undefined} onClick={() => void listen(item)}>
-                    {canListen && <BoardIcon name={listening ? "pause" : "play"} size={16} />}{action}
-                  </button>
                   {failed?.id === id && <p role="alert">{failed.message}</p>}
                 </div>;
               })}
@@ -160,6 +194,9 @@ function VoiceDialog(props: Props) {
         <button className="ui-button ui-button-primary" type="button" disabled={loading || !selected}
           onClick={() => { if (selected && !loading) onChoose(selected.voice.catalogVoiceId); }}>选择音色</button>
       </div>
-    </div>
+    </>;
+  if (inline) return <section aria-label="推荐音色"><div ref={panel}>{body}</div></section>;
+  return <div className={styles.backdrop}>
+    <div className={styles.panel} tabIndex={-1} ref={panel} role="dialog" aria-modal="true" aria-labelledby={heading}>{body}</div>
   </div>;
 }

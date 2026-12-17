@@ -4,7 +4,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { bailianBillableCharacters, bailianPriceLabel } from "@ai-drama/contracts";
 import { ApiError } from "../lib/studio-client";
 import type { BoardLine } from "../lib/creator-board";
-import { BAILIAN_PRICE_NOTE, bailianChargeUncertain, bailianSpeechIssue, synthesizeBailian } from "../lib/bailian-speech";
+import { BAILIAN_PRICE_NOTE, bailianChargeUncertain, bailianSpeechIssue, synthesizeBailian, synthesizeDubbing } from "../lib/bailian-speech";
+import { withSession } from "../lib/site-session";
 import { useModalKeyboard } from "../lib/modal-keyboard";
 import { BoardIcon } from "./board-navigation";
 import styles from "./dubbing-generate.module.css";
@@ -23,6 +24,8 @@ interface Props {
   lines: BoardLine[];
   available: boolean;
   note?: string | null;
+  local?: boolean;
+  synthesize?: typeof synthesizeBailian;
   settings: (line: BoardLine) => Settings;
   onGenerated: (line: BoardLine, blob: Blob) => Promise<void>;
   onChanged?: () => void;
@@ -73,11 +76,18 @@ function GenerateDialog(props: Props) {
   const titleId = useId();
   const current = useRef<AbortController | null>(null);
   const unsaved = useRef<Blob | null>(null);
+  const jobRef = useRef<string | null>(null);
+  const jobSent = useRef(false);
   const latest = useRef(props);
   latest.current = props;
 
   function stop() {
     current.current?.abort();
+    const id = jobRef.current;
+    if (id) void withSession(globalThis.fetch.bind(globalThis))(
+      `/api/v1/projects/${props.projectId}/dubbing-jobs/${id}/cancel`,
+      { method: "POST", credentials: "same-origin", cache: "no-store" },
+    );
     setProgress(previous => previous?.state === "running" ? { ...previous, state: "stopping" } : previous);
   }
   useEffect(() => {
@@ -111,7 +121,88 @@ function GenerateDialog(props: Props) {
   const pending = queue.slice(saved + (unsaved.current ? 1 : 0));
   const characters = pending.reduce((total, entry) => total + bailianBillableCharacters(entry.line.text), 0);
 
+  async function runEpisode() {
+    if (current.current || !props.available || !queue.length || progress?.blocked) return;
+    const controller = new AbortController();
+    current.current = controller;
+    const jobId = jobRef.current ?? crypto.randomUUID();
+    jobRef.current = jobId;
+    setProgress({ state: "running", queue, saved });
+    const sessionFetch = withSession(globalThis.fetch.bind(globalThis));
+    let settled = false;
+    const read = async () => {
+      const response = await sessionFetch(`/api/v1/projects/${props.projectId}/dubbing-jobs/${jobId}`, {
+        method: "GET", signal: controller.signal, credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" },
+      });
+      if (response.status === 404) return null;
+      if (!response.ok) throw new Error("没有读到配音任务。");
+      return response.json() as Promise<{ id: string; status: string; lines: Array<{ lineId: string; status: string; takeId?: string; error?: string }> }>;
+    };
+    try {
+      const postJob = (path: string, init: RequestInit) => sessionFetch(`/api/v1/projects/${props.projectId}${path}`, {
+        ...init, signal: controller.signal, credentials: "same-origin", cache: "no-store",
+      });
+      const create = () => postJob("/dubbing-jobs", {
+        method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify({
+          idempotencyKey: jobId, confirmed: true,
+          lines: queue.map(entry => ({
+            lineId: entry.line.key, text: entry.line.text, voiceId: entry.settings.voiceId, speed: entry.settings.speed,
+            characterId: entry.line.speakerId, episodeId: entry.line.episodeId, shotId: entry.line.shotRevisionId,
+          })),
+        }),
+      });
+      const post = jobSent.current
+        ? postJob(`/dubbing-jobs/${jobId}/resume`, { method: "POST" }).then(async response => response.status === 404 ? create() : response)
+        : (jobSent.current = true, create());
+      const watch = (async () => {
+        while (!controller.signal.aborted && !settled) {
+          const job = await read().catch(() => null);
+          if (job) {
+            const doneCount = queue.filter(entry => job.lines.some(line => line.lineId === entry.line.key && (line.status === "done" || line.status === "skipped"))).length;
+            if (current.current === controller && !controller.signal.aborted) setProgress({
+              state: "running", queue, saved: doneCount, error: job.lines.find(line => line.status === "failed")?.error,
+            });
+            if (["done", "partial", "cancelled", "failed"].includes(job.status)) return job;
+          }
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        return null;
+      })();
+      const response = await post;
+      settled = true;
+      const posted = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(posted?.error?.message || "配音任务没有创建。");
+      const job = posted?.status && ["done", "partial", "cancelled", "failed"].includes(posted.status) ? posted : await watch;
+      if (job?.status === "done" || job?.status === "partial") {
+        for (const entry of queue) {
+          const line = job.lines.find((item: { lineId: string; status: string; takeId?: string }) => item.lineId === entry.line.key && item.status === "done" && item.takeId);
+          if (!line?.takeId) continue;
+          const audio = await sessionFetch(`/api/v1/projects/${props.projectId}/dubbing-takes/${line.takeId}`, {
+            method: "GET", credentials: "same-origin", cache: "no-store", headers: { Accept: "audio/wav" },
+          });
+          if (audio.ok) await latest.current.onGenerated(entry.line, await audio.blob());
+        }
+      }
+      if (current.current === controller) {
+        const doneCount = job ? queue.filter(entry => job.lines.some((line: { lineId: string; status: string }) => line.lineId === entry.line.key && (line.status === "done" || line.status === "skipped"))).length : saved;
+        setProgress({
+          state: job?.status === "done" ? "done" : job?.status === "cancelled" ? "stopped" : "failed",
+          queue, saved: doneCount, error: job?.lines?.find((line: { status: string; error?: string }) => line.status === "failed")?.error,
+        });
+        if (job?.status === "done") latest.current.onChanged?.();
+      }
+    } catch (error) {
+      if (current.current !== controller) return;
+      if (controller.signal.aborted) setProgress(previous => previous ? { ...previous, state: "stopped" } : previous);
+      else setProgress({ state: "failed", queue, saved, error: error instanceof Error ? error.message : "配音任务没有完成。" });
+    } finally {
+      if (current.current === controller) current.current = null;
+    }
+  }
+
   async function run() {
+    if (scope === "episode") return runEpisode();
     if (current.current || !props.available || saved >= queue.length || progress?.blocked) return;
     if (progress?.uncertain && !window.confirm("上次请求结果未知，百炼可能已计费。确认再次提交并承担可能的重复费用？")) return;
     const controller = new AbortController();
@@ -127,7 +218,8 @@ function GenerateDialog(props: Props) {
         if (changed()) throw new Error("台词、音色或录音已变化，请关闭后重新核对。");
         const { line, settings } = entry;
         submitted = !unsaved.current;
-        const blob = unsaved.current ?? await synthesizeBailian(props.projectId, {
+        const speak = latest.current.synthesize ?? (latest.current.local ? synthesizeDubbing : synthesizeBailian);
+        const blob = unsaved.current ?? await speak(props.projectId, {
           voiceId: settings.voiceId, text: line.text, speed: settings.speed, instruction: settings.instruction, confirmed: true,
         }, controller.signal);
         if (controller.signal.aborted) break;
@@ -203,11 +295,13 @@ function GenerateDialog(props: Props) {
         {done && <p>新录音已保存为候选版本，请试听后采用。</p>}
         {active && <p>停止后不会再提交后续台词。已提交的请求仍可能计费。</p>}
         {progress?.uncertain && <p className={styles.warning}>上次请求可能已计费，请先核对百炼账单。</p>}
-        {!active && !done && pending.length > 0 && !progress?.blocked && <div className={styles.quote}>
+        {!active && !done && pending.length > 0 && !progress?.blocked && (props.local
+          ? <p>本地 Kokoro 合成，不产生阿里云百炼语音费用。表演指导只保存在本机，不会传给合成器。</p>
+          : <div className={styles.quote}>
           <p className={styles.price}><span>台词共 {characters} 个计费字符</span><strong>预计费用 {bailianPriceLabel(characters)}</strong></p>
           <p>确认后将台词和表演指令发送至阿里云百炼。会员每句使用 1 次配音额度。</p>
           <p>{BAILIAN_PRICE_NOTE}</p>
-        </div>}
+        </div>)}
       </>}
       <footer className={styles.actions}>
         {active ? <button type="button" className="ui-button ui-button-secondary" disabled={progress?.state === "stopping"} onClick={stop}>停止生成</button>

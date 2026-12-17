@@ -45,9 +45,13 @@ describe("storage settings credential boundary", () => {
     const store = new StorageSettingsStore({ query } as never, workspace, Buffer.alloc(32, 7), config);
     expect((await store.resolve(key)).configuration).toEqual(config); expect(query).toHaveBeenCalledTimes(2);
     expect((await store.resolve(key.replace(".webm", ".bin"))).configuration).toEqual(config); expect(query).toHaveBeenCalledTimes(4);
+    const dubbing = `dubbing/${workspace}/${project}/${project}/${"c".repeat(64)}.wav`;
+    expect((await store.resolve(dubbing)).configuration).toEqual(config);
+    await expect(store.resolve(dubbing.replace(".wav", ".png"))).rejects.toThrow("STORAGE_OBJECT_KEY_INVALID");
+    await expect(store.resolve(dubbing.replace(workspace, project))).rejects.toThrow("STORAGE_OBJECT_KEY_INVALID");
     for (const invalid of [key.replace(workspace, project), key.replace("film-media/", "other/"), key.replace(`/${project}/`, "/../"), key.replace(".webm", ".html"), key + "/extra"]) {
       await expect(store.resolve(invalid)).rejects.toThrow("STORAGE_OBJECT_KEY_INVALID");
     }
-    expect(query).toHaveBeenCalledTimes(4);
+    expect(query).toHaveBeenCalledTimes(6);
   });
 });

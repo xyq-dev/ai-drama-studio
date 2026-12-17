@@ -544,7 +544,7 @@ export class AdminOpsStore {
         `a.workspace_id = ${sql.add(workspaceId)}::uuid`,
         "a.status = 'ACTIVE'",
         "a.review_status <> 'REJECTED'",
-        "a.source_kind <> 'UPLOAD'",
+        "a.source_kind IN ('PROVIDER', 'LOCAL_JOB')",
         kindSql,
       ];
       if (q) {
@@ -568,7 +568,7 @@ export class AdminOpsStore {
         `a.workspace_id = ${count.add(workspaceId)}::uuid`,
         "a.status = 'ACTIVE'",
         "a.review_status <> 'REJECTED'",
-        "a.source_kind <> 'UPLOAD'",
+        "a.source_kind IN ('PROVIDER', 'LOCAL_JOB')",
         kindSql,
       ];
       if (q) {
@@ -584,7 +584,7 @@ export class AdminOpsStore {
         SELECT DISTINCT p.id::text AS id, p.title
           FROM asset a
           JOIN project p ON p.id = a.project_id AND p.workspace_id = a.workspace_id
-         WHERE a.workspace_id = $1::uuid AND a.status = 'ACTIVE' AND a.review_status <> 'REJECTED' AND a.source_kind <> 'UPLOAD'
+         WHERE a.workspace_id = $1::uuid AND a.status = 'ACTIVE' AND a.review_status <> 'REJECTED' AND a.source_kind IN ('PROVIDER', 'LOCAL_JOB')
            AND a.kind IN ('IMAGE','AUDIO','VIDEO','COMPOSITE')
          ORDER BY p.title ASC
          LIMIT 100`, [workspaceId]);
@@ -608,7 +608,7 @@ export class AdminOpsStore {
           FROM asset a JOIN project p ON p.id=a.project_id AND p.workspace_id=a.workspace_id
           ${asset.joins}
          WHERE a.workspace_id = $1::uuid AND a.id = $2::uuid
-           AND a.status = 'ACTIVE' AND a.review_status <> 'REJECTED' AND a.source_kind <> 'UPLOAD'
+           AND a.status = 'ACTIVE' AND a.review_status <> 'REJECTED' AND a.source_kind IN ('PROVIDER', 'LOCAL_JOB')
            AND a.kind IN ('IMAGE','AUDIO','VIDEO','COMPOSITE')`, [workspaceId, id]);
       const row = result.rows[0];
       return row ? mapAsset(row) : null;

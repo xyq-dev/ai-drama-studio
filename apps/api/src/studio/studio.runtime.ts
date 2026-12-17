@@ -1,5 +1,5 @@
 import { Injectable, type OnModuleDestroy } from "@nestjs/common";
-import { isAbsolute } from "node:path";
+import { isAbsolute, dirname, join } from "node:path";
 import {
   JobPersistenceService,
   CharacterReferenceStore,
@@ -61,6 +61,11 @@ import { BailianTtsAdminService } from "../admin/bailian-tts-admin.service";
 import { BailianTtsVault } from "../admin/bailian-tts-vault";
 import { BailianSpeech } from "./bailian-speech";
 import { reserveBailianSpeech } from "./bailian-speech-budget";
+import { KokoroSpeech } from "./kokoro-speech";
+import { DubbingDirectorService } from "./dubbing-director.service";
+import { DubbingDirectorStore } from "./dubbing-director-store";
+import { DubbingLibrary } from "./dubbing-library";
+import { DubbingSqlStore } from "./dubbing-sql";
 import { VoiceComposeService } from "./voice-compose.service";
 import { AssetUploadService } from "./asset-upload.service";
 import { FilmProductionService } from "./film-production.service";
@@ -451,9 +456,34 @@ export class StudioRuntime implements OnModuleDestroy {
     const bailianTtsAdmin = admin ? new BailianTtsAdminService({
       vault: new BailianTtsVault(admin), env, loginEnabled: siteLoginValid, reserveFor,
     }) : null;
+    const kokoro = KokoroSpeech.fromEnv(env, siteLoginValid);
+    const director = new DubbingDirectorService({
+      store: DubbingDirectorStore.beside(admin?.path ?? null),
+      library: new DubbingLibrary(admin?.path ? join(dirname(admin.path), "dubbing-library") : null),
+      records: new DubbingSqlStore(pool, workspaceId, objectStore),
+      kokoro,
+      bailian: async () => {
+        try {
+          const view = bailianTtsAdmin ? await bailianTtsAdmin.view() : null;
+          if (!view) return { ready: false, reason: "阿里云百炼尚未配置。", keyConfigured: false, maxCallsPerDay: null, revision: null };
+          const ready = Boolean(view.enabled && view.keyConfigured && view.verification === "passed");
+          const reason = ready ? null : !view.keyConfigured ? "尚未配置百炼密钥。" : view.verification !== "passed" ? "百炼试音尚未通过。" : "百炼配音未启用。";
+          return { ready, reason, keyConfigured: view.keyConfigured, maxCallsPerDay: view.maxCallsPerDay, revision: view.revision };
+        } catch {
+          return { ready: false, reason: "百炼配置暂时无法读取。", keyConfigured: false, maxCallsPerDay: null, revision: null };
+        }
+      },
+      textBinding: async () => {
+        const binding = featureConfig ? await featureConfig.readBinding("writing") : null;
+        if (!binding || binding.modelUnavailable || !binding.secret) return null;
+        if (binding.vendor !== "deepseek" && binding.vendor !== "ff-api") return null;
+        return { provider: binding.vendor, model: binding.model, apiKey: binding.secret };
+      },
+    });
     const speech = new SpeechService({ workspaceId, store: speechStore, batchStore: new PostgresSpeechBatchStore(pool, jobs),
       bailian: bailianTtsAdmin ? BailianSpeech.dynamic(() => bailianTtsAdmin.runtime(), reserveFor)
-        : BailianSpeech.fromEnv(env, siteLoginValid, reserveFor(env.BAILIAN_TTS_MAX_CALLS_PER_DAY ?? 100)), generation: null });
+        : BailianSpeech.fromEnv(env, siteLoginValid, reserveFor(env.BAILIAN_TTS_MAX_CALLS_PER_DAY ?? 100)),
+      director, generation: null });
     const voiceCompose = new VoiceComposeService({ workspaceId,
       enabled: realComposeAllowed && env.M4_LOCAL_COMPOSE_ENABLED && Boolean(composeObjectDir), jobs,
       store: new PostgresVoiceComposeStore(pool, jobs), speech: speechStore });

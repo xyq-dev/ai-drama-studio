@@ -62,8 +62,18 @@ describe("dubbing generation dialog", () => {
     expect(props.onClose).toHaveBeenCalledOnce();
   });
 
-  it("deduplicates within the episode, excludes recorded or unusable lines, waits for storage before sending the next", async () => {
+  it("creates one server task for the episode and saves each recording before the next download", async () => {
     const props = fixture(), storage = defer<void>();
+    const calls: string[] = [];
+    const job = { status: "done", lines: [
+      { lineId: "1", status: "done", takeId: "take-1" },
+      { lineId: "2", status: "done", takeId: "take-2" },
+    ] };
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      if (String(url).includes("/dubbing-takes/")) return new Response(wav, { status: 200, headers: { "Content-Type": "audio/wav" } });
+      return new Response(JSON.stringify(job), { status: 200, headers: { "Content-Type": "application/json" } });
+    }));
     props.lines.push(other, { ...cue("3"), episodeId: "other" }, { ...cue("4"), assetId: "asset", status: "ready" },
       cue("5"), cue("6"), { ...cue("7"), status: "generating" }, { ...cue("8"), text: "长".repeat(161) });
     props.settings.mockImplementation(item => ({ ...option, voiceId: item.key === "5" ? "" : option.voiceId, hasAudio: item.key === "6" }));
@@ -77,35 +87,47 @@ describe("dubbing generation dialog", () => {
     expect(synth).not.toHaveBeenCalled();
     click("开始生成 2 句");
     await waitFor(() => expect(props.onGenerated).toHaveBeenCalledOnce());
-    expect(synth).toHaveBeenCalledOnce();
+    expect(calls.filter(call => call.startsWith("POST") && call.endsWith("/dubbing-jobs"))).toHaveLength(1);
     expect(button("仅本句").disabled).toBe(true);
     await act(async () => storage.resolve());
     await screen.findByText("已保存 2 / 2 句");
     expect(props.onGenerated.mock.calls.map(([item]) => item.key)).toEqual(["1", "2"]);
     expect(props.onChanged).toHaveBeenCalledOnce();
+    expect(synth).not.toHaveBeenCalled();
   });
 
-  it("aborts on stop, discards a late response, and resumes only unsaved lines", async () => {
-    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
-    vi.stubGlobal("confirm", confirm);
-    const props = fixture(), pending = defer<Blob>();
-    synth.mockResolvedValueOnce(wav).mockImplementationOnce(() => pending.promise);
+  it("cancels the server task and resumes it without creating another", async () => {
+    const props = fixture();
+    const calls: string[] = [];
+    let release: (() => void) | undefined;
+    const done = { status: "done", lines: [
+      { lineId: "1", status: "done", takeId: "take-1" },
+      { lineId: "2", status: "done", takeId: "take-2" },
+    ] };
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      calls.push(`${method} ${url}`);
+      if (method === "POST" && String(url).endsWith("/dubbing-jobs")) {
+        await new Promise<void>(resolve => { release = resolve; });
+        return new Response(JSON.stringify({ status: "cancelled", lines: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (String(url).endsWith("/cancel")) { release?.(); return new Response("{}", { status: 200 }); }
+      if (method === "POST" && String(url).endsWith("/resume")) return new Response(JSON.stringify(done), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (String(url).includes("/dubbing-takes/")) return new Response(wav, { status: 200, headers: { "Content-Type": "audio/wav" } });
+      return new Response(JSON.stringify({ status: "running", lines: [{ lineId: "1", status: "pending" }, { lineId: "2", status: "pending" }] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }));
     render(<DubbingGenerate {...props} />);
     click("本集缺音");
     click("开始生成 2 句");
-    await waitFor(() => expect(synth).toHaveBeenCalledTimes(2));
+    await screen.findByText("已保存 0 / 2 句");
     click("停止生成");
-    expect(synth.mock.calls[1]![2]?.aborted).toBe(true);
-    await act(async () => pending.resolve(wav));
     await screen.findByText("已停止");
-    expect(props.onGenerated).toHaveBeenCalledOnce();
-    click("继续生成 1 句");
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("重复费用"));
-    expect(synth).toHaveBeenCalledTimes(2);
-    click("继续生成 1 句");
+    expect(calls.some(call => call.includes("/cancel"))).toBe(true);
+    click("继续生成 2 句");
     await screen.findByText("生成完成");
-    expect(synth.mock.calls.map(([, input]) => "text" in input && input.text)).toEqual(["台词1", "台词2", "台词2"]);
-    expect(props.onGenerated).toHaveBeenCalledTimes(2);
+    expect(calls.filter(call => call.startsWith("POST") && call.endsWith("/dubbing-jobs"))).toHaveLength(1);
+    expect(calls.filter(call => call.endsWith("/resume"))).toHaveLength(1);
+    expect(synth).not.toHaveBeenCalled();
   });
 
   it("stops on failed inference, awaits explicit retry and retries persistence using the same blob", async () => {

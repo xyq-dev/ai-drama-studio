@@ -2,7 +2,7 @@
 
 [工作台与验收截图](design/dubbing-director/README.md) · [HTTP 接口](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-http-api) · [音色列表](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-voice-list) · [模型价格](https://help.aliyun.com/zh/model-studio/model-pricing)
 
-新录音统一使用北京地域的 `qwen-audio-3.1-tts-plus`。Kokoro 脚本、本地合成接口及加载配置已移除。无需下载模型或安装配音 Python 环境。原有 A/B 录音仍可试听、采用和导出。旧音色不会自动映射到新音色，生成前请重新选声。该接入只用于配音工作台，编剧、旧媒体任务、自动成片和其他渠道的开关与权限不变。
+新录音在百炼引擎下使用北京地域的 `qwen-audio-3.1-tts-plus`。Kokoro 作为另一路本地引擎保留，见 `docs/LOCAL_SPEECH.md`；未在进程环境启用时不会参与合成，本地失败也不会改调百炼。原有 A/B 录音仍可试听、采用和导出。旧音色不会自动映射到新音色，生成前请重新选声。该接入只用于配音，编剧、旧媒体任务、自动成片和其他渠道的开关与权限不变。
 
 ## 后台接入
 

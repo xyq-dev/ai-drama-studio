@@ -6,6 +6,10 @@ export function draftKey(account: string, project: string, episode: string) {
   if (!account || !project || !episode) throw new Error("无法确认本集归属，未读取本机录音。");
   return JSON.stringify([account, project, episode]);
 }
+export function memoryKey(account: string, project: string) {
+  if (!account || !project) throw new Error("无法确认作品归属，未读取角色音色。");
+  return JSON.stringify(["voices", account, project]);
+}
 export async function accessDraft(key: string, next?: DubbingDraft): Promise<DubbingDraft> {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const open = indexedDB.open("hongguo-dubbing-v1", 1);
