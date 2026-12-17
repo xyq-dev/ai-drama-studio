@@ -71,7 +71,9 @@ it("adds the platform-admin row, checks drafts without saving or charging, then 
   const calls = install(() => json(initial), path => path === "/check" ? json({ connected: true }) : json(configured));
   render(<AiModelCatalog />);
   const row = (await screen.findByText("阿里云百炼")).closest("li")!;
+  await within(row).findByText("待配置");
   const trigger = within(row).getByRole("button", { name: "接入设置" });
+  expect((trigger as HTMLButtonElement).disabled).toBe(false);
   trigger.focus();
   fireEvent.click(trigger);
   await screen.findByRole("dialog", { name: "百炼接入设置" });
