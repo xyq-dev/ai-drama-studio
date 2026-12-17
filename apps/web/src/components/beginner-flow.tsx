@@ -115,6 +115,40 @@ function castLabel(problem: CastProblem): string {
   return `${problem.kind === "character" ? "角色" : "场地"} · ${problem.entity.name ?? problem.entity.entityId.slice(0, 8)} · ${STEP_STATE_TEXT[problem.state]}`;
 }
 
+/** The director opens a shot, not a script. Only offer it for a current shot with dialogue in this episode. */
+function ScriptHandoff({ projectId, episodeId, planHref }: { projectId: string; episodeId: string; planHref: string }) {
+  const [shot, setShot] = useState<string | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const reader = { get: <T,>(path: string) => client.get<T>(path, { signal: controller.signal }) };
+    const path = `/projects/${projectId}/episodes/${episodeId}/scenes`;
+    type Shot = Aggregate & { storyboard?: { dialogue?: string | null } };
+    const withDialogue = (item: Shot) => !!item.currentRevisionId && item.currentRevision?.freshnessStatus === "CURRENT"
+      && !!item.storyboard?.dialogue?.trim();
+    async function findDialogue() {
+      const scenes = await readPages<Aggregate>(reader, path);
+      for (const scene of scenes.items) {
+        if (controller.signal.aborted) return;
+        if (!scene.entityId || scene.currentRevision?.freshnessStatus !== "CURRENT") continue;
+        const shots = await readPages<Shot>(reader, path + "/" + scene.entityId + "/shots?view=storyboard",
+          items => items.some(withDialogue));
+        const revision = shots.items.find(withDialogue)?.currentRevisionId;
+        if (revision && !controller.signal.aborted) {
+          setShot(revision);
+          return;
+        }
+      }
+    }
+    void findDialogue();
+    return () => controller.abort();
+  }, [projectId, episodeId]);
+  return <>
+    <a className={shot ? "quick-save" : "ui-button ui-button-primary"} href={planHref}>从定稿制作分镜</a>
+    {shot && <a className="ui-button ui-button-primary"
+      href={`/projects/${projectId}/board?view=dubbing&shot=${encodeURIComponent(shot)}`}>去配音</a>}
+  </>;
+}
+
 function StatePill({ state }: { state: StepState }) {
   const tone = state === "done" ? "bg-[#E8F3EA] text-[#1F6B33]"
     : state === "needs_attention" || state === "source_updated" ? "bg-[#FBE7E4] text-[#9E2A27]"
@@ -620,13 +654,13 @@ export function BeginnerFlow({ projectId }: { projectId: string }) {
                 {(!quick || episodeNumbers(facts).length > 1) && <EpisodeTabs numbers={episodeNumbers(facts)} label="选择剧集" value={episodeNo} onChange={selectEpisode}
                   state={(no) => scriptState(episodes.find((item) => item.episodeNo === no))} />}
                 {!quick && assistantPanel}
-                {!textOnly && episode?.approvedScriptRevisionId && scriptState(episode) === "done" && (
-                  <a className="inline-flex min-h-11 items-center rounded-[12px] border bg-white px-4" href={storyboardPlanHref(projectId, episode.episodeNo, episode.approvedScriptRevisionId)}>
-                    从定稿制作分镜
-                  </a>
-                )}
                 {textOnly && <p className="text-[15px] text-[#5F5D66]">审核只针对当前展示的这一集、这一个版本；其他集要分别打开检查。系列作品只做文本：剧本不会拆成场景或镜头。</p>}
-                <ScriptPane quick={quick ? { stale: base.refreshFailed } : undefined} projectId={projectId} projectVersion={project.version} episodeCount={episodeNumbers(facts).length} episode={episode}
+                <ScriptPane quick={quick ? { stale: base.refreshFailed,
+                  finalActions: episode?.approvedScriptRevisionId && scriptState(episode) === "done"
+                    ? <ScriptHandoff key={`${projectId}:${episode.id}:${episode.approvedScriptRevisionId}:${episode.rowVersion}`}
+                      projectId={projectId} episodeId={episode.id}
+                      planHref={storyboardPlanHref(projectId, episode.episodeNo, episode.approvedScriptRevisionId)} /> : null,
+                } : undefined} projectId={projectId} projectVersion={project.version} episodeCount={episodeNumbers(facts).length} episode={episode}
                   storyCurrent={currentStoryRevision(stories?.items ?? [])} premise={project.premise} refreshEpoch={refreshEpoch}
                   onSaved={base.reloadAfterWrite} onStatus={onStatus} textOnly={textOnly}
                   onOpenScene={(id) => {

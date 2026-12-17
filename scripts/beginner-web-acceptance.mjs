@@ -543,7 +543,29 @@ async function main() {
       const save = page.waitForResponse((response) => response.request().method() === "POST" && response.url().includes("/scripts"));
       await page.getByRole("button", { name: "本集定稿", exact: true }).click();
       if ((await save).status() !== 201) throw new Error("script save failed");
-      await page.getByRole("link", { name: "去配音", exact: true }).waitFor();
+      await page.getByRole("link", { name: "从定稿制作分镜", exact: true }).waitFor();
+      if (await page.getByRole("link", { name: "去配音", exact: true }).count()) throw new Error("empty dubbing destination");
+      // Opening trial reading may read the catalog. No text should be submitted to a provider.
+      const speechRequests = [];
+      const trackSpeech = request => {
+        if (request.url().endsWith("/bailian-speech")) speechRequests.push(request.method());
+      };
+      page.on("request", trackSpeech);
+      const body = page.getByRole("textbox", { name: "正文", exact: true });
+      const sample = await body.evaluate(field => {
+        const text = field.value.split("\n").find(line => line.trim())?.trim().slice(0, 8);
+        if (!text) throw new Error("empty script after finalization");
+        const start = field.value.indexOf(text);
+        field.setSelectionRange(start, start + text.length);
+        return text;
+      });
+      await page.getByRole("button", { name: "单句试音", exact: true }).click();
+      if (await page.getByLabel("试音台词").inputValue() !== sample) throw new Error("trial reading lost the selected line");
+      await shot("02b-trial-reading-1440");
+      await page.getByRole("region", { name: "单句试音" }).getByRole("button", { name: "收起", exact: true }).click();
+      page.off("request", trackSpeech);
+      if (speechRequests.join() !== "GET") throw new Error("trial reading made unexpected requests: " + speechRequests);
+      evidence.checks.trialReading = { requests: speechRequests, selectionPreserved: true };
       if (await inspectColumns().count()) throw new Error("script review column visible in the simple editor");
       await page.getByRole("tab", { name: /第 1 集 · ✓ 已完成/ }).waitFor();
       // Issue #52 item 1: with episode 1 done in place, the primary action goes to the episode that needs a script.

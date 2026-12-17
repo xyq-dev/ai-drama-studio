@@ -200,7 +200,7 @@ describe("beginner flow", () => {
     await act(async () => { release(); });
     expect((await screen.findByLabelText("正文") as HTMLTextAreaElement).value).toBe(saved);
     expect(screen.queryByText(/第 1 版 · .*当前/)).toBeNull();
-    expect(screen.getByRole("link", { name: "去配音" }).getAttribute("href")).toBe(`/projects/${P1}/board?view=dubbing`);
+    expect(screen.queryByRole("link", { name: "去配音" })).toBeNull();
     expect(screen.getByText("保存状态：没有未保存的修改")).toBeTruthy();
     expect(screen.getByRole("link", { name: "从定稿制作分镜" }).getAttribute("href"))
       .toBe(`/projects/${P1}?focus=script&episode=1&fromScript=script-1#storyboard-plan`);
@@ -324,7 +324,31 @@ describe("beginner flow", () => {
     expect(calls.every(call => call.startsWith("GET "))).toBe(true);
   });
 
-  it("saves and finalizes only the active episode, then offers dubbing", async () => {
+  it("opens dubbing on this episode's first current dialogue and ignores silent or stale shots", async () => {
+    window.history.replaceState(null, "", `/projects/${P1}/create?step=script`);
+    install({ [P1]: { title: "夜班", story: story("APPROVED"), episodes: [episode(1, null), episode(2, "APPROVED")] } });
+    const read = globalThis.fetch;
+    const episodePath = `/api/v1/projects/${P1}/episodes/episode-2`;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path === episodePath + "/scripts") return json({ items: [{ ...story("APPROVED"), id: "script-2",
+        sourceStoryRevisionId: "story-1" }], nextCursor: null });
+      if (path.startsWith(episodePath + "/scenes?")) return json({ items: [aggregate("s", "APPROVED")], nextCursor: null });
+      if (path.startsWith(episodePath + "/scenes/s/shots?view=storyboard")) return json({ items: [
+        { ...aggregate("silent", "APPROVED"), storyboard: { dialogue: "  " } },
+        { ...aggregate("old", "APPROVED", { freshness: "STALE" }), storyboard: { dialogue: "旧台词" } },
+        { ...aggregate("next", "APPROVED"), storyboard: { dialogue: "你终于回来了。" } },
+      ], nextCursor: null });
+      return read(path, init);
+    });
+    render(<BeginnerFlow projectId={P1} />);
+    fireEvent.click(await screen.findByRole("tab", { name: /第 2 集/ }));
+    expect((await screen.findByRole("link", { name: "去配音" })).getAttribute("href"))
+      .toBe(`/projects/${P1}/board?view=dubbing&shot=next-r`);
+    fireEvent.click(screen.getByRole("tab", { name: /第 1 集/ }));
+    expect(screen.queryByRole("link", { name: "去配音" })).toBeNull();
+  });
+
+  it("finalizes only the active episode and keeps trial reading available before any shots exist", async () => {
     const world: World = { title: "夜班", story: story("APPROVED"), episodes: [episode(1, null)], project: { episodeCount: 1 } };
     install({ [P1]: world });
     const read = globalThis.fetch;
@@ -350,7 +374,9 @@ describe("beginner flow", () => {
     render(<BeginnerFlow projectId={P1} />);
     fireEvent.change(await screen.findByLabelText("正文"), { target: { value: text } });
     fireEvent.click(screen.getByRole("button", { name: "本集定稿" }));
-    await screen.findByRole("link", { name: "去配音" });
+    await screen.findByRole("link", { name: "从定稿制作分镜" });
+    expect(screen.queryByRole("link", { name: "去配音" })).toBeNull();
+    expect(screen.getByRole("button", { name: "单句试音" })).toBeTruthy();
     expect(writes).toEqual([[scriptPath, "1", text], [scriptPath + "/script-1/review", "2", "IN_REVIEW"],
       [scriptPath + "/script-1/review", "3", "APPROVED"]]);
     expect((screen.getByLabelText("正文") as HTMLTextAreaElement).value).toBe(text);

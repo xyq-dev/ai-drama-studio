@@ -107,11 +107,11 @@ export function LineAudition({ projectId, initial, onClose, onBusy, disabled }: 
   return <section className="quick-audition" aria-label="单句试音">
     <header><strong>单句试音</strong>
       <button type="button" onClick={onClose} disabled={busy}>收起</button></header>
-    {(voices.length > 0 || local) && <div className="quick-line">
+    <div className="quick-line">
       <input aria-label="试音台词" placeholder="输入一句台词" disabled={busy} value={text} onChange={e => setText(e.target.value)} />
       {local && <button className="ui-button ui-button-secondary" type="button" onClick={listen}
         disabled={disabled || busy || !text.trim()}>本机朗读 · 免费</button>}
-    </div>}
+    </div>
     {localError && <p role="status">{localError}</p>}
     {voices.length > 0 && <>
       <div className="quick-line">

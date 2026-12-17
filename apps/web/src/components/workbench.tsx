@@ -446,6 +446,7 @@ interface QuickWriting {
   stale: boolean;
   onNext?: () => void;
   placeScripts?: () => Promise<void>;
+  finalActions?: ReactNode;
 }
 
 export function StoryPane(props: {
@@ -1330,7 +1331,7 @@ function ContentEditor(props: {
     !["DRAFT", "IN_REVIEW"].includes(props.current.reviewStatus));
   const readyToConfirm = !!quick && !blocked && !quick.stale && !shownConflict && !props.extra &&
     !restricted && !!text.trim() && validBody && props.assistant?.loaded && (!structured || !dirty);
-  const actionLabel = approved ? (story ? "打开剧本" : "去配音")
+  const actionLabel = approved ? "打开剧本"
     : story ? (canPlace ? "确认故事并写入剧本" : "确认故事，写剧本") : "本集定稿";
 
   async function finish() {
@@ -1499,7 +1500,7 @@ function ContentEditor(props: {
             <button type="button" className="quick-save" disabled={blocked} onClick={() => updateText(props.assistant!.premise)}>填入作品简介</button>}
           {dirty && !structured && !shownConflict && <button type="button" className="quick-save" disabled={blocked || quick.stale || !!props.extra || !text.trim()}
             onClick={() => void pending.run(() => save(false))}>保存草稿</button>}
-          {approved && !story && readyToConfirm ? <a className="ui-button ui-button-primary" href={`/projects/${props.projectId}/board?view=dubbing`}>去配音</a>
+          {approved && !story ? readyToConfirm && quick.finalActions
             : !(approved && story && !quick.onNext) && <button type="button" className="ui-button ui-button-primary"
               disabled={!readyToConfirm} onClick={() => approved ? quick.onNext?.() : void pending.run(finish)}>
               {pending.busy ? "处理中…" : actionLabel}</button>}
