@@ -23,6 +23,12 @@ describe("loadApiEnv", () => {
     const active = loadApiEnv({ ...valid, ...flags });
     expect(active).toMatchObject({ ...flags, BAILIAN_TTS_ENABLED: true, BAILIAN_TTS_ALLOW_PRODUCTION: true, BAILIAN_TTS_MAX_CALLS_PER_DAY: 25 });
     expect(active.REAL_MEDIA_ENV).toBeUndefined();
+    expect(loadApiEnv(valid, { LOCAL_SPEECH_ENABLED: "true", LOCAL_SPEECH_PYTHON: "/tmp/python", LOCAL_SPEECH_MODEL_DIR: "/tmp/model" }).LOCAL_SPEECH_ENABLED).toBe(false);
+    expect(loadApiEnv(valid, { LOCAL_SPEECH_ENABLED: "true" }).LOCAL_SPEECH_PYTHON).toBeUndefined();
+    const local = loadApiEnv({ ...valid, LOCAL_SPEECH_ENABLED: "true", LOCAL_SPEECH_PYTHON: "/opt/hongguo/local-speech-v1_1/venv/bin/python", LOCAL_SPEECH_MODEL_DIR: "/opt/hongguo/local-speech-v1_1/kokoro-multi-lang-v1_1" });
+    expect(local.LOCAL_SPEECH_ENABLED).toBe(true);
+    expect(local.LOCAL_SPEECH_PYTHON).toContain("python");
+    expect(() => loadApiEnv({ ...valid, LOCAL_SPEECH_ENABLED: "yes" })).toThrow(/LOCAL_SPEECH_ENABLED/);
     expect(() => loadApiEnv({ ...valid, BAILIAN_TTS_ENABLED: "on" })).toThrow(/BAILIAN_TTS_ENABLED/);
     for (const limit of ["0", "-1", "10001", "1.5", "NaN"]) {
       expect(() => loadApiEnv({ ...valid, BAILIAN_TTS_MAX_CALLS_PER_DAY: limit })).toThrow(/BAILIAN_TTS_MAX_CALLS_PER_DAY/);

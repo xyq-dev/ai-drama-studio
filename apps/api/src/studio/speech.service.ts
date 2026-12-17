@@ -7,9 +7,10 @@ import type { StudioContext } from "./studio.service";
 import { SpeechBatchService } from "./speech-batch.service";
 import { actorIdForAccess, ownerAccountFilter } from "../auth/creator-access";
 import { BailianSpeech } from "./bailian-speech";
+import type { DubbingDirectorService } from "./dubbing-director.service";
 
-export interface SpeechServiceDependencies { bailian?: BailianSpeech; workspaceId: string; store: SpeechPersistence; generation: SpeechGenerationPort | null; batchStore?: SpeechBatchPersistence }
-export interface SpeechResult { status: number; body: unknown }
+export interface SpeechServiceDependencies { bailian?: BailianSpeech; director?: DubbingDirectorService; workspaceId: string; store: SpeechPersistence; generation: SpeechGenerationPort | null; batchStore?: SpeechBatchPersistence }
+export interface SpeechResult { status: number; body: unknown; headers?: Record<string, string> }
 const ERRORS: Record<string, { status: number; message: string }> = {
   SPEECH_DISABLED: { status: 409, message: "配音服务暂未启用，请联系管理员。这是服务尚未配置，不是这次任务失败，配置完成前请不要反复点击生成配音。" },
   SPEECH_PROVIDER_NOT_CONFIGURED: { status: 409, message: "配音服务暂未启用，请联系管理员。这是服务尚未配置，不是这次任务失败，配置完成前请不要反复点击生成配音。" },
@@ -88,6 +89,7 @@ function body<T>(schema: z.ZodType<T>, value: unknown, maximumBytes = SPEECH_MAX
 /** Keep creator dubbing independent from the legacy media jobs and bindings. */
 export class SpeechService {
   constructor(private readonly deps: SpeechServiceDependencies) {}
+  get director(): DubbingDirectorService | null { return this.deps.director ?? null; }
   // The director uses the project owner scope even if legacy media tables are absent.
   private bailianRequest(projectId: string, work: (engine: BailianSpeech, accountId: string) => Promise<SpeechResult>) {
     return this.access(async () => {
@@ -102,6 +104,63 @@ export class SpeechService {
   }
   bailianGenerate(projectId: string, raw: unknown, key?: string, signal?: AbortSignal) {
     return this.bailianRequest(projectId, (engine) => engine.generate(raw, { projectId, actorId: actorIdForAccess(), key }, signal));
+  }
+  dubbingStudio(projectId: string) {
+    return this.bailianRequest(projectId, (_engine, accountId) => this.directorCall(api => api.studio(accountId)));
+  }
+  dubbingAnalyze(projectId: string, raw: unknown, signal?: AbortSignal) {
+    return this.bailianRequest(projectId, () => this.directorCall(api => api.analyze(raw, signal)));
+  }
+  kokoroGenerate(projectId: string, raw: unknown, signal?: AbortSignal) {
+    return this.bailianRequest(projectId, () => this.directorCall(api => api.synthesize(raw, signal)));
+  }
+  dubbingSpeak(projectId: string, raw: unknown, key: string | undefined, signal?: AbortSignal) {
+    const payload = raw && typeof raw === "object" ? { ...raw, idempotencyKey: key } : raw;
+    return this.bailianRequest(projectId, (engine, accountId) => this.directorCall(api => api.routeSpeech(payload, signal, (body, next) => engine.generate(body, {
+      projectId, actorId: actorIdForAccess(), key,
+    }, next), undefined, { accountId, projectId })));
+  }
+  dubbingVoices(projectId: string) {
+    return this.bailianRequest(projectId, (_engine, accountId) => this.directorCall(api => api.listVoices(accountId, projectId)));
+  }
+  saveDubbingVoice(projectId: string, raw: unknown) {
+    return this.bailianRequest(projectId, (_engine, accountId) => this.directorCall(api => api.saveVoice(accountId, projectId, raw)));
+  }
+  dubbingTakes(projectId: string) {
+    return this.bailianRequest(projectId, (_engine, accountId) => this.directorCall(api => api.listTakes(accountId, projectId)));
+  }
+  dubbingJobs(projectId: string) {
+    return this.bailianRequest(projectId, (_engine, accountId) => this.directorCall(api => api.listJobs(accountId, projectId)));
+  }
+  dubbingExport(projectId: string, episodeId?: string) {
+    return this.bailianRequest(projectId, () => this.directorCall(api => api.exportArchive(projectId, episodeId)));
+  }
+  adoptDubbingTake(projectId: string, raw: unknown, wav?: Buffer) {
+    return this.bailianRequest(projectId, (_engine, accountId) => this.directorCall(api => api.adoptTake(accountId, projectId, raw, wav)));
+  }
+  dubbingTake(projectId: string, takeId: string) {
+    return this.bailianRequest(projectId, (_engine, accountId) => this.directorCall(api => api.readTake(accountId, projectId, takeId)));
+  }
+  dubbingJob(projectId: string, raw: unknown, signal?: AbortSignal) {
+    return this.bailianRequest(projectId, (engine, accountId) => this.directorCall(api => api.createJob(accountId, projectId, raw, signal, (body, next, key) => engine.generate(body, {
+      projectId, actorId: actorIdForAccess(), key,
+    }, next))));
+  }
+  readDubbingJob(projectId: string, jobId: string) {
+    return this.bailianRequest(projectId, (_engine, accountId) => this.directorCall(api => api.readJob(accountId, projectId, jobId)));
+  }
+  cancelDubbingJob(projectId: string, jobId: string) {
+    return this.bailianRequest(projectId, (_engine, accountId) => this.directorCall(api => api.cancelJob(accountId, projectId, jobId)));
+  }
+  resumeDubbingJob(projectId: string, jobId: string, signal?: AbortSignal, confirmed = false) {
+    return this.bailianRequest(projectId, (engine, accountId) => this.directorCall(api => api.resumeJob(accountId, projectId, jobId, signal, (body, next, key) => engine.generate(body, {
+      projectId, actorId: actorIdForAccess(), key,
+    }, next), confirmed)));
+  }
+  private directorCall(work: (api: DubbingDirectorService) => Promise<SpeechResult>) {
+    const api = this.deps.director;
+    if (!api) return Promise.resolve({ status: 503, body: { error: { code: "DUBBING_DIRECTOR_UNAVAILABLE", message: "配音导演尚未配置。" } } });
+    return work(api);
   }
   private batch(): SpeechBatchService {
     if (!this.deps.batchStore) throw new PersistenceError("SPEECH_BATCH_STORAGE_UNAVAILABLE", "Batch store is not configured");

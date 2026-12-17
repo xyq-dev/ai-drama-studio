@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { parseMigrateArgs } from "./migrate-cli";
 import {
   ADMIN_WORK_ACTIONS_MIGRATION,
+  DUBBING_ARCHIVE_MIGRATION,
   FF_API_WRITING_MIGRATION,
   FILM_PRODUCTION_MIGRATION,
   FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION,
@@ -64,12 +65,13 @@ describe("the provider migration", () => {
   it("sorts after every migration it requires and after the script breakdown, and requires exactly the seven base ones", async () => {
     const names = (await readdir(REAL_DIRECTORY, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
     expect(names.slice(0, 7)).toEqual([...BASE_MIGRATIONS]);
-    expect(names).toEqual([...BASE_MIGRATIONS, BREAKDOWN, WRITING_PROVIDER_MIGRATION, CANDIDATE, DEEPSEEK, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION]);
+    expect(names).toEqual([...BASE_MIGRATIONS, BREAKDOWN, WRITING_PROVIDER_MIGRATION, CANDIDATE, DEEPSEEK, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive"]);
     expect(GUARDED_SINGLE_MIGRATIONS).toEqual({ [WRITING_PROVIDER_MIGRATION]: BASE_MIGRATIONS, [CANDIDATE]: BASE_MIGRATIONS,
       [DEEPSEEK]: [...BASE_MIGRATIONS, CANDIDATE], [AUTO]: BASE_MIGRATIONS, [SERIES]: BASE_MIGRATIONS,
       [CREATOR]: BASE_MIGRATIONS, [UPLOAD]: BASE_MIGRATIONS, [STAFF]: [...BASE_MIGRATIONS, CREATOR],
       [FF_API_WRITING_MIGRATION]: [...BASE_MIGRATIONS, WRITING_PROVIDER_MIGRATION],
       [BAILIAN_WRITING_MIGRATION]: [...BASE_MIGRATIONS, WRITING_PROVIDER_MIGRATION, AUTO_CREATION_MIGRATION, FF_API_WRITING_MIGRATION],
+      [DUBBING_ARCHIVE_MIGRATION]: BASE_MIGRATIONS,
       [ADMIN]: [...BASE_MIGRATIONS, CANDIDATE, AUTO, SERIES, CREATOR, STAFF],
       [FILM_PRODUCTION_MIGRATION]: BASE_MIGRATIONS, [FILM_MEDIA_UPLOAD_MIGRATION]: [...BASE_MIGRATIONS, FILM_PRODUCTION_MIGRATION] });
     expect(BASE_MIGRATIONS).not.toContain(BREAKDOWN);
@@ -113,7 +115,7 @@ describe("guarded single migration", () => {
   it("on a base-seven database applies only the provider migration and leaves the breakdown pending", async () => {
     const db = ledger(await realLedger(BASE_MIGRATIONS));
     const result = await runMigrations(db.pool, REAL_DIRECTORY, { only });
-    expect(result).toEqual({ applied: [WRITING_PROVIDER_MIGRATION], alreadyApplied: [], leftPending: [BREAKDOWN, CANDIDATE, DEEPSEEK, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION] });
+    expect(result).toEqual({ applied: [WRITING_PROVIDER_MIGRATION], alreadyApplied: [], leftPending: [BREAKDOWN, CANDIDATE, DEEPSEEK, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive"] });
     expect(db.recorded.map((row) => row.name)).toEqual([...BASE_MIGRATIONS, WRITING_PROVIDER_MIGRATION]);
     const providerSql = await readFile(join(REAL_DIRECTORY, WRITING_PROVIDER_MIGRATION, "migration.sql"), "utf8");
     const breakdownSql = await readFile(join(REAL_DIRECTORY, BREAKDOWN, "migration.sql"), "utf8");
@@ -130,29 +132,29 @@ describe("guarded single migration", () => {
 
   it("on a database that already has the breakdown applies the same migration and nothing else", async () => {
     const db = ledger(await realLedger([...BASE_MIGRATIONS, BREAKDOWN]));
-    expect(await runMigrations(db.pool, REAL_DIRECTORY, { only })).toEqual({ applied: [WRITING_PROVIDER_MIGRATION], alreadyApplied: [], leftPending: [CANDIDATE, DEEPSEEK, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION] });
+    expect(await runMigrations(db.pool, REAL_DIRECTORY, { only })).toEqual({ applied: [WRITING_PROVIDER_MIGRATION], alreadyApplied: [], leftPending: [CANDIDATE, DEEPSEEK, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive"] });
   });
 
   it("is idempotent: a second run applies nothing", async () => {
     const db = ledger(await realLedger(BASE_MIGRATIONS));
     await runMigrations(db.pool, REAL_DIRECTORY, { only });
     const statementsAfterFirst = db.statements.length;
-    expect(await runMigrations(db.pool, REAL_DIRECTORY, { only })).toEqual({ applied: [], alreadyApplied: [WRITING_PROVIDER_MIGRATION], leftPending: [BREAKDOWN, CANDIDATE, DEEPSEEK, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION] });
+    expect(await runMigrations(db.pool, REAL_DIRECTORY, { only })).toEqual({ applied: [], alreadyApplied: [WRITING_PROVIDER_MIGRATION], leftPending: [BREAKDOWN, CANDIDATE, DEEPSEEK, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive"] });
     expect(db.statements.slice(statementsAfterFirst).some((sql) => sql === "BEGIN")).toBe(false);
   });
 
   it("a later default run still applies the breakdown after it, and nothing twice", async () => {
     const db = ledger(await realLedger(BASE_MIGRATIONS));
     await runMigrations(db.pool, REAL_DIRECTORY, { only });
-    expect(await runMigrations(db.pool, REAL_DIRECTORY)).toEqual({ applied: [BREAKDOWN, CANDIDATE, DEEPSEEK, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION], alreadyApplied: [...BASE_MIGRATIONS, WRITING_PROVIDER_MIGRATION] });
+    expect(await runMigrations(db.pool, REAL_DIRECTORY)).toEqual({ applied: [BREAKDOWN, CANDIDATE, DEEPSEEK, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive"], alreadyApplied: [...BASE_MIGRATIONS, WRITING_PROVIDER_MIGRATION] });
   });
 
   it("the candidate migration is its own guarded run: alone on a base-seven database, then the provider one, the breakdown never", async () => {
     const candidate = { name: CANDIDATE, requires: BASE_MIGRATIONS };
     const db = ledger(await realLedger(BASE_MIGRATIONS));
-    expect(await runMigrations(db.pool, REAL_DIRECTORY, { only: candidate })).toEqual({ applied: [CANDIDATE], alreadyApplied: [], leftPending: [BREAKDOWN, WRITING_PROVIDER_MIGRATION, DEEPSEEK, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION] });
-    expect(await runMigrations(db.pool, REAL_DIRECTORY, { only })).toEqual({ applied: [WRITING_PROVIDER_MIGRATION], alreadyApplied: [], leftPending: [BREAKDOWN, DEEPSEEK, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION] });
-    expect(await runMigrations(db.pool, REAL_DIRECTORY, { only: candidate })).toEqual({ applied: [], alreadyApplied: [CANDIDATE], leftPending: [BREAKDOWN, DEEPSEEK, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION] });
+    expect(await runMigrations(db.pool, REAL_DIRECTORY, { only: candidate })).toEqual({ applied: [CANDIDATE], alreadyApplied: [], leftPending: [BREAKDOWN, WRITING_PROVIDER_MIGRATION, DEEPSEEK, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive"] });
+    expect(await runMigrations(db.pool, REAL_DIRECTORY, { only })).toEqual({ applied: [WRITING_PROVIDER_MIGRATION], alreadyApplied: [], leftPending: [BREAKDOWN, DEEPSEEK, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive"] });
+    expect(await runMigrations(db.pool, REAL_DIRECTORY, { only: candidate })).toEqual({ applied: [], alreadyApplied: [CANDIDATE], leftPending: [BREAKDOWN, DEEPSEEK, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive"] });
     expect(db.recorded.map((row) => row.name)).toEqual([...BASE_MIGRATIONS, CANDIDATE, WRITING_PROVIDER_MIGRATION]);
     const breakdownSql = await readFile(join(REAL_DIRECTORY, BREAKDOWN, "migration.sql"), "utf8");
     expect(db.statements).not.toContain(breakdownSql);
@@ -203,14 +205,46 @@ describe("guarded single migration", () => {
 });
 
 describe("migrate command arguments", () => {
-  it("defaults to every pending migration and accepts --only for the guarded provider migration only", () => {
+  it("defaults to every pending migration and accepts --only for guarded migrations only", () => {
     expect(parseMigrateArgs([])).toEqual({});
     expect(parseMigrateArgs(["--", "--only", WRITING_PROVIDER_MIGRATION])).toEqual({ only });
     expect(parseMigrateArgs(["--only", CANDIDATE])).toEqual({ only: { name: CANDIDATE, requires: BASE_MIGRATIONS } });
     expect(parseMigrateArgs(["--only", UPLOAD])).toEqual({ only: { name: UPLOAD, requires: BASE_MIGRATIONS } });
     expect(() => parseMigrateArgs(["--only", BREAKDOWN])).toThrow("Not a guarded single migration");
+    expect(() => parseMigrateArgs(["--only", "constructor"])).toThrow("Not a guarded single migration");
     expect(() => parseMigrateArgs(["--only"])).toThrow("Usage");
     expect(() => parseMigrateArgs(["--all"])).toThrow("Usage");
+  });
+});
+
+describe("guarded dubbing archive migration", () => {
+  const options = parseMigrateArgs(["--", "--only", "20261217000100_dubbing_archive"]);
+
+  it("applies only the archive once, preserving other pending migrations on rerun", async () => {
+    const name = DUBBING_ARCHIVE_MIGRATION;
+    expect(options).toEqual({ only: { name, requires: BASE_MIGRATIONS } });
+    const db = ledger(await realLedger(BASE_MIGRATIONS));
+    const sql = await readFile(join(REAL_DIRECTORY, name, "migration.sql"), "utf8");
+    const result = await runMigrations(db.pool, REAL_DIRECTORY, options);
+    expect(result.applied).toEqual([name]);
+    expect(result.leftPending).toEqual(expect.arrayContaining([BREAKDOWN, BAILIAN_WRITING_MIGRATION]));
+    expect(await runMigrations(db.pool, REAL_DIRECTORY, options)).toEqual({
+      applied: [], alreadyApplied: [name], leftPending: result.leftPending,
+    });
+    expect(db.statements.filter((statement) => statement === sql)).toHaveLength(1);
+    expect(db.recorded).toEqual(await realLedger([...BASE_MIGRATIONS, name]));
+  });
+
+  it("refuses to start a transaction without the media asset schema or with a different archive checksum", async () => {
+    const media = "20260928000200_m3a_media_assets";
+    const missing = ledger(await realLedger(BASE_MIGRATIONS.filter((name) => name !== media)));
+    await expect(runMigrations(missing.pool, REAL_DIRECTORY, options)).rejects.toThrow(`Required migrations not applied: ${media}`);
+    expect(missing.statements).not.toContain("BEGIN");
+
+    const name = DUBBING_ARCHIVE_MIGRATION;
+    const changed = ledger([...await realLedger(BASE_MIGRATIONS), { name, checksum: "0".repeat(64) }]);
+    await expect(runMigrations(changed.pool, REAL_DIRECTORY, options)).rejects.toThrow(`checksum mismatch: ${name}`);
+    expect(changed.statements).not.toContain("BEGIN");
   });
 });
 
@@ -256,7 +290,7 @@ describe("the DeepSeek candidate migration", () => {
 
   it("on the test-site combination (base seven, Claude, candidates; breakdown not applied) applies only itself and leaves the breakdown pending", async () => {
     const db = ledger(await realLedger([...BASE_MIGRATIONS, WRITING_PROVIDER_MIGRATION, CANDIDATE]));
-    expect(await runMigrations(db.pool, REAL_DIRECTORY, { only: deepseekOnly })).toEqual({ applied: [DEEPSEEK], alreadyApplied: [], leftPending: [BREAKDOWN, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION] });
+    expect(await runMigrations(db.pool, REAL_DIRECTORY, { only: deepseekOnly })).toEqual({ applied: [DEEPSEEK], alreadyApplied: [], leftPending: [BREAKDOWN, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive"] });
     expect(db.recorded.map((row) => row.name)).toEqual([...BASE_MIGRATIONS, WRITING_PROVIDER_MIGRATION, CANDIDATE, DEEPSEEK]);
     const breakdownSql = await readFile(join(REAL_DIRECTORY, BREAKDOWN, "migration.sql"), "utf8");
     expect(db.statements).not.toContain(breakdownSql);
@@ -264,7 +298,7 @@ describe("the DeepSeek candidate migration", () => {
     expect(db.statements.filter((sql) => sql === "COMMIT")).toHaveLength(1);
     // A second run is a no-op: nothing is applied or recorded twice.
     const before = db.statements.length;
-    expect(await runMigrations(db.pool, REAL_DIRECTORY, { only: deepseekOnly })).toEqual({ applied: [], alreadyApplied: [DEEPSEEK], leftPending: [BREAKDOWN, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION] });
+    expect(await runMigrations(db.pool, REAL_DIRECTORY, { only: deepseekOnly })).toEqual({ applied: [], alreadyApplied: [DEEPSEEK], leftPending: [BREAKDOWN, AUTO, SERIES, CREATOR, UPLOAD, STAFF, ADMIN, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive"] });
     expect(db.statements.slice(before)).not.toContain("BEGIN");
     expect(db.recorded.filter((row) => row.name === DEEPSEEK)).toHaveLength(1);
   });

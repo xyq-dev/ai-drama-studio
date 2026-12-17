@@ -81,6 +81,20 @@ export async function readVerifiedS3MediaObject(client: { get(key: string): Prom
   return readVerifiedObjectBytes(client, input, scope.maxBytes);
 }
 
+/** Dubbing WAV under dubbing/{workspace}/{project}/{recording}/{checksum}.wav. Not a user upload. */
+export async function readVerifiedDubbingObject(client: { get(key: string): Promise<AsyncIterable<Uint8Array>> },
+  input: { storageProvider: string; objectKey: string; byteSize: number; checksumSha256: string },
+  scope: { workspaceId: string; projectId: string; maxBytes: number }): Promise<Buffer> {
+  const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+  const parts = input.objectKey.split("/");
+  if (input.storageProvider !== "s3" || !Number.isSafeInteger(input.byteSize) || input.byteSize < 1
+    || !Number.isSafeInteger(scope.maxBytes) || scope.maxBytes < 1 || input.byteSize > scope.maxBytes
+    || !/^[a-f0-9]{64}$/.test(input.checksumSha256) || parts.length !== 5 || parts[0] !== "dubbing"
+    || parts[1] !== scope.workspaceId || parts[2] !== scope.projectId || !uuid.test(parts[3]!)
+    || parts[4] !== input.checksumSha256 + ".wav") throw new Error("MEDIA_OBJECT_CONTENT_INVALID");
+  return readVerifiedObjectBytes(client, input, scope.maxBytes);
+}
+
 /**
  * Reader for UploadSession-completed assets under uploads/{workspace}/{project}/{session}/{checksum}.{ext}.
  * Independent of image Provider keys; verifies namespace, size and SHA-256 only.

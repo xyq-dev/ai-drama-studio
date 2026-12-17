@@ -32,6 +32,106 @@ export class SpeechController {
   @Post("speech-batches/:batchId/cancel")
   cancelBatch(@Param("batchId", UUID_PIPE) id: string, @Body() body: unknown, @Res({ passthrough: true }) res: Response,
     @Headers("idempotency-key") key?: string, @Headers("x-trace-id") trace?: string) { return this.send(res, this.speech.batchCancel(id, body, this.context(key, trace))); }
+  @Get("projects/:projectId/dubbing-studio")
+  dubbingStudio(@Param("projectId", UUID_PIPE) id: string, @Res({ passthrough: true }) res: Response) {
+    return this.send(res, this.speech.dubbingStudio(id));
+  }
+  @Post("projects/:projectId/dubbing-director/analyze")
+  dubbingAnalyze(@Param("projectId", UUID_PIPE) id: string, @Body() body: unknown, @Res({ passthrough: true }) res: Response & { once(event: "close", cb: () => void): void }) {
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+    return this.send(res, this.speech.dubbingAnalyze(id, body, controller.signal));
+  }
+  @Post("projects/:projectId/dubbing-speech")
+  async dubbingSpeak(@Param("projectId", UUID_PIPE) id: string, @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response & { once(event: "close", cb: () => void): void },
+    @Headers("idempotency-key") key?: string) {
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+    const output = await this.send(res, this.speech.dubbingSpeak(id, body, key, controller.signal));
+    if (!Buffer.isBuffer(output)) return output;
+    res.setHeader("Content-Type", "audio/wav");
+    res.setHeader("Content-Length", String(output.length));
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    return new StreamableFile(output);
+  }
+  @Get("projects/:projectId/dubbing-voices")
+  dubbingVoices(@Param("projectId", UUID_PIPE) id: string, @Res({ passthrough: true }) res: Response) {
+    return this.send(res, this.speech.dubbingVoices(id));
+  }
+  @Put("projects/:projectId/dubbing-voices")
+  saveDubbingVoice(@Param("projectId", UUID_PIPE) id: string, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
+    return this.send(res, this.speech.saveDubbingVoice(id, body));
+  }
+  @Get("projects/:projectId/dubbing-takes")
+  dubbingTakes(@Param("projectId", UUID_PIPE) id: string, @Res({ passthrough: true }) res: Response) {
+    return this.send(res, this.speech.dubbingTakes(id));
+  }
+  @Get("projects/:projectId/dubbing-jobs")
+  dubbingJobs(@Param("projectId", UUID_PIPE) id: string, @Res({ passthrough: true }) res: Response) {
+    return this.send(res, this.speech.dubbingJobs(id));
+  }
+  @Get("projects/:projectId/dubbing-export")
+  async dubbingExport(@Param("projectId", UUID_PIPE) id: string, @Res({ passthrough: true }) res: Response, @Query("episodeId") episodeId?: string) {
+    const output = await this.send(res, this.speech.dubbingExport(id, episodeId));
+    if (!Buffer.isBuffer(output)) return output;
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader("Content-Disposition", "attachment; filename=\"dubbing.zip\"");
+    return new StreamableFile(output);
+  }
+  @Post("projects/:projectId/dubbing-takes")
+  adoptDubbingTake(@Param("projectId", UUID_PIPE) id: string, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
+    return this.send(res, this.speech.adoptDubbingTake(id, body));
+  }
+  // Reuse the bounded binary parser. Metadata travels in a small header, never in the URL.
+  @Post("projects/:projectId/dubbing-takes/audio")
+  uploadDubbingTake(@Param("projectId", UUID_PIPE) id: string, @Body() body: unknown,
+    @Headers("x-dubbing-metadata") meta: string | undefined, @Res({ passthrough: true }) res: Response) {
+    if (!Buffer.isBuffer(body) || body.length > 44 + 48_000 * 120 || !meta || meta.length > 6144) {
+      throw new PersistenceError("VALIDATION_ERROR", "录音格式或长度不正确。");
+    }
+    let parsed: unknown;
+    try { parsed = JSON.parse(Buffer.from(meta, "base64").toString("utf8")); }
+    catch { throw new PersistenceError("VALIDATION_ERROR", "录音资料不完整。"); }
+    return this.send(res, this.speech.adoptDubbingTake(id, parsed, body));
+  }
+  @Get("projects/:projectId/dubbing-takes/:takeId")
+  async dubbingTake(@Param("projectId", UUID_PIPE) id: string, @Param("takeId", UUID_PIPE) takeId: string, @Res({ passthrough: true }) res: Response) {
+    const output = await this.send(res, this.speech.dubbingTake(id, takeId));
+    if (!Buffer.isBuffer(output)) return output;
+    res.setHeader("Content-Type", "audio/wav");
+    res.setHeader("Content-Length", String(output.length));
+    return new StreamableFile(output);
+  }
+  @Post("projects/:projectId/dubbing-jobs")
+  dubbingJob(@Param("projectId", UUID_PIPE) id: string, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
+    return this.send(res, this.speech.dubbingJob(id, body));
+  }
+  @Get("projects/:projectId/dubbing-jobs/:jobId")
+  readDubbingJob(@Param("projectId", UUID_PIPE) id: string, @Param("jobId", UUID_PIPE) jobId: string, @Res({ passthrough: true }) res: Response) {
+    return this.send(res, this.speech.readDubbingJob(id, jobId));
+  }
+  @Post("projects/:projectId/dubbing-jobs/:jobId/cancel")
+  cancelDubbingJob(@Param("projectId", UUID_PIPE) id: string, @Param("jobId", UUID_PIPE) jobId: string, @Res({ passthrough: true }) res: Response) {
+    return this.send(res, this.speech.cancelDubbingJob(id, jobId));
+  }
+  @Post("projects/:projectId/dubbing-jobs/:jobId/resume")
+  resumeDubbingJob(@Param("projectId", UUID_PIPE) id: string, @Param("jobId", UUID_PIPE) jobId: string, @Res({ passthrough: true }) res: Response, @Body() body?: unknown) {
+    const confirmed = Boolean(body && typeof body === "object" && "confirmed" in body && body.confirmed === true);
+    return this.send(res, this.speech.resumeDubbingJob(id, jobId, undefined, confirmed));
+  }
+  @Post("projects/:projectId/kokoro-speech")
+  async kokoroGenerate(@Param("projectId", UUID_PIPE) id: string, @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response & { once(event: "close", cb: () => void): void }) {
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+    const output = await this.send(res, this.speech.kokoroGenerate(id, body, controller.signal));
+    if (!Buffer.isBuffer(output)) return output;
+    res.setHeader("Content-Type", "audio/wav");
+    res.setHeader("Content-Length", String(output.length));
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    return new StreamableFile(output);
+  }
   @Get("projects/:projectId/bailian-speech")
   bailianCatalog(@Param("projectId", UUID_PIPE) id: string, @Res({ passthrough: true }) res: Response) {
     return this.send(res, this.speech.bailianCatalog(id));
@@ -94,5 +194,11 @@ export class SpeechController {
   private context(idempotencyKey?: string, trace?: string): StudioContext {
     return { actorId: storeActorId(), traceId: createTraceId(trace), idempotencyKey };
   }
-  private async send(res: Response, work: Promise<SpeechResult>): Promise<unknown> { res.setHeader("Cache-Control", "private, no-store"); const result = await work; res.status(result.status); return result.body; }
+  private async send(res: Response, work: Promise<SpeechResult>): Promise<unknown> {
+    res.setHeader("Cache-Control", "private, no-store");
+    const result = await work;
+    for (const [name, value] of Object.entries(result.headers ?? {})) res.setHeader(name, value);
+    res.status(result.status);
+    return result.body;
+  }
 }

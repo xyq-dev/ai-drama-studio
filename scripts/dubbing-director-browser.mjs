@@ -74,6 +74,8 @@ function wav(durationMs, seed) {
 }
 
 const errors = [], posts = [];
+const jobs = new Map();
+const takeAudio = new Map();
 const actors = people.map(p => ({ entityId: p.id, currentRevisionId: p.revision, name: p.name }));
 const list = items => ({ items, nextCursor: null });
 let accountId = randomUUID();
@@ -115,8 +117,70 @@ const server = createServer(async (req, res) => {
   }
   try {
     if (!req.headers.cookie?.includes("ads_session=" + session)) return send({ error: { code: "AUTH_REQUIRED" } }, 401);
+    if (req.method === "PUT" && path.endsWith("/dubbing-voices")) {
+      let raw = "";
+      for await (const part of req) raw += part;
+      return send({ ok: true, body: raw ? JSON.parse(raw) : null });
+    }
+    if (req.method === "POST" && path.endsWith("/dubbing-takes/audio")) {
+      assert.equal(req.headers["content-type"], "application/octet-stream");
+      const meta = JSON.parse(Buffer.from(req.headers["x-dubbing-metadata"], "base64").toString("utf8"));
+      const chunks = [];
+      for await (const part of req) chunks.push(part);
+      const audio = Buffer.concat(chunks);
+      assert(audio.length > 0 && meta.lineId);
+      const id = randomUUID();
+      takeAudio.set(id, audio);
+      return send({ ...meta, id }, 201);
+    }
+    if (req.method === "POST" && path.endsWith("/dubbing-takes")) {
+      let raw = "";
+      for await (const part of req) raw += part;
+      const { takeId, lineId } = JSON.parse(raw);
+      assert(takeAudio.has(takeId) && lineId);
+      return send({ id: takeId, lineId, adopted: true });
+    }
+    if (req.method === "POST" && (path.endsWith("/dubbing-jobs") || path.endsWith("/resume"))) {
+      assert.equal(req.headers["x-csrf-token"], csrf);
+      let raw = "";
+      for await (const part of req) raw += part;
+      const body = raw ? JSON.parse(raw) : {};
+      const id = path.endsWith("/resume") ? path.split("/").at(-2) : body.idempotencyKey;
+      assert.equal(body.confirmed, true);
+      let job = jobs.get(id);
+      if (!job) {
+        job = { id, engine: "bailian", model: "qwen-audio-3.1-tts-plus", status: "running", lines: (body.lines ?? []).map(line => ({ ...line, status: "pending" })) };
+        jobs.set(id, job);
+      }
+      for (const line of job.lines) {
+        if (line.status === "done" || line.status === "skipped") continue;
+        const key = randomUUID();
+        assert(!requestIds.has(key));
+        requestIds.add(key);
+        posts.push({ text: line.text, speed: line.speed, voiceId: line.voiceId, confirmed: true });
+        if (failOnceFor && line.text === failOnceFor) {
+          failOnceFor = undefined;
+          line.status = "failed";
+          line.error = "合成繁忙，请稍后重试。";
+          break;
+        }
+        const generated = await cloud.generate(
+          { voiceId: line.voiceId, text: line.text, speed: line.speed, confirmed: true },
+          { actorId: "creator:" + accountId, projectId: project.id, key },
+        );
+        assert.equal(generated.status, 200);
+        const takeId = randomUUID();
+        takeAudio.set(takeId, generated.body);
+        line.status = "done";
+        line.takeId = takeId;
+        line.error = undefined;
+      }
+      job.status = job.lines.some(line => line.status === "failed") ? "partial"
+        : job.lines.some(line => line.status === "pending") ? "queued" : "done";
+      return send(job);
+    }
     if (req.method === "POST") {
-      assert.equal(path, projectPath + "/bailian-speech");
+      assert.ok(path.endsWith("/bailian-speech") || path.endsWith("/dubbing-speech") || path.endsWith("/dubbing-director/analyze"));
       assert.equal(req.headers["x-csrf-token"], csrf);
       assert(enabled);
       const key = req.headers["idempotency-key"];
@@ -162,6 +226,25 @@ const server = createServer(async (req, res) => {
       speakerId: p.id, currentRevision: { id: p.binding, name: voices[i].name },
     }))));
     if (path === projectPath + "/bailian-speech") return send((await (enabled ? cloud : disabled).catalog(accountId)).body);
+    if (path === projectPath + "/dubbing-studio") {
+      const catalog = (await (enabled ? cloud : disabled).catalog(accountId)).body;
+      return send({
+        engine: "bailian", engineLabel: "阿里云百炼 · 云端", available: catalog.available, reason: null,
+        recommendationEnabled: catalog.recommendationEnabled, generationEnabled: catalog.generationEnabled,
+        performanceEnabled: true, lockEnabled: true, perTaskLimit: 20, showBatchPreview: true,
+        videoUnderstanding: false, voices: catalog.voices, accountId,
+      });
+    }
+    if (path === projectPath + "/dubbing-voices") return send({ voices: [] });
+    if (path === projectPath + "/dubbing-takes") return send({ takes: [] });
+    if (path === projectPath + "/dubbing-jobs") return send({ jobs: [...jobs.values()] });
+    const jobId = path.match(/\/dubbing-jobs\/([0-9a-f-]{36})$/);
+    if (jobId) {
+      const job = jobs.get(jobId[1]);
+      return job ? send(job) : send({ error: { message: "没有找到这个配音任务。" } }, 404);
+    }
+    const takeId = path.match(/\/dubbing-takes\/([0-9a-f-]{36})$/);
+    if (takeId) return send(takeAudio.get(takeId[1]), 200, "audio/wav");
     for (const s of shots) {
       if (path === "/shot-revisions/" + s.source.currentRevisionId + "/speech-plan") {
         return send({ projectId: project.id, shotRevisionId: s.source.currentRevisionId, currentRevision: s.plan });
@@ -240,8 +323,8 @@ try {
   await setRate(12);
   assert.equal(await speed.inputValue(), "1.12");
   await button("AI 推荐").click();
-  await dialog.getByText("按角色资料和表演要求匹配。", { exact: false }).waitFor();
-  const voice = dialog.getByRole("radio", { name: /龙安灵心/ });
+  await page.getByText("按角色资料和表演要求匹配。", { exact: false }).waitFor();
+  const voice = page.getByRole("radio", { name: /龙安灵心/ });
   assert(await voice.isChecked());
   // Declining a paid sample must leave both the application endpoint and provider untouched.
   assert.equal(posts.length, 0);
@@ -262,7 +345,7 @@ try {
   await button("停止试听龙安灵心").click();
   assert.equal(posts.length, 1);
   await button("选择音色").click();
-  await dialog.waitFor({ state: "hidden" });
+  await page.getByRole("radio", { name: /龙安灵心/ }).waitFor({ state: "hidden" });
 
   await button("一键配音").click();
   await button("开始生成本句").waitFor();
@@ -300,7 +383,7 @@ try {
   await assertCurrentLine();
   await snapshot("desktop");
   await button("AI 推荐").click();
-  await dialog.getByRole("radio", { name: /龙安灵心/ }).waitFor();
+  await page.getByRole("radio", { name: /龙安灵心/ }).waitFor();
   await snapshot("recommend");
   await button("取消").click();
   await button("一键配音").click();
@@ -325,10 +408,10 @@ try {
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await snapshot("mobile-editor");
   await button("AI 推荐").click();
-  await dialog.getByRole("radio", { name: /龙安灵心/ }).waitFor();
+  await page.getByRole("radio", { name: /龙安灵心/ }).waitFor();
   await snapshot("mobile-recommend");
   await page.keyboard.press("Escape");
-  await dialog.waitFor({ state: "hidden" });
+  await page.getByRole("radio", { name: /龙安灵心/ }).waitFor({ state: "hidden" });
   await page.setViewportSize(desktop);
   await page.reload();
   await button("播放B版").click();
@@ -365,6 +448,13 @@ try {
   await dialog.getByRole("alert").waitFor();
   await dialog.getByText("已保存 1 / 7 句").waitFor();
   assert.equal(posts.length, 4);
+  await Promise.all([
+    page.waitForEvent("dialog").then(async modal => { notice = modal.message(); await modal.dismiss(); }),
+    button("继续生成 6 句").click(),
+  ]);
+  assert.match(notice, /百炼.*发送 6 句.*费用/);
+  assert.equal(posts.length, 4);
+  page.once("dialog", modal => modal.accept());
   await button("继续生成 6 句").click();
   await button("返回试听").click();
   assert.deepEqual(posts.slice(2).map(p => p.text), [dialogue[13][2], dialogue[14][2], ...dialogue.slice(14).map(d => d[2])]);

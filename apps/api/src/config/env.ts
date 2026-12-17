@@ -5,6 +5,7 @@ const apiEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   BAILIAN_TTS_ENABLED: z.enum(["true", "false"]).default("false"),
   BAILIAN_TTS_ALLOW_PRODUCTION: z.enum(["true", "false"]).default("false"),
+  LOCAL_SPEECH_ENABLED: z.enum(["true", "false"]).default("false"),
   BAILIAN_TTS_MAX_CALLS_PER_DAY: z.coerce.number().int().min(1).max(10000).default(100),
   BIND_HOST: z.string().min(1).default("127.0.0.1"),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(3001),
@@ -66,6 +67,10 @@ export interface ApiEnv {
   BAILIAN_TTS_API_KEY?: string;
   BAILIAN_TTS_WORKSPACE_ID?: string;
   BAILIAN_TTS_MAX_CALLS_PER_DAY?: number;
+  /** Process-only local Kokoro. A release file cannot enable it or choose its paths. */
+  LOCAL_SPEECH_ENABLED?: boolean;
+  LOCAL_SPEECH_PYTHON?: string;
+  LOCAL_SPEECH_MODEL_DIR?: string;
   STORAGE_SETTINGS_ENABLED?: string;
   STORAGE_SETTINGS_KEY?: string;
   STORAGE_SETTINGS_ALLOWED_ENDPOINTS?: string;
@@ -162,6 +167,7 @@ export interface ApiEnv {
  */
 const PROCESS_ONLY_KEYS = [
   "BAILIAN_TTS_API_KEY", "BAILIAN_TTS_WORKSPACE_ID",
+  "LOCAL_SPEECH_PYTHON", "LOCAL_SPEECH_MODEL_DIR",
   "FILM_VISION_MODELS", "FILM_MEDIA_WORK_DIR", "FILM_MEDIA_WORKER_ROOT",
   "STORAGE_SETTINGS_ENABLED", "STORAGE_SETTINGS_KEY", "STORAGE_SETTINGS_ALLOWED_ENDPOINTS",
   "OPENAI_API_KEY",
@@ -256,6 +262,7 @@ export function loadApiEnv(
     ...pickEnv(processEnv, fileEnv),
     BAILIAN_TTS_ENABLED: processEnv.BAILIAN_TTS_ENABLED,
     BAILIAN_TTS_ALLOW_PRODUCTION: processEnv.BAILIAN_TTS_ALLOW_PRODUCTION,
+    LOCAL_SPEECH_ENABLED: processEnv.LOCAL_SPEECH_ENABLED,
     BAILIAN_TTS_MAX_CALLS_PER_DAY: processEnv.BAILIAN_TTS_MAX_CALLS_PER_DAY,
     // A release directory's .env must never authorize paid production execution.
     TITLE_WRITING_ALLOW_PRODUCTION: processEnv.TITLE_WRITING_ALLOW_PRODUCTION,
@@ -291,6 +298,7 @@ export function loadApiEnv(
     ...processOnly,
     BAILIAN_TTS_ENABLED: parsed.data.BAILIAN_TTS_ENABLED === "true",
     BAILIAN_TTS_ALLOW_PRODUCTION: parsed.data.BAILIAN_TTS_ALLOW_PRODUCTION === "true",
+    LOCAL_SPEECH_ENABLED: parsed.data.LOCAL_SPEECH_ENABLED === "true",
     S3_FORCE_PATH_STYLE: parsed.data.S3_FORCE_PATH_STYLE === "true",
     M3_MOCK_IMAGE_ENABLED: parsed.data.M3_MOCK_IMAGE_ENABLED === "true",
     M3_MOCK_AV_ENABLED: parsed.data.M3_MOCK_AV_ENABLED === "true",

@@ -554,6 +554,7 @@ export function FeatureConfig() {
       <AutoCreationStatus />
       <FeatureBindings card={card} onEdit={beginConfigure}>
         {platformAdmin && <BailianTtsRow surface="feature" />}
+        {platformAdmin && <a href="/admin/dubbing-director">AI 配音导演</a>}
       </FeatureBindings>
       {dialogs}
       <AdminCreatorSkills client={client} onUpdated={refresh} />

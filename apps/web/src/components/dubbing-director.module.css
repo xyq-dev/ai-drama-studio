@@ -64,7 +64,19 @@
 .player button:nth-child(2) { width: 44px; flex: none; }
 .player span { margin-inline: auto; }
 .player input { width: 18%; }
-.editor { padding: 15px 18px 0 20px; overflow: auto; scrollbar-width: thin; }
+.analyses { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 4px; }
+.analyses button { flex: none; }
+.advice { margin: 12px 0; padding: 12px 14px; border: 1px solid var(--studio-line); border-radius: var(--studio-radius); background: var(--studio-soft); }
+.advice strong { display: block; margin-bottom: 4px; }
+.advice p { margin: 0; color: var(--studio-muted); }
+.jobActions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+.jobActions button { min-height: 42px; font-size: 14px; padding-inline: 12px; }
+.lock { display: flex; align-items: center; justify-content: space-between; margin: 8px 0 4px; }
+.lock input { appearance: none; width: 44px; height: 26px; border-radius: 13px; background: #d9d3cb; position: relative; border: 0; }
+.lock input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: white; }
+.lock input:checked { background: var(--studio-accent); }
+.lock input:checked::after { left: 21px; }
+.lock input:disabled { opacity: 0.5; }
 .editor > * { flex: none; }
 .role { margin: 12px 0 8px; gap: 14px; }
 .role .avatar { width: 52px; height: 52px; }
@@ -106,7 +118,7 @@
 .tools button { min-height: 32px; }
 .editor .section:has(+ .actions) { padding-bottom: 0; }
 .actions {
-  display: grid; grid-template-columns: 1fr .9fr 1.16fr; gap: 12px; margin-top: auto; padding: 9px 0 24px;
+  display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: auto; padding: 9px 0 24px;
   position: sticky; bottom: 0; background: white; z-index: 1;
 }
 .actions button { font-size: 16px; font-weight: 600; min-height: 48px; padding-inline: 6px; white-space: nowrap; }
@@ -158,9 +170,9 @@
   .player > svg { display: block; }
 }
 @media (max-width: 767px) {
-  .grid { grid-template-columns: minmax(0,1fr); padding-bottom: 56px; }
+  .grid { grid-template-columns: minmax(0,1fr); padding-bottom: calc(126px + env(safe-area-inset-bottom)); }
   .preview { grid-template-rows: 47px clamp(218px,36svh,380px) 54px; }
-  .actions { position: fixed; left: 0; right: 0; z-index: 5; padding: 8px 12px calc(14px + env(safe-area-inset-bottom)); gap: 8px; grid-template-columns: 1fr 1.06fr 1.28fr; }
+  .actions { position: fixed; left: 0; right: 0; z-index: 5; padding: 8px 12px calc(14px + env(safe-area-inset-bottom)); gap: 8px; grid-template-columns: repeat(2,minmax(0,1fr)); }
   .actions button { font-size: 13px; padding-inline: 3px; min-height: 46px; }
   .actions .longCopy { display: none; }
   .actions button svg { width: 15px; }

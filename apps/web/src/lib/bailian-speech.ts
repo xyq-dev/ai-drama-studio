@@ -31,9 +31,9 @@ export function bailianSpeechIssue(text: string, speed: number, instruction = ""
   return null;
 }
 
-async function request(projectId: string, init: RequestInit) {
+async function request(projectId: string, init: RequestInit, route = "bailian-speech") {
   const response = await withSession(globalThis.fetch.bind(globalThis))(
-    `/api/v1/projects/${encodeURIComponent(projectId)}/bailian-speech`,
+    `/api/v1/projects/${encodeURIComponent(projectId)}/${route}`,
     { ...init, credentials: "same-origin", cache: "no-store", redirect: "error" },
   );
   if (!response.ok) {
@@ -70,6 +70,15 @@ export async function fetchBailianVoices(projectId: string, signal?: AbortSignal
 
 /** Send the selected line or a fixed sample request. Never send the script, project draft or provider credentials. */
 export async function synthesizeBailian(projectId: string, body: BailianSpeechRequest, signal?: AbortSignal): Promise<Blob> {
+  return speak(projectId, body, signal, "bailian-speech");
+}
+
+/** One synthesis entry. The server chooses Kokoro or Bailian from the saved default. */
+export async function synthesizeDubbing(projectId: string, body: BailianSpeechRequest, signal?: AbortSignal): Promise<Blob> {
+  return speak(projectId, body, signal, "dubbing-speech");
+}
+
+async function speak(projectId: string, body: BailianSpeechRequest, signal: AbortSignal | undefined, route: string): Promise<Blob> {
   if (body.confirmed !== true) throw new ApiError(400, "BAILIAN_SPEECH_INVALID", "请先确认百炼配音费用。");
   const issue = "sample" in body ? null : bailianSpeechIssue(body.text, body.speed, body.instruction);
   if (!body.voiceId?.trim() || issue) throw new ApiError(400, "BAILIAN_SPEECH_INVALID", issue ?? "请先分配音色。");
@@ -78,7 +87,7 @@ export async function synthesizeBailian(projectId: string, body: BailianSpeechRe
     headers: { Accept: "audio/wav", "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
     body: JSON.stringify("sample" in body ? { voiceId: body.voiceId, sample: true, confirmed: true }
       : { voiceId: body.voiceId, text: body.text.trim(), speed: body.speed, confirmed: true, instruction: body.instruction?.trim() || undefined }),
-  });
+  }, route);
   const invalid = () => new ApiError(502, "INVALID_RESPONSE", "未收到有效录音，百炼可能已计费，请先核对账单。");
   if (response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "audio/wav") throw invalid();
   const wav = await response.blob();
@@ -101,14 +110,22 @@ export function bailianChargeUncertain(error: unknown) {
 }
 
 // Only cache fixed samples for this episode. Null records an ambiguous attempt to warn before any new charge.
+export async function previewDubbingVoice(projectId: string, voice: BailianVoice, cache: Map<string, Blob | null>, signal: AbortSignal) {
+  return previewSample(projectId, voice, cache, signal, synthesizeDubbing);
+}
+
 export async function previewBailianVoice(projectId: string, voice: BailianVoice, cache: Map<string, Blob | null>, signal: AbortSignal) {
+  return previewSample(projectId, voice, cache, signal, synthesizeBailian);
+}
+
+async function previewSample(projectId: string, voice: BailianVoice, cache: Map<string, Blob | null>, signal: AbortSignal, speak: typeof synthesizeBailian) {
   const cached = cache.get(voice.voiceId);
   if (cached) return cached;
   const count = bailianBillableCharacters(BAILIAN_SAMPLE_TEXT);
   const warning = cached === null ? "上次样音请求可能已计费。请先核对账单，重新生成可能重复收费。\n" : "";
   if (signal.aborted || !window.confirm(`${warning}向阿里云百炼发送固定示范句，生成「${voice.name}」样音？\n${count} 个计费字符，预计 ${bailianPriceLabel(count)}。\n会员生成样音使用 1 次配音额度。\n${BAILIAN_PRICE_NOTE}`)) return null;
   try {
-    const audio = await synthesizeBailian(projectId, { voiceId: voice.voiceId, sample: true, confirmed: true }, signal);
+    const audio = await speak(projectId, { voiceId: voice.voiceId, sample: true, confirmed: true }, signal);
     cache.set(voice.voiceId, audio);
     return audio;
   } catch (error) {
