@@ -13,6 +13,19 @@ if (process.env.DATABASE_URL === url || process.env.DATABASE_URL === rollbackUrl
   throw new Error("Refusing to use the application database.");
 }
 
+const isolated = await (async () => {
+  const probe = createPostgresPool({ connectionString: url, connectionTimeoutMs: 1_000, statementTimeoutMs: 5_000, queryTimeoutMs: 5_000 });
+  try {
+    await probe.query("SELECT 1");
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await probe.end().catch(() => undefined);
+  }
+})();
+const isolatedIt = isolated ? it : it.skip;
+
 const pool = createPostgresPool({ connectionString: url, connectionTimeoutMs: 5_000, statementTimeoutMs: 15_000, queryTimeoutMs: 15_000 });
 const characterId = "11111111-1111-4111-8111-111111111111";
 let workspaceId = "";
@@ -38,6 +51,7 @@ function wav() {
 }
 
 beforeAll(async () => {
+  if (!isolated) return;
   await pool.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public");
   const migrated = await runMigrations(pool);
   expect(migrated.applied).toContain("20261217000100_dubbing_archive");
@@ -69,12 +83,14 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  objects.destroy();
-  await new Promise(resolve => server.close(resolve));
+  if (isolated) {
+    objects.destroy();
+    await new Promise(resolve => server.close(resolve));
+  }
   await pool.end();
 });
 
-it("stores a Kokoro voice and recording without a provider or generation job", async () => {
+isolatedIt("stores a Kokoro voice and recording without a provider or generation job", async () => {
   const store = new DubbingSqlStore(pool, workspaceId, objects);
   const voice = await store.saveVoice(projectId, {
     characterId, engine: "kokoro", model: "kokoro-multi-lang-v1_1", voiceId: "kokoro:zf_005",
@@ -154,7 +170,7 @@ it("stores a Kokoro voice and recording without a provider or generation job", a
   expect(voice.locked).toBe(true);
 });
 
-it("does not list a recording when the object store rejects the write", async () => {
+isolatedIt("does not list a recording when the object store rejects the write", async () => {
   const broken: DubbingObjects = { put: async () => { throw new Error("bucket down"); }, get: async () => { throw new Error("bucket down"); } };
   const archive = new DubbingArchive(new DubbingLibrary(null), new DubbingSqlStore(pool, workspaceId, broken));
   const accountId = randomUUID();
@@ -167,7 +183,7 @@ it("does not list a recording when the object store rejects the write", async ()
   ]));
 });
 
-it("reclaims an orphaned object, reports a stale lease, and refuses a second runner", async () => {
+isolatedIt("reclaims an orphaned object, reports a stale lease, and refuses a second runner", async () => {
   const store = new DubbingSqlStore(pool, workspaceId, objects);
   const puts = bucket.size;
   const lostKey = randomUUID();
@@ -211,7 +227,7 @@ it("reclaims an orphaned object, reports a stale lease, and refuses a second run
   )).rejects.toThrow(/asset_source_kind_check/);
 });
 
-it("drops only the dubbing tables on the second disposable database", async () => {
+isolatedIt("drops only the dubbing tables on the second disposable database", async () => {
   const other = createPostgresPool({ connectionString: rollbackUrl, connectionTimeoutMs: 5_000, statementTimeoutMs: 30_000, queryTimeoutMs: 30_000 });
   try {
     await other.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public");
