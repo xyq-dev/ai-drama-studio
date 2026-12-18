@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   FILM_PRODUCTION_SCHEMA, FILM_SKILL_VERSION, FILM_STAGES, FILM_STAGE_LABELS, FILM_ENTRY_MODES, FILM_SUPPORTED_ASPECT_RATIOS, FilmNotSentError,
   filmProductionStartSchema, filmBudgetSchema, filmRunActionSchema, filmReworkSchema, filmAcceptArtifactSchema, filmReviseArtifactSchema, filmVideoPromptSchema,
+  filmMediaObjectSchema,
   type FilmArtifact, type FilmArtifactDraft, type FilmArtifactRef, type FilmExecutionContext, type FilmExecutionRequest, type FilmExecutionResult,
   type FilmProductionExecutor, type FilmProductionOptions, type FilmProductionRun, type FilmProductionStart,
 } from "@ai-drama/contracts";
@@ -10,6 +11,7 @@ import {
   filmHash, filmInheritArtifacts, filmInputHash, filmIsPaid, filmLockConfiguration, filmMakeArtifact, filmNewCall, filmRecoverExpired, filmScopeWithin, newFilmRun,
 } from "@ai-drama/domain";
 import { PersistenceError, storeActorId, storeOwnerAccountFilter, type FilmProductionLimits, type FilmProductionStore, type FilmRunScope } from "@ai-drama/database";
+import { assertFilmObject, filmAllShots } from "@ai-drama/providers";
 import type { StudioContext } from "./studio.service";
 
 export interface FilmProductionDependencies {
@@ -23,7 +25,8 @@ export interface FilmProductionDependencies {
   limits?: FilmProductionLimits;
 }
 const ACTIVE = new Set(["READY", "RUNNING", "POSTPROCESSING"]);
-const DERIVED_KINDS = new Set(["video_package", "external_video", "treatment_scene", "screenplay_scene", "continuity_state", "asset_definition", "acting_scene", "shot", "speech", "delivery"]);
+const DERIVED_KINDS = new Set(["video_package", "external_video", "generated_video", "treatment_scene", "screenplay_scene", "continuity_state", "asset_definition", "acting_scene", "shot", "speech", "delivery"]);
+const AUTOMATIC_MEDIA = new Set(["generated_video", "external_video", "speech", "delivery"]);
 const sameRefs = (actual: readonly FilmArtifactRef[], expected: readonly FilmArtifactRef[]) => actual.length === expected.length
   && expected.every(ref => actual.some(other => other.artifactId === ref.artifactId && other.contentHash === ref.contentHash));
 /** Only a previously accepted prompt's continuity image may change outside the explicit shot scope. */
@@ -86,12 +89,54 @@ function retireCompletedRework(run: FilmProductionRun): void {
     && !run.calls.some(c => ["reserved", "submitted", "pending", "unknown"].includes(c.state))) run.rework = null;
 }
 function externalVideoReplacementLocked(run: FilmProductionRun, artifact: Pick<FilmArtifactDraft, "kind" | "key">): boolean {
-  return artifact.kind === "external_video" && (run.currentStage === "postprocess" || ["POSTPROCESSING", "PREVIEW_READY"].includes(run.state))
+  return artifact.kind === "generated_video" || (run.input.policy.autoVideo && artifact.kind === "external_video")
+    || artifact.kind === "external_video" && (run.currentStage === "postprocess" || ["POSTPROCESSING", "PREVIEW_READY"].includes(run.state))
     && filmCurrentArtifacts(run).some(a => a.kind === "external_video" && a.key === artifact.key);
+}
+/** Restore by reference, preserving the old approval and recording. The transaction must never enqueue new supplier work. */
+function restoreSpeech(run: FilmProductionRun, history: FilmArtifact, expected: string | null, hash: string, enabled: boolean, now: string) {
+  if (run.calls.some(c => ["reserved", "submitted", "pending", "unknown"].includes(c.state)))
+    fail("FILM_REQUEST_UNSETTLED", "请先核实尚未完成的请求，再切换配音。");
+  if (run.state !== "PREVIEW_READY" && !(run.currentStage === "postprocess" && ["PAUSED", "NEEDS_ATTENTION"].includes(run.state)))
+    fail("FILM_SPEECH_SWITCH_LOCKED", "请等待当前制作结束，或在后期暂停后切换配音。");
+  const current = filmCurrentArtifacts(run);
+  const prior = current.find(a => a.kind === "speech" && a.stage === "postprocess" && a.key === history.key);
+  const shots = filmAllShots(run);
+  const target = shots.find(s => s.shot.shotId === history.content.shotId);
+  const line = target?.shot.dialogue.find(l => l.lineId === history.content.lineId);
+  const audio = filmMediaObjectSchema.safeParse(history.content.object);
+  if (!prior || history.stale || history.stage !== "postprocess" || history.runId !== run.id || history.source !== "generated"
+    || !history.adoption || history.adoption.contentHash !== hash || history.contentHash !== hash || filmHash(history.content) !== hash
+    || history.adoption.dependenciesHash !== filmHash(history.dependencies) || !target || !line || history.key !== "speech:" + line.lineId
+    || line.characterId !== history.content.characterId || line.text !== history.content.text
+    || !history.dependencies.some(ref => ref.artifactId === target.artifact.id)
+    || !sameRefs(history.dependencies, prior.dependencies) || filmHash(history.scope) !== filmHash(prior.scope)
+    || !audio.success || audio.data.mimeType !== "audio/wav" || !audio.data.durationMs || audio.data.durationMs !== history.content.durationMs)
+    fail("FILM_ARTIFACT_CHANGED", "录音或对白来源已变化，不能切换到此版本。");
+  try { assertFilmObject({ workspaceId: run.workspaceId, projectId: run.projectId, runId: run.id }, audio.data); }
+  catch { fail("FILM_ARTIFACT_CHANGED", "录音的作品归属或文件摘要无效。"); }
+  run.generation++; run.rework = null;
+  const copy = filmMakeArtifact(run, "postprocess", { key: history.key, kind: "speech", content: history.content,
+    dependencies: history.dependencies, scope: history.scope, source: "generated", validation: history.validation }, now);
+  run.artifacts.push(copy);
+  filmAdoptArtifact(run, copy.id, expected, "human_approved", hash, storeActorId(), now);
+  const deliveryKey = "delivery:" + target.shot.episodeNo;
+  if (current.some(a => a.id !== prior.id && (a.key === deliveryKey ? a.current : !a.current)))
+    fail("FILM_SOURCE_CHANGED", "无法仅更新目标集的成片，请先核对依赖版本。");
+  const keys = new Set(filmCurrentArtifacts(run).map(a => a.key));
+  const localOnly = shots.every(({ shot }) => keys.has("generated_video:" + shot.shotId)
+    && shot.dialogue.every(l => keys.has("speech:" + l.lineId)))
+    && Array.from({ length: run.input.settings.episodeCount }, (_, i) => "delivery:" + (i + 1)).every(key => key === deliveryKey || keys.has(key));
+  const automatic = enabled && localOnly && run.state !== "PAUSED" && run.input.policy.autoPostprocess;
+  run.currentStage = "postprocess"; run.state = automatic ? "POSTPROCESSING" : "PAUSED";
+  run.blockers = automatic ? [] : [{ code: "FILM_POSTPROCESS_PAUSED", message: localOnly
+    ? "配音已切换，点击继续重新合成。" : "配音已切换，仍有缺失素材。请核对剩余费用后再继续制作。" }];
+  return automatic;
 }
 /** Run inside the adoption transaction; incomplete candidates must not undo a valid manual adoption. */
 function advanceUploadedVideos(run: FilmProductionRun, enabled: boolean, requireComplete = false): boolean {
   const incomplete = (code: string, message: string): false => { if (requireComplete) fail(code, message); return false; };
+  if (run.input.policy.autoVideo) return incomplete("FILM_VIDEO_REPLACEMENT_LOCKED", "自动成片使用已生成的镜头视频。");
   const artifacts = filmCurrentArtifacts(run), packages = artifacts.filter(a => a.kind === "video_package");
   if (!packages.length) return incomplete("FILM_PACKAGE_REQUIRED", "尚未生成当前制作包。");
   for (const pack of packages) {
@@ -314,7 +359,9 @@ export class FilmProductionService {
     const { run: before } = await this.get(projectId, runId);
     const old = before.artifacts.find((a) => a.id === artifactId); if (!old) fail("NOT_FOUND", "未找到该成果版本。");
     if (old.source === "author" || old.kind === "author_script") fail("FILM_AUTHOR_SCRIPT_READ_ONLY", "作者原稿只读保留，请先按修改意见生成独立候选版本。");
-    if (["configuration", "continuity_state", "asset_definition"].includes(old.kind)) fail("FILM_INTERNAL_ARTIFACT", "运行配置和生产事实由确切来源派生，不能通过通用成果编辑器改写。");
+    if (["configuration", "continuity_state", "asset_definition", "generated_video"].includes(old.kind)
+      || (before.input.policy.autoVideo && AUTOMATIC_MEDIA.has(old.kind)))
+      fail("FILM_INTERNAL_ARTIFACT", "运行配置和生产事实由确切来源派生，不能通过通用成果编辑器改写。");
     const draft: FilmArtifactDraft = { key: old.key, kind: old.kind, content: parsed.data.content, scope: old.scope,
       dependencies: old.dependencies, source: "generated", validation: { status: "not_checked", checks: [] } };
     if (this.deps.executor.validateArtifact) draft.validation = await this.deps.executor.validateArtifact(this.context(before, old.stage), draft);
@@ -331,6 +378,10 @@ export class FilmProductionService {
       const candidate = r.artifacts.find(a => a.id === artifactId), wasCurrent = candidate?.current === true;
       if (candidate && !wasCurrent && externalVideoReplacementLocked(r, candidate)) {
         fail("FILM_VIDEO_REPLACEMENT_LOCKED", "后期已开始或已有成片，不能直接替换当前视频。");
+      }
+      if (r.input.policy.autoVideo && candidate?.kind === "speech" && candidate.adoption && !wasCurrent) {
+        continuePostprocess = restoreSpeech(r, candidate, parsed.data.expectedCurrentArtifactId, parsed.data.contentHash, this.enabled(), this.now());
+        return;
       }
       const stale = filmAdoptArtifact(r, artifactId, parsed.data.expectedCurrentArtifactId, "human_approved", parsed.data.contentHash, storeActorId(), this.now());
       const synchronize = candidate && !wasCurrent && ["synopsis", "characters", "worldbuilding", "screenplay", "treatment", "acting", "shot_plan", "asset_catalog", "frame", "video_prompt"].includes(candidate.kind);
@@ -362,6 +413,9 @@ export class FilmProductionService {
       // Older waiting snapshots may still carry a completed scope; only retire it after all receipts settled.
       if (active) retireCompletedRework(r);
       for (const draft of input.artifacts) {
+        if (draft.kind === "generated_video" || (r.input.policy.autoVideo
+          && (AUTOMATIC_MEDIA.has(draft.kind) || AUTOMATIC_MEDIA.has(draft.key.split(":")[0]!))))
+          fail("FILM_VIDEO_REPLACEMENT_LOCKED", "自动成片的配音和镜头视频不能通过手动上传覆盖。");
         const existing = r.artifacts.find((a) => a.key === draft.key && a.contentHash === filmHash(draft.content)
           && !a.stale && (a.current || (!a.adoption && a.generation === r.generation))
           && filmHash(a.dependencies) === filmHash(draft.dependencies ?? []));
