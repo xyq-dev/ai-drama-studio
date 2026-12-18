@@ -170,6 +170,7 @@ export class FilmMediaService {
       || value.data.frameArtifactId !== frame.id || value.data.frameSha256 !== object.checksumSha256) fail("FILM_SOURCE_CHANGED", "分镜图版本已变化，请先更新提示词来源。");
     if (value.data.aspectRatio !== run.input.settings.aspectRatio || !filmFrameMatchesAspectRatio(object, run.input.settings.aspectRatio))
       fail("FILM_FRAME_ASPECT_RATIO_INVALID", "当前分镜图或提示词画幅与创作设置不一致，请先上传符合画幅的原图。");
+    if (run.input.policy.autoVideo && p.data.text.length > 800) fail("VALIDATION_ERROR", "请把视频提示词缩短至800字符以内。");
     const content = { ...value.data, text: p.data.text };
     return { run: await this.deps.core.appendExternalArtifacts(projectId, runId, { expectedVersion: p.data.expectedVersion, expectedGeneration: run.generation,
       artifacts: [{ key: `video_prompt:${shotId}`, kind: "video_prompt", content, dependencies: old!.dependencies, scope: old!.scope,

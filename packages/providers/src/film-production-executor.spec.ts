@@ -9,8 +9,12 @@ import { filmFrameMatchesAspectRatio } from "./film-media-io";
 function harness(kind: FilmOperationPlan["kind"], checkpoint: Record<string, unknown> | null, providerRequestId: string | null = "original-request") {
   const run = newFilmRun({ workspaceId: randomUUID(), projectId: randomUUID(), actorId: "creator", ownerAccountId: null,
     input: filmProductionStartSchema.parse({ idea: "回执恢复", policy: { allowUnpricedCalls: true } }) });
-  const stage = kind === "tts" || kind === "compose" ? "postprocess" : "cinedance";
+  const stage = kind === "tts" || kind === "video" || kind === "compose" ? "postprocess" : "cinedance";
   const operation: FilmOperationPlan = { operationKey: "original-operation", kind, dependencies: [] };
+  if (kind === "video") {
+    Object.assign(run.input.policy, { autoVideo: true, allowUnpricedCalls: false, maximumAmount: "10" });
+    Object.assign(operation, { maximumAmount: "1", currency: "CNY" });
+  }
   const call = filmNewCall(run, stage, operation, new Date().toISOString());
   Object.assign(call, { state: "pending", providerRequestId, checkpoint });
   const request: FilmExecutionRequest = { run, stage, operation, call, artifacts: [], instruction: null };
@@ -305,5 +309,26 @@ describe("film vision response and stored prompt share one contract", () => {
     expect(h.run.artifacts.some(a => a.kind === "video_prompt")).toBe(false);
     await expect(h.package()).resolves.toMatchObject({ outcome: "rejected", code: "FILM_PACKAGE_NOT_READY" });
     expect(h.send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("automatic film planning", () => {
+  it("refuses an unpriced visual call and never sends the frame", async () => {
+    const h = visionHarness(visionAnswer);
+    h.run.input.policy.autoVideo = true;
+    await expect(h.executor.plan(h.vision)).rejects.toMatchObject({ code: "FILM_MODEL_PRICE_REQUIRED" });
+    expect(h.send).not.toHaveBeenCalled();
+  });
+  it("rejects an overlong automatic video prompt before any video is submitted", async () => {
+    const h = visionHarness({ ...visionAnswer, text: "字".repeat(801) });
+    h.run.input.policy.autoVideo = true;
+    await expect(h.executor.execute(h.vision)).resolves.toMatchObject({ outcome: "rejected" });
+  });
+  it("resumes by inspecting just the original video task, never by submitting another one", async () => {
+    const h = harness("video", { kind: "video" });
+    h.request.run.input.policy.autoVideo = true;
+    await expect(h.executor.poll(h.request)).resolves.toMatchObject({ outcome: "pending" });
+    expect(h.poll).toHaveBeenCalledExactlyOnceWith(h.request);
+    expect(h.unused).not.toHaveBeenCalled();
   });
 });

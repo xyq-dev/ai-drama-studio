@@ -15,7 +15,8 @@ import {
 } from "./film-production-prompts";
 
 export interface FilmModelPort {
-  ready(): Promise<{ ready: boolean; blockers: FilmBlocker[] }>;
+  quote?(run: FilmProductionRun, kind: "text" | "vision"): Promise<{ maximumAmount?: string; currency?: "CNY" | "USD" }>;
+  ready(autoVideo?: boolean): Promise<{ ready: boolean; blockers: FilmBlocker[] }>;
   /** Freeze server-selected model/configuration versions; result MUST NOT contain credentials. */
   freeze(run: FilmProductionRun): Promise<Record<string, unknown>>;
   send(context: FilmExecutionRequest, request: Omit<WritingRequest, "model">, kind: "text" | "vision"): Promise<WritingExchange>;
@@ -23,7 +24,8 @@ export interface FilmModelPort {
 export interface FilmMediaPort {
   ready(): Promise<{ ready: boolean; blockers: FilmBlocker[] }>;
   freeze(run: FilmProductionRun): Promise<Record<string, unknown>>;
-  quote(run: FilmProductionRun, kind: "image" | "tts", metadata: Record<string, unknown>): Promise<{ maximumAmount?: string; currency?: "CNY" | "USD" }>;
+  video?(request: FilmExecutionRequest): Promise<FilmExecutionResult>;
+  quote(run: FilmProductionRun, kind: "image" | "tts" | "video", metadata: Record<string, unknown>): Promise<{ maximumAmount?: string; currency?: "CNY" | "USD" }>;
   image(request: FilmExecutionRequest, input: { key: string; prompt: string; shot?: FilmShot; assetId?: string }): Promise<FilmExecutionResult>;
   speech(request: FilmExecutionRequest, shot: FilmShot, line: FilmShot["dialogue"][number]): Promise<FilmExecutionResult>;
   compose(request: FilmExecutionRequest, episodeNo: number): Promise<FilmExecutionResult>;
@@ -123,10 +125,19 @@ function inputsFor(context: FilmExecutionContext, kind: FilmOperationPlan["kind"
   const add = (...keys: string[]) => { for (const key of keys) { const a = filmFindArtifact(run, key); if (a) selected.set(a.id, a); } };
   add("configuration");
   if (stage === "postprocess") {
-    if (shot) add(`screenplay_scene:${shot.shot.sceneId}`, `shot:${shot.shot.shotId}`, "characters");
-    else for (const a of all.filter(a => ["external_video", "speech", "video_package", "shot"].includes(a.kind) && (!episodeNo || a.scope.episodeNos.includes(episodeNo)))) selected.set(a.id, a);
+    if (shot) {
+      selected.set(shot.artifact.id, shot.artifact);
+      if (kind === "video") add(`frame:${shot.shot.shotId}`, `video_prompt:${shot.shot.shotId}`);
+      else add(`screenplay_scene:${shot.shot.sceneId}`, "characters");
+    }
+    else for (const a of all.filter(a => ["external_video", "generated_video", "speech", "video_package", "shot"].includes(a.kind) && (!episodeNo || a.scope.episodeNos.includes(episodeNo)))) selected.set(a.id, a);
   } else if (kind === "image") {
-    if (shot) { selected.set(shot.artifact.id, shot.artifact); add(`screenplay_scene:${shot.shot.sceneId}`, `acting_scene:${shot.shot.sceneId}`, "characters"); }
+    if (shot) {
+      selected.set(shot.artifact.id, shot.artifact);
+      add(`screenplay_scene:${shot.shot.sceneId}`, `acting_scene:${shot.shot.sceneId}`, "characters");
+      if (run.input.policy.autoVideo) for (const source of all.filter(a => a.kind === "asset_definition"
+        && (shot.shot.characterIds.includes(String(a.content.characterId)) || a.scope.sceneIds.includes(shot.shot.sceneId)))) selected.set(source.id, source);
+    }
     else if (filmFindArtifact(run, `asset_definition:${String(metadata.assetId)}`)) add(`asset_definition:${String(metadata.assetId)}`);
     else add("asset_catalog");
   } else if (kind === "vision" && shot) {
@@ -164,7 +175,7 @@ function answer(artifacts: FilmArtifactDraft[], completeStage = false, extra: Pa
 
 /** Eight professional stages, with separately accounted, resumable image/vision/voice sub-operations. */
 export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
-  constructor(private readonly models: FilmModelPort, private readonly media: FilmMediaPort) {}
+  constructor(private readonly models: FilmModelPort, private readonly media: FilmMediaPort, private readonly automatic = false) {}
 
   /** Keeps manual artifact validation without constructing any provider, even for historical polling. */
   static archiveOnly(): FilmProductionExecutor {
@@ -180,10 +191,17 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
   }
 
   async ready(): Promise<{ ready: boolean; blockers: FilmBlocker[] }> {
-    const results = await Promise.all([this.models.ready(), this.media.ready()]);
+    const results = await Promise.all([this.models.ready(this.automatic), this.media.ready()]);
     return { ready: results.every(r => r.ready), blockers: results.flatMap(r => r.blockers) };
   }
   async plan(context: FilmExecutionContext): Promise<FilmOperationPlan> {
+    const planned = await this.planNext(context);
+    if (!context.run.input.policy.autoVideo || (planned.kind !== "text" && planned.kind !== "vision")) return planned;
+    const quote = await this.models.quote?.(context.run, planned.kind);
+    if (!quote?.maximumAmount || quote.currency !== "CNY") throw new FilmNotSentError("FILM_MODEL_PRICE_REQUIRED", "自动制作需要锁定文本与视觉调用上限。");
+    return { ...planned, ...quote };
+  }
+  private async planNext(context: FilmExecutionContext): Promise<FilmOperationPlan> {
     const { run, stage } = context;
     const operation = (key: string, kind: FilmOperationPlan["kind"], metadata: Record<string, unknown> = {}): FilmOperationPlan => {
       if (stage === "screenplay" && Number(metadata.episodeNo) > 1) {
@@ -202,6 +220,11 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       const all = filmAllShots(run);
       if (run.input.policy.audioPolicy === "replace-dialogue") for (const { shot } of all) for (const line of shot.dialogue) {
         if (!filmFindArtifact(run, `speech:${line.lineId}`)) return { ...operation(`speech:${line.lineId}`, "tts", { shotId: shot.shotId, lineId: line.lineId }), ...await this.media.quote(run, "tts", { text: line.text, characterId: line.characterId }) };
+      }
+      if (run.input.policy.autoVideo) for (const { shot } of all) {
+        if (filmFindArtifact(run, `generated_video:${shot.shotId}`)) continue;
+        const metadata = { shotId: shot.shotId };
+        return { ...operation(`video:${shot.shotId}`, "video", metadata), ...await this.media.quote(run, "video", metadata) };
       }
       for (const episodeNo of episodes(run)) if (!filmFindArtifact(run, `delivery:${episodeNo}`)) return operation(`compose:${episodeNo}`, "compose", { episodeNo });
       return operation("delivery-complete", "local");
@@ -255,6 +278,7 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
           throw new FilmNotSentError("FILM_FRAME_ASPECT_RATIO_INVALID", "当前首帧画幅与创作设置不一致，请上传符合画幅的原图；未调用视觉模型。");
         return operation(`vision:${shot.shotId}`, "vision", { shotId: shot.shotId });
       }
+      if (run.input.policy.autoVideo) return operation("cinedance:complete", "local");
       for (const sceneId of new Set(shots.map(s => s.shot.sceneId))) if (!filmFindArtifact(run, `video_package:${sceneId}`)) return operation(`package:${sceneId}`, "local", { sceneId });
       return operation("cinedance:complete", "local");
     }
@@ -284,7 +308,10 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
           action: shot.action, camera: shot.camera, environment: shot.environment, dialogue: shot.dialogue,
         })}`
         : shot.imagePrompt;
-      return this.media.image(request, { key: `frame:${shot.shotId}`, prompt, shot });
+      const references = run.input.policy.autoVideo ? inputsFor(request, "image", metadata).filter(a => a.kind === "asset_definition")
+        .map(a => [a.content.name, a.content.description].filter(Boolean).join("：")).join("；") : "";
+      const description = references && prompt.length < 1980 ? prompt + "\n保持下列角色与场景设定：" + references.slice(0, 1980 - prompt.length) : prompt;
+      return this.media.image(request, { key: `frame:${shot.shotId}`, prompt: description, shot });
     }
     if (operation.kind === "vision") return this.vision(request);
     if (operation.kind === "tts") {
@@ -292,12 +319,17 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       const line = shot?.dialogue.find(l => l.lineId === operation.metadata?.lineId);
       return shot && line ? this.media.speech(request, shot, line) : rejected("FILM_SOURCE_CHANGED", "对白来源已变更。");
     }
+    if (operation.kind === "video") {
+      if (!run.input.policy.autoVideo || !this.media.video || stage !== "postprocess") throw new FilmNotSentError("FILM_VIDEO_DISABLED", "当前任务不能自动生成视频。");
+      return this.media.video(request);
+    }
     if (operation.kind === "compose") return this.media.compose(request, Number(operation.metadata?.episodeNo));
     if (stage === "postprocess") return rejected("FILM_OPERATION_INVALID", "后期不能启动文本创作。");
     return this.text(request);
   }
   async poll(request: FilmExecutionRequest): Promise<FilmExecutionResult> {
     const kind = request.operation.kind, checkpoint = request.call.checkpoint;
+    if (request.run.input.policy.autoVideo && request.call.providerRequestId && (kind === "video" || kind === "tts")) return this.media.poll(request);
     if ((kind === "image" || kind === "tts") && request.call.providerRequestId
       && checkpoint?.schema === "ads.film-provider-receipt.v1" && checkpoint.kind === kind) return this.media.poll(request);
     // A request ID alone is not a query capability. An unsupported or incomplete receipt must never become a
@@ -310,7 +342,7 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
     const { run, operation } = request;
     if (operation.operationKey === "configuration") {
       const [models, media] = await Promise.all([this.models.freeze(run), this.media.freeze(run)]);
-      return answer([draft("configuration", "configuration", { models, media, skillVersion: FILM_SKILL_VERSION, videoMode: "external-upload" }, [])]);
+      return answer([draft("configuration", "configuration", { models, media, skillVersion: FILM_SKILL_VERSION, videoMode: run.input.policy.autoVideo ? "automatic" : "external-upload" }, [])]);
     }
     if (operation.operationKey.startsWith("accept-script:")) {
       const episodeNo = Number(operation.metadata?.episodeNo), candidate = latestScriptCandidate(run, episodeNo), review = candidate && filmFindArtifact(run, `screenplay_review:${candidate.id}`);
@@ -330,7 +362,7 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       if (!episodes(run).every(n => filmFindArtifact(run, `delivery:${n}`))) return rejected("FILM_DELIVERY_MISSING", "尚有集数未完成合成。");
       return answer([], true, { nextState: "PREVIEW_READY" });
     }
-    return answer([], true, request.stage === "cinedance" ? { nextState: "WAITING_EXTERNAL_VIDEO" } : {});
+    return answer([], true, request.stage === "cinedance" ? { nextState: run.input.policy.autoVideo ? "POSTPROCESSING" : "WAITING_EXTERNAL_VIDEO" } : {});
   }
 
   private async text(request: FilmExecutionRequest): Promise<FilmExecutionResult> {
@@ -362,6 +394,7 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       instruction: request.instruction, action, sources });
     if (user.length > 160000) return rejected("FILM_CONTEXT_LIMIT", "本阶段输入超出安全上下文范围，请缩小到指定集或场次。");
     const response = await this.models.send(request, { system: (action === "review" ? filmReviewSystem() : filmStageSystem(stage))
+      + (run.input.policy.autoVideo ? `\n制作一集有开端、冲突、转折和结局的原创竖屏短剧。各阶段使用相同的角色、场次、镜头和台词ID，使用短英文数字和下划线。对白按每秒不超过3个汉字安排，最多20句，每句最多160字，保留动作停顿。分镜逐句覆盖原台词且不得重复，单镜2至15整秒，durationMs使用毫秒，镜头时长之和必须恰好为${run.input.settings.episodeSeconds * 1000}毫秒，镜头不超过${run.input.settings.maxShots}个。首帧提示词须明确人物外形、服装、环境和动作，保持跨镜头一致。` : "")
       + (original ? "\n已有作者权威原稿：前置阶段仅提取已有事实和生产结构，不重新构思剧情。authorScript如有则是本次唯一完整原文；authorSource、bodySource只是确切引用，不等于附带全文。sourceExcerptReference是本次authorScript的UTF-16起止范围，须取其原文。后续生产和审阅依据所附结构化场次与完整sourceExcerpt，不声称读过未附的正文。" : "")
       + (original && stage === "screenplay" && action !== "review" && !run.rework ? "\n本次body由服务端逐字绑定作者原稿；返回body可简短标记原稿引用，不要再次复制整份原稿。重点准确拆解场次并逐字提供sourceExcerpt。" : ""), user,
       schemaName: `film_${stage}${action === "review" ? "_review" : ""}`, jsonSchema: z.toJSONSchema(schema, { target: "draft-7" }), maxOutputTokens: stage === "screenplay" ? 12000 : 8000 }, "text");
@@ -540,6 +573,10 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       const otherIds = new Set(filmAllShots(run).filter(s => s.shot.episodeNo !== episodeNo).map(s => s.shot.shotId));
       check("SHOT_GLOBAL_IDS", value.shots.every(s => !otherIds.has(s.shotId)), "不同集的镜头ID不能重复。");
       const total = value.shots.reduce((n, s) => n + s.durationMs, 0);
+      if (run.input.policy.autoVideo) {
+        check("FILM_AUTO_TIMING", total === run.input.settings.episodeSeconds * 1000 && value.shots.every(s => s.durationMs >= 2000 && s.durationMs <= 15000 && s.durationMs % 1000 === 0), "自动制作每镜为2至15整秒，累计时长必须等于选定的集长。");
+        check("FILM_AUTO_LINES", actual.length <= 20 && actual.every(line => [...line.text].length <= 160), "请将对白控制在20句以内，每句最多160字。");
+      }
       check("SHOT_TIMING", Math.abs(total - run.input.settings.episodeSeconds * 1000) <= Math.max(5000, run.input.settings.episodeSeconds * 100), "镜头总时长与目标不符。");
       check("SHOT_DELIVERY_LIMIT", total <= 600000, "单集镜头计划累计时长不得超过600秒的后期合成上限。");
     }
@@ -573,6 +610,7 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       schema.parse(artifact.content);
       if (kind === "video_prompt") {
         const prompt = filmVideoPromptSchema.parse(artifact.content), frame = filmFindArtifact(context.run, `frame:${prompt.shotId}`);
+        if (context.run.input.policy.autoVideo && prompt.text.length > 800) return { status: "failed", checks: [{ code: "FILM_AUTO_PROMPT", passed: false, message: "请把视频提示词缩短至800字符以内。" }] };
         if (!frame || frame.id !== prompt.frameArtifactId || filmMediaObjectSchema.parse(frame.content.object).checksumSha256 !== prompt.frameSha256) return { status: "failed", checks: [{ code: "FRAME_CHANGED", passed: false, message: "提示词依据的图片已经改变。" }] };
         if (prompt.aspectRatio !== context.run.input.settings.aspectRatio || !filmFrameMatchesAspectRatio(filmMediaObjectSchema.parse(frame.content.object), context.run.input.settings.aspectRatio))
           return { status: "failed", checks: [{ code: "FILM_FRAME_ASPECT_RATIO_INVALID", passed: false, message: "分镜图或提示词画幅与创作设置不一致。" }] };
@@ -618,7 +656,7 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
       throw new FilmNotSentError("FILM_IMAGE_SOURCE_UNAVAILABLE", "当前原图或连续性参考图读取校验失败，未调用视觉模型。");
     }
     const continuityUpdateOnly = Boolean(run.rework && !filmScopeWithin({ episodeNos: [shot.episodeNo], sceneIds: [shot.sceneId], shotIds: [shot.shotId] }, run.rework.scope));
-    const result = await this.models.send(request, { system: filmVisionSystem(), user: JSON.stringify({ shot, script: script.content, acting: acting.content,
+    const result = await this.models.send(request, { system: filmVisionSystem() + (run.input.policy.autoVideo ? "\ntext 不超过800字符，以实拍首帧为基准，仅描述后续连续动作、表情、运镜和环境，不生成文字和对白音轨。" : ""), user: JSON.stringify({ shot, script: script.content, acting: acting.content,
       instruction: continuityUpdateOnly ? null : request.instruction, scope: run.rework?.scope ?? run.input.scope,
       ...(continuityUpdateOnly ? { continuityUpdateOnly: true, continuityConstraint: "仅更新前镜首帧的连续性提示；保留本镜已锁定的画面、剧情、表演和对白。" } : {}),
       aspectRatio: run.input.settings.aspectRatio, audioPolicy: run.input.policy.audioPolicy, firstImageRole: "current-shot-first-frame", additionalImageRole: "previous-shot-continuity" }),
@@ -629,6 +667,7 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
     let payload: z.infer<typeof filmVideoPromptSchema>;
     try {
       const value = filmVisionAnswerSchema.parse(JSON.parse(result.content));
+      if (run.input.policy.autoVideo && value.text.length > 800) throw new Error("FILM_AUTO_PROMPT");
       payload = filmVideoPromptSchema.parse({ ...value, shotId: shot.shotId, frameArtifactId: frame.id, frameSha256: mediaObject.checksumSha256,
         scriptArtifactId: script.id, planningArtifactId: planning.id, actingArtifactId: acting.id,
         templateVersion: "generic.image-to-video.v1", referenceRole: "first-frame",

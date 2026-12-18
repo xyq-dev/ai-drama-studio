@@ -169,7 +169,7 @@ export function filmLockConfiguration(run: FilmProductionRun, artifactId: string
   const a = run.artifacts.find((item) => item.id === artifactId);
   if (!a || a.kind !== "configuration" || a.key !== "configuration" || a.source !== "generated" || a.dependencies.length
     || a.stale || a.adoption || a.validation.status !== "passed" || !a.validation.checks.length || a.validation.checks.some(c => !c.passed)
-    || a.contentHash !== filmHash(a.content) || a.content.skillVersion !== run.skillVersion || a.content.videoMode !== "external-upload"
+    || a.contentHash !== filmHash(a.content) || a.content.skillVersion !== run.skillVersion || a.content.videoMode !== (run.input.policy.autoVideo ? "automatic" : "external-upload")
     || !a.content.models || typeof a.content.models !== "object" || Array.isArray(a.content.models)
     || !a.content.media || typeof a.content.media !== "object" || Array.isArray(a.content.media)
     || Object.keys(a.content).some(key => !["models", "media", "skillVersion", "videoMode"].includes(key))
@@ -268,7 +268,8 @@ export function filmCompleteStage(run: FilmProductionRun, stage: FilmStage | "po
       }
     }
     if (missing.length) fail("FILM_EPISODES_INCOMPLETE", `仍有集数的剧本、表演或镜头规划失效，不能标记制作包就绪：${missing.slice(0, 6).join("、")}`);
-    run.currentStage = null; run.state = "WAITING_EXTERNAL_VIDEO";
+    if (run.input.policy.autoVideo) { run.currentStage = "postprocess"; run.state = "POSTPROCESSING"; }
+    else { run.currentStage = null; run.state = "WAITING_EXTERNAL_VIDEO"; }
   }
 }
 export function filmCallInputHash(run: FilmProductionRun, stage: FilmStage | "postprocess", operation: unknown): string {
