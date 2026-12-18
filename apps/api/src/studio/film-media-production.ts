@@ -104,8 +104,18 @@ export class FilmMediaProduction implements FilmMediaPort {
   private async locked(run: FilmProductionRun, kind: "image" | "tts", freeze = false, query = false): Promise<{ runtime: Runtime; selection: FrozenSelection }> {
     if (kind === "image" && run.input.policy.autoVideo) {
       if (!this.deps.autoVideo) fail("FILM_IMAGE_CONFIG_REQUIRED", "当前渠道没有启用自动分镜。");
-      const selection = await this.autoImage();
       const expected = (filmFindArtifact(run, "configuration")?.content.media as unknown as FrozenMedia | undefined)?.image;
+      if (query) {
+        if (!expected || !expected.configuration.queryAllowed) fail("FILM_MEDIA_LOCK_MISSING", "无法找到原生图请求的锁定配置。");
+        this.imageProfile(run, expected.configuration);
+        const runtime = this.deps.mediaRuntime, env = runtime.mediaEnvironment(), version = expected.configuration.credentialVersion;
+        const key = version === (env.DASHSCOPE_MEDIA_CREDENTIAL_VERSION ?? "v1") ? env.DASHSCOPE_MEDIA_API_KEY
+          : version === env.DASHSCOPE_MEDIA_PREVIOUS_CREDENTIAL_VERSION ? env.DASHSCOPE_MEDIA_PREVIOUS_API_KEY : undefined;
+        if (!key || createHmac("sha256", key).update(this.deps.workspaceId + ":film-image:" + expected.configuration.version).digest("hex") !== expected.binding.credentialRef)
+          fail("FILM_MEDIA_LOCK_MISSING", "原生图凭据不可用，未发送查询。");
+        return { runtime, selection: expected };
+      }
+      const selection = await this.autoImage();
       if (!freeze && (!expected || filmHash(expected) !== filmHash(selection))) fail("FILM_MEDIA_CONFIGURATION_CHANGED", "分镜凭据或价格已变化，已停止发送。");
       return { runtime: this.deps.mediaRuntime, selection };
     }

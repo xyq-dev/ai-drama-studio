@@ -301,11 +301,13 @@ export function loadApiEnv(
   try {
     mediaEnvironment = loadMediaArchiveEnvironment(processEnv);
     // Old channel credentials and arbitrary endpoints cannot enable a film run.
-    if (parsed.data.FILM_AUTO_VIDEO_ENABLED === "true" && parsed.data.FILM_PRODUCTION_ENABLED === "true") {
-      const fields = ["REAL_MEDIA_ENABLED", "REAL_MEDIA_PRICE_VERSION", "REAL_MEDIA_MAX_SINGLE_CNY",
-        "DASHSCOPE_MEDIA_API_KEY", "DASHSCOPE_MEDIA_CREDENTIAL_VERSION", "DASHSCOPE_MEDIA_PREVIOUS_API_KEY",
-        "DASHSCOPE_MEDIA_PREVIOUS_CREDENTIAL_VERSION", "DASHSCOPE_IMAGE_WORKSPACE_ID",
-        "DASHSCOPE_MEDIA_PRICE_IMAGE", "DASHSCOPE_MEDIA_PRICE_VIDEO_SECOND"];
+    const submit = parsed.data.FILM_AUTO_VIDEO_ENABLED === "true" && parsed.data.FILM_PRODUCTION_ENABLED === "true";
+    // An explicit film installation can still collect outstanding receipts while submissions are disabled.
+    if (submit || (mediaEnvironment.REAL_MEDIA_RECEIPT_KEY && (parsed.data.FILM_PRODUCTION_ENABLED === "true" || processEnv.FILM_AUTO_VIDEO_ENABLED !== undefined))) {
+      const fields = ["DASHSCOPE_MEDIA_API_KEY", "DASHSCOPE_MEDIA_CREDENTIAL_VERSION", "DASHSCOPE_MEDIA_PREVIOUS_API_KEY",
+        "DASHSCOPE_MEDIA_PREVIOUS_CREDENTIAL_VERSION", "DASHSCOPE_IMAGE_WORKSPACE_ID"];
+      if (submit) fields.push("REAL_MEDIA_ENABLED", "REAL_MEDIA_PRICE_VERSION", "REAL_MEDIA_MAX_SINGLE_CNY",
+        "DASHSCOPE_MEDIA_PRICE_IMAGE", "DASHSCOPE_MEDIA_PRICE_VIDEO_SECOND");
       autoMedia = loadRealMediaEnvironment({ ...mediaEnvironment, ...Object.fromEntries(fields.map(k => [k, processEnv[k]])) });
     }
   }

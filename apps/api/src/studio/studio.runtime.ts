@@ -518,8 +518,8 @@ export class StudioRuntime implements OnModuleDestroy {
       if ("skipped" in hold) throw new PersistenceError("FILM_MEMBERSHIP_UNAVAILABLE", "会员额度暂不可验证，未发送请求。");
     };
     let filmExecutor = DefaultFilmProductionExecutor.archiveOnly();
-    if (filmEnabled && filmEnv) {
-      const mediaRuntime = new ServerRealMediaRuntime(workspaceId, filmEnv, true);
+    if (filmEnv && siteLoginValid && realComposeAllowed && (nonProduction || env.FILM_PRODUCTION_ALLOW_PRODUCTION)) {
+      const mediaRuntime = new ServerRealMediaRuntime(workspaceId, filmEnv, filmEnabled);
       const common = { workspaceId, objects: objectStore, workDir: filmWorkDir };
       const media = new FilmMediaProduction({ ...common, mediaRuntime, featureConfig, authorizeOperation,
         ...(env.FILM_MEDIA_WORKER_ROOT ? { mediaWorkerRoot: env.FILM_MEDIA_WORKER_ROOT } : {}),
@@ -527,7 +527,8 @@ export class StudioRuntime implements OnModuleDestroy {
         autoSpeech: new FilmAutoSpeech({ ...common, admin: bailianTtsAdmin, reserveFor, director,
           records: new DubbingSqlStore(pool, workspaceId, objectStore), unitPrice: env.FILM_TTS_PRICE_PER_CHARACTER_CNY ?? "" }) });
       const gateway = new FilmModelGateway({ workspaceId, config: featureConfig, enabled: () => filmEnabled, prices, visionModels, authorizeOperation });
-      filmExecutor = new DefaultFilmProductionExecutor(gateway, media, true);
+      const executor = new DefaultFilmProductionExecutor(gateway, media, true);
+      filmExecutor = filmEnabled ? executor : { ...filmExecutor, poll: executor.poll.bind(executor) };
     }
     const filmProduction = new FilmProductionService({ workspaceId, store: new PostgresFilmProductionStore(pool),
       executor: filmExecutor, enabled: filmEnabled, ...(autoVideo ? { autoVideo } : {}),

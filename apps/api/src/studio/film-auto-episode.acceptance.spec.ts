@@ -132,6 +132,9 @@ async function mediaFixture(workspaceId: string, workDir: string, objects: FilmO
         const shot = shots.find(s => text.includes(s.imagePrompt!));
         if (!shot && !text.includes("角色参考")) throw new Error("unexpected image prompt");
         jobs.set(task_id, { image: await sample.image(shot?.shotNo ?? 2), polls: 0 });
+        // Rotate between submission and first inspection. Only the old key may receive this task ID.
+        if (jobs.size === 1) mediaRuntime.reloadMediaApiKeys({ DASHSCOPE_MEDIA_API_KEY: "offline-new-key", DASHSCOPE_MEDIA_CREDENTIAL_VERSION: "v2",
+          DASHSCOPE_MEDIA_PREVIOUS_API_KEY: "offline-dashscope-key", DASHSCOPE_MEDIA_PREVIOUS_CREDENTIAL_VERSION: "v1" });
       } else {
         expect(model).toBe("wan2.6-i2v-flash");
         expect(parameters).toMatchObject({ duration: 10, resolution: "720P", audio: false });
@@ -143,6 +146,10 @@ async function mediaFixture(workspaceId: string, workDir: string, objects: FilmO
     } else {
       const task_id = request.url.split("/").at(-1)!;
       const job = jobs.get(task_id)!;
+      if (task_id === "offline_1") {
+        expect(request.headers.Authorization).toBe("Bearer offline-dashscope-key");
+        mediaRuntime.reloadMediaApiKeys({ DASHSCOPE_MEDIA_API_KEY: "offline-dashscope-key" });
+      }
       const url = `https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/offline/${task_id}`;
       job.polls++;
       output = { task_id, task_status: job.video && job.polls === 1 ? "RUNNING" : "SUCCEEDED",

@@ -712,7 +712,11 @@ export class FilmProductionService {
         if (live) {
           if (!allAccepted) {
             const stageView = r.stages.find((s) => s.key === request.stage);
-            if (failedValidation && r.input.policy.autoAccept && stageView && stageView.revisionRounds < r.input.policy.maxRevisionRounds) {
+            const timing = call.kind === "tts" && result.artifacts.flatMap(a => a.validation.checks).find(c => !c.passed && c.code === "FILM_DIALOGUE_TOO_LONG");
+            if (timing) {
+              r.state = "NEEDS_ATTENTION"; r.rework = null;
+              r.blockers = [{ code: timing.code, message: timing.message, stage: request.stage }];
+            } else if (failedValidation && r.input.policy.autoAccept && stageView && stageView.revisionRounds < r.input.policy.maxRevisionRounds) {
               stageView.revisionRounds++; call.errorCode = "FILM_VALIDATION_FAILED";
             } else { r.state = "NEEDS_ATTENTION"; r.blockers = [{ code: failedValidation ? "FILM_VALIDATION_FAILED" : "FILM_ACCEPTANCE_REQUIRED", message: "候选已保存，需要检查或确认采用。", stage: request.stage }]; }
           }
