@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -24,6 +25,7 @@ interface FrozenSelection {
 interface FrozenMedia { image: FrozenSelection; tts?: FrozenSelection }
 export interface FilmMediaProductionDependencies extends FilmMediaTools {
   workspaceId: string; objects: FilmObjectStore; mediaRuntime: Runtime; featureConfig: FeatureConfig | null;
+  autoImage?: boolean;
   mediaWorkerRoot?: string; pythonBin?: string;
   authorizeOperation: (run: FilmProductionRun, kind: "image" | "tts", operationKey: string) => Promise<void>;
   /** Trusted test seams only; HTTP input cannot replace the runtime or output download policy. */
@@ -63,12 +65,27 @@ export class FilmMediaProduction implements FilmMediaPort {
       timeout: 10000, maxBuffer: 65536 });
     this.toolsReadyUntil = Date.now() + 60000;
   }
+  private async autoImage(): Promise<FrozenSelection> {
+    const runtime = this.deps.mediaRuntime, configuration = await runtime.configurationForImageProvider("dashscope-media");
+    if (!isAutoStoryboardDashScopeImageConfiguration(configuration) || !configuration.queryAllowed || !configuration.maximumOperationAmount
+      || units(configuration.unitPrice) > units(configuration.maximumOperationAmount)
+      || Object.keys(configuration.parameters).some(key => key !== "targetIdentity"))
+      fail("FILM_IMAGE_CONFIG_REQUIRED", "请配置可用的百炼竖屏生图渠道及单图价格上限。");
+    const key = runtime.mediaEnvironment().DASHSCOPE_MEDIA_API_KEY;
+    if (!key) fail("FILM_IMAGE_CONFIG_REQUIRED", "生图凭据不可用。");
+    const identity = createHmac("sha256", key).update(this.deps.workspaceId + ":film-image:" + configuration.version).digest("hex");
+    return { configuration, binding: { vendor: "bailian", model: configuration.model, configVersion: configuration.version, credentialRef: identity } };
+  }
   async ready() {
     const blockers: Array<{ code: string; message: string }> = [];
-    if (!this.deps.mediaRuntime.enabled || !this.deps.mediaRuntime.receiptCipher || !this.deps.featureConfig) blockers.push({ code: "FILM_MEDIA_UNAVAILABLE", message: "真实媒体能力或回执加密尚未配置。" });
+    if (!this.deps.mediaRuntime.enabled || !this.deps.mediaRuntime.receiptCipher || (!this.deps.featureConfig && !this.deps.autoImage)) blockers.push({ code: "FILM_MEDIA_UNAVAILABLE", message: "真实媒体能力或回执加密尚未配置。" });
+    if (this.deps.autoImage) {
+      try { await this.autoImage(); } catch { blockers.push({ code: "FILM_IMAGE_CONFIG_REQUIRED", message: "请检查百炼生图渠道及价格。" }); }
+    } else {
     const binding = await this.deps.featureConfig?.readBinding("storyboard");
     if (!binding || binding.source !== "enabled" || binding.modelUnavailable || !["openai", "bailian"].includes(binding.vendor)) blockers.push({ code: "FILM_IMAGE_CONFIG_REQUIRED", message: "请在管理端启用可用的分镜生图模型。" });
     else if (binding.vendor !== "bailian" || binding.model !== "qwen-image-3.0") blockers.push({ code: "FILM_IMAGE_PROFILE_UNSUPPORTED", message: "当前分镜配置无法生成已验证的 9:16 首帧，请在管理端选择兼容配置。" });
+    }
     try { await this.toolsReady(); } catch { blockers.push({ code: "FILM_LOCAL_MEDIA_UNAVAILABLE", message: "本地媒体校验工具尚未就绪。" }); }
     return { ready: blockers.length === 0, blockers };
   }
@@ -76,10 +93,17 @@ export class FilmMediaProduction implements FilmMediaPort {
     if (!(FILM_SUPPORTED_ASPECT_RATIOS as readonly string[]).includes(run.input.settings.aspectRatio))
       fail("FILM_ASPECT_RATIO_UNSUPPORTED", "当前创作流程仅支持生成 9:16 竖屏首帧；已有成果仍可查看。");
     // These are the existing adapter's exact immutable defaults, not a claim about the vendor's other capabilities.
-    if (configuration && (!isAutoStoryboardDashScopeImageConfiguration(configuration) || Object.keys(configuration.parameters).length !== 0))
+    if (configuration && (!isAutoStoryboardDashScopeImageConfiguration(configuration) || Object.keys(configuration.parameters).some(key => !run.input.policy.autoVideo || key !== "targetIdentity")))
       fail("FILM_IMAGE_PROFILE_UNSUPPORTED", "锁定的分镜配置与已验证的 9:16 首帧不兼容，未调用生图供应商。");
   }
   private async locked(run: FilmProductionRun, kind: "image" | "tts", freeze = false, query = false): Promise<{ runtime: Runtime; selection: FrozenSelection }> {
+    if (kind === "image" && run.input.policy.autoVideo) {
+      if (!this.deps.autoImage) fail("FILM_IMAGE_CONFIG_REQUIRED", "当前渠道没有启用自动分镜。");
+      const selection = await this.autoImage();
+      const expected = (filmFindArtifact(run, "configuration")?.content.media as unknown as FrozenMedia | undefined)?.image;
+      if (!freeze && (!expected || filmHash(expected) !== filmHash(selection))) fail("FILM_MEDIA_CONFIGURATION_CHANGED", "分镜凭据或价格已变化，已停止发送。");
+      return { runtime: this.deps.mediaRuntime, selection };
+    }
     const config = this.deps.featureConfig ?? fail("FILM_MEDIA_CONFIG_REQUIRED", "媒体管理配置未就绪。"), feature = featureOf(kind);
     const binding = await config.readBinding(feature);
     if (!query && (!binding || binding.source !== "enabled" || binding.modelUnavailable)) fail(kind === "tts" ? "FILM_VOICE_CONFIG_REQUIRED" : "FILM_MEDIA_DISABLED", kind === "tts" ? "替换对白模式需要先在管理端启用配音模型和音色。" : "所需媒体模型已关闭。");
@@ -228,6 +252,7 @@ export class FilmMediaProduction implements FilmMediaPort {
     }
   }
   private async record(request: FilmExecutionRequest, kind: "image" | "tts", selected: FrozenSelection, providerRequestId: string, result: "succeeded" | "failed" | "unknown") {
+    if (request.run.input.policy.autoVideo && kind === "image") return; // Env-backed channel, tracked by the film call ledger.
     await this.deps.featureConfig?.recordExecution({ feature: featureOf(kind), workspaceId: this.deps.workspaceId, projectId: request.run.projectId,
       projectLabel: request.run.projectId, episodeId: null, episodeLabel: "专业制作", taskId: taskId(request.run, kind), actorId: request.run.actorId,
       vendor: selected.binding.vendor, model: selected.binding.model, configVersion: selected.binding.configVersion, credentialRef: selected.binding.credentialRef,
