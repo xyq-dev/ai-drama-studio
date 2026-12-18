@@ -13,6 +13,7 @@ import {
   type FilmMediaPort, type FilmMediaTools, type FilmObjectStore, type MediaProviderAdapter, type MediaProviderOutput,
   type RealMediaEnvironment,
 } from "@ai-drama/providers";
+import type { FilmAutoSpeech } from "./film-auto-speech";
 import type { FeatureConfigService } from "../admin/feature-config.service";
 
 type Runtime = Pick<ServerRealMediaRuntime, "enabled" | "receiptCipher" | "mediaEnvironment" | "configurationForImageProvider" | "configurationFor" | "minimaxTtsConfiguration" | "minimaxSpeechCatalog" | "speechCatalog" | "adapterFor">;
@@ -25,6 +26,7 @@ interface FrozenSelection {
 interface FrozenMedia { image: FrozenSelection; tts?: FrozenSelection }
 export interface FilmMediaProductionDependencies extends FilmMediaTools {
   workspaceId: string; objects: FilmObjectStore; mediaRuntime: Runtime; featureConfig: FeatureConfig | null;
+  autoSpeech?: FilmAutoSpeech;
   autoImage?: boolean;
   mediaWorkerRoot?: string; pythonBin?: string;
   authorizeOperation: (run: FilmProductionRun, kind: "image" | "tts", operationKey: string) => Promise<void>;
@@ -86,6 +88,7 @@ export class FilmMediaProduction implements FilmMediaPort {
     if (!binding || binding.source !== "enabled" || binding.modelUnavailable || !["openai", "bailian"].includes(binding.vendor)) blockers.push({ code: "FILM_IMAGE_CONFIG_REQUIRED", message: "请在管理端启用可用的分镜生图模型。" });
     else if (binding.vendor !== "bailian" || binding.model !== "qwen-image-3.0") blockers.push({ code: "FILM_IMAGE_PROFILE_UNSUPPORTED", message: "当前分镜配置无法生成已验证的 9:16 首帧，请在管理端选择兼容配置。" });
     }
+    if (this.deps.autoSpeech) blockers.push(...(await this.deps.autoSpeech.ready()).blockers);
     try { await this.toolsReady(); } catch { blockers.push({ code: "FILM_LOCAL_MEDIA_UNAVAILABLE", message: "本地媒体校验工具尚未就绪。" }); }
     return { ready: blockers.length === 0, blockers };
   }
@@ -144,10 +147,18 @@ export class FilmMediaProduction implements FilmMediaPort {
     const image = (await this.locked(run, "image", true)).selection;
     this.imageProfile(run, image.configuration);
     if (run.input.settings.imageProvider && ![image.configuration.providerKey, image.binding.vendor].includes(run.input.settings.imageProvider)) fail("FILM_MEDIA_SELECTION_CHANGED", "当前分镜模型与管理端启用模型不一致。");
+    if (run.input.policy.autoVideo) {
+      if (!this.deps.autoSpeech) fail("FILM_TTS_DISABLED", "当前渠道没有启用自动配音。");
+      return { image, tts: await this.deps.autoSpeech.freeze(run) };
+    }
     const tts = run.input.policy.audioPolicy === "replace-dialogue" ? (await this.locked(run, "tts", true)).selection : undefined;
     return { image, ...(tts ? { tts } : {}) };
   }
   async quote(run: FilmProductionRun, kind: "image" | "tts", metadata: Record<string, unknown>) {
+    if (kind === "tts" && run.input.policy.autoVideo) {
+      if (!this.deps.autoSpeech) fail("FILM_TTS_DISABLED", "当前渠道没有启用自动配音。");
+      return this.deps.autoSpeech.quote(run, metadata);
+    }
     const frozen = (filmFindArtifact(run, "configuration")?.content.media as unknown as FrozenMedia | undefined)?.[kind];
     if (!frozen) fail("FILM_MEDIA_CONFIGURATION_REQUIRED", "媒体配置未锁定。");
     if (kind === "image") this.imageProfile(run, frozen.configuration);
@@ -187,6 +198,10 @@ export class FilmMediaProduction implements FilmMediaPort {
       episodeNo: input.shot?.episodeNo, sceneId: input.shot?.sceneId, ...(artifactScope ? { artifactScope } : {}) });
   }
   async speech(request: FilmExecutionRequest, shot: FilmShot, line: FilmShot["dialogue"][number]): Promise<FilmExecutionResult> {
+    if (request.run.input.policy.autoVideo) {
+      if (!this.deps.autoSpeech) throw new FilmNotSentError("FILM_TTS_DISABLED", "自动配音暂不可用。");
+      return this.deps.autoSpeech.speech(request, shot, line);
+    }
     if (request.run.input.policy.audioPolicy !== "replace-dialogue") return reject("FILM_DOUBLE_DIALOGUE_REFUSED", "保留原声模式不生成配音。");
     return this.submit(request, "tts", line.text, { key: `speech:${line.lineId}`, shotId: shot.shotId, episodeNo: shot.episodeNo, sceneId: shot.sceneId,
       lineId: line.lineId, characterId: line.characterId, text: line.text });
@@ -318,6 +333,10 @@ export class FilmMediaProduction implements FilmMediaPort {
     } finally { await rm(dir, { recursive: true, force: true }); }
   }
   async poll(request: FilmExecutionRequest): Promise<FilmExecutionResult> {
+    if (request.run.input.policy.autoVideo && request.operation.kind === "tts") {
+      if (!this.deps.autoSpeech) return { outcome: "unknown", code: "FILM_TTS_DISABLED", message: "原配音查询暂不可用。" };
+      return this.deps.autoSpeech.poll(request);
+    }
     const checkpoint = request.call.checkpoint;
     if (!checkpoint || checkpoint.schema !== "ads.film-provider-receipt.v1" || !["image", "tts"].includes(String(checkpoint.kind)) || !request.call.providerRequestId) return reject("FILM_MEDIA_RECEIPT_INVALID", "媒体回执缺少可恢复的原请求。");
     const kind = checkpoint.kind as "image" | "tts", { runtime, selection } = await this.locked(request.run, kind, false, true);

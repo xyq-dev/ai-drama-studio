@@ -219,7 +219,9 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
     if (stage === "postprocess") {
       const all = filmAllShots(run);
       if (run.input.policy.audioPolicy === "replace-dialogue") for (const { shot } of all) for (const line of shot.dialogue) {
-        if (!filmFindArtifact(run, `speech:${line.lineId}`)) return { ...operation(`speech:${line.lineId}`, "tts", { shotId: shot.shotId, lineId: line.lineId }), ...await this.media.quote(run, "tts", { text: line.text, characterId: line.characterId }) };
+        const current = filmFindArtifact(run, `speech:${line.lineId}`);
+        const redo = run.rework?.targetKind === "speech" && run.rework.lineId === line.lineId && current?.generation !== run.generation;
+        if (!current || redo) return { ...operation(`speech:${line.lineId}`, "tts", { shotId: shot.shotId, lineId: line.lineId }), ...await this.media.quote(run, "tts", { text: line.text, characterId: line.characterId }) };
       }
       if (run.input.policy.autoVideo) for (const { shot } of all) {
         if (filmFindArtifact(run, `generated_video:${shot.shotId}`)) continue;
