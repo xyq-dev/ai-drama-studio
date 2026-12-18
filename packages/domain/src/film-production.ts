@@ -9,7 +9,7 @@ import { DomainError } from "./errors";
 export const FILM_MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
 export const FILM_MAX_ARTIFACT_BYTES = 512 * 1024;
 export const FILM_EMPTY_SCOPE: FilmScope = { episodeNos: [], sceneIds: [], shotIds: [] };
-export const FILM_PAID_KINDS = ["text", "image", "vision", "tts"] as const;
+export const FILM_PAID_KINDS = ["text", "image", "vision", "tts", "video"] as const;
 export function filmIsPaid(kind: string): boolean { return (FILM_PAID_KINDS as readonly string[]).includes(kind); }
 export function filmCanonical(value: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
@@ -296,17 +296,20 @@ export function filmAmountUnits(value: string): bigint {
 }
 export function filmNewCall(run: FilmProductionRun, stage: FilmStage | "postprocess", operation: FilmOperationPlan, now: string): FilmCall {
   if (!/^[a-zA-Z0-9_.:/-]{1,240}$/.test(operation.operationKey)) fail("FILM_OPERATION_INVALID", "阶段操作身份无效。");
-  if (!["local", "text", "image", "vision", "tts", "compose"].includes(operation.kind)) fail("FILM_VIDEO_GENERATION_FORBIDDEN", "该创作模式不调用视频生成。");
+  if (!["local", "text", "image", "vision", "tts", "compose"].includes(operation.kind) && !(run.input.policy.autoVideo && operation.kind === "video")) fail("FILM_VIDEO_GENERATION_FORBIDDEN", "该创作模式不调用视频生成。");
   assertFilmDependencies(run, operation.dependencies ?? []);
   if (filmIsPaid(operation.kind)) {
-    if (run.callsUsed >= run.input.policy.maxCalls) fail("FILM_CALL_BUDGET_EXCEEDED", "已达到本次允许的调用次数。");
-    if (run.input.policy.maximumAmount !== undefined) {
+    const limits = run.budgetRevisions?.at(-1) ?? run.input.policy;
+    if (run.input.policy.autoVideo && (!limits.maximumAmount || !operation.maximumAmount || filmAmountUnits(operation.maximumAmount) === 0n))
+      fail("FILM_PRICE_UNAVAILABLE", "缺少有效的本次费用上限或供应商报价。");
+    if (run.callsUsed >= limits.maxCalls) fail("FILM_CALL_BUDGET_EXCEEDED", "已达到本次允许的调用次数。");
+    if (limits.maximumAmount !== undefined) {
       if (operation.maximumAmount === undefined || operation.currency === undefined) fail("FILM_PRICE_UNAVAILABLE", "当前步骤缺少可信费用上限，不能保证本次金额预算。");
       if (operation.currency !== run.input.policy.currency) fail("FILM_CURRENCY_MISMATCH", "当前步骤报价币种与本次预算不一致。");
       const prior = run.calls.filter((c) => filmIsPaid(c.kind) && c.errorCode !== "FILM_NOT_SENT");
       if (prior.some((call) => call.maximumAmount === null || call.currency !== run.input.policy.currency)) fail("FILM_PRICE_UNAVAILABLE", "已有请求费用未知，不能承诺剩余金额预算。");
       const held = prior.reduce((sum, call) => sum + filmAmountUnits(call.maximumAmount!), 0n);
-      if (held + filmAmountUnits(operation.maximumAmount) > filmAmountUnits(run.input.policy.maximumAmount)) fail("FILM_MONEY_BUDGET_EXCEEDED", "当前步骤超出本次剩余预算，已保留已有成果。");
+      if (held + filmAmountUnits(operation.maximumAmount) > filmAmountUnits(limits.maximumAmount)) fail("FILM_MONEY_BUDGET_EXCEEDED", "当前步骤超出本次剩余预算，已保留已有成果。");
     } else if (!run.input.policy.allowUnpricedCalls) {
       fail("FILM_BUDGET_REQUIRED", "请设定本次最高费用，或明确允许在调用次数上限内使用价格待核实的能力。");
     }

@@ -6,10 +6,11 @@ export const FILM_START_JSON_BODY_BYTES = 2 * 1024 * 1024;
 export const FILM_REVISION_JSON_BODY_BYTES = 4 * 1024 * 1024;
 export const IMAGE_UPLOAD_BODY_BYTES = 8 * 1024 * 1024;
 
-// Match only the existing create route, including its optional trailing slash/query.
+// Match only the create and preflight routes, including its optional trailing slash/query.
 // Decoding the project parameter mirrors Express; encoded path separators still fail the UUID check.
 function isFilmStartJson(request: IncomingMessage): boolean {
   if (request.method !== "POST" || request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return false;
+  if (/^\/api\/v1\/film-runs\/preflight\/?$/i.test((request.url ?? "").split("?", 1)[0]!)) return true;
   const match = /^\/api\/v1\/projects\/([^/]+)\/film-runs\/?$/i.exec((request.url ?? "").split("?", 1)[0]!);
   if (!match) return false;
   try { return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(decodeURIComponent(match[1]!)); }

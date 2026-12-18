@@ -48,6 +48,8 @@ export const filmPolicySchema = z.object({
   maxRevisionRounds: z.number().int().min(0).max(2).default(2),
   autoAccept: z.boolean().default(true),
   includeWorldbuilding: z.boolean().default(false),
+  autoVideo: z.boolean().optional(),
+  autoConfigVersion: z.string().min(1).max(128).optional(),
   autoPostprocess: z.boolean().default(true),
   audioPolicy: z.enum(["replace-dialogue", "preserve-original"]).default("replace-dialogue"),
   maximumAmount: z.string().regex(/^\d{1,9}(?:\.\d{1,8})?$/).optional(),
@@ -70,7 +72,16 @@ export const filmProductionStartSchema = z.object({
   policy: filmPolicySchema.prefault({}),
   expectedProjectVersion: z.number().int().positive().optional(),
 }).strict().superRefine((value, ctx) => {
-  if (value.entry === "idea" && !value.idea.trim()) ctx.addIssue({ code: "custom", path: ["idea"], message: "请输入创作想法。" });
+  if (value.policy.autoVideo) {
+    const { settings, policy } = value;
+    if (!["idea", "script"].includes(value.entry) || settings.episodeCount !== 1 || settings.aspectRatio !== "9:16"
+      || ![60, 90].includes(settings.episodeSeconds) || settings.imageProvider || settings.textModel || settings.visionModel
+      || value.scope.sceneIds.length || value.scope.episodeNos.length || value.scope.shotIds.length
+      || !policy.autoConfigVersion || !policy.autoPostprocess || !policy.autoAccept || policy.audioPolicy !== "replace-dialogue"
+      || policy.allowUnpricedCalls || policy.currency !== "CNY" || !policy.maximumAmount || !/[1-9]/.test(policy.maximumAmount))
+      ctx.addIssue({ code: "custom", path: ["policy"], message: "自动成片须确认单集竖屏、完整配音和本次费用上限。" });
+  }
+  if (value.entry === "idea" && !value.idea.trim() && !value.policy.autoVideo) ctx.addIssue({ code: "custom", path: ["idea"], message: "请输入创作想法。" });
   if (value.entry === "script" && !value.authorScript?.trim()) ctx.addIssue({ code: "custom", path: ["authorScript"], message: "请提供完整作者剧本。" });
   if ((value.entry === "continue" || value.entry === "rework") && (!value.sourceRunId || !value.sourceArtifacts.length)) ctx.addIssue({ code: "custom", path: ["sourceArtifacts"], message: "请选择有确切版本的已有成果。" });
   if (value.entry === "rework" && !value.scope.episodeNos.length && !value.scope.sceneIds.length && !value.scope.shotIds.length) ctx.addIssue({ code: "custom", path: ["scope"], message: "局部修改需要指定集、场或镜头。" });
@@ -81,7 +92,12 @@ export const filmRunActionSchema = z.object({ expectedVersion: z.number().int().
 export const filmReworkSchema = z.object({
   expectedVersion: z.number().int().positive(), stage: z.enum(FILM_STAGES),
   instruction: z.string().min(1).max(12000), scope: filmScopeSchema,
-  targetKind: z.enum(["frame", "video_prompt"]).optional(),
+  targetKind: z.enum(["frame", "video_prompt", "speech"]).optional(),
+  lineId: z.string().trim().min(1).max(120).optional(), voiceId: z.string().trim().min(1).max(120).optional(),
+  speed: z.number().min(0.7).max(1.4).optional(),
+}).strict().refine(v => v.targetKind === "speech" ? Boolean(v.lineId) : !v.lineId && !v.voiceId && v.speed === undefined);
+export const filmBudgetSchema = filmRunActionSchema.extend({
+  maximumAmount: z.string().regex(/^\d{1,9}(?:\.\d{1,8})?$/), maxCalls: z.number().int().positive().max(1000),
 }).strict();
 export type FilmReworkRequest = z.infer<typeof filmReworkSchema>;
 export const filmAcceptArtifactSchema = z.object({
@@ -109,7 +125,7 @@ export interface FilmArtifactDraft {
 }
 export interface FilmCall {
   id: string; runId: string; generation: number; stage: FilmStage | "postprocess"; operationKey: string;
-  kind: "local" | "text" | "image" | "vision" | "tts" | "compose";
+  kind: "local" | "text" | "image" | "vision" | "tts" | "video" | "compose";
   state: "reserved" | "submitted" | "pending" | "answered" | "rejected" | "unknown";
   clientRequestKey: string; providerRequestId: string | null; inputHash: string;
   maximumAmount: string | null; currency: "CNY" | "USD" | null;
@@ -122,6 +138,7 @@ export interface FilmProductionRun {
   schema: typeof FILM_PRODUCTION_SCHEMA; id: string; workspaceId: string; projectId: string; actorId: string; ownerAccountId: string | null;
   input: FilmProductionStart; inputHash: string; skillVersion: string; state: FilmRunState; rowVersion: number; generation: number;
   currentStage: FilmStage | "postprocess" | null; stages: FilmStageView[]; artifacts: FilmArtifact[]; calls: FilmCall[];
+  budgetRevisions?: Array<{ maximumAmount: string; maxCalls: number; at: string; actorId: string }>;
   callsUsed: number; blockers: FilmBlocker[]; createdAt: string; updatedAt: string; canceledAt: string | null;
   leaseOwner: string | null; leaseUntil: string | null; rework: FilmReworkRequest | null;
 }
@@ -129,7 +146,8 @@ export interface FilmProductionOptions {
   schema: typeof FILM_PRODUCTION_SCHEMA; enabled: boolean; storageReady: boolean; executorReady: boolean;
   stages: Array<{ key: FilmStage; label: string }>; entryModes: readonly FilmEntryMode[]; blockers: FilmBlocker[];
   supportedAspectRatios: readonly FilmSettings["aspectRatio"][];
-  skillVersion: string; videoGenerationEnabled: false;
+  skillVersion: string; videoGenerationEnabled: boolean;
+  autoVideo?: { maximumAmount: string; maxCalls: number; currency: "CNY"; configVersion: string };
 }
 export interface FilmRunResponse { run: FilmProductionRun | null }
 

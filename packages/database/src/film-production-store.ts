@@ -126,7 +126,7 @@ export class PostgresFilmProductionStore implements FilmProductionStore {
         const since = new Date(Date.parse(this.now()) - 86400000).toISOString();
         const used = await client.query<{ total: number }>(`SELECT count(*)::int AS total FROM film_production_run r
           CROSS JOIN LATERAL jsonb_array_elements(r.snapshot->'calls') c
-          WHERE r.workspace_id=$1 AND c->>'kind' IN ('text','image','vision','tts') AND c->>'createdAt'>=$2
+          WHERE r.workspace_id=$1 AND c->>'kind' IN ('text','image','vision','tts','video') AND c->>'createdAt'>=$2
             AND c->>'errorCode' IS DISTINCT FROM 'FILM_NOT_SENT'`, [scope.workspaceId, since]);
         if (Number(used.rows[0]?.total) + newlyReserved > boundedDaily(scope.limits)) throw new PersistenceError("FILM_DAILY_CALL_LIMIT", "今日自动创作调用额度已用完，已有成果已保留。");
       }
