@@ -36,7 +36,8 @@ export function checkedFilmRun(value: unknown, projectId: string, runId?: string
 }
 
 function validAutoConfig(config: unknown): boolean {
-  return object(config) && config.currency === "CNY" && typeof config.configVersion === "string" && !!config.configVersion.trim()
+  return object(config) && (config.pauseBefore === undefined || config.pauseBefore === "tts" || config.pauseBefore === "video")
+    && config.currency === "CNY" && typeof config.configVersion === "string" && !!config.configVersion.trim()
     && typeof config.maximumAmount === "string" && Number(config.maximumAmount) > 0
     && filmPolicySchema.shape.maximumAmount.safeParse(config.maximumAmount).success
     && typeof config.maxCalls === "number" && filmPolicySchema.shape.maxCalls.safeParse(config.maxCalls).success;
@@ -118,6 +119,9 @@ export class FilmProductionClient {
   }
   startRequest(projectId: string, body: FilmProductionStart): FilmPendingRequest {
     return { schema: 1, projectId, runId: null, kind: "start", path: filmRunPath(projectId), key: crypto.randomUUID(), body };
+  }
+  continueMediaRequest(run: FilmProductionRun, autoConfigVersion: string): FilmPendingRequest {
+    return { ...this.actionRequest(run, "resume"), body: { expectedVersion: run.rowVersion, autoConfigVersion } };
   }
   actionRequest(run: FilmProductionRun, kind: "pause" | "resume" | "cancel"): FilmPendingRequest {
     return { schema: 1, projectId: run.projectId, runId: run.id, kind, path: `${filmRunPath(run.projectId, run.id)}/${kind}`, key: crypto.randomUUID(), body: { expectedVersion: run.rowVersion } };

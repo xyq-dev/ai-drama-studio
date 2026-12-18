@@ -18,8 +18,8 @@ import { textOf } from "../lib/studio-model";
 import { isEntityId } from "../lib/title-writing-client";
 import { FilmAutoStart } from "./film-auto-start";
 import { CreatorShell } from "./creator-shell";
-import { FilmProductionStartForm, emptyFilmStart } from "./film-production-start";
-import { FilmStageStrip } from "./film-stage-panel";
+import { emptyFilmStart } from "./film-production-start";
+import { FilmWritingPlan } from "./film-writing-plan";
 import { FilmWritingRecovery } from "./film-writing-recovery";
 import { AutoEpisodeList } from "./auto-episode-list";
 import styles from "./film-production.module.css";
@@ -43,10 +43,13 @@ function Frame({ title, children, script, onView }: {
 
 type Existing = { id: string; title: string; premise?: string; episodeCount?: number; targetEpisodeSeconds?: number | null; writingMode?: string };
 
-export function NewFilm({ existing, initialOptions }: { existing?: Existing; initialOptions?: FilmProductionOptions | null }) {
+type Handoff = { project: Existing; script: string; episode: number; runId: string };
+export function NewFilm({ existing, initialOptions, handoff, onBack }: {
+  existing?: Existing; initialOptions?: FilmProductionOptions | null; handoff?: Handoff; onBack?: () => void;
+}) {
   const [options, setOptions] = useState(initialOptions ?? null);
   const [failure, setFailure] = useState("");
-  const draftKey = existing ? `ads-workbench-draft:film:start:${existing.id}` : NEW_FILM_DRAFT;
+  const draftKey = handoff ? `ads-workbench-draft:film:continue:${handoff.runId}:${handoff.episode}` : existing ? `ads-workbench-draft:film:start:${existing.id}` : NEW_FILM_DRAFT;
   const [input, setInput] = useState(() => {
     const defaults = emptyFilmStart();
     if (existing) {
@@ -54,6 +57,7 @@ export function NewFilm({ existing, initialOptions }: { existing?: Existing; ini
       defaults.settings.episodeCount = existing.episodeCount ?? 1;
       defaults.settings.episodeSeconds = existing.targetEpisodeSeconds ?? 60;
     }
+    if (handoff) { defaults.entry = "script"; defaults.authorScript = handoff.script; }
     return defaults;
   });
   const [pending, setPending] = useState<NewFilmRequest | null>(null);
@@ -63,8 +67,9 @@ export function NewFilm({ existing, initialOptions }: { existing?: Existing; ini
   const [hydrated, setHydrated] = useState(false);
   const locked = useRef(false);
   const alive = useRef(false);
-  const writing = useAutoCreationOptions(writingOnly(options));
-  const provider = writingOnly(options) ? activeWriter(writing.options) : null;
+  const textMode = writingOnly(options) && !handoff;
+  const writing = useAutoCreationOptions(textMode);
+  const provider = textMode && !writing.loading ? activeWriter(writing.options) : null;
   const access = useCreatorWritingAccess(!!provider && writing.options?.viewerIsCreator === true);
   const onlyText = !!provider && input.entry === "idea";
   const noPlan = !!existing && (existing.writingMode === "series" || !existing.targetEpisodeSeconds || !existing.episodeCount);
@@ -139,10 +144,11 @@ export function NewFilm({ existing, initialOptions }: { existing?: Existing; ini
     let sent = false;
     try {
       if (!retry && readNewFilmRequest()) throw Error("还有待确认的请求，请刷新查看。");
+      const runKey = retry?.runKey ?? crypto.randomUUID();
       const request = retry ?? {
         input: value, creator: value.policy.autoVideo === true || (!!provider && writing.options?.viewerIsCreator === true),
-        projectKey: crypto.randomUUID(), runKey: crypto.randomUUID(), projectId: existing?.id ?? null,
-        writing: onlyText && writing.options ? writingRequest(value, writing.options) : null,
+        projectKey: crypto.randomUUID(), runKey, projectId: existing?.id ?? null,
+        writing: !value.policy.autoVideo && onlyText && writing.options ? writingRequest(value, writing.options, runKey) : null,
       };
       if (existing && request.projectId !== existing.id) throw Error("此请求属于其他作品，请返回原作品核实。");
       if (!retry && request.writing) {
@@ -153,7 +159,9 @@ export function NewFilm({ existing, initialOptions }: { existing?: Existing; ini
         if (!await access.check()) return;
         if (existing && (existing.episodeCount !== value.settings.episodeCount || existing.targetEpisodeSeconds !== value.settings.episodeSeconds))
           throw Error("集数与时长需符合原作品的设置。其他规格请新建作品。");
-      } else if (!retry && (!options?.enabled || !options.executorReady || !options.storageReady || options.blockers.length)) return;
+      } else if (!retry && (!value.policy.autoVideo || !options?.enabled || !options.executorReady || !options.storageReady || options.blockers.length)) {
+        throw Error("制作条件已变化，请刷新后再确认。");
+      }
       if (!retry && value.policy.autoVideo) {
         if (!options?.videoGenerationEnabled || !options.autoVideo || options.autoVideo.configVersion !== value.policy.autoConfigVersion)
           throw Error("自动成片配置有变化，请刷新后重新确认预算。");
@@ -196,24 +204,26 @@ export function NewFilm({ existing, initialOptions }: { existing?: Existing; ini
       <button type="button" className={styles.textButton} disabled={busy} onClick={() => abandon(pending)}>放弃核实</button>
       <a className={styles.textButton} href="/studio">查看我的作品</a></section> : null}
   </>;
-  if (hydrated && options?.videoGenerationEnabled && options.autoVideo && (!pending || pending.input.policy.autoVideo)) {
-    return <FilmAutoStart input={input} config={options.autoVideo} options={options} feedback={feedback}
-      busy={busy} pending={!!pending} onChange={update} onStart={start} />;
-  }
-  return <Frame title={existing?.title || "新作品"}>
-    <header className={styles.heading}><div><h1>自动创作</h1>
-      <p className={`${styles.muted} ${styles.pageDescription}`}>{onlyText ? "写下故事想法，生成分集剧本。" : "保存创作设置，生成本集剧本与逐镜制作包。"}</p>
-    </div></header>
-    <FilmStageStrip run={null} selected="synopsis" onSelect={() => {}} />
+  const config = !textMode && options?.videoGenerationEnabled ? options.autoVideo : undefined;
+  const writerInfo = provider && writing.options ? {
+    name: `${provider.label} · ${provider.defaultModel}`, maxRounds: writing.options.revisionRounds.max,
+    blocked: access.blocked || noPlan,
+  } : undefined;
+  const status = <>
+    {existing && <p className={styles.muted}>{existing.title}</p>}
     {feedback}
-    {writingOnly(options) && !provider && !writing.loading ? <p className={styles.notice}>
+    {onBack && <button type="button" className={styles.textButton} disabled={busy} onClick={onBack}>返回本次编剧稿</button>}
+    {(!hydrated || (!options && !failure) || (textMode && writing.loading)) && <p role="status">正在检查创作服务…</p>}
+    {textMode && !provider && !writing.loading && <p className={styles.notice} role="alert">
       {autoOptionsUnavailable(writing.options) || "当前账号没有可直接使用的编剧服务。"}
-      <button type="button" onClick={writing.recheck} className={styles.textButton}>重新检查</button></p> : null}
-    {onlyText && noPlan && <p className={styles.notice}>此作品不支持自动编剧，原内容已保留。<a href="/create" className={styles.textButton}>新建自动创作</a></p>}
-    {hydrated && <FilmProductionStartForm value={input} onChange={update} sourceRun={null} options={options}
-      writer={provider && writing.options ? { name: `${provider.label} · ${provider.defaultModel}`, maxRounds: writing.options.revisionRounds.max } : undefined}
-      busy={busy || !!pending} startBlocked={onlyText && (access.blocked || noPlan)} onStart={start} />}
-  </Frame>;
+      <button type="button" onClick={writing.recheck} className={styles.textButton}>重新检查</button></p>}
+    {textMode && noPlan && <p className={styles.notice}>此作品不支持自动编剧，原内容已保留。<a href="/create" className={styles.textButton}>新建自动创作</a></p>}
+    {options && !textMode && !config && <p className={styles.notice} role="alert">
+      {options.blockers.map(b => b.message).join(" ") || "当前服务未启用自动制作，请联系管理员检查配置。"}</p>}
+  </>;
+  return <FilmAutoStart key={`${hydrated}:${config?.configVersion ?? writerInfo?.name ?? "checking"}`}
+    input={input} config={config} options={options} writer={writerInfo} feedback={status}
+    busy={busy} pending={!hydrated || !!pending} onChange={update} onStart={start} />;
 }
 
 type SavedScript = { episode: number; text: string };
@@ -241,6 +251,7 @@ export function FilmWritingHistory({ projectId, title, writingId, options, initi
   const [version, setVersion] = useState(0);
   const [script, setScript] = useState(initialView === "script");
   const [canceling, setCanceling] = useState(false);
+  const [handoff, setHandoff] = useState<Handoff>();
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -287,6 +298,11 @@ export function FilmWritingHistory({ projectId, title, writingId, options, initi
   if (loaded && !run && !scripts.length) {
     return project && (writingOnly(options) || options?.videoGenerationEnabled) ? <NewFilm existing={project} initialOptions={options} /> : children;
   }
+  const canContinue = !!options?.enabled && options.executorReady && options.storageReady && options.videoGenerationEnabled
+    && !!options.autoVideo && !options.blockers.length && options.entryModes.includes("script") && options.supportedAspectRatios.includes("9:16");
+  if (handoff && handoff.project.id === projectId && handoff.runId === run?.runId) {
+    return <NewFilm existing={handoff.project} initialOptions={options} handoff={handoff} onBack={() => setHandoff(undefined)} />;
+  }
   async function cancel() {
     if (!run || canceling || !window.confirm("停止本次编剧？已完成的内容会保留。")) return;
     setCanceling(true);
@@ -314,6 +330,9 @@ export function FilmWritingHistory({ projectId, title, writingId, options, initi
       {script && <AutoEpisodeList run={run} saved={scripts} bible={stageOf(run, "bible")?.output as AutoBible | undefined}
         outline={stageOf(run, "outline")?.output as AutoOutline | undefined} />}
     </section>}
+    {run && <FilmWritingPlan key={run.runId} run={run} onContinue={canContinue ? (body, episode) => setHandoff({
+      script: body, episode, runId: run.runId, project: { id: projectId, title, episodeCount: 1, targetEpisodeSeconds: run.episodeSeconds },
+    }) : undefined} />}
     {script && !run && scripts.map(item => <section className={styles.card} key={item.episode}><h2>第 {item.episode} 集</h2><div className={styles.prose}>{item.text}</div></section>)}
   </Frame>;
 }

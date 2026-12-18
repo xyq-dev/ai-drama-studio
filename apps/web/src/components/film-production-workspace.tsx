@@ -74,6 +74,12 @@ export function FilmProductionWorkspace({ projectId, selectedRunId, writingId, i
       setRunRead(true); setReadError(null);
       if (next) {
         adoptRun(next);
+        if (force && next.blockers.some(b => b.code === "FILM_AWAITING_TTS" || b.code === "FILM_AWAITING_VIDEO")) {
+          setOptions(null);
+          const latest = await client.options();
+          if (!mounted.current) return;
+          setOptions(latest);
+        }
         try {
           const nextMedia = await client.media(projectId, next.id);
           if (mounted.current && activeRun.current?.id === next.id && nextMedia.runVersion > activeRun.current.rowVersion) adoptRun(await client.get(projectId, next.id));
@@ -229,7 +235,7 @@ export function FilmProductionWorkspace({ projectId, selectedRunId, writingId, i
             onSave={savePrompt} onRegenerate={regenerate} onDownload={download} onUploadFrame={uploadFrame} onAccept={acceptArtifact} />
         </details>}
     </>;
-    if (!showWorkbench) return <FilmAutoProgress run={run} title={title} media={media} feedback={autoFeedback}
+    if (!showWorkbench) return <FilmAutoProgress config={options?.autoVideo} run={run} title={title} media={media} feedback={autoFeedback}
       client={client} submit={submit} busy={disabled} canGenerate={canGenerate}
       onOpen={() => setAutoWorkbench(true)} onRefresh={() => void refresh(true)} />;
     return <FilmAutoWorkbench key={run.id} run={run} title={title} media={media} feedback={autoFeedback}

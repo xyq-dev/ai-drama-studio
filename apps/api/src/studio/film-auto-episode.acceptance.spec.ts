@@ -19,6 +19,7 @@ import { FilmAutoVideo } from "./film-auto-video";
 import { FilmMediaProduction } from "./film-media-production";
 import { FilmMediaService } from "./film-media.service";
 import { FilmProductionService } from "./film-production.service";
+import { filmProfileVersions } from "./film-media-grants";
 
 const execute = promisify(execFile);
 const missingCodecTools = ["ffmpeg", "ffprobe"].some(bin => (spawnSync(bin, ["-version"]).error as NodeJS.ErrnoException | undefined)?.code === "ENOENT");
@@ -119,7 +120,7 @@ async function samples(workDir: string) {
 }
 
 // Only HTTP and output download are replaced. The real adapters have to submit, keep a receipt and query that same task.
-async function mediaFixture(workspaceId: string, workDir: string, objects: FilmObjectStore) {
+async function mediaFixture(workspaceId: string, workDir: string, objects: FilmObjectStore, archiveReady?: () => Promise<boolean>) {
   const sample = await samples(workDir);
   const jobs = new Map<string, { image?: Buffer; video?: Buffer; shotId?: string; polls: number }>();
   const transport: RealMediaHttpTransport = async request => {
@@ -186,7 +187,7 @@ async function mediaFixture(workspaceId: string, workDir: string, objects: FilmO
     await ffmpeg("-i", raw, "-af", `atempo=${input.speed}`, "-bitexact", revised);
     return readFile(revised);
   });
-  const autoSpeech = new FilmAutoSpeech({ workspaceId, objects, workDir,
+  const autoSpeech = new FilmAutoSpeech({ workspaceId, objects, workDir, archiveReady,
     admin: { view: async () => ({ ...runtime, revision: 1, enabled: true, keyConfigured: true, productionAllowed: true, verification: "passed",
       verifiedAt: null, source: "console" }), runtime: async () => ({ ...runtime, apiKey: "offline-voice-key" }) },
     director: { studio: async () => ({ status: 200, body: { ...runtime, engine: "bailian", available: true, lockEnabled: true, perTaskLimit: 40, voices } }) },
@@ -196,7 +197,7 @@ async function mediaFixture(workspaceId: string, workDir: string, objects: FilmO
   });
   const media = new FilmMediaProduction({ ...deps, autoVideo, autoSpeech, featureConfig: null, downloadOutput: async (output, adapter) =>
     jobFor((await adapter.resolveOutput(output)).uri).image! });
-  return { media, jobs, render };
+  return { media, jobs, render, autoVideo };
 }
 
 async function exportForReview(snapshot: { options: FilmProductionOptions; run: FilmProductionRun; media: FilmMediaView;
@@ -365,3 +366,86 @@ it.skipIf(missingCodecTools)("starts once, resumes original receipts, renders an
     await rm(workDir, { recursive: true, force: true });
   }
 }, 360000);
+
+it.skipIf(missingCodecTools)("keeps frames and prompts across explicit speech and video approvals, even after a restart", async () => {
+  const workDir = await mkdtemp(join(tmpdir(), "film-staged-"));
+  const network = vi.fn(() => { throw new Error("network forbidden"); });
+  vi.stubGlobal("fetch", network);
+  try {
+    const workspaceId = randomUUID(), projectId = randomUUID(), objects = memoryObjects(), store = new InMemoryFilmProductionStore();
+    const { models, send } = writing();
+    let archive = false;
+    const { media, jobs, render, autoVideo } = await mediaFixture(workspaceId, workDir, objects.store, async () => archive);
+    const disabled = vi.spyOn(autoVideo, "ready").mockResolvedValue({ ready: false,
+      blockers: [{ code: "FILM_VIDEO_CONFIG_REQUIRED", message: "未设置视频价格" }] });
+    const settings = { amount: "100", maxCalls: 100, prices: { text: "0.02", vision: "0.02" }, visionModels: ["offline"],
+      version: "test-v1", image: "0.18", maximum: null };
+    const worker = (tts: string | null, video: string | null, image = settings.image) => {
+      const versions = filmProfileVersions({ ...settings, image, tts, video });
+      return new FilmProductionService({ workspaceId, store, enabled: true, deferredVersions: versions.deferred,
+        autoVideo: { maximumAmount: "100", currency: "CNY", maxCalls: 100, configVersion: versions.full },
+        authorizeStart: async () => undefined, schedule: () => undefined, executor: new DefaultFilmProductionExecutor(models, media, true) });
+    };
+    const first = worker(null, null), opts = await first.options();
+    expect(opts).toMatchObject({ executorReady: true, blockers: [], autoVideo: { pauseBefore: "tts" } });
+    const unavailable = vi.spyOn(models, "ready").mockResolvedValue({ ready: false,
+      blockers: [{ code: "FILM_PRICE_UNAVAILABLE", message: "尚未报价" }] });
+    const blocked = await first.options();
+    expect(blocked.executorReady).toBe(false);
+    expect(blocked.autoVideo?.pauseBefore).toBeUndefined();
+    expect(blocked.blockers.map(b => b.code)).toEqual(["FILM_PRICE_UNAVAILABLE", "FILM_TTS_ARCHIVE_REQUIRED", "FILM_VIDEO_CONFIG_REQUIRED"]);
+    unavailable.mockRestore();
+    const context = { actorId: "server-owner", traceId: "offline", idempotencyKey: randomUUID() };
+    const input = { policy: { autoVideo: true, autoConfigVersion: opts.autoVideo!.configVersion, maximumAmount: "100", maxCalls: 100 } };
+    await first.preflight(input);
+    let { run } = await first.start(projectId, input, context);
+    // Even when the operator enables speech before the first task, the creator approved only up to the storyboard.
+    archive = true;
+    const speech = worker("0.00014", null), speechOptions = await speech.options();
+    expect(speechOptions.autoVideo?.pauseBefore).toBe("video");
+    await expect(speech.preflight(input)).rejects.toMatchObject({ code: "FILM_PROFILE_CHANGED" });
+    expect((await speech.start(projectId, input, context)).created).toBe(false);
+    for (let i = 0; i < 20 && ["READY", "RUNNING", "POSTPROCESSING"].includes(run.state); i++) {
+      await speech.drive(projectId, run.id);
+      run = (await speech.get(projectId, run.id)).run;
+    }
+    expect(run).toMatchObject({ state: "NEEDS_ATTENTION", blockers: [{ code: "FILM_AWAITING_TTS" }] });
+    const config = filmFindArtifact(run, "configuration")!;
+    expect(Object.keys(config.content.media as object)).toEqual(["image"]);
+    const kept = filmCurrentArtifacts(run).filter(a => ["frame", "video_prompt"].includes(a.kind));
+    expect(kept).toHaveLength(12);
+    const sent = send.mock.calls.length;
+    expect(jobs.size).toBe(7);
+    expect(render).not.toHaveBeenCalled();
+    const request = { expectedVersion: run.rowVersion, autoConfigVersion: speechOptions.autoVideo!.configVersion };
+    await expect(speech.resume(projectId, run.id, { expectedVersion: run.rowVersion })).rejects.toMatchObject({ code: "FILM_STAGE_CONFIRMATION_REQUIRED" });
+    await expect(speech.resume(projectId, run.id, { ...request, autoConfigVersion: "stale" })).rejects.toMatchObject({ code: "FILM_PROFILE_CHANGED" });
+    await expect(worker("0.00014", null, "0.19").resume(projectId, run.id, request)).rejects.toMatchObject({ code: "FILM_PROFILE_CHANGED" });
+    await speech.resume(projectId, run.id, request);
+    await expect(speech.resume(projectId, run.id, request)).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    await speech.drive(projectId, run.id);
+    const spoken = (await speech.get(projectId, run.id)).run;
+    expect(spoken).toMatchObject({ state: "NEEDS_ATTENTION", blockers: [{ code: "FILM_AWAITING_VIDEO" }] });
+    expect(spoken.callsUsed).toBe(run.callsUsed + lines.length);
+    expect(render).toHaveBeenCalledTimes(lines.length);
+    expect(jobs.size).toBe(7);
+    disabled.mockRestore();
+    const video = worker("0.00014", "0.01"), full = (await video.options()).autoVideo!;
+    expect(full.pauseBefore).toBeUndefined();
+    const final = { expectedVersion: spoken.rowVersion, autoConfigVersion: full.configVersion };
+    await expect(worker("0.00015", "0.01").resume(projectId, run.id, final)).rejects.toMatchObject({ code: "FILM_PROFILE_CHANGED" });
+    await video.resume(projectId, run.id, final);
+    for (let i = 0; i < 3; i++) await video.drive(projectId, run.id);
+    const resumed = (await video.get(projectId, run.id)).run;
+    expect(filmFindArtifact(resumed, "generated_video:shot_1")).toBeDefined();
+    expect(resumed.mediaGrants).toHaveLength(2);
+    expect(resumed.input).toEqual(run.input);
+    for (const artifact of [config, ...kept]) expect(filmFindArtifact(resumed, artifact.key)).toEqual(artifact);
+    expect(send).toHaveBeenCalledTimes(sent);
+    expect(render).toHaveBeenCalledTimes(lines.length);
+    expect(network).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+    await rm(workDir, { recursive: true, force: true });
+  }
+}, 120000);

@@ -13,6 +13,7 @@ import {
   type FilmMediaTools, type FilmObjectStore, type MediaGenerationRequest, type MediaProviderAdapter,
   type RealMediaEnvironment,
 } from "@ai-drama/providers";
+import { filmMediaLock } from "./film-media-grants";
 
 type Runtime = Pick<ServerRealMediaRuntime, "enabled" | "mediaEnvironment" | "configurationFor" | "adapterFor">;
 export interface FilmAutoVideoDependencies extends FilmMediaTools {
@@ -123,7 +124,7 @@ export class FilmAutoVideo {
   private locked(run: FilmProductionRun) {
     this.policy(run);
     const config = filmFindArtifact(run, "configuration");
-    const selection = (config?.content.media as { video?: Selection } | undefined)?.video;
+    const selection = filmMediaLock<Selection>(run, config, "video");
     if (!config || config.kind !== "configuration" || !selection || filmHash(config.content) !== config.contentHash)
       return fail("FILM_VIDEO_LOCK_REQUIRED", "图生视频的原始配置不可用。");
     verifyProfile(selection.configuration);
@@ -143,7 +144,8 @@ export class FilmAutoVideo {
     const refs = operation.dependencies ?? [];
     assertFilmDependencies(run, refs);
     const required: FilmArtifact[] = [config, inputs.frame, inputs.words, inputs.artifact];
-    if (call.runId !== run.id || request.stage !== "postprocess" || call.stage !== request.stage || operation.kind !== "video" || call.kind !== "video"
+    if (operation.metadata?.mediaGrantHash !== run.mediaGrants?.find(g => g.media.video)?.hash
+      || call.runId !== run.id || request.stage !== "postprocess" || call.stage !== request.stage || operation.kind !== "video" || call.kind !== "video"
       || operation.operationKey !== "video:" + inputs.shot.shotId || call.operationKey !== operation.operationKey
       || filmHash(call.operation) !== filmHash(operation) || required.some(a => !refs.some(r => r.artifactId === a.id)))
       fail("FILM_VIDEO_SOURCE_INVALID", sourceMessage);

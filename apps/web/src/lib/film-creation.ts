@@ -8,9 +8,26 @@ import { suggestTitle } from "./beginner-start";
 import { FilmProductionClient } from "./film-production-client";
 import { isEntityId, tokenRequired } from "./title-writing-client";
 
+// Only known missing production capabilities allow the independently authorized writer.
+// Unknown errors, denied access, disabled skills and missing storage must stay blocked.
+const mediaGaps = new Set([
+  "FILM_DISABLED", "FILM_TEXT_MODEL_UNAVAILABLE", "FILM_VISION_UNVERIFIED", "FILM_MODEL_CONFIG_REQUIRED",
+  "FILM_PRICE_UNAVAILABLE", "FILM_IMAGE_CONFIG_REQUIRED", "FILM_MEDIA_UNAVAILABLE", "FILM_LOCAL_MEDIA_UNAVAILABLE",
+  "FILM_IMAGE_PROFILE_UNSUPPORTED", "FILM_TTS_ARCHIVE_REQUIRED", "FILM_TTS_DISABLED", "FILM_VIDEO_CONFIG_REQUIRED", "FILM_TTS_PRICE_REQUIRED", "FILM_TTS_UNAVAILABLE",
+]);
+
 export function writingOnly(options: FilmProductionOptions | null) {
-  return !!options && !options.enabled && options.storageReady && !options.executorReady &&
-    options.entryModes.includes("idea") && options.blockers.length > 0 && options.blockers.every(b => b?.code === "FILM_DISABLED");
+  return !!options && options.storageReady && options.entryModes.includes("idea") && options.supportedAspectRatios.includes("9:16")
+    && options.blockers.length > 0 && options.blockers.every(b => mediaGaps.has(b?.code))
+    && (!options.enabled || !options.executorReady);
+}
+
+export function writingSuffix(style: string) {
+  return ` 画面比例9:16。${style.trim() ? ` 风格：${style.trim()}。` : ""}`;
+}
+
+function originalBrief(runKey: string) {
+  return `请自主选择题材、人物和场景，原创中文短剧。开场设置悬念，用可拍摄的动作和对白推动冲突，结尾有反转。创意种子 ${runKey.slice(0, 8)} 仅用于区分选题，不写入正文。`;
 }
 
 export function activeWriter(options: AutoCreationOptionsView | null) {
@@ -21,19 +38,20 @@ export function activeWriter(options: AutoCreationOptionsView | null) {
 
 // The text service accepts call counts only. Never translate a monetary limit into
 // unpriced consent, submit the author's script as an idea, or authorize media.
-export function writingRequest(input: FilmProductionStart, options: AutoCreationOptionsView): AutoStartBody {
+export function writingRequest(input: FilmProductionStart, options: AutoCreationOptionsView, runKey?: string): AutoStartBody {
   const provider = activeWriter(options);
   if (!provider?.defaultModel) throw Error("编剧配置已变化，请刷新后重新确认。");
   const { episodeCount, episodeSeconds, aspectRatio, style } = input.settings;
   const { maxCalls, maximumAmount, allowUnpricedCalls, maxRevisionRounds } = input.policy;
-  if (input.entry !== "idea" || !input.idea.trim() || maximumAmount !== undefined || !allowUnpricedCalls)
+  const brief = input.idea.trim() || (runKey && isEntityId(runKey) ? originalBrief(runKey) : "");
+  if (input.entry !== "idea" || input.policy.autoVideo || !brief || maximumAmount !== undefined || !allowUnpricedCalls)
     throw Error("自动编剧仅支持按调用次数计费，请确认本次费用方式。");
   if (episodeCount < 1 || episodeCount > 6 || ![60, 90].includes(episodeSeconds) || aspectRatio !== "9:16")
     throw Error("自动编剧支持 1–6 集，每集 60 或 90 秒，画幅为 9:16。");
   const revisionRounds = Math.min(maxRevisionRounds, options.revisionRounds.max);
   const callBudget = Math.min(maxCalls, autoCreationHardCap(episodeCount, revisionRounds));
   if (callBudget < autoCreationNormalCalls(episodeCount)) throw Error(`本次编剧至少需要 ${autoCreationNormalCalls(episodeCount)} 次调用。`);
-  const idea = [input.idea.trim(), `画面比例${aspectRatio}。`, style.trim() && `风格：${style.trim()}。`].filter(Boolean).join(" ");
+  const idea = brief + writingSuffix(style);
   if (idea.length > 300) throw Error("故事想法、画幅与风格合计不能超过 300 字，请缩短后重试。");
   const request: AutoStartBody = {
     idea, episodeCount, episodeSeconds, revisionRounds, callBudget,
@@ -56,14 +74,18 @@ export function readNewFilmRequest(): NewFilmRequest | null {
   const raw = sessionStorage.getItem(NEW_FILM_PENDING);
   if (!raw) return null;
   const value = JSON.parse(raw) as NewFilmRequest;
+  // Validate a blank journal against its *frozen* brief, never invent a new one on reload.
+  const blank = value?.writing && value.input?.idea === "";
+  const input = blank ? { ...value.input, idea: value.writing?.idea } : value?.input;
   if (!isEntityId(value?.projectKey) || !isEntityId(value.runKey) || typeof value.creator !== "boolean" ||
       (value.projectId !== null && !isEntityId(value.projectId)) ||
-      !filmProductionStartSchema.safeParse(value.input).success ||
+      !filmProductionStartSchema.safeParse(input).success ||
+      (blank && value.writing?.idea !== originalBrief(value.runKey) + writingSuffix(value.input.settings.style)) ||
       (value.writing !== null && (!autoCreationStartSchema.safeParse(value.writing).success ||
         value.writing.storyboardSource !== "upload" || value.writing.autoStoryboardAfterScripts ||
         !Number.isInteger(value.writing.callBudget) || value.writing.callBudget > value.input.policy.maxCalls ||
         value.writing.episodeCount !== value.input.settings.episodeCount || value.writing.episodeSeconds !== value.input.settings.episodeSeconds ||
-        value.input.entry !== "idea" || !value.input.policy.allowUnpricedCalls || value.input.policy.maximumAmount !== undefined))) {
+        value.input.entry !== "idea" || value.input.policy.autoVideo || !value.input.policy.allowUnpricedCalls || value.input.policy.maximumAmount !== undefined))) {
     throw Error("上次请求无法核实，请先在我的作品查看进度。");
   }
   return value;
@@ -91,7 +113,7 @@ export async function submitNewFilm(request: NewFilmRequest, film: FilmProductio
     const plan = episodeCount <= 6 && [60, 90].includes(episodeSeconds)
       ? { episodeCount, targetEpisodeSeconds: episodeSeconds } : {};
     const { body } = await film.studio.write<{ id: string }>({ path: "/projects", idempotencyKey: projectKey,
-      body: { title: suggestTitle(source) || (input.policy.autoVideo ? "AI 原创短剧" : "未命名作品"), premise: input.entry === "idea" && source.length <= 4000 ? source : "",
+      body: { title: suggestTitle(source) || (input.policy.autoVideo || writing ? `AI 原创短剧 · ${projectKey.slice(0, 8)}` : "未命名作品"), premise: input.entry === "idea" && source.length <= 4000 ? source : "",
         ...plan, ...(request.creator ? { writingStart: true } : {}) } });
     if (!isEntityId(body?.id)) throw Error("未收到作品编号，请核实原请求。");
     if (!live()) return;

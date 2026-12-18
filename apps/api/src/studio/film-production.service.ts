@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   FILM_PRODUCTION_SCHEMA, FILM_SKILL_VERSION, FILM_STAGES, FILM_STAGE_LABELS, FILM_ENTRY_MODES, FILM_SUPPORTED_ASPECT_RATIOS, FilmNotSentError,
   filmProductionStartSchema, filmBudgetSchema, filmRunActionSchema, filmReworkSchema, filmAcceptArtifactSchema, filmReviseArtifactSchema, filmVideoPromptSchema,
-  filmMediaObjectSchema,
+  filmMediaObjectSchema, filmPauseBefore, filmResumeSchema,
   type FilmArtifact, type FilmArtifactDraft, type FilmArtifactRef, type FilmExecutionContext, type FilmExecutionRequest, type FilmExecutionResult,
   type FilmProductionExecutor, type FilmProductionOptions, type FilmProductionRun, type FilmProductionStart,
 } from "@ai-drama/contracts";
@@ -11,13 +11,15 @@ import {
   filmHash, filmInheritArtifacts, filmInputHash, filmIsPaid, filmLockConfiguration, filmMakeArtifact, filmNewCall, filmRecoverExpired, filmScopeWithin, newFilmRun,
 } from "@ai-drama/domain";
 import { PersistenceError, storeActorId, storeOwnerAccountFilter, type FilmProductionLimits, type FilmProductionStore, type FilmRunScope } from "@ai-drama/database";
-import { assertFilmObject, filmAllShots } from "@ai-drama/providers";
+import { assertFilmMediaStage, assertFilmObject, filmAllShots } from "@ai-drama/providers";
+import { assertFilmRunProfile, filmGrantHash, filmStageProfile, type DeferredVersions } from "./film-media-grants";
 import type { StudioContext } from "./studio.service";
 
 export interface FilmProductionDependencies {
   workspaceId: string; store: FilmProductionStore; executor: FilmProductionExecutor;
   enabled: boolean | (() => boolean);
   autoVideo?: FilmProductionOptions["autoVideo"];
+  deferredVersions?: DeferredVersions;
   preflightMembership?: () => Promise<void>;
   settleOperation?: (key: string, outcome: "sent" | "unknown" | "unsent") => Promise<void>;
   /** Membership/operation authorization is checked before creating a new run; replay does not spend again. */
@@ -198,31 +200,36 @@ export class FilmProductionService {
   }
   async options(): Promise<FilmProductionOptions> {
     const storageReady = await this.deps.store.storageReady().catch(() => false);
-    const executor = await this.deps.executor.ready().catch(() => ({ ready: false, blockers: [{ code: "FILM_EXECUTOR_UNAVAILABLE", message: "创作能力尚未就绪。" }] }));
+    const executor: Awaited<ReturnType<FilmProductionExecutor["ready"]>> = await this.deps.executor.ready().catch(() => ({ ready: false, blockers: [{ code: "FILM_EXECUTOR_UNAVAILABLE", message: "创作能力尚未就绪。" }] }));
     const enabled = this.enabled();
-    return { schema: FILM_PRODUCTION_SCHEMA, enabled, storageReady, executorReady: executor.ready,
+    const profile = filmStageProfile(this.deps.autoVideo, this.deps.deferredVersions, executor.pauseBefore);
+    const stageBlocked = !!executor.pauseBefore && (!profile || !enabled || !storageReady || !this.deps.authorizeStart || !this.deps.executor.freezeDeferred);
+    return { schema: FILM_PRODUCTION_SCHEMA, enabled, storageReady, executorReady: executor.ready && !stageBlocked,
       stages: FILM_STAGES.map((key) => ({ key, label: FILM_STAGE_LABELS[key] })), entryModes: FILM_ENTRY_MODES,
       supportedAspectRatios: FILM_SUPPORTED_ASPECT_RATIOS,
       blockers: [...(!enabled ? [{ code: "FILM_DISABLED", message: "新创作流程尚未启用。" }] : []),
         ...(!storageReady ? [{ code: "FILM_STORAGE_UNAVAILABLE", message: "创作存储尚未安装。" }] : []),
         ...(!this.deps.authorizeStart ? [{ code: "FILM_AUTHORIZATION_UNAVAILABLE", message: "创作授权检查尚未接通。" }] : []), ...executor.blockers],
       skillVersion: FILM_SKILL_VERSION, videoGenerationEnabled: !!this.deps.autoVideo && enabled,
-      ...(enabled && this.deps.autoVideo ? { autoVideo: this.deps.autoVideo } : {}) };
+      ...(enabled && profile && !stageBlocked ? { autoVideo: profile } : {}) };
   }
-  private assertProfile(input: FilmProductionStart) {
+  private assertProfile(input: FilmProductionStart, profile: FilmProductionOptions["autoVideo"]) {
     if (!input.policy.autoVideo) {
       if (this.deps.autoVideo) fail("FILM_PROFILE_REQUIRED", "请刷新页面并确认本次自动成片设置。");
       return;
     }
-    const profile = this.deps.autoVideo;
     if (!profile || profile.configVersion !== input.policy.autoConfigVersion)
       fail("FILM_PROFILE_CHANGED", "自动成片配置已变化，请刷新并重新确认。");
+  }
+  private assertRunProfile(run: FilmProductionRun) {
+    if (run.input.policy.autoVideo) assertFilmRunProfile(run, this.deps.autoVideo, this.deps.deferredVersions);
+    else this.assertProfile(run.input, this.deps.autoVideo);
   }
   async preflight(raw: unknown) {
     const parsed = filmProductionStartSchema.safeParse(raw);
     if (!parsed.success || !parsed.data.policy.autoVideo) fail("VALIDATION_ERROR", "请核对自动成片规格和预算。");
-    this.assertProfile(parsed.data);
     const options = await this.options();
+    this.assertProfile(parsed.data, options.autoVideo);
     if (!options.enabled || !options.executorReady || !options.storageReady || options.blockers.length)
       fail("FILM_EXECUTOR_UNAVAILABLE", options.blockers[0]?.message ?? "自动成片尚未就绪。");
     await this.deps.preflightMembership?.();
@@ -237,7 +244,7 @@ export class FilmProductionService {
         || r.calls.some(c => ["reserved","pending","submitted","unknown"].includes(c.state)))
         fail("FILM_BUDGET_LOCKED", "请先暂停并确认所有原请求的回执。");
       if (r.actorId !== storeActorId()) fail("FILM_BUDGET_OWNER", "仅本次任务的发起人可调整上限。");
-      this.assertProfile(r.input);
+      this.assertRunProfile(r);
       const current = r.budgetRevisions?.at(-1) ?? r.input.policy;
       const change = filmAmountUnits(maximumAmount) - filmAmountUnits(current.maximumAmount!);
       if (change < 0n || maxCalls < current.maxCalls || (change === 0n && maxCalls === current.maxCalls))
@@ -267,16 +274,18 @@ export class FilmProductionService {
       if (replay.inputHash !== filmInputHash(projectId, input) && replay.inputHash !== filmInputHash(projectId, parsed.data)) fail("IDEMPOTENCY_KEY_REUSED", "请求身份已用于不同设置。");
       return { run: replay, created: false };
     }
-    this.assertProfile(input);
     if (!FILM_SUPPORTED_ASPECT_RATIOS.some(ratio => ratio === input.settings.aspectRatio))
       fail("VALIDATION_ERROR", "当前新创作仅支持 9:16 竖屏，请调整画幅后重新开始。已有任务保留原设置。");
     if (!this.enabled()) fail("FILM_DISABLED", "新创作流程已关闭，已有成果仍可读取。");
     if (!this.deps.authorizeStart) fail("FILM_AUTHORIZATION_UNAVAILABLE", "创作授权检查尚未接通。");
     const capabilities = await this.deps.executor.ready();
-    if (!capabilities.ready) fail("FILM_EXECUTOR_UNAVAILABLE", capabilities.blockers[0]?.message ?? "创作能力尚未就绪。");
+    if (!capabilities.ready || capabilities.blockers.length || (capabilities.pauseBefore && (!this.deps.executor.freezeDeferred || !input.policy.autoVideo)))
+      fail("FILM_EXECUTOR_UNAVAILABLE", capabilities.blockers[0]?.message ?? "创作能力尚未就绪。");
+    this.assertProfile(input, filmStageProfile(this.deps.autoVideo, this.deps.deferredVersions, capabilities.pauseBefore));
     await this.deps.authorizeStart(projectId, input, context);
     const run = newFilmRun({ workspaceId: this.deps.workspaceId, projectId, actorId: context.actorId,
       ownerAccountId: storeOwnerAccountFilter(), input, now: this.now() });
+    if (capabilities.pauseBefore) run.initialPauseBefore = capabilities.pauseBefore;
     if ((input.entry === "continue" || input.entry === "rework") && input.sourceRunId) {
       const source = await this.deps.store.get(this.scope(projectId, input.sourceRunId));
       if (!source) fail("NOT_FOUND", "未找到接力来源任务。");
@@ -318,10 +327,39 @@ export class FilmProductionService {
       r.state = "CANCELED"; r.canceledAt ??= this.now(); r.blockers = [];
     }, { allowInactive: true }); return { run };
   }
+  /** Read and freeze only the newly confirmed stages. The optimistic write below rechecks this exact snapshot. */
+  private async mediaGrant(projectId: string, runId: string, expected: number, configVersion: string) {
+    const { run } = await this.get(projectId, runId);
+    if (run.rowVersion !== expected) fail("VERSION_CONFLICT", "任务已更新，请重新读取后重试。");
+    const stage = filmPauseBefore(run);
+    if (!stage || !run.input.policy.autoVideo || run.state !== "NEEDS_ATTENTION" || run.currentStage !== "postprocess"
+      || run.blockers[0]?.code !== (stage === "tts" ? "FILM_AWAITING_TTS" : "FILM_AWAITING_VIDEO"))
+      fail("FILM_STAGE_LOCKED", "当前任务未等待补充媒体配置。");
+    if (run.actorId !== storeActorId()) fail("FILM_BUDGET_OWNER", "仅任务发起人可以确认继续制作。");
+    if (run.calls.some(c => ["reserved", "submitted", "pending", "unknown"].includes(c.state)))
+      fail("FILM_REQUEST_UNSETTLED", "请先等待或核实尚未结束的请求。");
+    this.assertRunProfile(run);
+    const options = await this.options(), next = options.autoVideo;
+    if (!options.enabled || !options.storageReady || !options.executorReady || options.blockers.length
+      || !next || !this.deps.executor.freezeDeferred || next.pauseBefore === "tts" || next.pauseBefore === stage)
+      fail("FILM_EXECUTOR_UNAVAILABLE", options.blockers[0]?.message ?? "下一环节仍未配置好，已有成果已保存。");
+    if (next.configVersion !== configVersion) fail("FILM_PROFILE_CHANGED", "自动成片配置已变化，请刷新并重新确认。");
+    const media = await this.deps.executor.freezeDeferred(run, next.pauseBefore).catch(error => {
+      const issue = safeError(error);
+      return fail(issue.code, issue.message);
+    });
+    const grant = { actorId: run.actorId, at: this.now(), configVersion, pauseBefore: next.pauseBefore, media };
+    return { ...grant, hash: filmGrantHash(run, grant) };
+  }
   async resume(projectId: string, runId: string, body: unknown) {
-    const expected = this.action(body); await this.ready();
+    const parsed = filmResumeSchema.safeParse(body);
+    if (!parsed.success) fail("VALIDATION_ERROR", "请提供当前任务版本。");
+    const { expectedVersion: expected, autoConfigVersion } = parsed.data;
+    await this.ready();
     if (!this.enabled()) fail("FILM_DISABLED", "新创作流程已关闭。");
+    const grant = autoConfigVersion ? await this.mediaGrant(projectId, runId, expected, autoConfigVersion) : undefined;
     const run = await this.deps.store.change(this.scope(projectId, runId), expected, (r) => {
+      if (!this.enabled()) fail("FILM_DISABLED", "新创作流程已关闭。");
       if (r.state === "CANCELED" || r.state === "PREVIEW_READY") fail("FILM_TERMINAL", "该任务已结束，不能重新发送。");
       if (this.deps.autoVideo && !r.input.policy.autoVideo) fail("FILM_LEGACY_ARCHIVE", "旧版任务仅支持查询历史回执。");
       const unknown = r.calls.filter((c) => c.generation === r.generation && c.state === "unknown");
@@ -329,6 +367,11 @@ export class FilmProductionService {
       for (const call of unknown) call.state = "pending";
       if (r.leaseOwner && r.leaseUntil && r.leaseUntil > this.now()) fail("FILM_RUN_BUSY", "上次调用正在收取回执，请稍后继续。");
       if (r.calls.some((c) => c.generation === r.generation && c.state === "submitted")) fail("FILM_REQUEST_UNKNOWN", "原调用尚无确定回执，不能重复发送。");
+      if (grant) {
+        (r.mediaGrants ??= []).push(grant);
+        this.assertRunProfile(r);
+      } else if (r.blockers.some(b => b.code === "FILM_AWAITING_TTS" || b.code === "FILM_AWAITING_VIDEO"))
+        fail("FILM_STAGE_CONFIRMATION_REQUIRED", "请刷新并确认下一环节和剩余预算后继续。");
       r.state = r.currentStage === "postprocess" ? "POSTPROCESSING" : r.currentStage ? "RUNNING" : "WAITING_EXTERNAL_VIDEO";
       r.blockers = []; r.leaseOwner = null; r.leaseUntil = null;
       // A response received while paused is resumed from its saved candidates, never regenerated.
@@ -580,9 +623,10 @@ export class FilmProductionService {
           if (!this.deps.executor.poll) fail("FILM_POLL_UNAVAILABLE", "当前请求只能查询原回执，不能重新发送。");
           request = { ...this.context(run), operation: pending.operation, call: pending };
         } else {
-          this.assertProfile(run.input);
+          this.assertRunProfile(run);
           const plannedGeneration = run.generation;
           let operation = await this.deps.executor.plan(this.context(run));
+          assertFilmMediaStage(run, operation.kind);
           const continuity = stage === "cinedance" ? continuityPromptProof(run, operation) : null;
           if (continuity) operation = { ...operation, metadata: { ...operation.metadata,
             continuityRefresh: { originalInstruction: run.rework!.instruction, sourcePrompt: continuity.sourcePrompt } } };
