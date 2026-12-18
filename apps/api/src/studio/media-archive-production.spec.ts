@@ -19,7 +19,7 @@ afterEach(() => {
   vi.mocked(createPostgresPool).mockReset();
 });
 
-it("keeps verified media available without submitting, polling, or charging through retired channels", async () => {
+it.each([false, true])("keeps retired channels inaccessible even when the isolated film runtime is opted in (%s)", async (optIn) => {
   const workspace = randomUUID(), project = randomUUID(), shot = randomUUID(), asset = randomUUID();
   const network = vi.fn(async () => { throw new Error("Unexpected network request"); });
   vi.stubGlobal("fetch", network);
@@ -45,6 +45,8 @@ it("keeps verified media available without submitting, polling, or charging thro
     SITE_AUTH_PASSWORD_HASH: await hashPassword("test-only-login", { log2N: 15, r: 8, p: 1, saltBytes: 16, keyBytes: 32 }),
     S3_ENDPOINT: "http://127.0.0.1:1", S3_REGION: "us-east-1", S3_BUCKET: "archive", S3_ACCESS_KEY_ID: "unused", S3_SECRET_ACCESS_KEY: "unused",
     FILM_PRODUCTION_ENABLED: "true", FILM_PRODUCTION_ALLOW_PRODUCTION: "true",
+    ...(optIn ? { FILM_AUTO_VIDEO_ENABLED: "true", FILM_AUTO_BUDGET_CNY: "35.50", FILM_AUTO_MAX_CALLS: "60",
+      FILM_TEXT_MAX_CNY: "1", FILM_VISION_MAX_CNY: "0.05", DASHSCOPE_MEDIA_PRICE_VIDEO_SECOND: "0.01" } : {}),
     REAL_MEDIA_ENABLED: "true", REAL_MEDIA_ALLOW_PRODUCTION: "true", REAL_MEDIA_RECEIPT_KEY: Buffer.alloc(32, 7).toString("base64"),
     DASHSCOPE_MEDIA_API_KEY: "retired-example", DASHSCOPE_MEDIA_PRICE_IMAGE: "0.01", REAL_MEDIA_PRICE_VERSION: "v1",
     MINIMAX_API_KEY: "retired-voice", MINIMAX_TTS_PRICE_CHARACTER: "0.01",
@@ -53,8 +55,15 @@ it("keeps verified media available without submitting, polling, or charging thro
     const media = runtime.realMedia!;
     expect(await media.capabilities(project)).toMatchObject({ readAvailable: true, available: false, capabilities: [] });
     expect(await runtime.speech!.capabilities(project)).toMatchObject({ body: { available: false, voices: [] } });
-    expect(await runtime.filmProduction!.options()).toMatchObject({ enabled: false, executorReady: false, storageReady: true });
-    await runtime.filmProduction!.maintain();
+    const options = await runtime.filmProduction!.options();
+    expect(options).toMatchObject({ enabled: optIn, videoGenerationEnabled: optIn, executorReady: false, storageReady: true });
+    if (optIn) {
+      expect(options.autoVideo).toMatchObject({ maximumAmount: "35.50", maxCalls: 60, currency: "CNY" });
+      expect(options.blockers.map(b => b.code)).toContain("FILM_TEXT_MODEL_UNAVAILABLE");
+      expect(JSON.stringify(options)).not.toContain("retired-example");
+      await expect(runtime.filmProduction!.preflight({ policy: { autoVideo: true, maximumAmount: "35.50", autoConfigVersion: options.autoVideo!.configVersion } }))
+        .rejects.toMatchObject({ code: "FILM_EXECUTOR_UNAVAILABLE" });
+    } else await runtime.filmProduction!.maintain();
     for (const capability of ["image.generate", "video.generate", "audio.tts", "audio.music"]) {
       await expect(media.quote(project, shot, { capability })).rejects.toMatchObject({ code: "REAL_MEDIA_NOT_READY" });
     }

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from media_worker.compose_cli import ComposeFailure, _die_with_parent, _directory, _file, _run_tool
 from media_worker.episode_quality import check_episode
+from media_worker.film_soundtrack import add_soundtrack, verify_spoken_line, write_score
 
 MAX_SHOTS = 500  # Same ceiling as filmSettingsSchema and filmShotPlanSchema.
 
@@ -152,6 +153,20 @@ def render(input_dir: Path, output: Path) -> dict:
     if policy not in ("replace-dialogue", "preserve-original") or ratio not in ("9:16", "16:9", "1:1") or not isinstance(shots, list) or not 1 <= len(shots) <= MAX_SHOTS:
         raise ComposeFailure("FILM_COMPOSE_PLAN_INVALID", False)
     width, height = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (960, 960)}[ratio]
+    auto_soundtrack = plan.get("autoSoundtrack", False)
+    if type(auto_soundtrack) is not bool or (auto_soundtrack and policy != "replace-dialogue"):
+        raise ComposeFailure("FILM_SOUNDTRACK_INVALID", False)
+    score = root / "film-score.wav"
+    if auto_soundtrack:
+        for shot in shots:
+            if not isinstance(shot, dict):
+                raise ComposeFailure("FILM_COMPOSE_PLAN_INVALID", False)
+            lines = shot.get("speech", [])
+            if not isinstance(lines, list) or not all(isinstance(line, dict) for line in lines):
+                raise ComposeFailure("FILM_SPEECH_PLAN_INVALID", False)
+            ids = [line.get("lineId") for line in lines]
+            if not all(isinstance(line_id, str) and line_id for line_id in ids) or shot.get("expectedLineIds", ids) != ids:
+                raise ComposeFailure("FILM_SPEECH_MISSING", False)
     total_ms = 0
     cues: list[dict] = []
     shot_cues: list[list[dict]] = []
@@ -181,6 +196,7 @@ def render(input_dir: Path, output: Path) -> dict:
             raise ComposeFailure("FILM_SPEECH_PLAN_INVALID", False)
         inputs = ["-threads", "2", "-i", str(video)]
         filters = [f"[0:v]trim=start={start_ms / 1000:.6f}:end={end_ms / 1000:.6f},setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=25[v]"]
+        audio_label = "[dry]" if auto_soundtrack else "[a]"
         spoken_ms = Fraction(0)
         local_cues: list[dict] = []
         if policy == "replace-dialogue" and speech:
@@ -193,6 +209,8 @@ def render(input_dir: Path, output: Path) -> dict:
                 line_ms = duration(measured) * 1000
                 if abs(line_ms - line["durationMs"]) > 20 or spoken_ms + line_ms > clip_ms:
                     raise ComposeFailure("FILM_DIALOGUE_TOO_LONG", False, "actual speech exceeds shot duration; no truncation performed")
+                if auto_soundtrack:
+                    verify_spoken_line(wav, line_ms)
                 text = line["text"]
                 if not isinstance(text, str) or not text.strip() or len(text) > 2000 or "\x00" in text:
                     raise ComposeFailure("FILM_SUBTITLE_INVALID", False)
@@ -202,14 +220,21 @@ def render(input_dir: Path, output: Path) -> dict:
                 filters.append(f"[{number + 1}:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay={delay_samples}S|{delay_samples}S[speech{number}]")
                 parts.append(f"[speech{number}]")
                 spoken_ms += line_ms
-            filters.append(f"{''.join(parts)}amix=inputs={len(parts)}:normalize=0:dropout_transition=0,apad=whole_dur={clip_ms / 1000:.6f},atrim=0:{clip_ms / 1000:.6f}[a]")
+            filters.append(f"{''.join(parts)}amix=inputs={len(parts)}:normalize=0:dropout_transition=0,apad=whole_dur={clip_ms / 1000:.6f},atrim=0:{clip_ms / 1000:.6f}{audio_label}")
         elif policy == "preserve-original" and audio_streams:
-            filters.append(f"[0:a]atrim=start={start_ms / 1000:.6f}:end={end_ms / 1000:.6f},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur={clip_ms / 1000:.6f},atrim=0:{clip_ms / 1000:.6f}[a]")
+            filters.append(f"[0:a]atrim=start={start_ms / 1000:.6f}:end={end_ms / 1000:.6f},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur={clip_ms / 1000:.6f},atrim=0:{clip_ms / 1000:.6f}{audio_label}")
         else:
-            filters.append(f"anullsrc=r=48000:cl=stereo,atrim=0:{clip_ms / 1000:.6f}[a]")
-        segment = root / f"render-{index:03d}.mp4"
+            filters.append(f"anullsrc=r=48000:cl=stereo,atrim=0:{clip_ms / 1000:.6f}{audio_label}")
+        if auto_soundtrack:
+            if index == 0:
+                write_score(score, shots)
+            filters.extend(add_soundtrack(inputs, score, index, shots, total_ms, clip_ms, spoken_ms))
+        # A separately encoded AAC segment contributes encoder priming at every cut. Keep PCM
+        # in the automatic intermediate and encode the episode's AAC stream exactly once.
+        segment = root / (f"render-{index:03d}.mov" if auto_soundtrack else f"render-{index:03d}.mp4")
+        audio_codec = "pcm_s16le" if auto_soundtrack else "aac"
         run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-n", "-protocol_whitelist", "file", "-filter_complex_threads", "2", *inputs,
-             "-filter_complex", ";".join(filters), "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(segment)])
+             "-filter_complex", ";".join(filters), "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "23", "-c:a", audio_codec, "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(segment)])
         actual = duration(probe(segment)) * 1000
         if abs(actual - clip_ms) > 80:
             raise ComposeFailure("FILM_COMPOSE_TIMING_INVALID", False)
@@ -221,7 +246,11 @@ def render(input_dir: Path, output: Path) -> dict:
         total_ms += clip_ms
     (root / "concat.txt").write_text("\n".join(f"file '{p.name}'" for p in segments), "utf-8")
     joined = root / "joined.mp4"
-    run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-n", "-protocol_whitelist", "file", "-f", "concat", "-safe", "1", "-i", str(root / "concat.txt"), "-c", "copy", str(joined)])
+    # Respect any sub-frame rounding gap between shots without stretching speech.
+    codecs = (["-c:v", "copy", "-af", "aresample=async=1:first_pts=0:min_hard_comp=0.001",
+               "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"] if auto_soundtrack else ["-c", "copy"])
+    run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-n", "-protocol_whitelist", "file", "-f", "concat",
+         "-safe", "1", "-i", str(root / "concat.txt"), *codecs, str(joined)])
     # This timeline also protects the no-subtitle path. Accumulated encoding drift is not
     # permission to lose picture: the output must cover the actual assembled video intervals.
     offsets = concat_video_offsets_ms(root, joined, len(shots))

@@ -305,5 +305,96 @@ class FilmRealSubtitleTimelineTests(unittest.TestCase):
                         self.assertIn(film_compose.vtt_time(cue["startMs"]), captions)
 
 
+class FilmSoundtrackTests(unittest.TestCase):
+    def test_automatic_mode_rejects_wrong_policy_and_unmatched_lines_before_render(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan = {"autoSoundtrack": True, "audioPolicy": "replace-dialogue", "aspectRatio": "9:16",
+                    "shots": [{"expectedLineIds": ["line-A"], "speech": []}]}
+            for options, code in [
+                ({"autoSoundtrack": "true"}, "FILM_SOUNDTRACK_INVALID"),
+                ({"audioPolicy": "preserve-original"}, "FILM_SOUNDTRACK_INVALID"),
+                ({}, "FILM_SPEECH_MISSING"),
+                ({"shots": [{"expectedLineIds": ["line-A"], "speech": [{"lineId": "line-B"}]}]}, "FILM_SPEECH_MISSING"),
+            ]:
+                (root / "plan.json").write_text(json.dumps({**plan, **options}), "utf-8")
+                with self.subTest(options=options), self.assertRaises(ComposeFailure) as failure:
+                    film_compose.render(root, root / "delivery.mp4")
+                self.assertEqual(failure.exception.code, code)
+                self.assertFalse((root / "film-score.wav").exists())
+
+    @staticmethod
+    def ffmpeg(*args: str) -> bytes:
+        return subprocess.run(["ffmpeg", "-nostdin", "-v", "error", *args], capture_output=True, check=True, timeout=60).stdout
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are required")
+    def test_score_does_not_hide_a_silent_line_after_an_audible_line(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.ffmpeg("-f", "lavfi", "-i", "color=c=blue:s=90x160:r=25:d=2", "-c:v", "libx264", "-threads", "1", str(root / "v.mp4"))
+            self.ffmpeg("-f", "lavfi", "-i", "sine=frequency=1200:duration=0.5", "-c:a", "pcm_s16le", str(root / "a.wav"))
+            self.ffmpeg("-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=0.5", "-c:a", "pcm_s16le", str(root / "b.wav"))
+            speech = [{"file": key + ".wav", "lineId": key, "durationMs": 500, "text": key} for key in ("a", "b")]
+            plan = {"autoSoundtrack": True, "audioPolicy": "replace-dialogue", "aspectRatio": "9:16", "shots": [
+                {"videoFile": "v.mp4", "startMs": 0, "endMs": 2000, "expectedLineIds": ["a", "b"], "speech": speech}]}
+            (root / "plan.json").write_text(json.dumps(plan), "utf-8")
+            with self.assertRaises(ComposeFailure) as failure:
+                film_compose.render(root, root / "delivery.mp4")
+            self.assertEqual(failure.exception.code, "FILM_SPEECH_SILENT")
+            self.assertFalse((root / "render-000.mp4").exists())
+            self.assertFalse((root / "delivery.mp4").exists())
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are required")
+    def test_score_ducks_during_measured_dialogue_and_survives_an_episode_without_lines(self) -> None:
+        from array import array
+        with tempfile.TemporaryDirectory() as directory:
+            for voiced in (True, False):
+                with self.subTest(voiced=voiced):
+                    root = Path(directory) / str(voiced)
+                    root.mkdir()
+                    self.ffmpeg("-f", "lavfi", "-i", "color=c=blue:s=90x160:r=25:d=2", "-c:v", "libx264", "-threads", "1", str(root / "v.mp4"))
+                    speech = []
+                    if voiced:
+                        self.ffmpeg("-f", "lavfi", "-i", "sine=frequency=3000:duration=1:sample_rate=48000", "-c:a", "pcm_s16le", str(root / "a.wav"))
+                        speech.append({"file": "a.wav", "lineId": "a", "durationMs": 1000, "text": "末班车到了。"})
+                    plan = {"autoSoundtrack": True, "audioPolicy": "replace-dialogue", "aspectRatio": "9:16", "shots": [
+                        {"videoFile": "v.mp4", "startMs": 0, "endMs": 1600, "expectedLineIds": [], "speech": [], "soundHint": "风吹林梢"},
+                        {"videoFile": "v.mp4", "startMs": 0, "endMs": 2000, "expectedLineIds": ["a"] if voiced else [],
+                         "speech": speech, "soundHint": "雨夜候车室"}]}
+                    (root / "plan.json").write_text(json.dumps(plan), "utf-8")
+                    output = root / "delivery.mp4"
+                    result = film_compose.render(root, output)
+                    self.assertTrue(result["decoded"])
+                    self.assertLess(abs(result["durationMs"] - 3600), 100)
+                    self.assertEqual(result["quality"]["status"], "PASS")
+                    self.assertEqual(len(result["subtitles"]), int(voiced))
+                    if voiced:
+                        cue = result["subtitles"][0]
+                        self.assertLessEqual(abs(cue["startMs"] - 1600), 40)
+                        self.assertEqual(cue["endMs"] - cue["startMs"], 1000)
+                        # A second AAC priming interval at a cut can drift against the captions even
+                        # when ffprobe reports a correct total duration. Check actual decoded samples.
+                        tone = array("h", self.ffmpeg("-i", str(output), "-vn", "-ac", "1", "-ar", "48000",
+                                                      "-af", "bandpass=f=3000:width_type=h:w=250", "-f", "s16le", "-"))
+                        onset_ms = next(i for i in range(len(tone) // 48)
+                                        if sum(x * x for x in tone[i * 48:(i + 1) * 48]) > 48 * 1_000_000)
+                        self.assertLessEqual(abs(onset_ms - cue["startMs"]), 6)
+                    # Measure the very same passage with and without speech. Keep the 3 kHz test line
+                    # out of the music band, and isolate it separately to check it made it to the MP4.
+                    def power(band: str) -> float:
+                        pcm = array("h", self.ffmpeg("-ss", "1.75", "-i", str(output), "-t", "0.7", "-vn", "-ac", "1",
+                                                      "-af", band, "-f", "s16le", "-"))
+                        self.assertGreater(len(pcm), 32000)
+                        return sum(x*x for x in pcm) / len(pcm)
+                    low = power("lowpass=f=350,lowpass=f=350")
+                    high = power("bandpass=f=3000:width_type=h:w=100")
+                    if voiced:
+                        ducked, voice = low, high
+                    else:
+                        self.assertGreater(low, ducked * 10)
+                        self.assertGreater(voice, high * 20)
+                        self.assertGreater(voice, 1_000_000)
+
+
 if __name__ == "__main__":
     unittest.main()

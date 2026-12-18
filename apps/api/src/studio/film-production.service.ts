@@ -93,6 +93,13 @@ function externalVideoReplacementLocked(run: FilmProductionRun, artifact: Pick<F
     || artifact.kind === "external_video" && (run.currentStage === "postprocess" || ["POSTPROCESSING", "PREVIEW_READY"].includes(run.state))
     && filmCurrentArtifacts(run).some(a => a.kind === "external_video" && a.key === artifact.key);
 }
+function canRecompose(run: FilmProductionRun, episodeNo: number) {
+  const keys = new Set(filmCurrentArtifacts(run).map(a => a.key));
+  const shots = filmAllShots(run);
+  return shots.some(s => s.shot.episodeNo === episodeNo)
+    && shots.every(({ shot }) => keys.has("generated_video:" + shot.shotId) && shot.dialogue.every(l => keys.has("speech:" + l.lineId)))
+    && Array.from({ length: run.input.settings.episodeCount }, (_, i) => i + 1).every(i => i === episodeNo || keys.has("delivery:" + i));
+}
 /** Restore by reference, preserving the old approval and recording. The transaction must never enqueue new supplier work. */
 function restoreSpeech(run: FilmProductionRun, history: FilmArtifact, expected: string | null, hash: string, enabled: boolean, now: string) {
   if (run.calls.some(c => ["reserved", "submitted", "pending", "unknown"].includes(c.state)))
@@ -105,9 +112,11 @@ function restoreSpeech(run: FilmProductionRun, history: FilmArtifact, expected: 
   const target = shots.find(s => s.shot.shotId === history.content.shotId);
   const line = target?.shot.dialogue.find(l => l.lineId === history.content.lineId);
   const audio = filmMediaObjectSchema.safeParse(history.content.object);
+  const recorded = history.adoption
+    ? history.adoption.contentHash === hash && history.adoption.dependenciesHash === filmHash(history.dependencies)
+    : run.calls.some(c => c.kind === "tts" && c.state === "answered" && c.artifactIds.includes(history.id));
   if (!prior || history.stale || history.stage !== "postprocess" || history.runId !== run.id || history.source !== "generated"
-    || !history.adoption || history.adoption.contentHash !== hash || history.contentHash !== hash || filmHash(history.content) !== hash
-    || history.adoption.dependenciesHash !== filmHash(history.dependencies) || !target || !line || history.key !== "speech:" + line.lineId
+    || !recorded || history.contentHash !== hash || filmHash(history.content) !== hash || !target || !line || history.key !== "speech:" + line.lineId
     || line.characterId !== history.content.characterId || line.text !== history.content.text
     || !history.dependencies.some(ref => ref.artifactId === target.artifact.id)
     || !sameRefs(history.dependencies, prior.dependencies) || filmHash(history.scope) !== filmHash(prior.scope)
@@ -115,18 +124,21 @@ function restoreSpeech(run: FilmProductionRun, history: FilmArtifact, expected: 
     fail("FILM_ARTIFACT_CHANGED", "录音或对白来源已变化，不能切换到此版本。");
   try { assertFilmObject({ workspaceId: run.workspaceId, projectId: run.projectId, runId: run.id }, audio.data); }
   catch { fail("FILM_ARTIFACT_CHANGED", "录音的作品归属或文件摘要无效。"); }
+  const spokenMs = target.shot.dialogue.reduce((sum, l) => sum + (l.lineId === line.lineId ? audio.data.durationMs!
+    : Number(current.find(a => a.key === "speech:" + l.lineId)?.content.durationMs ?? 0)), 0);
+  if (spokenMs > target.shot.durationMs) fail("FILM_DIALOGUE_TOO_LONG", "该版本与其他台词的总时长超过镜头，已保留当前配音。");
   run.generation++; run.rework = null;
-  const copy = filmMakeArtifact(run, "postprocess", { key: history.key, kind: "speech", content: history.content,
-    dependencies: history.dependencies, scope: history.scope, source: "generated", validation: history.validation }, now);
-  run.artifacts.push(copy);
-  filmAdoptArtifact(run, copy.id, expected, "human_approved", hash, storeActorId(), now);
+  let candidate = history;
+  if (history.adoption) {
+    candidate = filmMakeArtifact(run, "postprocess", { key: history.key, kind: "speech", content: history.content,
+      dependencies: history.dependencies, scope: history.scope, source: "generated", validation: history.validation }, now);
+    run.artifacts.push(candidate);
+  }
+  filmAdoptArtifact(run, candidate.id, expected, "human_approved", hash, storeActorId(), now);
   const deliveryKey = "delivery:" + target.shot.episodeNo;
   if (current.some(a => a.id !== prior.id && (a.key === deliveryKey ? a.current : !a.current)))
     fail("FILM_SOURCE_CHANGED", "无法仅更新目标集的成片，请先核对依赖版本。");
-  const keys = new Set(filmCurrentArtifacts(run).map(a => a.key));
-  const localOnly = shots.every(({ shot }) => keys.has("generated_video:" + shot.shotId)
-    && shot.dialogue.every(l => keys.has("speech:" + l.lineId)))
-    && Array.from({ length: run.input.settings.episodeCount }, (_, i) => "delivery:" + (i + 1)).every(key => key === deliveryKey || keys.has(key));
+  const localOnly = canRecompose(run, target.shot.episodeNo);
   const automatic = enabled && localOnly && run.state !== "PAUSED" && run.input.policy.autoPostprocess;
   run.currentStage = "postprocess"; run.state = automatic ? "POSTPROCESSING" : "PAUSED";
   run.blockers = automatic ? [] : [{ code: "FILM_POSTPROCESS_PAUSED", message: localOnly
@@ -339,14 +351,25 @@ export class FilmProductionService {
     const parsed = filmReworkSchema.safeParse(raw); if (!parsed.success) fail("VALIDATION_ERROR", "修改范围或意见无效。");
     if (!this.enabled()) fail("FILM_DISABLED", "新创作流程已关闭。");
     const request = parsed.data;
-    if (request.targetKind && (request.stage !== "cinedance" || request.scope.shotIds.length !== 1)) fail("FILM_SCOPE_REQUIRED", "图片或提示词重做需要指定一个镜头。");
+    if (request.targetKind && (request.stage !== "cinedance" || request.scope.shotIds.length !== 1)) fail("FILM_SCOPE_REQUIRED", "图片、提示词或配音重做需要指定一个镜头。");
     const run = await this.deps.store.change(this.scope(projectId, runId), request.expectedVersion, (r) => {
       if (r.state === "CANCELED") fail("FILM_TERMINAL", "已取消的任务不能继续改写。");
-      if (request.targetKind === "speech" && (!r.input.policy.autoVideo || !filmCurrentArtifacts(r).some(a =>
-        a.kind === "speech" && a.key === "speech:" + request.lineId && a.content.shotId === request.scope.shotIds[0])))
-        fail("FILM_SCOPE_REQUIRED", "请在当前镜头中选择已配音的台词。");
       if (r.calls.some((c) => ["reserved", "submitted", "pending", "unknown"].includes(c.state))) fail("FILM_REQUEST_UNSETTLED", "请先等待或核实尚未结束的请求。");
       if (!request.scope.episodeNos.length && !request.scope.sceneIds.length && !request.scope.shotIds.length) fail("FILM_SCOPE_REQUIRED", "请明确本次要修改的集、场或镜头。");
+      if (request.targetKind === "speech") {
+        const speech = filmCurrentArtifacts(r).filter(a => a.kind === "speech" && a.stage === "postprocess");
+        if (!r.input.policy.autoVideo || !speech.some(a => a.key === "speech:" + request.lineId
+          && a.content.shotId === request.scope.shotIds[0] && filmScopeWithin(a.scope, request.scope)))
+          fail("FILM_SCOPE_REQUIRED", "请在当前镜头中选择已配音的台词。");
+        if (r.actorId !== storeActorId()) fail("FILM_BUDGET_OWNER", "仅任务发起人可以使用本次预算重做配音。");
+        if ((r.state !== "PREVIEW_READY" && !(r.currentStage === "postprocess" && ["PAUSED", "NEEDS_ATTENTION"].includes(r.state)))
+          || filmAllShots(r).some(({ shot }) => shot.dialogue.some(l => !speech.some(a => a.key === "speech:" + l.lineId))))
+          fail("FILM_SPEECH_SWITCH_LOCKED", "请先完成整集对白配音，再选择单句重做。");
+        // Speech is a postprocess output. Keep the old take current until the replacement is validated.
+        r.generation++; r.rework = filmClone(request); r.currentStage = "postprocess"; r.state = "POSTPROCESSING";
+        r.blockers = []; r.leaseOwner = null; r.leaseUntil = null;
+        return;
+      }
       const displaced = r.stages.find(s => s.key === r.currentStage);
       if (displaced && displaced.key !== request.stage && displaced.state === "running") displaced.state = "pending";
       r.generation++; r.rework = filmClone(request); r.currentStage = request.stage; r.state = "RUNNING"; r.blockers = [];
@@ -379,7 +402,8 @@ export class FilmProductionService {
       if (candidate && !wasCurrent && externalVideoReplacementLocked(r, candidate)) {
         fail("FILM_VIDEO_REPLACEMENT_LOCKED", "后期已开始或已有成片，不能直接替换当前视频。");
       }
-      if (r.input.policy.autoVideo && candidate?.kind === "speech" && candidate.adoption && !wasCurrent) {
+      if (r.input.policy.autoVideo && candidate?.kind === "speech" && !wasCurrent
+        && (candidate.adoption || filmCurrentArtifacts(r).some(a => a.key === candidate.key))) {
         continuePostprocess = restoreSpeech(r, candidate, parsed.data.expectedCurrentArtifactId, parsed.data.contentHash, this.enabled(), this.now());
         return;
       }
@@ -678,7 +702,11 @@ export class FilmProductionService {
               stageView.revisionRounds++; call.errorCode = "FILM_VALIDATION_FAILED";
             } else { r.state = "NEEDS_ATTENTION"; r.blockers = [{ code: failedValidation ? "FILM_VALIDATION_FAILED" : "FILM_ACCEPTANCE_REQUIRED", message: "候选已保存，需要检查或确认采用。", stage: request.stage }]; }
           }
-          else if (result.completeStage) {
+          else if (r.rework?.targetKind === "speech" && call.kind === "tts"
+            && !canRecompose(r, result.artifacts[0]?.scope?.episodeNos[0] ?? 0)) {
+            r.state = "PAUSED"; r.rework = null;
+            r.blockers = [{ code: "FILM_POSTPROCESS_PAUSED", message: "本句已重新配音，仍有缺失的镜头素材。请核对剩余费用后再继续制作。" }];
+          } else if (result.completeStage) {
             try {
               if (request.stage !== "postprocess" && !filmCurrentArtifacts(r).some((a) => a.stage === request.stage)) fail("FILM_STAGE_OUTPUT_REQUIRED", "阶段尚无有效成果。");
               filmCompleteStage(r, request.stage); retireCompletedRework(r);

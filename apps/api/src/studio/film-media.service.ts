@@ -138,8 +138,8 @@ export class FilmMediaService {
         const parsed = filmVideoPromptSchema.safeParse(prompt?.content);
         const stale = Boolean(prompt?.stale || !parsed.success || !frame || parsed.data.frameArtifactId !== frame.id || parsed.data.frameSha256 !== object?.checksumSha256
           || parsed.data.aspectRatio !== run.input.settings.aspectRatio || !filmFrameMatchesAspectRatio(object, run.input.settings.aspectRatio));
-        const video = artifacts.find(a => a.kind === "external_video" && Array.isArray(a.content.shots)
-          && a.content.shots.some((s: { shotId?: string }) => s.shotId === shot.shotId));
+        const video = artifacts.find(a => a.kind === (run.input.policy.autoVideo ? "generated_video" : "external_video") && Array.isArray(a.content.shots)
+          && a.content.shots.some((s: { shotId?: string; shotRevisionId?: string }) => s.shotId === shot.shotId && (!run.input.policy.autoVideo || s.shotRevisionId === planning.id)));
         const segment = (video?.content.shots as Array<{shotId: string; startMs: number; endMs: number}> | undefined)?.find(s => s.shotId === shot.shotId);
         return { shot, planningArtifactId: planning.id, scriptArtifactId: (filmFindArtifact(run, `screenplay_scene:${shot.sceneId}`) ?? filmFindArtifact(run, `screenplay:${shot.episodeNo}`))?.id ?? "",
           frame: frame && object ? { artifactId: frame.id, object, contentUrl: this.url(projectId, runId, frame.id), acceptance: frame.acceptance } : null,
