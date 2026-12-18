@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Home from "../app/page";
 import Create from "../app/create/page";
@@ -7,6 +7,7 @@ import { AutoCreationClient, normalizeAutoOptions } from "../lib/auto-creation-c
 import { FilmProductionClient } from "../lib/film-production-client";
 import { readNewFilmRequest, retainRequest, submitNewFilm, writingOnly, writingRequest } from "../lib/film-creation";
 import { FilmWritingHistory, NewFilm } from "./film-creation";
+import { FilmProductionWorkspace } from "./film-production-workspace";
 import { emptyFilmStart } from "./film-production-start";
 import { filmFixtureOptions, FILM_TEST_PROJECT as projectId, FILM_TEST_RUN as runId } from "./film-production.test-fixtures";
 
@@ -186,4 +187,40 @@ it("merges current revisions and not-yet-saved drafts per episode and keeps down
   expect(screen.getByText(/第二封信/)).toBeTruthy();
   expect(screen.queryByText(/已被替换的初稿/)).toBeNull();
   expect(screen.getByRole("link", { name: "下载自动生成的剧本包" }).getAttribute("href")).toContain(runId);
+});
+
+it("shows saved scripts before a blank form even when complete production is enabled", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    expect(init?.method ?? "GET").toBe("GET");
+    if (path.endsWith("/film-runs/options")) return json(filmFixtureOptions());
+    if (path.endsWith("/latest")) return json({ run: null });
+    if (path.endsWith("/script-workbench")) return json({ project: { id: projectId },
+      episodes: [{ episodeNo: 1, currentScriptRevisionId: "current", script: { id: "current", content: { text: "原有作品的第一集" } } }] });
+    return json({ id: projectId, title: "三年前", ...session });
+  }));
+  render(<FilmProductionWorkspace projectId={projectId} initialView="script" />);
+  await screen.findByText("原有作品的第一集");
+  expect(screen.queryByLabelText("故事想法")).toBeNull();
+});
+
+it("recovers polling after a transient progress error and stops on completion", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let reads = 0;
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (!path.includes("/auto-runs/")) return json(session);
+    reads++;
+    if (reads === 2) return json({ error: { message: "网络暂时不可用", code: "UNAVAILABLE" } }, 503);
+    return json({ run: { projectId, runId, state: reads === 1 ? "running" : "completed", stages: [],
+      callsUsed: 2, callCap: 10, currentEpisodes: {}, packageStatus: reads === 1 ? "pending" : "ready" } });
+  }));
+  try {
+    await act(async () => { render(<FilmWritingHistory projectId={projectId} writingId={runId} initialView="script" title="三年前" options={archive} />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(screen.getByRole("alert").textContent).toContain("网络暂时不可用");
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(screen.getByRole("link", { name: "下载剧本" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(reads).toBe(3);
+  } finally { vi.useRealTimers(); }
 });

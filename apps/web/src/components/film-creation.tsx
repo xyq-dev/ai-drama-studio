@@ -217,8 +217,8 @@ async function savedScripts(projectId: string, signal: AbortSignal) {
   });
 }
 
-export function FilmWritingHistory({ projectId, title, writingId, options, initialView }: {
-  projectId: string; title: string; writingId?: string; initialView: string; options: FilmProductionOptions | null;
+export function FilmWritingHistory({ projectId, title, writingId, options, initialView, children }: {
+  projectId: string; title: string; writingId?: string; initialView: string; options: FilmProductionOptions | null; children?: ReactNode;
 }) {
   const [run, setRun] = useState<AutoCreationRunView | null>(null);
   const [project, setProject] = useState<Existing>();
@@ -232,35 +232,48 @@ export function FilmWritingHistory({ projectId, title, writingId, options, initi
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let id = writingId;
+    let polling = false;
+    function schedule() { timer = setTimeout(() => void refresh(), 3000); }
     async function refresh() {
       try {
         const result = id ? await writer.get(projectId, id) : await writer.latest(projectId, controller.signal);
         if (controller.signal.aborted) return;
-        // Prefer the saved episode revisions over potentially older automatic drafts.
-        if (!writingId && result && result.state !== "running") {
-          const saved = await savedScripts(projectId, controller.signal);
-          if (controller.signal.aborted) return;
-          setScripts(saved);
-        }
         if (result) {
           if (!isEntityId(result.runId) || result.projectId !== projectId || (id && result.runId !== id)
             || !result.currentEpisodes || !Array.isArray(result.stages)) throw Error("编剧记录不完整。");
           id = result.runId;
           setRun(result);
-          if (result.state === "running") timer = setTimeout(() => void refresh(), 3000);
+          polling = result.state === "running";
+          if (polling) schedule();
+          else if (!writingId) {
+            const saved = await savedScripts(projectId, controller.signal);
+            if (controller.signal.aborted) return;
+            setScripts(saved);
+          }
         } else if (!id && result === null) {
-          const [info, saved] = await Promise.all([film.project(projectId, controller.signal), savedScripts(projectId, controller.signal)]);
+          const saved = await savedScripts(projectId, controller.signal);
           if (controller.signal.aborted) return;
-          setProject(info); setScripts(saved);
+          setScripts(saved);
+          if (!saved.length && writingOnly(options)) {
+            const info = await film.project(projectId, controller.signal);
+            if (controller.signal.aborted) return;
+            setProject(info);
+          }
         } else throw Error("没有收到有效的编剧记录。");
         setLoaded(true); setFailure("");
-      } catch (e) { if (!controller.signal.aborted) setFailure(message(e)); }
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        setFailure(message(e));
+        if (polling && (!(e instanceof ApiError) || e.status >= 500 || e.status === 408 || e.status === 429)) schedule();
+      }
     }
     void refresh();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [projectId, writingId, version]);
+  }, [projectId, writingId, version, options]);
 
-  if (loaded && !run && !scripts.length && project) return <NewFilm existing={project} initialOptions={options} />;
+  if (loaded && !run && !scripts.length) {
+    return project && writingOnly(options) ? <NewFilm existing={project} initialOptions={options} /> : children;
+  }
   async function cancel() {
     if (!run || canceling || !window.confirm("停止本次编剧？已完成的内容会保留。")) return;
     setCanceling(true);

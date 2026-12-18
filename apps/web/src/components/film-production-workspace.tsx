@@ -11,7 +11,6 @@ import { ApiError } from "../lib/studio-client";
 import { filmReworkTarget } from "../lib/film-rework-scope";
 import { WORKBENCH_DRAFTS_CLEARED_EVENT } from "../lib/script-workbench-drafts";
 import { FilmWritingHistory, FILM_VIEWS as VIEWS } from "./film-creation";
-import { writingOnly } from "../lib/film-creation";
 import { CreatorShell } from "./creator-shell";
 import { FilmProductionStartForm, emptyFilmStart } from "./film-production-start";
 import { FILM_RUN_LABELS, FilmStagePanel, FilmStageStrip } from "./film-stage-panel";
@@ -192,12 +191,9 @@ export function FilmProductionWorkspace({ projectId, selectedRunId, writingId, i
     const target = active.previousElementSibling ?? active;
     container.scrollLeft += target.getBoundingClientRect().left - container.getBoundingClientRect().left - 12;
   }, [currentView]);
-  if ((writingId && !selectedRunId) || (runRead && !run && !pending && !readError && writingOnly(options))) {
-    return <FilmWritingHistory projectId={projectId} title={title} writingId={writingId} options={options} initialView={initialView} />;
-  }
   const pageTitle = showSetup ? "自动创作" : currentView === "flow" ? "创作流程" : currentView === "script" ? "编剧正文" : currentView === "shots" ? "分镜与视频提示词" : currentView === "videos" ? "视频回传" : "成片预览";
 
-  return <CreatorShell navigationMode="top" activePath="/studio" headerContent={<span title={title}>{title}</span>}
+  const workspace = <CreatorShell navigationMode="top" activePath="/studio" headerContent={<span title={title}>{title}</span>}
     topNavigation={<nav ref={navigation} className={styles.navigation} aria-label="制作导航">{VIEWS.map((item) => <button type="button" key={item.key} disabled={!run && item.key !== "flow"} aria-current={currentView === item.key ? "page" : undefined} onClick={() => changeView(item.key)}>{item.label}</button>)}</nav>}>
     <main className={styles.page} data-testid="film-production-workspace">
       <header className={styles.heading}><div><h1>{pageTitle}</h1>{currentView !== "shots" ? <p className={`${styles.muted} ${styles.pageDescription}`}>{showSetup ? "保存创作设置，生成本集剧本与逐镜制作包。" : currentView === "videos" ? "把在外部生成的视频上传到对应镜头。" : `${run!.input.settings.episodeCount} 集 · ${run!.input.settings.aspectRatio} · 视频外部生成`}</p> : null}</div>
@@ -226,4 +222,12 @@ export function FilmProductionWorkspace({ projectId, selectedRunId, writingId, i
         {run && !["CANCELED", "FAILED", "PREVIEW_READY"].includes(run.state) ? <button type="button" className={styles.textButton} disabled={disabled} onClick={() => { if (window.confirm("取消本次自动制作？已有成果保留，已发出的请求仍会核实结果；后续任务停止发送。")) void submit(client.actionRequest(run, "cancel")); }}>取消此任务</button> : null}</footer>
     </main>
   </CreatorShell>;
+
+  // A work can have saved scripts without a film run. Capability flags govern new work only.
+  if ((writingId && !selectedRunId) || (!selectedRunId && !run && !pending && !loading)) {
+    return <FilmWritingHistory projectId={projectId} title={title} writingId={writingId} options={options} initialView={initialView}>
+      {workspace}
+    </FilmWritingHistory>;
+  }
+  return workspace;
 }

@@ -91,6 +91,8 @@ async function handle(req, res) {
   if (method === "GET") {
     if (route === "/auth/session") return send(res, { enabled: true, authenticated: true, role: "creator", username: "隔离验收", accountId: filmFixtureId(4) });
     if (route === `/projects/${projectId}`) return send(res, { id: projectId, title: "雨夜便利店 · 隔离验收示例", version: 1 });
+    if (route === `/projects/${projectId}/auto-runs/latest`) return send(res, { run: null });
+    if (route === `/projects/${projectId}/script-workbench`) return send(res, { project: { id: projectId }, episodes: [] });
     if (route === "/film-runs/options") return send(res, options);
     if (route === `${path}/latest` || route === runPath) return send(res, { run });
     if (route === `${runPath}/media`) { syncVersion(); return send(res, media); }
