@@ -105,6 +105,38 @@ it("preserves a restored money cap and blocks unknown failures or a disabled ski
   expect(writes).toEqual([]);
 });
 
+it("keeps a reduced media budget after reload and prevents a silent switch to unpriced writing", async () => {
+  const options = { ...filmFixtureOptions(), videoGenerationEnabled: true,
+    autoVideo: { maximumAmount: "68.00", maxCalls: 80, configVersion: "quoted", currency: "CNY" as const } };
+  render(<NewFilm initialOptions={options} />);
+  fireEvent.click(await screen.findByText(/预算设置/));
+  fireEvent.change(screen.getByLabelText("最高费用（元）"), { target: { value: "3.50" } });
+  fireEvent.change(screen.getByLabelText("最多调用（次）"), { target: { value: "9" } });
+  fireEvent.change(screen.getByLabelText("故事灵感"), { target: { value: "一封来信" } });
+  cleanup();
+  render(<NewFilm initialOptions={options} />);
+  await screen.findByText(/最多 ¥3\.50 · 9 次/);
+  cleanup();
+  render(<NewFilm initialOptions={archive} />);
+  await screen.findByText(/已保留草稿的金额上限 3\.50/);
+  expect(screen.getByRole("button", { name: /AI 自动生成/ }).hasAttribute("disabled")).toBe(true);
+  expect(writes).toEqual([]);
+});
+
+it("restores a reduced writing call cap without storing spending consent or starting work", async () => {
+  render(<NewFilm initialOptions={archive} />);
+  fireEvent.click(await screen.findByText(/调用设置/));
+  fireEvent.change(screen.getByLabelText("最多调用（次）"), { target: { value: "8" } });
+  cleanup();
+  render(<NewFilm initialOptions={archive} />);
+  const button = await screen.findByRole("button", { name: /AI 自动生成.*最多 8 次/ });
+  expect(writes).toEqual([]);
+  expect(JSON.parse(sessionStorage.getItem("ads-workbench-draft:film:new:form")!).policy.allowUnpricedCalls).toBe(false);
+  vi.spyOn(window.location, "assign").mockImplementation(() => {});
+  fireEvent.click(button);
+  await waitFor(() => expect(writes[1]?.body.callBudget).toBe(8));
+});
+
 it("keeps the one-click surface read-only if capabilities cannot be verified", async () => {
   render(<NewFilm initialOptions={{ ...archive, storageReady: false }} />);
   expect(await screen.findByTestId("film-auto-start")).toBeTruthy();

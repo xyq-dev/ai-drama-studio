@@ -290,9 +290,12 @@ try {
       await page.setViewportSize({ width: 320, height: 720 });
       await shot("00-create-320");
       await page.setViewportSize({ width, height: 844 });
+      await page.getByRole("button", { name: /调用设置/ }).click();
+      await page.getByLabel("最多调用（次）").fill("8");
       await page.getByLabel("故事灵感").fill("三年前，便利店店员收到一封来自明天的信。");
       await page.reload();
       await start.waitFor();
+      assert.match(await start.innerText(), /最多 8 次/);
       assert.ok((await page.getByLabel("故事灵感").inputValue()).startsWith("三年前"));
     }
     assert.deepEqual(posted, []);
@@ -300,7 +303,7 @@ try {
     await start.click();
     const body = (await sent).postDataJSON();
     assert.ok(body.idea.startsWith(width === 390 ? "三年前" : "请自主选择题材"));
-    assert.equal(body.callBudget, 12);
+    assert.equal(body.callBudget, width === 390 ? 8 : 12);
     assert.equal(body.autoStoryboardAfterScripts, false);
     await page.waitForURL(`${origin}/projects/${projectId}/film?view=script&writing=${runId}`);
     await page.getByRole("button", { name: "停止编剧" }).waitFor();

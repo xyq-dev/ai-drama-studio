@@ -67,6 +67,20 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
     setLocalError("");
     onChange({ ...input, ...patch });
   };
+  function changeBudget(next: Draft) {
+    setBudget(next);
+    // Retain each valid limit independently while the other field is mid-edit.
+    // A draft records limits only. Authorization still requires the submit button.
+    const policy = { ...input.policy, allowUnpricedCalls: false };
+    const calls = Number(next.calls);
+    if (/^\d+$/.test(next.calls) && filmPolicySchema.shape.maxCalls.safeParse(calls).success
+      && (!writer || (calls >= minCalls && calls <= maxCalls))) policy.maxCalls = calls;
+    if (!writer && config && Number(next.amount) > 0 && filmPolicySchema.shape.maximumAmount.safeParse(next.amount).success) {
+      policy.maximumAmount = next.amount;
+      policy.currency = config.currency;
+    }
+    update({ policy });
+  }
   function inspire() {
     const index = IDEA_TEMPLATES.findIndex(item => item.idea === text);
     if (text.trim() && index < 0 && !window.confirm("用示例灵感替换当前想法？")) return;
@@ -158,9 +172,9 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
       </div>
       {editing && writer && <div className={styles.budgetFields}><label>最多调用（次）
         <input disabled={locked} inputMode="numeric" maxLength={4} value={budget.calls}
-          onChange={e => { setBudget({ ...budget, calls: e.target.value.trim() }); setLocalError(""); }} /></label>
+          onChange={e => changeBudget({ ...budget, calls: e.target.value.trim() })} /></label>
         <span>本次可设 {minCalls}–{maxCalls} 次，达到上限后暂停。</span></div>}
-      {editing && !writer && <FilmBudgetFields value={budget} disabled={locked} onChange={next => { setBudget(next); setLocalError(""); }} />}
+      {editing && !writer && <FilmBudgetFields value={budget} disabled={locked} onChange={changeBudget} />}
       {feedback}
       {localError && <p className={styles.error} role="alert">{localError}</p>}
       {writer && script && <p className={styles.error} role="alert">原稿已保留，当前仅支持原创编剧。可返回想法继续。</p>}

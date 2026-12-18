@@ -13,7 +13,9 @@
 
 独立编剧只支持按次数控制。按钮同时写明同意按次、次数上限、金额未知且没有金额上限。默认单集、允许两轮修订时最多 12 次，可在「调用设置」中调低。草稿已有金额上限时禁止提交，清除需另行确认。原稿不会当作故事想法发送。编剧调用 `/writing/auto-runs/options`、核验会员后使用 `/projects/{id}/auto-runs`，通过 `/projects/{id}/film?view=script&writing={runId}` 读取结果。回执未确认时先使用原键查 `/projects/{id}/auto-runs/start-receipt`。
 
-自动制作使用金额和次数双上限，先预检再创建作品并启动任务。任务地址为 `/projects/{projectId}/film?run={runId}`。
+独立编剧沿用首页自动创作的 DeepSeek 渠道。若后台绑定 FF API 而自动制作未就绪，页面保留新版入口并提示编剧不可用，不自动切换供应商。
+
+自动制作使用金额和次数双上限，先预检再创建作品并启动任务。任务地址为 `/projects/{projectId}/film?run={runId}`。在同一标签页修改预算或编剧次数后刷新，草稿会保留各项最近一次有效的上限。草稿不代表已授权生成。
 
 [新建与进度](design/film-auto/README.md)和[整集工作台](design/film-auto/WORKBENCH.md)附原始 Figma 节点、桌面与手机浏览器对照图及已知差异。
 
