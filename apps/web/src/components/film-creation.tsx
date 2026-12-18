@@ -1,0 +1,306 @@
+"use client";
+
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  filmSettingsSchema, filmPolicySchema, type FilmProductionOptions, type FilmProductionStart, type AutoBible, type AutoOutline, type ScriptWorkbenchSnapshot,
+} from "@ai-drama/contracts";
+import { AutoCreationClient, autoErrorText, autoHeadline, autoOptionsUnavailable, stageOf, type AutoCreationRunView } from "../lib/auto-creation-client";
+import { activeWriter, currentWriter, NEW_FILM_DRAFT, readNewFilmRequest, releaseRequest, retainRequest,
+  submitNewFilm, writingOnly, writingRequest, type NewFilmRequest } from "../lib/film-creation";
+import { FilmProductionClient, filmRequestDefinitivelyRejected } from "../lib/film-production-client";
+import { useAutoCreationOptions } from "../lib/use-auto-creation-options";
+import { useCreatorWritingAccess } from "../lib/creator-writing-access";
+import { WORKBENCH_DRAFTS_CLEARED_EVENT } from "../lib/script-workbench-drafts";
+import { ApiError } from "../lib/studio-client";
+import { workbenchScriptText } from "@ai-drama/domain/script-workbench";
+import { workbenchPlan, workbenchScript } from "../lib/script-workbench-model";
+import { textOf } from "../lib/studio-model";
+import { isEntityId } from "../lib/title-writing-client";
+import { CreatorShell } from "./creator-shell";
+import { FilmProductionStartForm, emptyFilmStart } from "./film-production-start";
+import { FilmStageStrip } from "./film-stage-panel";
+import { FilmWritingRecovery } from "./film-writing-recovery";
+import { AutoEpisodeList } from "./auto-episode-list";
+import styles from "./film-production.module.css";
+
+export const FILM_VIEWS = [{ key: "flow", label: "创作流程" }, { key: "script", label: "剧本" }, { key: "shots", label: "分镜与提示词" }, { key: "videos", label: "视频回传" }, { key: "delivery", label: "成片预览" }] as const;
+const film = new FilmProductionClient();
+const writer = new AutoCreationClient();
+const message = (e: unknown) => e instanceof ApiError ? e.detail : e instanceof Error ? e.message : "请求未完成，请重试。";
+
+function Frame({ title, children, script, onView }: {
+  title: string; children: ReactNode; script?: boolean; onView?: (script: boolean) => void;
+}) {
+  return <CreatorShell navigationMode="top" activePath="/studio" headerContent={<span title={title}>{title}</span>}
+    topNavigation={<nav className={styles.navigation} aria-label="制作导航">
+      {FILM_VIEWS.map(({ key, label }) => <button key={key} type="button" aria-current={key === (script ? "script" : "flow") ? "page" : undefined}
+        disabled={key !== "flow" && !(key === "script" && onView)} onClick={() => onView?.(key === "script")}>{label}</button>)}
+    </nav>}>
+    <main className={styles.page} data-testid="film-production-workspace">{children}</main>
+  </CreatorShell>;
+}
+
+type Existing = { id: string; title: string; premise?: string; episodeCount?: number; targetEpisodeSeconds?: number | null; writingMode?: string };
+
+export function NewFilm({ existing, initialOptions }: { existing?: Existing; initialOptions?: FilmProductionOptions | null }) {
+  const [options, setOptions] = useState(initialOptions ?? null);
+  const [failure, setFailure] = useState("");
+  const draftKey = existing ? `ads-workbench-draft:film:start:${existing.id}` : NEW_FILM_DRAFT;
+  const [input, setInput] = useState(() => {
+    const defaults = emptyFilmStart();
+    if (existing) {
+      defaults.idea = existing.premise ?? "";
+      defaults.settings.episodeCount = existing.episodeCount ?? 1;
+      defaults.settings.episodeSeconds = existing.targetEpisodeSeconds ?? 60;
+    }
+    return defaults;
+  });
+  const [pending, setPending] = useState<NewFilmRequest | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [missingReceipt, setMissingReceipt] = useState("");
+  const [error, setError] = useState("");
+  const [hydrated, setHydrated] = useState(false);
+  const locked = useRef(false);
+  const alive = useRef(false);
+  const writing = useAutoCreationOptions(writingOnly(options));
+  const provider = writingOnly(options) ? activeWriter(writing.options) : null;
+  const access = useCreatorWritingAccess(!!provider && writing.options?.viewerIsCreator === true);
+  const onlyText = !!provider && input.entry === "idea";
+  const noPlan = !!existing && (existing.writingMode === "series" || !existing.targetEpisodeSeconds || !existing.episodeCount);
+
+  useEffect(() => {
+    alive.current = true;
+    const controller = new AbortController();
+    const clear = () => { alive.current = false; setInput(emptyFilmStart()); setPending(null); };
+    window.addEventListener(WORKBENCH_DRAFTS_CLEARED_EVENT, clear);
+    try {
+      const saved = readNewFilmRequest();
+      const raw = sessionStorage.getItem(draftKey);
+      const refusal = sessionStorage.getItem(draftKey + ":refusal");
+      if (refusal) setError(refusal);
+      if (saved && (!existing || existing.id === saved.projectId)) { setInput(saved.input); setPending(saved); }
+      else if (raw) {
+        const draft = JSON.parse(raw) as FilmProductionStart;
+        if (draft && typeof draft.idea === "string" && ["idea", "script"].includes(draft.entry)
+          && filmSettingsSchema.safeParse(draft.settings).success && filmPolicySchema.safeParse(draft.policy).success)
+          setInput({ ...emptyFilmStart(), entry: draft.entry, idea: draft.idea, authorScript: typeof draft.authorScript === "string" ? draft.authorScript : undefined,
+            settings: filmSettingsSchema.parse(draft.settings), policy: filmPolicySchema.parse(draft.policy) });
+      }
+    } catch { setError("无法核实本机草稿或待处理请求，请先到我的作品检查进度。"); }
+    setHydrated(true);
+    if (!initialOptions) void film.options(controller.signal).then(value => {
+      if (!controller.signal.aborted) setOptions(value);
+    }).catch(() => { if (!controller.signal.aborted) setFailure("无法读取制作配置，请刷新后重试。"); });
+    return () => { alive.current = false; controller.abort(); window.removeEventListener(WORKBENCH_DRAFTS_CLEARED_EVENT, clear); };
+  }, [draftKey, initialOptions, existing]);
+
+  function update(value: FilmProductionStart) {
+    setInput(value); setError("");
+    try { sessionStorage.removeItem(draftKey + ":refusal"); sessionStorage.setItem(draftKey, JSON.stringify(value)); }
+    catch { setError("无法暂存输入，请在离开前复制正文。"); }
+  }
+
+  function openResult(request: NewFilmRequest, url: string) {
+    try { sessionStorage.removeItem(draftKey); releaseRequest(request); } catch { /* The stored ID remains safe to replay. */ }
+    window.location.assign(url);
+  }
+
+  // Receipt lookup is read-only, bound to the original key and independent of the current model or quota.
+  async function reconcile(request: NewFilmRequest) {
+    if (!request.projectId || !request.writing || !alive.current || locked.current) return;
+    locked.current = true;
+    setBusy(true); setError(""); setMissingReceipt("");
+    try {
+      const { receipt } = await film.studio.get<{ receipt: { projectId: string; runId: string } | null }>(
+        `/projects/${request.projectId}/auto-runs/start-receipt`, { idempotencyKey: request.runKey });
+      if (!alive.current) return;
+      if (receipt === null) { setMissingReceipt(request.runKey); return; }
+      if (receipt?.projectId !== request.projectId || !isEntityId(receipt.runId)) throw Error("无效回执");
+      openResult(request, `/projects/${request.projectId}/film?view=script&writing=${receipt.runId}`);
+    } catch {
+      if (alive.current) setError("暂时无法核实回执，请稍后重查。没有重新提交。");
+    } finally {
+      locked.current = false;
+      if (alive.current) setBusy(false);
+    }
+  }
+
+  function abandon(request: NewFilmRequest) {
+    if (locked.current || !window.confirm("原请求可能已执行。放弃核实不会取消任务，再次提交可能重复计费。确认已查看我的作品并放弃核实？")) return;
+    try { releaseRequest(request); setPending(null); setError(""); setMissingReceipt(""); }
+    catch { setError("无法清除待核实的请求。"); }
+  }
+
+  async function start(value: FilmProductionStart, retry?: NewFilmRequest) {
+    if (!alive.current || locked.current || !hydrated || (!retry && pending)) return;
+    locked.current = true; setBusy(true); setError("");
+    let job: NewFilmRequest | undefined;
+    let sent = false;
+    try {
+      if (!retry && readNewFilmRequest()) throw Error("还有待确认的请求，请刷新查看。");
+      const request = retry ?? {
+        input: value, creator: !!provider && writing.options?.viewerIsCreator === true,
+        projectKey: crypto.randomUUID(), runKey: crypto.randomUUID(), projectId: existing?.id ?? null,
+        writing: onlyText && writing.options ? writingRequest(value, writing.options) : null,
+      };
+      if (existing && request.projectId !== existing.id) throw Error("此请求属于其他作品，请返回原作品核实。");
+      if (!retry && request.writing) {
+        const fresh = await currentWriter(writer);
+        const selected = activeWriter(fresh);
+        if (!selected || selected.providerKey !== request.writing.providerKey || selected.defaultModel !== request.writing.model ||
+            request.creator !== (fresh?.viewerIsCreator === true)) throw Error("编剧配置有变化，请先核对我的作品和当前服务。");
+        if (!await access.check()) return;
+        if (existing && (existing.episodeCount !== value.settings.episodeCount || existing.targetEpisodeSeconds !== value.settings.episodeSeconds))
+          throw Error("集数与时长需符合原作品的设置。其他规格请新建作品。");
+      } else if (!retry && (!options?.enabled || !options.executorReady || !options.storageReady || options.blockers.length)) return;
+      if (!alive.current) return;
+      retainRequest(request);
+      job = request; setPending(job); setMissingReceipt(""); sent = true;
+      const url = await submitNewFilm(request, film, writer, next => { job = next; setPending(next); }, () => alive.current);
+      if (!url || !alive.current) return;
+      openResult(request, url);
+    } catch (e) {
+      if (!alive.current) return;
+      if (!sent) setError(message(e));
+      else if (job && filmRequestDefinitivelyRejected(e) && e instanceof ApiError && e.status !== 401) {
+        access.recordRefusal(e);
+        try { releaseRequest(job); setPending(null); } catch { /* Retain the original request. */ }
+        if (job.projectId && !existing) {
+          const key = `ads-workbench-draft:film:start:${job.projectId}`;
+          try {
+            sessionStorage.setItem(key, JSON.stringify(job.input));
+            sessionStorage.setItem(key + ":refusal", message(e));
+            sessionStorage.removeItem(draftKey);
+            window.location.assign(`/projects/${job.projectId}/film`);
+          } catch { setError("作品已创建，请到我的作品中继续。"); return; }
+        }
+        setError(message(e));
+      } else setError("未收到完整回执。设置已保留，请核实原请求，避免重复创建或扣费。");
+    } finally { if (alive.current) { locked.current = false; setBusy(false); } }
+  }
+  return <Frame title={existing?.title || "新作品"}>
+    <header className={styles.heading}><div><h1>自动创作</h1>
+      <p className={`${styles.muted} ${styles.pageDescription}`}>{onlyText ? "写下故事想法，生成分集剧本。" : "保存创作设置，生成本集剧本与逐镜制作包。"}</p>
+    </div></header>
+    <FilmStageStrip run={null} selected="synopsis" onSelect={() => {}} />
+    {failure || error || access.reason ? <p className={styles.error} role="alert">{failure || error || access.reason}</p> : null}
+    {pending ? <section className={styles.notice} aria-label="请求待核实">
+      <strong>上次启动尚未确认</strong><p>{pending.writing ? `仅编剧 · ${pending.writing.model} · 最多 ${pending.writing.callBudget} 次，费用未知` : "自动制作"}。</p>
+      {pending.writing && pending.projectId && <button type="button" className={styles.secondary} disabled={busy}
+        onClick={() => void reconcile(pending)}>查询上次请求</button>}
+      {missingReceipt === pending.runKey && <p role="status">暂未查到回执，请先查看我的作品。</p>}
+      {(!pending.writing || !pending.projectId || missingReceipt === pending.runKey) &&
+        <button type="button" className={styles.secondary} disabled={busy} onClick={() => void start(pending.input, pending)}>按原请求重试（可能计费）</button>}
+      <button type="button" className={styles.textButton} disabled={busy} onClick={() => abandon(pending)}>放弃核实</button>
+      <a className={styles.textButton} href="/studio">查看我的作品</a></section> : null}
+    {writingOnly(options) && !provider && !writing.loading ? <p className={styles.notice}>
+      {autoOptionsUnavailable(writing.options) || "当前账号没有可直接使用的编剧服务。"}
+      <button type="button" onClick={writing.recheck} className={styles.textButton}>重新检查</button></p> : null}
+    {onlyText && noPlan && <p className={styles.notice}>此作品不支持自动编剧，原内容已保留。<a href="/create" className={styles.textButton}>新建自动创作</a></p>}
+    {hydrated && <FilmProductionStartForm value={input} onChange={update} sourceRun={null} options={options}
+      writer={provider && writing.options ? { name: `${provider.label} · ${provider.defaultModel}`, maxRounds: writing.options.revisionRounds.max } : undefined}
+      busy={busy || !!pending} startBlocked={onlyText && (access.blocked || noPlan)} onStart={start} />}
+  </Frame>;
+}
+
+type SavedScript = { episode: number; text: string };
+async function savedScripts(projectId: string, signal: AbortSignal) {
+  const snapshot = await film.studio.get<ScriptWorkbenchSnapshot>(`/projects/${projectId}/script-workbench`, { signal });
+  if (snapshot.project.id !== projectId) throw Error("剧本不属于当前作品。");
+  const cast = workbenchPlan(snapshot.story)?.bible.characters;
+  return snapshot.episodes.flatMap(episode => {
+    const revision = episode.script;
+    if (!revision || revision.id !== episode.currentScriptRevisionId) return [];
+    const script = workbenchScript(revision);
+    const text = textOf(revision.content) || (script && workbenchScriptText(script, cast));
+    return text ? [{ episode: episode.episodeNo, text }] : [];
+  });
+}
+
+export function FilmWritingHistory({ projectId, title, writingId, options, initialView, children }: {
+  projectId: string; title: string; writingId?: string; initialView: string; options: FilmProductionOptions | null; children?: ReactNode;
+}) {
+  const [run, setRun] = useState<AutoCreationRunView | null>(null);
+  const [project, setProject] = useState<Existing>();
+  const [scripts, setScripts] = useState<SavedScript[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [failure, setFailure] = useState("");
+  const [version, setVersion] = useState(0);
+  const [script, setScript] = useState(initialView === "script");
+  const [canceling, setCanceling] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let id = writingId;
+    let polling = false;
+    function schedule() { timer = setTimeout(() => void refresh(), 3000); }
+    async function refresh() {
+      try {
+        const result = id ? await writer.get(projectId, id) : await writer.latest(projectId, controller.signal);
+        if (controller.signal.aborted) return;
+        if (result) {
+          if (!isEntityId(result.runId) || result.projectId !== projectId || (id && result.runId !== id)
+            || !result.currentEpisodes || !Array.isArray(result.stages)) throw Error("编剧记录不完整。");
+          id = result.runId;
+          setRun(result);
+          polling = result.state === "running";
+          if (polling) schedule();
+          else if (!writingId) {
+            const saved = await savedScripts(projectId, controller.signal);
+            if (controller.signal.aborted) return;
+            setScripts(saved);
+          }
+        } else if (!id && result === null) {
+          const saved = await savedScripts(projectId, controller.signal);
+          if (controller.signal.aborted) return;
+          setScripts(saved);
+          if (!saved.length && writingOnly(options)) {
+            const info = await film.project(projectId, controller.signal);
+            if (controller.signal.aborted) return;
+            setProject(info);
+          }
+        } else throw Error("没有收到有效的编剧记录。");
+        setLoaded(true); setFailure("");
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        setFailure(message(e));
+        if (polling && (!(e instanceof ApiError) || e.status >= 500 || e.status === 408 || e.status === 429)) schedule();
+      }
+    }
+    void refresh();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [projectId, writingId, version, options]);
+
+  if (loaded && !run && !scripts.length) {
+    return project && writingOnly(options) ? <NewFilm existing={project} initialOptions={options} /> : children;
+  }
+  async function cancel() {
+    if (!run || canceling || !window.confirm("停止本次编剧？已完成的内容会保留。")) return;
+    setCanceling(true);
+    try { await writer.cancel(projectId, run.runId); setVersion(v => v + 1); }
+    catch (e) { setFailure(message(e)); }
+    finally { setCanceling(false); }
+  }
+  return <Frame title={title} script={script} onView={setScript}>
+    <header className={styles.heading}><h1>{script ? "剧本" : "自动创作"}</h1>
+      {run?.packageStatus === "ready" ? <a className={styles.secondary} download href={writer.packageUrl(projectId, run.runId, "markdown")}>{scripts.length ? "下载自动生成的剧本包" : "下载剧本"}</a> : null}
+    </header>
+    {failure ? <p role="alert" className={styles.error}>{failure} <button className={styles.textButton} onClick={() => setVersion(v => v+1)}>重新读取</button></p>
+      : !loaded ? <p role="status">正在读取作品…</p> : null}
+    {!script && !run && scripts.length > 0 && <section className={styles.card}>
+      <h2>已保存 {scripts.length} 集剧本</h2>
+      <button className={styles.secondary} onClick={() => setScript(true)}>查看剧本</button>
+    </section>}
+    {run && <section className={styles.card}>
+      <h2 aria-live="polite">{autoHeadline(run)}</h2>
+      <p className={styles.muted}>编剧已调用 {run.callsUsed} / {run.callCap} 次</p>
+      {run.errorCode && <p role="alert">{autoErrorText(run.errorCode) || "编剧未完成，已保留现有内容。"}</p>}
+      {run.state === "running" && !run.cancelRequested && <button className={styles.secondary} disabled={canceling} onClick={() => void cancel()}>停止编剧</button>}
+      <FilmWritingRecovery key={run.runId} run={run} refresh={() => setVersion(v => v + 1)} />
+      {!script && (scripts.length > 0 || Object.keys(run.currentEpisodes).length > 0) && <button className={styles.secondary} onClick={() => setScript(true)}>查看剧本</button>}
+      {script && <AutoEpisodeList run={run} saved={scripts} bible={stageOf(run, "bible")?.output as AutoBible | undefined}
+        outline={stageOf(run, "outline")?.output as AutoOutline | undefined} />}
+    </section>}
+    {script && !run && scripts.map(item => <section className={styles.card} key={item.episode}><h2>第 {item.episode} 集</h2><div className={styles.prose}>{item.text}</div></section>)}
+  </Frame>;
+}

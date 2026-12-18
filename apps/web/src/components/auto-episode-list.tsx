@@ -96,18 +96,24 @@ function EpisodeDetails({ episode, bible, outline }: {
   );
 }
 
-export function AutoEpisodeList({ run, bible, outline, continuation, storyboards }: {
+export function AutoEpisodeList({ run, bible, outline, continuation, storyboards, saved = [] }: {
   run: AutoCreationRunView;
   bible: AutoBible | undefined;
   outline: AutoOutline | null | undefined;
   continuation?: ReactNode;
+  saved?: ReadonlyArray<{ episode: number; text: string }>;
   storyboards?: { episodeAction: (episodeNo: number) => ReactNode; allAction: ReactNode };
 }) {
-  const episodes = Object.entries(run.currentEpisodes).flatMap(([episodeKey, versionKey]) => {
+  const drafts = Object.entries(run.currentEpisodes).flatMap(([episodeKey, versionKey]) => {
     const stage = stageOf(run, versionKey);
     if (!stage?.output || (stage.kind !== "episode" && stage.kind !== "revise")) return [];
     return [{ episodeKey, versionKey, episode: stage.output as AutoEpisode }];
-  }).sort((a, b) => a.episode.episodeNo - b.episode.episodeNo);
+  });
+  const episodes = [
+    ...drafts.filter(draft => !saved.some(item => item.episode === draft.episode.episodeNo))
+      .map(item => ({ no: item.episode.episodeNo, draft: item })),
+    ...saved.map(item => ({ no: item.episode, text: item.text })),
+  ].sort((a, b) => a.no - b.no);
 
   if (episodes.length === 0) return null;
 
@@ -119,7 +125,14 @@ export function AutoEpisodeList({ run, bible, outline, continuation, storyboards
         {episodes.length === run.episodeCount ? storyboards?.allAction : null}
       </div>
       <ol className={styles.episodes}>
-        {episodes.map(({ episodeKey, versionKey, episode }) => {
+        {episodes.map(item => {
+          if ("text" in item) return <li key={`saved-${item.no}`}>
+            <details className={styles.episode}>
+              <summary><strong>第 {item.no} 集 · 已保存</strong><span className={styles.episodeChevron} aria-hidden="true" /></summary>
+              <div className={writingStyles.scriptText} style={{ whiteSpace: "pre-wrap" }}>{item.text}</div>
+            </details>
+          </li>;
+          const { episodeKey, versionKey, episode } = item.draft;
           const round = autoStageRound(versionKey);
           return (
             <li key={episodeKey}>

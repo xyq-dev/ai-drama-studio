@@ -84,8 +84,6 @@
 .progressNote { margin: 6px 0 0; color: var(--studio-muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .dateCell { color: var(--studio-muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .actionLinks { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
-.more summary { min-height: 44px; cursor: pointer; }
-.more a { display: block; min-height: 44px; line-height: 44px; }
 .more:not([open]) > :not(summary) { display: none; }
 .continue { min-width: 100px; padding: 9px 12px; font-size: 13px; }
 .advanced { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; white-space: nowrap; color: var(--studio-muted); font-size: 13px; text-decoration: none; }

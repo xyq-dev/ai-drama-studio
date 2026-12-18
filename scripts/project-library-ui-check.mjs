@@ -260,8 +260,8 @@ try {
     await ai.getByText("定故事", { exact: false }).first().waitFor();
     assert.equal(await ai.getByText("DeepSeek", { exact: true }).getAttribute("title"), "deepseek-flash");
     assert.equal(await manual.getByText("DeepSeek").count(), 0);
-    assert.equal(await ai.getByRole("link", { name: "查看剧本" }).getAttribute("href"), `/projects/${P}/auto#auto-episodes-title`);
-    assert.equal(await manual.getByRole("link", { name: "查看剧本" }).getAttribute("href"), `/projects/${P2}/script?view=episodes`);
+    assert.equal(await ai.getByRole("link", { name: "查看剧本" }).getAttribute("href"), `/projects/${P}/film?view=script`);
+    assert.equal(await manual.getByRole("link", { name: "查看剧本" }).getAttribute("href"), `/projects/${P2}/film?view=script`);
     const icons = await page.locator('tbody img[src*="icon-cover-placeholder"], tbody img[src*="icon-script-"]').evaluateAll(async (elements) => {
       await Promise.all(elements.map((element) => element.decode()));
       return elements.map((element) => [element.naturalWidth, element.naturalHeight, element.width, element.height]);

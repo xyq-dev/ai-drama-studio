@@ -8,12 +8,13 @@ import {
 const client = new AutoCreationClient();
 
 /** Same read-only preflight on the creator page and in the operator console. Never submits a task. */
-export function useAutoCreationOptions() {
+export function useAutoCreationOptions(enabled = true) {
   const [options, setOptions] = useState<AutoCreationOptionsView | null>(null);
   const [loading, setLoading] = useState(true);
   const [version, setVersion] = useState(0);
 
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12_000);
     let active = true;
@@ -32,7 +33,7 @@ export function useAutoCreationOptions() {
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [version]);
+  }, [version, enabled]);
 
   function recheck() {
     if (loading) return;

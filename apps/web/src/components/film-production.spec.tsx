@@ -17,7 +17,11 @@ const json = (value: unknown, status = 200) => new Response(JSON.stringify(value
 beforeEach(() => {
   sessionStorage.clear();
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
-  vi.stubGlobal("fetch", vi.fn(async () => json({ enabled: true, authenticated: true, role: "creator", username: "隔离验收" })));
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path.endsWith("/auto-runs/latest")) return json({ run: null });
+    if (path.endsWith("/script-workbench")) return json({ project: { id: FILM_TEST_PROJECT }, episodes: [] });
+    return json({ enabled: true, authenticated: true, role: "creator", username: "隔离验收" });
+  }));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); sessionStorage.clear(); });
 

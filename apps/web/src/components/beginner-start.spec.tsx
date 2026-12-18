@@ -259,8 +259,8 @@ describe("my works", () => {
     expect(await screen.findByText(/第 1 步 定故事/)).toBeTruthy();
     expect(screen.getByText("？ 待确认")).toBeTruthy();
     expect(screen.getByText("定故事：有内容等你检查确认")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "继续创作" }).getAttribute("href")).toBe(`/projects/${PROJECT}/create`);
-    expect(screen.getByRole("link", { name: "高级编辑" }).getAttribute("href")).toBe(`/projects/${PROJECT}`);
+    expect(screen.getByRole("link", { name: "继续创作" }).getAttribute("href")).toBe(`/projects/${PROJECT}/film`);
+    expect(screen.queryByRole("link", { name: "高级编辑" })).toBeNull();
   });
 
   it("starts a new project at 定故事 and offers a retry when progress cannot be read", async () => {

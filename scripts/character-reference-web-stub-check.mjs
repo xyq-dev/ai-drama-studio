@@ -15,6 +15,7 @@
  *
  * Needs `pnpm build` first. Run: node scripts/character-reference-web-stub-check.mjs
  */
+import buildRetiredPages from "../apps/web/e2e/build-retired-pages.cjs";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -127,7 +128,7 @@ async function waitFor(predicate, message, timeout = 15_000) {
 
 async function startWeb() {
   const next = spawn(process.execPath, [join(root, "apps/web/node_modules/next/dist/bin/next"), "start", "--hostname", "127.0.0.1",
-    "--port", String(webPort)], { cwd: join(root, "apps/web"), env: { ...process.env, NODE_ENV: "production" }, stdio: "pipe" });
+    "--port", String(webPort)], { cwd: buildRetiredPages(), env: { ...process.env, NODE_ENV: "production" }, stdio: "pipe" });
   let output = "";
   next.stdout.on("data", (chunk) => { output += chunk; });
   next.stderr.on("data", (chunk) => { output += chunk; });

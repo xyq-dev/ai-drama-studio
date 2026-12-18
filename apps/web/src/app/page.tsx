@@ -1,5 +1,5 @@
-import { BeginnerStart } from "../components/beginner-start";
+import { NewFilm } from "../components/film-creation";
 
 export default function HomePage() {
-  return <BeginnerStart active={undefined} />;
+  return <NewFilm />;
 }

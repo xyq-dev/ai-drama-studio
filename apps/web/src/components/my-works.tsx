@@ -458,18 +458,17 @@ export function MyWorks({ trashAccess = "personal" }: { trashAccess?: ProjectTra
                 const state = progress[item.id];
                 const stepTitle = state?.kind === "ready" ? STEPS.find((step) => step.key === state.step) : null;
                 const title = item.script?.title || item.title;
-                const projectPath = `/projects/${item.id}`;
-                const scriptHref = item.script?.destination === "auto" ? `${projectPath}/auto#auto-episodes-title`
-                  : item.script?.destination === "script" ? `${projectPath}/script?view=episodes` : null;
-                const workMeta = title !== item.title ? item.title : item.writingMode === "series" ? "系列写作" : "短剧创作";
+                const projectPath = `/projects/${item.id}/film`;
+                const scriptHref = item.script?.destination ? `${projectPath}?view=script` : null;
+                const workMeta = title !== item.title ? item.title : item.writingMode === "series" ? "系列短剧" : "短剧";
                 return <tr key={item.id} data-selected={selected.has(item.id)} data-has-script={Boolean(scriptHref)}>
                   <td className={styles.selectionCell}><SelectionCheckbox checked={selected.has(item.id)} disabled={controlsBusy} label={`选择作品：${title}`} onChange={() => toggleSelection(item.id)} /></td>
                   <td className={styles.workCell}><div className={styles.workIdentity}>
-                    <a className={styles.thumbnail} href={`${projectPath}/create`} aria-label={`打开作品：${title}`}>
+                    <a className={styles.thumbnail} href={projectPath} aria-label={`打开作品：${title}`}>
                       {item.thumbnailUrl && !failedThumbnails.has(item.thumbnailUrl) ? <img className={styles.coverImage} src={item.thumbnailUrl} alt={`${title}封面`} loading="lazy" onError={() => setFailedThumbnails((current) => new Set(current).add(item.thumbnailUrl!))} /> : <span className={styles.thumbnailPlaceholder}><ImageIcon /><span>暂无封面</span></span>}
                     </a>
                     <div className={styles.workText}>
-                      <h3><a href={scriptHref ?? `${projectPath}/create`} title={title}>{title}</a></h3>
+                      <h3><a href={projectPath} title={title}>{title}</a></h3>
                       <ScriptSource script={item.script} />
                       <p className={styles.workMeta} title={workMeta}>{workMeta}{item.episodeCount ? ` · ${item.episodeCount} 集` : ""}</p>
                     </div>
@@ -488,16 +487,8 @@ export function MyWorks({ trashAccess = "personal" }: { trashAccess?: ProjectTra
                   </div></td>
                   <td className={styles.dateCell} data-label="更新于"><time dateTime={item.updatedAt} title={item.updatedAt}>{updatedDate(item.updatedAt)}</time></td>
                   <td className={styles.actions}><div className={styles.actionLinks}>
-                    <a className={styles.continue} href={scriptHref ?? `${projectPath}/create`}>继续创作<span aria-hidden="true">→</span></a>
-                    <a className={styles.advanced} href={scriptHref ?? `${projectPath}/script?view=episodes`}>查看剧本</a>
-                    <a className={styles.advanced} href={item.script?.destination === "auto" ? `${projectPath}/auto` : `${projectPath}/create`}>查看进度</a>
-                    <details className={styles.more}>
-                      <summary>更多操作</summary>
-                      <a href={`${projectPath}/board`}>创作工作台</a>
-                      <a href={projectPath}>高级编辑</a>
-                      <a href={`${projectPath}/script`}>剧本工作台</a>
-                      <a href={`${projectPath}/film`}>自动制作</a>
-                    </details>
+                    <a className={styles.continue} href={projectPath}>继续创作<span aria-hidden="true">→</span></a>
+                    {scriptHref && <a className={styles.advanced} href={scriptHref}>查看剧本</a>}
                   </div></td>
                 </tr>;
               })}</tbody>

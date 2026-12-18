@@ -41,16 +41,16 @@ describe("作品分类列表", () => {
     expect(ai.getByText("AI 生成")).toBeTruthy();
     expect(ai.getByText("DeepSeek").getAttribute("title")).toBe("deepseek-flash");
     expect(ai.getByText("AI 自动创作 2026/11/13 · 3 集")).toBeTruthy();
-    expect(ai.getByRole("link", { name: "查看剧本" }).getAttribute("href")).toBe(`/projects/${P}/auto#auto-episodes-title`);
+    expect(ai.getByRole("link", { name: "查看剧本" }).getAttribute("href")).toBe(`/projects/${P}/film?view=script`);
     const ff = within(screen.getByRole("heading", { name: "末班车" }).closest("tr")!);
     expect(ff.getByText("FF API").getAttribute("title")).toBe("namespace/text-model");
     const manual = within(screen.getByRole("heading", { name: "雨巷来信" }).closest("tr")!);
     expect(manual.getByText("人工创作")).toBeTruthy();
     expect(manual.queryByText("DeepSeek")).toBeNull();
-    expect(manual.getByRole("link", { name: "查看剧本" }).getAttribute("href")).toBe("/projects/manual/script?view=episodes");
+    expect(manual.getByRole("link", { name: "查看剧本" }).getAttribute("href")).toBe("/projects/manual/film?view=script");
     const legacy = within(screen.getByRole("heading", { name: "旧作品" }).closest("tr")!);
     expect(legacy.getByText("来源未记录")).toBeTruthy();
-    expect(legacy.getByRole("link", { name: "继续创作" }).getAttribute("href")).toBe("/projects/legacy/create");
+    expect(legacy.getByRole("link", { name: "继续创作" }).getAttribute("href")).toBe("/projects/legacy/film");
   });
 
   it("searches all projects through the API and preserves the search when filtering and sorting", async () => {
@@ -154,8 +154,8 @@ describe("作品分类列表", () => {
     fireEvent.error(image);
     expect(screen.queryByRole("img", { name: "夜班封面" })).toBeNull();
     expect(screen.getByText("暂无封面")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "继续创作" }).getAttribute("href")).toBe(`/projects/${P}/create`);
-    expect(screen.getByRole("link", { name: "剧本工作台" }).getAttribute("href")).toBe(`/projects/${P}/script`);
+    expect(screen.getByRole("link", { name: "继续创作" }).getAttribute("href")).toBe(`/projects/${P}/film`);
+    expect(screen.queryByRole("link", { name: /剧本工作台|高级编辑|创作工作台|查看进度/ })).toBeNull();
     expect(screen.getByRole("link", { name: "回收站" }).getAttribute("href")).toBe("/studio/trash");
   });
 
@@ -166,7 +166,7 @@ describe("作品分类列表", () => {
     expect((screen.getByRole("button", { name: "新建分类" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "归类所选作品" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("分类功能尚未启用，作品仍可正常打开。")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "高级编辑" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "继续创作" })).toBeTruthy();
   });
 });
 

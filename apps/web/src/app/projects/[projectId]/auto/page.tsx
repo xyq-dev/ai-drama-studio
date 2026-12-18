@@ -1,13 +1,12 @@
-import { AutoCreationRun } from "../../../../components/auto-creation-run";
+import { notFound, redirect } from "next/navigation";
+import { isEntityId } from "../../../../lib/title-writing-client";
 
-export default async function ProjectAutoCreationPage({ params, searchParams }: {
+export default async function LegacyAutoPage({ params, searchParams }: {
   params: Promise<{ projectId: string }>;
   searchParams: Promise<{ run?: string | string[] }>;
 }) {
   const { projectId } = await params;
   const { run } = await searchParams;
-  const selectedRunId = typeof run === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(run)
-    ? run
-    : undefined;
-  return <AutoCreationRun key={selectedRunId ?? projectId} projectId={projectId} selectedRunId={selectedRunId} />;
+  if (!isEntityId(projectId)) notFound();
+  redirect(`/projects/${projectId}/film${isEntityId(run) ? `?view=script&writing=${run}` : ""}`);
 }
