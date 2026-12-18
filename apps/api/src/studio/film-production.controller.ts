@@ -22,6 +22,13 @@ export class FilmProductionController {
     }
   }
   @Get("film-runs/options") options(@Res({ passthrough: true }) response: Response) { return this.send(response, () => this.film.options()); }
+  @Post("film-runs/preflight") preflight(@Body() body: unknown, @Res({ passthrough: true }) response: Response) {
+    response.status(200); return this.send(response, () => this.film.preflight(body));
+  }
+  @Post("projects/:projectId/film-runs/:runId/budget") budget(@Param("projectId", routeId) projectId: string,
+    @Param("runId", routeId) runId: string, @Body() body: unknown, @Res({ passthrough: true }) response: Response) {
+    response.status(200); return this.send(response, () => this.film.budget(projectId, runId, body));
+  }
   @Post("projects/:projectId/film-runs") start(@Param("projectId", routeId) projectId: string, @Body() body: unknown,
     @Headers("idempotency-key") key: string | undefined, @Headers("x-trace-id") trace: string | undefined,
     @Res({ passthrough: true }) response: Response) {
