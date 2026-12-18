@@ -1,0 +1,29 @@
+# 自动生成单集短剧与生成进度
+
+2026-12-18。按 [统一 UI 设计库](https://github.com/xyq-dev/ui-design-library/tree/2470d64bcbc4d1d637ecac7a1747d74b82777616) 固定版本、[项目 UI 规范](../../UI_SYSTEM.md) 和下列已确认的 Figma 画板实现。使用现有 CreatorShell、红果主题变量、账号与任务客户端。
+
+## 设计与浏览器对照
+
+下表按节点原尺寸导出 WebP，点击图片查看大图。桌面为 1440 × 960，手机为 390 × 844。
+
+| 页面与可编辑设计 | Figma | Chromium 组件截图 |
+| --- | --- | --- |
+| [入口 · 电脑](https://www.figma.com/design/dboh2Kg4ZNPIgVkY5BxVLv/?node-id=221-4414) | [![入口电脑设计](start-desktop-figma.webp)](start-desktop-figma.webp) | [![入口电脑实现](start-desktop.webp)](start-desktop.webp) |
+| [进度 · 电脑](https://www.figma.com/design/dboh2Kg4ZNPIgVkY5BxVLv/?node-id=222-4521) | [![进度电脑设计](progress-desktop-figma.webp)](progress-desktop-figma.webp) | [![进度电脑实现](progress-desktop.webp)](progress-desktop.webp) |
+| [入口 · 手机](https://www.figma.com/design/dboh2Kg4ZNPIgVkY5BxVLv/?node-id=221-4598) | [![入口手机设计](start-mobile-figma.webp)](start-mobile-figma.webp) | [![入口手机实现](start-mobile.webp)](start-mobile.webp) |
+| [进度 · 手机](https://www.figma.com/design/dboh2Kg4ZNPIgVkY5BxVLv/?node-id=222-4698) | [![进度手机设计](progress-mobile-figma.webp)](progress-mobile-figma.webp) | [![进度手机实现](progress-mobile.webp)](progress-mobile.webp) |
+
+原型入口为 [电脑](https://www.figma.com/proto/dboh2Kg4ZNPIgVkY5BxVLv/?node-id=221-4414) 和 [手机](https://www.figma.com/proto/dboh2Kg4ZNPIgVkY5BxVLv/?node-id=221-4598)，未复核 Figma 原型连线。示例素材在 `apps/web/public/design/auto-film/`。正式进度页仅使用当前任务同版本的分镜，未生成时展示空状态。
+
+## 交互与恢复
+
+- 首页和 `/create` 仅在服务端启用自动成片并提供有效预算配置时展示新入口。旧编剧与历史任务沿用原入口。单集固定竖屏 9:16，可选 60 秒或 90 秒。可留空、写想法，或切换原稿模式粘贴或导入 UTF-8 文本。使用原稿前需要确认使用权。
+- 点击「AI 自动生成」会先提交完整设置预检。未取得明确通过回执时不会新建作品。费用上限和调用次数在按钮旁可见，禁止未定价调用。预检通过后使用两组独立的幂等键创建作品和启动任务。回执丢失时保存原请求，只在明确点击重试后重发。
+- 「我的作品」沿用 `/projects/{projectId}/film` 读取最新任务。带 run 参数的地址直接恢复该任务。进度来自服务端已完成阶段、有效分镜及采用的配音。对已暂停任务可单独提高上限，再手动继续。无法核实原调用时阻止重复生成。
+- 成片就绪后自动切换工作台。制作中可提前查看已有内容，在待处理状态检查候选并返回进度。
+
+## 验收情况
+
+- 用 esbuild 打包实际 React 组件、客户端和样式，在 Playwright 驱动的 Chromium 92 中挂载。隔离的测试入口补充浏览器兼容方法，通过拦截请求提供测试数据。截图覆盖空白入口及已完成四步、配音 8/12 句的状态。另在 320 像素宽检查两页，均无横向页面滚动。
+- 对照后修复了旧版 Chromium 海报文字位置与手机操作按钮换行。保留了必要差异。预算显示实际金额与次数，进度页增加进入工作台的按钮。示例仅有两张设计图，入口写作「示例分镜」，不提供虚构的视频播放。账号沿用项目菜单，画幅固定，缩略图使用重复测试素材，字体、图标和间距存在细微差异。
+- 本阶段运行了入口、旧编剧、制作工作台及客户端四组 Vitest 测试，共 87 项通过。Next 路由类型生成、TypeScript、涉及源码的 ESLint 通过。此处截图来自隔离组件，未验证生产环境、付费模型、真实手机与完整辅助功能合规性。
