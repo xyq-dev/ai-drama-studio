@@ -19,6 +19,7 @@ export interface FilmProductionDependencies {
   enabled: boolean | (() => boolean);
   autoVideo?: FilmProductionOptions["autoVideo"];
   preflightMembership?: () => Promise<void>;
+  settleOperation?: (key: string, outcome: "sent" | "unknown" | "unsent") => Promise<void>;
   /** Membership/operation authorization is checked before creating a new run; replay does not spend again. */
   authorizeStart?: (projectId: string, input: FilmProductionStart, context: StudioContext) => Promise<void>;
   clock?: () => Date; schedule?: (work: () => Promise<void>) => void; leaseMs?: number; heartbeatMs?: number;
@@ -322,6 +323,7 @@ export class FilmProductionService {
     if (!this.enabled()) fail("FILM_DISABLED", "新创作流程已关闭。");
     const run = await this.deps.store.change(this.scope(projectId, runId), expected, (r) => {
       if (r.state === "CANCELED" || r.state === "PREVIEW_READY") fail("FILM_TERMINAL", "该任务已结束，不能重新发送。");
+      if (this.deps.autoVideo && !r.input.policy.autoVideo) fail("FILM_LEGACY_ARCHIVE", "旧版任务仅支持查询历史回执。");
       const unknown = r.calls.filter((c) => c.generation === r.generation && c.state === "unknown");
       if (unknown.some((c) => !c.providerRequestId) || (unknown.length && !this.deps.executor.poll)) fail("FILM_REQUEST_UNKNOWN", "请求结果未知，须先核实原请求，不能重新生成。");
       for (const call of unknown) call.state = "pending";
@@ -354,6 +356,7 @@ export class FilmProductionService {
     if (request.targetKind && (request.stage !== "cinedance" || request.scope.shotIds.length !== 1)) fail("FILM_SCOPE_REQUIRED", "图片、提示词或配音重做需要指定一个镜头。");
     const run = await this.deps.store.change(this.scope(projectId, runId), request.expectedVersion, (r) => {
       if (r.state === "CANCELED") fail("FILM_TERMINAL", "已取消的任务不能继续改写。");
+      if (this.deps.autoVideo && !r.input.policy.autoVideo) fail("FILM_LEGACY_ARCHIVE", "旧版任务仅支持查询历史回执。");
       if (r.calls.some((c) => ["reserved", "submitted", "pending", "unknown"].includes(c.state))) fail("FILM_REQUEST_UNSETTLED", "请先等待或核实尚未结束的请求。");
       if (!request.scope.episodeNos.length && !request.scope.sceneIds.length && !request.scope.shotIds.length) fail("FILM_SCOPE_REQUIRED", "请明确本次要修改的集、场或镜头。");
       if (request.targetKind === "speech") {
@@ -520,8 +523,14 @@ export class FilmProductionService {
       let callId: string | null = null;
       const run = await this.deps.store.change(scope, null, (r, ctx) => {
         filmRecoverExpired(r, this.now());
-        if (this.enabled() && ctx.projectActive && ACTIVE.has(r.state)) return;
-        if (!this.deps.executor.poll || (r.leaseOwner && r.leaseUntil && r.leaseUntil > this.now())) return;
+        if (r.leaseOwner && r.leaseUntil && r.leaseUntil > this.now()) return;
+        if (this.enabled() && ctx.projectActive && ACTIVE.has(r.state)) {
+          if (!this.deps.autoVideo || r.input.policy.autoVideo) return;
+          // A legacy run can still have a paid receipt. Release its slot and collect into history only.
+          r.state = "PAUSED";
+          r.blockers = [{ code: "FILM_LEGACY_ARCHIVE", message: "旧版任务已暂停，未结请求仅查询原回执。已有成果可继续查看。" }];
+        }
+        if (!this.deps.executor.poll) return;
         const pending = r.calls.find(c => c.state === "pending" && c.providerRequestId && c.checkpoint);
         if (!pending) return;
         callId = pending.id; r.leaseOwner = this.executorId; r.leaseUntil = this.lease(this.now()); claimed = true;
@@ -631,6 +640,11 @@ export class FilmProductionService {
             : { outcome: "unknown", code: issue.code, message: "请求回执未确认，已停止新调用。" };
         } finally { clearInterval(timer); await heartbeat; }
         run = await this.finish(scope, request, outcome, leaseLost, definitelyNotSent);
+        // Voice reservations are settled by the existing Bailian journal. Receipt queries never incur another hold.
+        if (!pending && request.run.input.policy.autoVideo && filmIsPaid(request.call.kind) && request.call.kind !== "tts") {
+          await this.deps.settleOperation?.(request.call.clientRequestKey, definitelyNotSent ? "unsent" : outcome.outcome === "unknown" ? "unknown" : "sent")
+            .catch(() => undefined); // The durable call is authoritative. Never resubmit to repair accounting.
+        }
         if (outcome.outcome === "pending" || leaseLost || !ACTIVE.has(run.state)) break;
       }
       await this.release(scope);
@@ -698,7 +712,11 @@ export class FilmProductionService {
         if (live) {
           if (!allAccepted) {
             const stageView = r.stages.find((s) => s.key === request.stage);
-            if (failedValidation && r.input.policy.autoAccept && stageView && stageView.revisionRounds < r.input.policy.maxRevisionRounds) {
+            const timing = call.kind === "tts" && result.artifacts.flatMap(a => a.validation.checks).find(c => !c.passed && c.code === "FILM_DIALOGUE_TOO_LONG");
+            if (timing) {
+              r.state = "NEEDS_ATTENTION"; r.rework = null;
+              r.blockers = [{ code: timing.code, message: timing.message, stage: request.stage }];
+            } else if (failedValidation && r.input.policy.autoAccept && stageView && stageView.revisionRounds < r.input.policy.maxRevisionRounds) {
               stageView.revisionRounds++; call.errorCode = "FILM_VALIDATION_FAILED";
             } else { r.state = "NEEDS_ATTENTION"; r.blockers = [{ code: failedValidation ? "FILM_VALIDATION_FAILED" : "FILM_ACCEPTANCE_REQUIRED", message: "候选已保存，需要检查或确认采用。", stage: request.stage }]; }
           }

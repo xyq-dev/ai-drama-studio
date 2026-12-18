@@ -4,13 +4,17 @@ import styles from "./creator-shot-board.module.css";
 
 // Limit preview work to one short, already chosen recording. The player remains usable without decoding.
 export function RecordingProgress({ assetId, progress, preview }: { assetId: string; progress: number; preview: boolean }) {
+  return <RecordingSourceProgress src={assetContentUrl(assetId)} progress={progress} preview={preview} />;
+}
+
+export function RecordingSourceProgress({ src, progress, preview }: { src: string; progress: number; preview: boolean }) {
   const [bars, setBars] = useState<number[]>([]);
   useEffect(() => {
     if (!preview || typeof OfflineAudioContext === "undefined") return;
     const controller = new AbortController();
     const { signal } = controller;
     async function read() {
-      const response = await fetch(assetContentUrl(assetId), { signal });
+      const response = await fetch(src, { signal });
       const bytes = Number(response.headers.get("content-length"));
       if (!response.ok || !bytes || bytes > 2_000_000) {
         await response.body?.cancel();
@@ -33,7 +37,7 @@ export function RecordingProgress({ assetId, progress, preview }: { assetId: str
     }
     void read().catch(() => { /* A normal progress bar also works for streaming or unsupported formats. */ });
     return () => controller.abort();
-  }, [assetId, preview]);
+  }, [src, preview]);
   return <div className={styles.wave} role="progressbar" aria-label="播放进度" aria-valuenow={Math.round(progress * 100)}>
     {bars.length ? bars.map((height, index) => <i key={index} style={{ height }} data-active={index < progress * bars.length} />)
       : <span><i style={{ width: `${progress * 100}%` }} /></span>}

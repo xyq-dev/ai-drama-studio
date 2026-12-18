@@ -267,6 +267,10 @@ export class FilmAutoSpeech {
       throw new Error("FILM_RECORDING_MISMATCH");
     const measured = await filmMaterialize(wav, "AUDIO", this.deps);
     if (!measured.durationMs || Math.abs(measured.durationMs - record.durationMs) > 1) throw new Error("FILM_RECORDING_DURATION_INVALID");
+    const current = filmCurrentArtifacts(run);
+    const spokenMs = shot.dialogue.reduce((sum, item) => sum + (item.lineId === line.lineId ? measured.durationMs!
+      : Number(current.find(a => a.key === "speech:" + item.lineId)?.content.durationMs ?? 0)), 0);
+    const fits = spokenMs <= shot.durationMs;
     const checksumSha256 = filmSha256(measured.bytes);
     const object = filmMediaObjectSchema.parse({ mimeType: "audio/wav", checksumSha256, byteSize: measured.bytes.length,
       durationMs: measured.durationMs, objectKey: filmObjectKey({ workspaceId: run.workspaceId, projectId: run.projectId, runId: run.id },
@@ -278,7 +282,9 @@ export class FilmAutoSpeech {
         content: { shotId: shot.shotId, lineId: line.lineId, characterId: line.characterId, text: line.text,
           voiceId: record.voiceId, voiceName: record.voiceName, speed: record.speed, model: BAILIAN_TTS_MODEL,
           recordingId: take.id, recordingLineId: record.lineId, durationMs: measured.durationMs, object },
-        validation: { status: "passed", checks: [{ code: "FILM_TTS_RECORDING_VERIFIED", passed: true, message: "已核验配音归档、录音时长和文件摘要。" }] } }],
+        validation: fits
+          ? { status: "passed", checks: [{ code: "FILM_TTS_RECORDING_VERIFIED", passed: true, message: "已核验配音归档、录音时长和文件摘要。" }] }
+          : { status: "failed", checks: [{ code: "FILM_DIALOGUE_TOO_LONG", passed: false, message: "对白总时长超过镜头，已保留原成果。请提高语速或缩短对白。" }] } }],
       checkpoint: { schema: "ads.film-provider-receipt.v1", kind: "tts", recordingId: take.id, object } };
   }
 }

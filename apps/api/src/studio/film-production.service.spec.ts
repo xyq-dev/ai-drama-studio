@@ -464,12 +464,13 @@ describe("durable film orchestration", () => {
     expect(next.run.generation).toBe(2); expect(next.run.currentStage).toBe("treatment");
     expect(next.run.artifacts.every((a) => a.generation === 1)).toBe(true);
   });
-  it.each(["disabled", "paused", "canceled"] as const)("collects only an existing receipt while %s, saving history without any new send/adoption", async (mode) => {
+  it.each(["disabled", "paused", "canceled", "legacy"] as const)("collects only an existing receipt while %s, saving history without any new send/adoption", async (mode) => {
     const h = setup(async () => ({ outcome: "pending", providerRequestId: "original-request", checkpoint: { receipt: "saved" } }));
     h.executor.poll = vi.fn(async (request) => { expect(request.call.providerRequestId).toBe("original-request"); return { ...result(request), providerRequestId: "original-request" }; });
     const { run } = await h.start(); await h.service.drive(h.projectId, run.id);
     const submitted = (await h.service.get(h.projectId, run.id)).run;
     if (mode === "disabled") h.deps.enabled = false;
+    else if (mode === "legacy") Object.assign(h.deps, { autoVideo: { maximumAmount: "20", currency: "CNY", maxCalls: 100, configVersion: "2" } });
     else if (mode === "paused") await h.service.pause(h.projectId, run.id, { expectedVersion: submitted.rowVersion });
     else await h.service.cancel(h.projectId, run.id, { expectedVersion: submitted.rowVersion });
     await h.service.maintain(); await h.service.maintain();
@@ -477,7 +478,11 @@ describe("durable film orchestration", () => {
     expect(h.executor.execute).toHaveBeenCalledTimes(1); expect(h.executor.poll).toHaveBeenCalledTimes(1); expect(final.callsUsed).toBe(1);
     expect(final.calls[0]).toMatchObject({ state: "answered", providerRequestId: "original-request" });
     expect(final.artifacts).toHaveLength(1); expect(final.artifacts[0]?.current).toBe(false); expect(final.artifacts[0]?.adoption).toBeNull();
-    expect(final.currentStage).toBe("synopsis"); expect(final.state).toBe(mode === "disabled" ? "NEEDS_ATTENTION" : mode === "paused" ? "PAUSED" : "CANCELED");
+    expect(final.currentStage).toBe("synopsis"); expect(final.state).toBe(mode === "disabled" ? "NEEDS_ATTENTION" : mode !== "canceled" ? "PAUSED" : "CANCELED");
+    if (mode === "legacy") {
+      expect(final.blockers[0]?.code).toBe("FILM_LEGACY_ARCHIVE");
+      await expect(h.service.resume(h.projectId, run.id, { expectedVersion: final.rowVersion })).rejects.toMatchObject({ code: "FILM_LEGACY_ARCHIVE" });
+    }
   });
   it("rechecks inherited source versions atomically at creation, after the service prepared a snapshot", async () => {
     const h = setup(), { run } = await h.start(); await h.service.drive(h.projectId, run.id);

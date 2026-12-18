@@ -34,6 +34,7 @@ it.each([false, true])("keeps retired channels inaccessible even when the isolat
   vi.spyOn(PostgresSpeechStore.prototype, "storageReady").mockResolvedValue(true);
   vi.spyOn(PostgresSpeechStore.prototype, "requireProject").mockResolvedValue(undefined);
   vi.spyOn(PostgresFilmProductionStore.prototype, "storageReady").mockResolvedValue(true);
+  const runnable = vi.spyOn(PostgresFilmProductionStore.prototype, "runnable").mockResolvedValue([]);
   const consume = vi.spyOn(RealMediaStore.prototype, "consumeAuthorization");
   vi.spyOn(JobPersistenceService.prototype, "createAndQueueWorkflowJob").mockImplementation(async (_scope, prepare) => {
     if (typeof prepare === "function") await prepare({} as never);
@@ -63,7 +64,12 @@ it.each([false, true])("keeps retired channels inaccessible even when the isolat
       expect(JSON.stringify(options)).not.toContain("retired-example");
       await expect(runtime.filmProduction!.preflight({ policy: { autoVideo: true, maximumAmount: "35.50", autoConfigVersion: options.autoVideo!.configVersion } }))
         .rejects.toMatchObject({ code: "FILM_EXECUTOR_UNAVAILABLE" });
-    } else await runtime.filmProduction!.maintain();
+    } else {
+      await runtime.filmProduction!.maintain();
+      expect(runnable).toHaveBeenCalledOnce();
+      await expect(runtime.filmProduction!.preflight({ policy: { autoVideo: true, maximumAmount: "1", autoConfigVersion: "previous" } }))
+        .rejects.toMatchObject({ code: "FILM_PROFILE_CHANGED" });
+    }
     for (const capability of ["image.generate", "video.generate", "audio.tts", "audio.music"]) {
       await expect(media.quote(project, shot, { capability })).rejects.toMatchObject({ code: "REAL_MEDIA_NOT_READY" });
     }

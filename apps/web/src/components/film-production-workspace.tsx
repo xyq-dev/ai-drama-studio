@@ -16,7 +16,7 @@ import { FilmProductionStartForm, emptyFilmStart } from "./film-production-start
 import { FILM_RUN_LABELS, FilmStagePanel, FilmStageStrip } from "./film-stage-panel";
 import { FilmShotWorkspace } from "./film-shot-workspace";
 import { FilmVideoReturns } from "./film-video-returns";
-import { FilmAutoShell } from "./film-auto-shell";
+import { FilmAutoWorkbench } from "./film-auto-workbench";
 import { FilmAutoProgress } from "./film-auto-progress";
 import { FilmDelivery } from "./film-delivery";
 import styles from "./film-production.module.css";
@@ -210,6 +210,8 @@ export function FilmProductionWorkspace({ projectId, selectedRunId, writingId, i
       && options.storageReady && !options.blockers.length;
     const candidate = run.artifacts.find(a => a.stage !== "postprocess" && a.generation === run.generation && !a.current
       && !a.stale && !a.adoption && a.validation.status === "passed" && a.kind !== "screenplay_candidate");
+    const stopped = run.state === "NEEDS_ATTENTION" || run.state === "PAUSED";
+    const repairStage = candidate?.stage ?? run.currentStage;
     const autoFeedback = <>
       {alerts}
       {mediaError || mediaPending ? <p className={styles.notice} role="status">
@@ -217,21 +219,21 @@ export function FilmProductionWorkspace({ projectId, selectedRunId, writingId, i
         <button type="button" className={styles.textButton} onClick={() => void refresh(true)}>刷新素材状态</button></p> : null}
       {!canGenerate && options && !ready ? <p className={styles.notice}>自动制作暂不可用。已有成果仍可查看。</p> : null}
       {showWorkbench && !ready && <button type="button" className={styles.secondary} onClick={() => setAutoWorkbench(false)}>返回生成进度</button>}
-      {candidate && candidate.stage !== "postprocess" && ["PAUSED", "NEEDS_ATTENTION"].includes(run.state) && !media?.shots.length &&
-        <details className={styles.notice}><summary>检查待采用成果</summary>
-          <FilmStagePanel run={run} selected={stageChosen.current ? stage : candidate.stage} onSelect={chooseStage} busy={disabled || !canGenerate}
+      {stopped && repairStage && repairStage !== "postprocess" &&
+        <details className={styles.notice}><summary>{candidate ? "检查待采用成果" : "检查并修复创作阶段"}</summary>
+          <FilmStagePanel run={run} selected={stageChosen.current ? stage : repairStage} onSelect={chooseStage} busy={disabled || !canGenerate}
             onAccept={acceptArtifact} onEdit={editArtifact} onRework={rework} /></details>}
+      {media && !!media.shots.length && (stopped || view === "shots") &&
+        <details className={styles.notice} open={view === "shots"}><summary>检查分镜图和视频提示词</summary>
+          <FilmShotWorkspace run={run} media={media} busy={disabled || mediaPending || !canGenerate || (!stopped && !ready)}
+            onSave={savePrompt} onRegenerate={regenerate} onDownload={download} onUploadFrame={uploadFrame} onAccept={acceptArtifact} />
+        </details>}
     </>;
     if (!showWorkbench) return <FilmAutoProgress run={run} title={title} media={media} feedback={autoFeedback}
       client={client} submit={submit} busy={disabled} canGenerate={canGenerate}
       onOpen={() => setAutoWorkbench(true)} onRefresh={() => void refresh(true)} />;
-    // auto-workbench
-    return <FilmAutoShell><main className={styles.page} data-testid="film-auto-workbench">
-      {autoFeedback}
-      {media && !mediaPending ? <FilmDelivery run={run} media={media} busy={disabled} canContinue={canGenerate}
-        onAccept={acceptArtifact} onContinue={() => submit(client.actionRequest(run, "resume"))} />
-        : <p role="status">正在读取制作素材…</p>}
-    </main></FilmAutoShell>;
+    return <FilmAutoWorkbench key={run.id} run={run} title={title} media={media} feedback={autoFeedback}
+      client={client} submit={submit} busy={disabled} onRefresh={() => void refresh(true)} canGenerate={canGenerate} />;
   }
   const workspace = <CreatorShell navigationMode="top" activePath="/studio" headerContent={<span title={title}>{title}</span>}
     topNavigation={<nav ref={navigation} className={styles.navigation} aria-label="制作导航">{VIEWS.map((item) => <button type="button" key={item.key} disabled={!run && item.key !== "flow"} aria-current={currentView === item.key ? "page" : undefined} onClick={() => changeView(item.key)}>{item.label}</button>)}</nav>}>

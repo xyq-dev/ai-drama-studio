@@ -58,6 +58,10 @@ describe("loadApiEnv", () => {
     const active = loadApiEnv({ ...valid, ...flags });
     expect(active.FILM_AUTO_MEDIA_ENV).toEqual({ REAL_MEDIA_ENABLED: "true", DASHSCOPE_MEDIA_API_KEY: "synthetic-film", REAL_MEDIA_PRICE_VERSION: "version-1" });
     expect(active.REAL_MEDIA_ENV?.DASHSCOPE_MEDIA_API_KEY).toBeUndefined();
+    const query = loadApiEnv({ ...valid, ...flags, FILM_AUTO_VIDEO_ENABLED: "false", REAL_MEDIA_RECEIPT_KEY: Buffer.alloc(32, 7).toString("base64"),
+      DASHSCOPE_MEDIA_PREVIOUS_CREDENTIAL_VERSION: "v0", DASHSCOPE_MEDIA_PREVIOUS_API_KEY: "synthetic-previous" });
+    expect(query.FILM_AUTO_MEDIA_ENV).toEqual({ DASHSCOPE_MEDIA_API_KEY: "synthetic-film", DASHSCOPE_MEDIA_PREVIOUS_CREDENTIAL_VERSION: "v0",
+      DASHSCOPE_MEDIA_PREVIOUS_API_KEY: "synthetic-previous", REAL_MEDIA_RECEIPT_KEY: Buffer.alloc(32, 7).toString("base64") });
     for (const FILM_AUTO_MAX_CALLS of ["0","1001","1.5"]) expect(() => loadApiEnv({ ...valid, FILM_AUTO_MAX_CALLS })).toThrow();
   });
 

@@ -9,6 +9,7 @@ on:
       - "packages/**"
       - "services/media-worker/**"
       - "scripts/film-production-browser-check.mjs"
+      - "scripts/film-auto-browser-check.mjs"
       - "package.json"
       - "pnpm-lock.yaml"
   pull_request:
@@ -115,11 +116,20 @@ jobs:
         run: PYTHONPATH=services/media-worker/src python3 -m unittest discover -s services/media-worker/tests -p test_film_compose.py -v
       - name: Test bounded calls, real image payloads and streamed storage
         run: |
-          pnpm --filter @ai-drama/providers exec vitest run src/film-production-executor.spec.ts src/film-vision-transport.spec.ts src/media-object-stream.spec.ts
+          pnpm --filter @ai-drama/providers exec vitest run src/film-production-executor.spec.ts src/film-media-io.spec.ts src/film-vision-transport.spec.ts src/media-object-stream.spec.ts
           pnpm --filter @ai-drama/api exec vitest run src/studio/film-production.service.spec.ts src/studio/film-production-pipeline.spec.ts src/studio/film-model-gateway.spec.ts src/studio/film-media.spec.ts src/studio/film-media-cleanup.spec.ts src/http/body-parsers.http.spec.ts
+      - name: Check automatic episode, budget and recovery without provider access
+        env:
+          FILM_TEST_SNAPSHOT_DIR: ${{ runner.temp }}/film-auto-snapshot
+        run: |
+          pnpm --filter @ai-drama/api exec vitest run src/studio/film-auto-budget.spec.ts src/studio/film-auto-video.spec.ts src/studio/film-auto-speech.spec.ts src/studio/film-auto-speech-history.spec.ts src/studio/media-archive-production.spec.ts src/config/env.spec.ts
+          pnpm --filter @ai-drama/api exec vitest run src/studio/film-auto-episode.acceptance.spec.ts
+          test -s "$FILM_TEST_SNAPSHOT_DIR/delivery.mp4"
       - name: Test Web states and streaming proxy
-        run: pnpm --filter @ai-drama/web exec vitest run src/components/film-production.spec.tsx src/components/film-stage-panel.spec.tsx src/components/film-video-returns.spec.tsx src/components/film-delivery.spec.tsx src/lib/film-screenplay-edit.spec.ts src/lib/film-production-client.spec.ts src/lib/film-video-upload-proxy.spec.ts
+        run: pnpm --filter @ai-drama/web exec vitest run src/components/film-auto.spec.tsx src/components/film-auto-workbench.spec.tsx src/components/film-production.spec.tsx src/components/film-stage-panel.spec.tsx src/components/film-video-returns.spec.tsx src/components/film-delivery.spec.tsx src/lib/film-screenplay-edit.spec.ts src/lib/film-production-client.spec.ts src/lib/film-video-upload-proxy.spec.ts
       - name: Compare real browser states at 1440, 1280 and 390 and upload 12 MiB
+        env:
+          FILM_TEST_SNAPSHOT_DIR: ${{ runner.temp }}/film-auto-snapshot
         run: node scripts/film-production-browser-check.mjs
       - uses: actions/upload-artifact@v4
         if: always()

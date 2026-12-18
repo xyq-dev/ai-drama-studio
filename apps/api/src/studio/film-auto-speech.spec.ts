@@ -25,7 +25,7 @@ const voices: DubbingVoiceOption[] = [
 const scratch: string[] = [];
 afterEach(async () => { await Promise.all(scratch.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 
-async function setup(options: { lock?: boolean; previous?: boolean; otherText?: string; limit?: number; rework?: boolean } = {}) {
+async function setup(options: { lock?: boolean; previous?: boolean; otherText?: string; otherMs?: number; limit?: number; rework?: boolean } = {}) {
   const workDir = await mkdtemp(join(tmpdir(), "film-speech-"));
   scratch.push(workDir);
   const workspaceId = randomUUID(), projectId = randomUUID(), ownerAccountId = randomUUID();
@@ -76,6 +76,7 @@ async function setup(options: { lock?: boolean; previous?: boolean; otherText?: 
   adopt("configuration", "configuration", { media: { tts: config } });
   adopt("characters", "characters", { characters: [{ id: "dad", name: "父亲", speechStyle: "浑厚沉稳" }] });
   adopt("shot:" + shot.shotId, "shot", shot);
+  if (options.otherMs) adopt("speech:l2", "speech", { lineId: "l2", durationMs: options.otherMs });
   if (options.previous) adopt("speech:previous", "speech", { characterId: "dad", lineId: "previous", voiceId: female, speed: 0.85 });
   if (options.rework) run.rework = { targetKind: "speech", stage: "cinedance", instruction: "重做这一句", expectedVersion: 1,
     scope: { episodeNos: [], sceneIds: [], shotIds: [shot.shotId] }, lineId: line.lineId, voiceId: male, speed: 1.1 };
@@ -125,7 +126,7 @@ describe("Film automatic dialogue", () => {
     expect(JSON.parse(String(f.transport.mock.calls[0]![1]!.body)).input).toMatchObject({ voice: voiceId, rate: speed });
   });
 
-  it.each([true, false])("runs one targeted re-dub and restores the old version without another provider call (video ready %s)", async videoReady => {
+  it.each([[true, false], [false, false], [true, true]])("only replaces a take that fits (video ready %s, overlong %s)", async (videoReady, overlong) => {
     const f = await setup();
     const { run, call, shot, line } = f;
     const first = await f.submit();
@@ -165,12 +166,25 @@ describe("Film automatic dialogue", () => {
       targetKind: "speech", stage: "cinedance", scope: original.scope, lineId: line.lineId, voiceId: female, speed: 1.2 });
     await expect(redo()).rejects.toMatchObject({ code: "FILM_BUDGET_OWNER" });
     await runWithStoreCreatorAccess({ kind: "scoped", actorId: run.actorId, ownerAccountId: run.ownerAccountId }, async () => {
+      if (overlong) {
+        const output = { type: "sentence-synthesis", finish_reason: "stop", audio: { data: Buffer.alloc(153600, 5).toString("base64") } };
+        f.transport.mockResolvedValueOnce(new Response("data: " + JSON.stringify({ output }) + "\n\n", { headers: { "content-type": "text/event-stream" } }));
+      }
       const { run: queued } = await redo();
       expect(queued).toMatchObject({ state: "POSTPROCESSING", currentStage: "postprocess", stages: run.stages });
       expect(queued.artifacts.find(a => a.id === original.id)?.current).toBe(true);
       await schedule.mock.calls[0]![0]();
       const revised = (await service.get(run.projectId, run.id)).run;
       const active = revised.artifacts.find(a => a.current && a.key === original.key)!;
+      if (overlong) {
+        expect(active.id).toBe(original.id);
+        expect(revised).toMatchObject({ state: "NEEDS_ATTENTION", callsUsed: 2, rework: null, blockers: [{ code: "FILM_DIALOGUE_TOO_LONG" }] });
+        expect(revised.artifacts.find(a => a.key === "delivery:1")).toMatchObject({ current: true, stale: false });
+        expect(revised.artifacts.find(a => a.key === original.key && a.revisionNo === 2)).toMatchObject({ current: false, validation: { status: "failed" } });
+        expect(compose).not.toHaveBeenCalled();
+        expect(f.transport).toHaveBeenCalledTimes(2);
+        return;
+      }
       expect(active).toMatchObject({ revisionNo: 2, content: { voiceId: female, speed: 1.2 } });
       expect(revised).toMatchObject({ state: videoReady ? "PREVIEW_READY" : "PAUSED", callsUsed: 2, rework: null });
       await service.acceptArtifact(run.projectId, run.id, original.id, { expectedVersion: revised.rowVersion,
@@ -204,6 +218,11 @@ describe("Film automatic dialogue", () => {
     await expect(f.submit()).rejects.toMatchObject({ code: "FILM_SPEECH_FORBIDDEN" });
     expect(f.reserve).not.toHaveBeenCalled();
     expect(f.transport).not.toHaveBeenCalled();
+  });
+
+  it.each([[2500, "passed"], [2501, "failed"]])("counts the other %i ms of dialogue before accepting the new 500ms take", async (durationMs, status) => {
+    const f = await setup({ otherText: "第二句", otherMs: durationMs });
+    expect(await f.submit()).toMatchObject({ outcome: "answered", artifacts: [{ validation: { status } }] });
   });
 
   it("checks every utterance and the task limit before the first dispatch", async () => {

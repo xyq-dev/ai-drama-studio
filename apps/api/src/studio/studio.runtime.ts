@@ -75,7 +75,7 @@ import { FilmAutoSpeech } from "./film-auto-speech";
 import { FilmAutoVideo } from "./film-auto-video";
 import { FilmMediaProduction } from "./film-media-production";
 import { FilmModelGateway } from "./film-model-gateway";
-import { openCreatorHold, requireWritingForNewProject } from "../membership/creator-task-guard";
+import { requireWritingForNewProject } from "../membership/creator-task-guard";
 
 /** Title writing recovery pass. Only expired leases are fenced, so a live run is never touched. */
 const TITLE_WRITING_MAINTENANCE_MS = 15_000;
@@ -511,13 +511,15 @@ export class StudioRuntime implements OnModuleDestroy {
       if ((!account && run.actorId !== "server-owner") || (account && account !== run.ownerAccountId))
         throw new PersistenceError("FILM_ACTOR_INVALID", "请使用作品所属账号重试。");
       const feature = kind === "text" || kind === "vision" ? "writing" : kind === "tts" ? "voice" : kind;
-      const hold = await openCreatorHold(membership, workspaceId, { actorId: run.actorId, idempotencyKey: key }, feature, run.projectId, "film-" + kind);
-      if (hold.denied) throw new PersistenceError(hold.denied.code, hold.denied.message);
-      hold.keep();
+      if (!account) return;
+      const hold = await membership.reserve(workspaceId, { accountId: account, feature, projectId: run.projectId,
+        taskKey: key, idempotencyKey: key, operation: "film-" + kind });
+      if (!hold.ok) throw new PersistenceError(hold.code, hold.message);
+      if ("skipped" in hold) throw new PersistenceError("FILM_MEMBERSHIP_UNAVAILABLE", "会员额度暂不可验证，未发送请求。");
     };
     let filmExecutor = DefaultFilmProductionExecutor.archiveOnly();
-    if (filmEnabled && filmEnv) {
-      const mediaRuntime = new ServerRealMediaRuntime(workspaceId, filmEnv, true);
+    if (filmEnv && siteLoginValid && realComposeAllowed && (nonProduction || env.FILM_PRODUCTION_ALLOW_PRODUCTION)) {
+      const mediaRuntime = new ServerRealMediaRuntime(workspaceId, filmEnv, filmEnabled);
       const common = { workspaceId, objects: objectStore, workDir: filmWorkDir };
       const media = new FilmMediaProduction({ ...common, mediaRuntime, featureConfig, authorizeOperation,
         ...(env.FILM_MEDIA_WORKER_ROOT ? { mediaWorkerRoot: env.FILM_MEDIA_WORKER_ROOT } : {}),
@@ -525,10 +527,12 @@ export class StudioRuntime implements OnModuleDestroy {
         autoSpeech: new FilmAutoSpeech({ ...common, admin: bailianTtsAdmin, reserveFor, director,
           records: new DubbingSqlStore(pool, workspaceId, objectStore), unitPrice: env.FILM_TTS_PRICE_PER_CHARACTER_CNY ?? "" }) });
       const gateway = new FilmModelGateway({ workspaceId, config: featureConfig, enabled: () => filmEnabled, prices, visionModels, authorizeOperation });
-      filmExecutor = new DefaultFilmProductionExecutor(gateway, media, true);
+      const executor = new DefaultFilmProductionExecutor(gateway, media, true);
+      filmExecutor = filmEnabled ? executor : { ...filmExecutor, poll: executor.poll.bind(executor) };
     }
     const filmProduction = new FilmProductionService({ workspaceId, store: new PostgresFilmProductionStore(pool),
       executor: filmExecutor, enabled: filmEnabled, ...(autoVideo ? { autoVideo } : {}),
+      settleOperation: (runId, outcome) => membership.noteRun({ runId, outcome }),
       preflightMembership: async () => { await requireWritingForNewProject(workspaceId, storeActorId(), undefined, membership); },
       limits: { maxActiveRuns: env.FILM_PRODUCTION_MAX_ACTIVE_RUNS ?? 1, maxCallsPerDay: env.FILM_PRODUCTION_MAX_CALLS_PER_DAY ?? 200 },
       authorizeStart: async (_projectId, _input, context) => { await requireWritingForNewProject(workspaceId, context.actorId, undefined, membership); } });
