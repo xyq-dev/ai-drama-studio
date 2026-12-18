@@ -258,7 +258,7 @@ try {
   }
   if (!onlyAuto && !onlyPostprocess && !onlyAspect && !onlyInheritance) {
   for (const width of [1440, 390]) {
-    page = await openPage(width, width === 390 ? 844 : 1000);
+    page = await openPage(width, width === 390 ? 844 : 960);
     const posted = [];
     page.on("request", request => {
       if (request.method() === "POST" && request.url().includes("/api/v1/")) posted.push(new URL(request.url()).pathname);
@@ -275,34 +275,52 @@ try {
     await page.route("**/api/v1/projects", route => route.fulfill({ status: 201, json: { id: projectId } }));
     const writing = { projectId, runId, state: "running", currentEpisodes: {}, callsUsed: 1, callCap: 10, stages: [] };
     await page.route(url => url.pathname.startsWith(`/api/v1/projects/${projectId}/auto-runs`), route => route.fulfill({ json: { run: writing } }));
+    const start = page.getByRole("button", { name: /AI 自动生成.*同意仅按次数控制/ });
     for (const entry of ["/", "/create#manual-start"]) {
       await page.goto(origin + entry);
-      await page.getByRole("heading", { level: 1, name: "自动创作", exact: true }).waitFor();
-      await page.getByRole("button", { name: "生成剧本", exact: true }).waitFor();
-      assert.equal(await page.getByText(/手动创建|开始构思|高级编辑|剧本工作台|编剧助手/).count(), 0);
-      assert.equal(await page.locator('[aria-label="创作入口"] button').count(), 4);
-      assert.equal(await page.getByRole("navigation", { name: "制作导航" }).getByRole("button").count(), 5);
+      await page.getByRole("heading", { level: 1, name: "一键生成短剧" }).waitFor();
+      await start.waitFor();
+      assert.equal(await page.getByText(/手动创建|开始构思|高级编辑|剧本工作台|编剧助手|一句话创作/).count(), 0);
+      assert.equal(await page.getByLabel("故事灵感").inputValue(), "");
+      assert.equal(await page.getByText("文字分镜", { exact: true }).count(), 1);
+      assert.match(await start.innerText(), /最多 12 次.*费用未知，无金额上限/);
     }
     await shot(`00-create-${width}`);
-    await page.getByRole("button", { name: /已有完整剧本/ }).click();
-    await page.getByLabel("完整作者剧本").fill("原稿不会作为想法发送。");
-    assert.ok(await page.getByRole("button", { name: "开始自动制作" }).isDisabled());
-    await page.getByRole("button", { name: /一句话创作/ }).click();
-    await page.getByLabel("故事想法").fill("三年前，便利店店员收到一封来自明天的信。");
-    await page.reload();
-    await page.getByRole("button", { name: "生成剧本" }).waitFor();
-    assert.ok((await page.getByLabel("故事想法").inputValue()).startsWith("三年前"));
-    await page.getByLabel("费用控制方式").selectOption("calls");
-    await page.getByLabel(/我同意按调用次数/).check();
-    assert.ok(await page.getByRole("button", { name: "生成剧本" }).isDisabled());
-    await page.getByLabel(/我确认本次只生成剧本/).check();
+    if (width === 390) {
+      await page.setViewportSize({ width: 320, height: 720 });
+      await shot("00-create-320");
+      await page.setViewportSize({ width, height: 844 });
+      await page.getByLabel("故事灵感").fill("三年前，便利店店员收到一封来自明天的信。");
+      await page.reload();
+      await start.waitFor();
+      assert.ok((await page.getByLabel("故事灵感").inputValue()).startsWith("三年前"));
+    }
     assert.deepEqual(posted, []);
-    await page.getByRole("button", { name: "生成剧本" }).click();
+    const sent = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/auto-runs"));
+    await start.click();
+    const body = (await sent).postDataJSON();
+    assert.ok(body.idea.startsWith(width === 390 ? "三年前" : "请自主选择题材"));
+    assert.equal(body.callBudget, 12);
+    assert.equal(body.autoStoryboardAfterScripts, false);
     await page.waitForURL(`${origin}/projects/${projectId}/film?view=script&writing=${runId}`);
     await page.getByRole("button", { name: "停止编剧" }).waitFor();
     await page.goto(`${origin}/projects/${projectId}/create?step=story`);
     await page.waitForURL(`${origin}/projects/${projectId}/film`);
     await page.getByRole("button", { name: "停止编剧" }).waitFor();
+    const { fixtureAutoBible, fixtureAutoEpisode } = apiRequire("@ai-drama/providers/title-writing-fixtures");
+    Object.assign(writing, { state: "completed", idea: body.idea, episodeCount: 1, episodeSeconds: 60, quality: "passed",
+      packageStatus: "ready", currentEpisodes: { "episode:1": "episode:1" }, stages: [
+        { kind: "bible", stageKey: "bible", state: "completed", output: fixtureAutoBible() },
+        { kind: "episode", stageKey: "episode:1", state: "completed", output: fixtureAutoEpisode(1) },
+      ] });
+    await page.goto(`${origin}/projects/${projectId}/film?view=script&writing=${runId}`);
+    const plan = page.getByRole("region", { name: "文本制作包" });
+    await plan.waitFor();
+    await plan.scrollIntoViewIfNeeded();
+    await shot(`00-plan-${width}`);
+    const download = page.waitForEvent("download");
+    await plan.getByRole("button", { name: "导出本集文本制作包" }).click();
+    assert.match((await download).suggestedFilename(), /第1集-文本制作包\.txt/);
     assert.deepEqual(posted, ["/api/v1/projects", `/api/v1/projects/${projectId}/auto-runs`]);
     await page.context().close();
   }

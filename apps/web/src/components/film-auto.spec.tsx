@@ -83,6 +83,37 @@ it("uses adopted speech and matching media versions, without counting stale cand
   expect(filmProgress(run, { ...media, runVersion: 1 }).frames).toHaveLength(0);
 });
 
+it("shows the authorized stage and rejects an unknown pause stage", async () => {
+  expect(() => checkedFilmOptions({ ...options, autoVideo: { ...config, pauseBefore: "other" } })).toThrow();
+  render(<NewFilm initialOptions={{ ...options, autoVideo: { ...config, pauseBefore: "tts" } }} />);
+  expect(await screen.findByText(/分镜图和提示词完成后暂停/)).toBeTruthy();
+  expect(writes).toHaveLength(0);
+});
+
+it("reloads the next stage without sending a request and requires explicit versioned consent", async () => {
+  const client = new FilmProductionClient(), run = filmFixtureRun();
+  run.input.policy.autoVideo = true; run.state = "NEEDS_ATTENTION"; run.currentStage = "postprocess";
+  run.blockers = [{ code: "FILM_AWAITING_TTS", message: "分镜图和提示词已保存。" }];
+  run.calls = [];
+  vi.spyOn(client, "latest").mockResolvedValue(run);
+  vi.spyOn(client, "get").mockResolvedValue(run);
+  vi.spyOn(client, "media").mockResolvedValue(filmFixtureMedia(run));
+  vi.spyOn(client, "project").mockResolvedValue({ title: "夜", id: projectId });
+  vi.spyOn(client, "options").mockResolvedValueOnce({ ...options, autoVideo: { ...config, pauseBefore: "tts" } })
+    .mockResolvedValue({ ...options, autoVideo: { ...config, pauseBefore: "video", configVersion: "new-price" } });
+  const submit = vi.spyOn(client, "submit").mockResolvedValue(run);
+  render(<FilmProductionWorkspace projectId={projectId} client={client} />);
+  await screen.findByText(/下一环节配置就绪后/);
+  expect(screen.queryByText("继续生成")).toBeNull();
+  fireEvent.click(screen.getByText("刷新进度"));
+  const next = await screen.findByText("确认继续配音");
+  expect(submit).not.toHaveBeenCalled();
+  fireEvent.click(next);
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  expect(submit.mock.calls[0]![0]).toMatchObject({ kind: "resume", runId: run.id,
+    body: { expectedVersion: run.rowVersion, autoConfigVersion: "new-price" } });
+});
+
 it("restores the latest paused run and raises its versioned limits independently of resume", async () => {
   const client = new FilmProductionClient();
   const run = filmFixtureRun();

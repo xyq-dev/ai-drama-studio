@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { fixtureAutoBible, fixtureAutoEpisode } from "@ai-drama/providers/title-writing-fixtures";
 import Home from "../app/page";
 import Create from "../app/create/page";
 import { AutoCreationClient, normalizeAutoOptions } from "../lib/auto-creation-client";
@@ -39,37 +40,38 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); sessionStorage.clear(); });
 
-it.each([Home, Create])("keeps only the four film modes on the public entry, including old bookmarks", async Page => {
+it.each([Home, Create])("opens the new empty one-click entry even with video disabled", async Page => {
   window.history.replaceState({}, "", "/create#manual-start");
   render(<Page />);
-  expect(await screen.findByRole("heading", { name: "自动创作" })).toBeTruthy();
-  await screen.findByRole("button", { name: "生成剧本" });
-  expect(screen.queryByText(/高级编辑|开始构思|手动创建|编剧助手|剧本工作台/)).toBeNull();
-  for (const name of [/已有完整剧本/, /继续已有成果/, /局部优化/, /一句话创作/]) {
-    fireEvent.click(screen.getByRole("button", { name }));
-    expect(screen.getByRole("button", { name }).getAttribute("aria-pressed")).toBe("true");
-  }
+  expect(await screen.findByRole("heading", { name: "一键生成短剧" })).toBeTruthy();
+  const start = await screen.findByRole("button", { name: /AI 自动生成.*同意仅按次数控制/ });
+  expect(start.hasAttribute("disabled")).toBe(false);
+  expect(start.textContent).toContain("费用未知，无金额上限");
+  expect(screen.queryByText(/高级编辑|手动创建|编剧助手|一句话创作|生成剧本|导入剧本/)).toBeNull();
+  expect(screen.getByLabelText("故事灵感").textContent).toBe("");
   expect(writes).toEqual([]);
 });
 
-it("submits a single writing job only after explicit cost consent, without media", async () => {
+it.each(["", "三年前，便利店里有人留下了一封来自明天的信。"])("submits once with explicit count consent and no media %s", async idea => {
   mountApi(true);
   const navigate = vi.spyOn(window.location, "assign").mockImplementation(() => {});
   render(<NewFilm />);
-  const start = await screen.findByRole("button", { name: "生成剧本" });
-  await waitFor(() => expect(screen.getByLabelText("故事想法").hasAttribute("disabled")).toBe(false));
-  fireEvent.change(screen.getByLabelText("故事想法"), { target: { value: "三年前，便利店里有人留下了一封来自明天的信。" } });
-  expect(start.hasAttribute("disabled")).toBe(true);
-  fireEvent.change(screen.getByLabelText(/费用控制方式/), { target: { value: "calls" } });
-  fireEvent.click(screen.getByLabelText(/我同意按调用次数/));
-  expect(start.hasAttribute("disabled")).toBe(true);
-  fireEvent.click(screen.getByLabelText(/我确认本次只生成剧本/));
+  const start = await screen.findByRole("button", { name: /AI 自动生成.*同意仅按次数控制/ });
+  await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+  if (idea) fireEvent.change(screen.getByLabelText("故事灵感"), { target: { value: idea } });
   expect(writes).toEqual([]);
   fireEvent.click(start); fireEvent.click(start);
   await waitFor(() => expect(navigate).toHaveBeenCalledWith(`/projects/${projectId}/film?view=script&writing=${runId}`));
   expect(writes.map(w => w.path)).toEqual(["/api/v1/projects", `/api/v1/projects/${projectId}/auto-runs`]);
   expect(writes[0]!.body).toMatchObject({ writingStart: true, episodeCount: 1, targetEpisodeSeconds: 60 });
   expect(writes[1]!.body).toMatchObject({ providerKey: "deepseek", model: "deepseek-v4-pro", autoStoryboardAfterScripts: false, storyboardSource: "upload" });
+  expect(writes[0]!.body.premise).toEqual(idea);
+  expect(writes[1]!.body.idea).toContain(idea || "请自主选择题材");
+  expect(writes[1]!.body.callBudget).toBe(12);
+  if (!idea) {
+    expect(writes[0]!.body.title).toMatch(/^AI 原创短剧 · /);
+    expect(writes[1]!.body.idea).toContain(writes[1]!.key!.slice(0, 8));
+  }
   expect(writes[0]!.key).not.toBe(writes[1]!.key);
   expect(readNewFilmRequest()).toBeNull();
 });
@@ -84,15 +86,38 @@ it("never silently converts a monetary cap, author script or unavailable storage
   mountApi(true, "QUOTA_EXHAUSTED");
   render(<NewFilm initialOptions={archive} />);
   await screen.findByText(/编剧额度已用完/);
-  expect(screen.getByRole("button", { name: "生成剧本" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: /AI 自动生成/ }).hasAttribute("disabled")).toBe(true);
+  expect(writes).toEqual([]);
+});
+
+it("preserves a restored money cap and blocks unknown failures or a disabled skill", async () => {
+  const draft = emptyFilmStart();
+  draft.policy.maximumAmount = "8.25";
+  sessionStorage.setItem("ads-workbench-draft:film:new:form", JSON.stringify(draft));
+  render(<NewFilm initialOptions={archive} />);
+  await screen.findByText(/已保留草稿的金额上限 8.25/);
+  expect(screen.getByRole("button", { name: /AI 自动生成/ }).hasAttribute("disabled")).toBe(true);
+  const missing = { ...archive, enabled: true, blockers: [{ code: "FILM_VISION_UNVERIFIED", message: "未配置视觉" }] };
+  expect(writingOnly(missing)).toBe(true);
+  for (const code of ["FILM_SKILL_DISABLED", "FILM_AUTHORIZATION_UNAVAILABLE", "UNKNOWN"]) {
+    expect(writingOnly({ ...missing, blockers: [...missing.blockers, { code, message: "阻塞" }] })).toBe(false);
+  }
+  expect(writes).toEqual([]);
+});
+
+it("keeps the one-click surface read-only if capabilities cannot be verified", async () => {
+  render(<NewFilm initialOptions={{ ...archive, storageReady: false }} />);
+  expect(await screen.findByTestId("film-auto-start")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "AI 自动生成" }).hasAttribute("disabled")).toBe(true);
   expect(writes).toEqual([]);
 });
 
 it("reconciles a lost receipt with the original run key and already created work", async () => {
-  const input = { ...emptyFilmStart(), idea: "她从三年前收到一封信。" };
+  const input = emptyFilmStart();
   input.policy.allowUnpricedCalls = true;
-  const request = { input, writing: writingRequest(input, normalizeAutoOptions(textOptions)!), projectId: null,
-    projectKey: crypto.randomUUID(), runKey: crypto.randomUUID(), creator: false };
+  const key = crypto.randomUUID();
+  const request = { input, writing: writingRequest(input, normalizeAutoOptions(textOptions)!, key), projectId: null,
+    projectKey: crypto.randomUUID(), runKey: key, creator: false };
   retainRequest(request);
   const writer = new AutoCreationClient();
   vi.spyOn(writer, "start").mockRejectedValueOnce(new Error("断线"));
@@ -101,6 +126,33 @@ it("reconciles a lost receipt with the original run key and already created work
   expect(readNewFilmRequest()?.projectId).toBe(projectId);
   await expect(launch()).resolves.toContain(runId);
   expect(writes.map(w => w.key)).toEqual([request.projectKey, request.runKey]);
+  expect(writes[1]!.body.idea).toEqual(request.writing.idea);
+});
+
+it("hands off one completed script to the same project only after rights and a new media preflight", async () => {
+  const run = { projectId, runId, state: "completed", callsUsed: 6, callCap: 12, episodeCount: 1, episodeSeconds: 90,
+    idea: "来信", packageStatus: "ready", currentEpisodes: { "episode:1": "episode:1" },
+    stages: [{ stageKey: "bible", kind: "bible", state: "completed", output: fixtureAutoBible() },
+      { stageKey: "episode:1", kind: "episode", state: "completed", output: fixtureAutoEpisode(1) }] };
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    if (init?.method !== "POST") return json(path.endsWith(runId) ? { run } : session);
+    writes.push({ path, key: new Headers(init.headers).get("Idempotency-Key"), body: JSON.parse(String(init.body)) });
+    return path.endsWith("/preflight") ? json({ ready: true }) : json({}, 502);
+  }));
+  render(<FilmWritingHistory projectId={projectId} title="来信" writingId={runId} initialView="flow" options={{
+    ...filmFixtureOptions(), videoGenerationEnabled: true, autoVideo: { configVersion: "current", currency: "CNY", maximumAmount: "39", maxCalls: 66 },
+  }} />);
+  fireEvent.click(await screen.findByText("带入本集剧本继续制作"));
+  const body = (await screen.findByLabelText("剧本原稿") as HTMLTextAreaElement).value;
+  expect(body).toContain("镜头设计");
+  fireEvent.click(screen.getByText("AI 自动生成"));
+  expect(writes).toEqual([]);
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByText("AI 自动生成"));
+  await waitFor(() => expect(writes).toHaveLength(2));
+  expect(writes.map(w => w.path)).toEqual(["/api/v1/film-runs/preflight", `/api/v1/projects/${projectId}/film-runs`]);
+  expect(writes[1]!.body).toMatchObject({ entry: "script", authorScript: body, settings: { episodeSeconds: 90 },
+    policy: { maximumAmount: "39", allowUnpricedCalls: false } });
 });
 
 it("reads the current episode revision from historical works without opening another editor", async () => {

@@ -51,6 +51,13 @@
 .panel .budgetFields input { min-width: 0; width: 100%; border: 1px solid var(--studio-input-line); padding-inline: 8px; }
 .error { margin: 8px 0; }
 .panel .primary { color: white; width: 100%; min-height: 68px; padding-block: 12px; justify-content: center; background: var(--studio-accent); border-radius: 12px; font-size: 24px; font-weight: 700; }
+.panel .primary { flex-direction: column; gap: 3px; }
+.primary > span { display: flex; align-items: center; gap: 8px; }
+.primary small { text-wrap: balance; padding-inline: 4px; font-size: 14px; line-height: 1.5; font-weight: 500; }
+.scope { color: var(--studio-muted); font-size: 14px; margin-bottom: 8px; }
+.steps li[data-later=true] { color: var(--studio-muted); }
+.steps li[data-later=true] .icon { background: var(--studio-raised); color: inherit; }
+.error button { text-decoration: underline; min-height: 44px; }
 .panel .primary:hover { background: var(--studio-accent-hover); }
 .after { text-align: center; margin-top: 12px; font-size: 14px; color: var(--studio-muted); }
 .sample, .still { position: relative; isolation: isolate; overflow: hidden; color: white; background: #243131; text-align: left; }
@@ -148,6 +155,9 @@
   .rights { font-size: 14px; }
   .panel h2 { font-size: 18px; line-height: 28px; }
   .steps { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); row-gap: 20px; margin: 14px 0 28px; font-size: 13px; }
+  .steps[data-text=true] { grid-template-columns: repeat(2,minmax(0,1fr)); row-gap: 12px; margin-bottom: 14px; }
+  .scope, .primary small { font-size: 13px; }
+  .primary small { font-size: 12px; }
   .steps li { flex-direction: row; gap: 7px; }
   .steps li::after { display: none; }
   .steps .icon, .progress .icon { width: 34px; height: 34px; }

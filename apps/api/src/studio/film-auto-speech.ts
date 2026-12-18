@@ -18,6 +18,7 @@ import { matchDubbingVoices } from "./dubbing-agent";
 import type { DubbingDirectorService } from "./dubbing-director.service";
 import { dubbingDurationMs, validDubbingUpload, type DubbingTakeRecord } from "./dubbing-library";
 import type { DubbingSqlStore } from "./dubbing-sql";
+import { filmMediaLock } from "./film-media-grants";
 
 type Line = FilmShot["dialogue"][number];
 interface Dependencies extends FilmMediaTools {
@@ -26,6 +27,7 @@ interface Dependencies extends FilmMediaTools {
   admin: Pick<BailianTtsAdminService, "view" | "runtime"> | null;
   director: Pick<DubbingDirectorService, "studio">;
   records: Pick<DubbingSqlStore, "voices" | "adopt" | "reclaim" | "readTake">;
+  archiveReady?: () => Promise<boolean>;
   reserveFor(limit: number): SpeechReservation;
   /** Operator-verified upper bound per billable character. The public preview price is never an authorization. */
   unitPrice?: string;
@@ -56,7 +58,7 @@ function account(run: FilmProductionRun, workspaceId: string) {
 }
 function selection(run: FilmProductionRun): Selection {
   const lock = filmFindArtifact(run, "configuration");
-  const tts = (lock?.content.media as { tts?: Selection } | undefined)?.tts;
+  const tts = filmMediaLock<Selection>(run, lock, "tts");
   if (lock?.kind !== "configuration" || lock.contentHash !== filmHash(lock.content) || !tts || tts.model !== BAILIAN_TTS_MODEL)
     refuse("FILM_TTS_LOCK_MISSING", "没有找到已锁定的百炼配音配置。");
   return tts;
@@ -120,6 +122,8 @@ export class FilmAutoSpeech {
     const view = await admin.view();
     if (!view.enabled || !view.productionAllowed || !view.keyConfigured || view.verification !== "passed"
       || !view.recommendationEnabled || !view.generationEnabled) unavailable();
+    if (this.deps.archiveReady && !await this.deps.archiveReady())
+      refuse("FILM_TTS_ARCHIVE_REQUIRED", "配音归档尚未就绪，未发送配音。");
     const studio = await this.deps.director.studio(accountId);
     const catalog = studio.body as { engine?: string; available?: boolean; generationEnabled?: boolean; recommendationEnabled?: boolean;
       lockEnabled?: boolean; perTaskLimit: number; voices: DubbingVoiceOption[] };
@@ -171,7 +175,8 @@ export class FilmAutoSpeech {
     const source = current.find(s => s.shot.shotId === shot.shotId);
     const refs = operation.dependencies ?? [];
     assertFilmDependencies(run, refs);
-    if (request.signal?.aborted || call.stage !== request.stage || !["postprocess", "cinedance"].includes(request.stage)
+    if (operation.metadata?.mediaGrantHash !== run.mediaGrants?.find(g => g.media.tts)?.hash
+      || request.signal?.aborted || call.stage !== request.stage || !["postprocess", "cinedance"].includes(request.stage)
       || call.runId !== run.id || call.kind !== "tts" || operation.kind !== "tts" || call.generation !== run.generation
       || call.operationKey !== operation.operationKey || filmHash(call.operation) !== filmHash(operation)
       || call.inputHash !== filmCallInputHash(run, request.stage, operation) || operation.operationKey !== "speech:" + line.lineId

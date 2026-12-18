@@ -89,6 +89,7 @@ export const filmProductionStartSchema = z.object({
 });
 export type FilmProductionStart = z.infer<typeof filmProductionStartSchema>;
 export const filmRunActionSchema = z.object({ expectedVersion: z.number().int().positive() }).strict();
+export const filmResumeSchema = filmRunActionSchema.extend({ autoConfigVersion: filmPolicySchema.shape.autoConfigVersion }).strict();
 export const filmReworkSchema = z.object({
   expectedVersion: z.number().int().positive(), stage: z.enum(FILM_STAGES),
   instruction: z.string().min(1).max(12000), scope: filmScopeSchema,
@@ -134,11 +135,19 @@ export interface FilmCall {
   checkpoint: Record<string, unknown> | null; errorCode: string | null; createdAt: string; finishedAt: string | null;
 }
 export interface FilmStageView { key: FilmStage; label: string; state: "pending" | "running" | "complete" | "skipped" | "blocked"; artifactIds: string[]; revisionRounds: number }
+export type FilmDeferredStage = "tts" | "video";
+export type FilmDeferredMedia = Partial<Record<FilmDeferredStage, unknown>>;
+/** Only the server may append newly authorized locks, without rewriting the first configuration or its dependants. */
+export interface FilmMediaGrant {
+  at: string; actorId: string; configVersion: string; pauseBefore?: "video";
+  media: FilmDeferredMedia; hash: string;
+}
 export interface FilmProductionRun {
   schema: typeof FILM_PRODUCTION_SCHEMA; id: string; workspaceId: string; projectId: string; actorId: string; ownerAccountId: string | null;
   input: FilmProductionStart; inputHash: string; skillVersion: string; state: FilmRunState; rowVersion: number; generation: number;
   currentStage: FilmStage | "postprocess" | null; stages: FilmStageView[]; artifacts: FilmArtifact[]; calls: FilmCall[];
   budgetRevisions?: Array<{ maximumAmount: string; maxCalls: number; at: string; actorId: string }>;
+  initialPauseBefore?: FilmDeferredStage; mediaGrants?: FilmMediaGrant[];
   callsUsed: number; blockers: FilmBlocker[]; createdAt: string; updatedAt: string; canceledAt: string | null;
   leaseOwner: string | null; leaseUntil: string | null; rework: FilmReworkRequest | null;
 }
@@ -147,7 +156,11 @@ export interface FilmProductionOptions {
   stages: Array<{ key: FilmStage; label: string }>; entryModes: readonly FilmEntryMode[]; blockers: FilmBlocker[];
   supportedAspectRatios: readonly FilmSettings["aspectRatio"][];
   skillVersion: string; videoGenerationEnabled: boolean;
-  autoVideo?: { maximumAmount: string; maxCalls: number; currency: "CNY"; configVersion: string };
+  autoVideo?: { maximumAmount: string; maxCalls: number; currency: "CNY"; configVersion: string; pauseBefore?: FilmDeferredStage };
+}
+export function filmPauseBefore(run: FilmProductionRun): FilmDeferredStage | undefined {
+  const last = run.mediaGrants?.at(-1);
+  return last ? last.pauseBefore : run.initialPauseBefore;
 }
 export interface FilmRunResponse { run: FilmProductionRun | null }
 
@@ -167,7 +180,9 @@ export type FilmExecutionResult =
   | { outcome: "rejected"; code: string; message: string; retryable?: boolean; providerRequestId?: string; checkpoint?: Record<string, unknown> }
   | { outcome: "unknown"; code: string; message: string; providerRequestId?: string };
 export interface FilmProductionExecutor {
-  ready(): Promise<{ ready: boolean; blockers: FilmBlocker[] }>;
+  ready(): Promise<{ ready: boolean; blockers: FilmBlocker[]; pauseBefore?: FilmDeferredStage }>;
+  /** Read-only checks only. Called after the owner explicitly confirms the next stage and current price profile. */
+  freezeDeferred?(run: FilmProductionRun, pauseBefore?: "video"): Promise<FilmDeferredMedia>;
   plan(context: FilmExecutionContext): Promise<FilmOperationPlan>;
   execute(request: FilmExecutionRequest): Promise<FilmExecutionResult>;
   /** Poll only the saved provider identity/checkpoint. It must never send a new generation. */

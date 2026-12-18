@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { filmCanonical, filmHash, filmScopeWithin } from "@ai-drama/domain";
 import {
-  FILM_MEDIA_ID_MAX_LENGTH, FILM_PACKAGE_SCHEMA, FILM_SKILL_VERSION, FilmNotSentError, filmMediaObjectSchema, filmShotPlanSchema, filmVideoPromptSchema,
+  FILM_MEDIA_ID_MAX_LENGTH, FILM_PACKAGE_SCHEMA, FILM_SKILL_VERSION, FilmNotSentError, filmMediaObjectSchema, filmPauseBefore, filmShotPlanSchema, filmVideoPromptSchema,
   type FilmArtifact, type FilmArtifactDraft, type FilmArtifactRef, type FilmBlocker,
   type FilmExecutionContext, type FilmExecutionRequest, type FilmExecutionResult, type FilmGenerationUnit,
   type FilmMediaObject, type FilmOperationPlan, type FilmPackageManifest, type FilmProductionExecutor,
@@ -22,8 +22,9 @@ export interface FilmModelPort {
   send(context: FilmExecutionRequest, request: Omit<WritingRequest, "model">, kind: "text" | "vision"): Promise<WritingExchange>;
 }
 export interface FilmMediaPort {
-  ready(): Promise<{ ready: boolean; blockers: FilmBlocker[] }>;
+  ready(): ReturnType<FilmProductionExecutor["ready"]>;
   freeze(run: FilmProductionRun): Promise<Record<string, unknown>>;
+  freezeDeferred?: FilmProductionExecutor["freezeDeferred"];
   video?(request: FilmExecutionRequest): Promise<FilmExecutionResult>;
   quote(run: FilmProductionRun, kind: "image" | "tts" | "video", metadata: Record<string, unknown>): Promise<{ maximumAmount?: string; currency?: "CNY" | "USD" }>;
   image(request: FilmExecutionRequest, input: { key: string; prompt: string; shot?: FilmShot; assetId?: string }): Promise<FilmExecutionResult>;
@@ -173,6 +174,15 @@ function answer(artifacts: FilmArtifactDraft[], completeStage = false, extra: Pa
   return { outcome: "answered", artifacts, completeStage, ...extra };
 }
 
+/** Check before quoting, reserving or sending. A later configuration change is never permission to proceed. */
+export function assertFilmMediaStage(run: FilmProductionRun, kind: FilmOperationPlan["kind"]) {
+  const pause = filmPauseBefore(run);
+  if (pause === "tts" && (kind === "tts" || kind === "video" || kind === "compose"))
+    throw new FilmNotSentError("FILM_AWAITING_TTS", "分镜图和提示词已保存。请配置配音服务、归档和单价，确认后继续。");
+  if (pause === "video" && (kind === "video" || kind === "compose"))
+    throw new FilmNotSentError("FILM_AWAITING_VIDEO", "分镜和已有配音已保存。请配置视频服务和单价，确认后继续。");
+}
+
 /** Eight professional stages, with separately accounted, resumable image/vision/voice sub-operations. */
 export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
   constructor(private readonly models: FilmModelPort, private readonly media: FilmMediaPort, private readonly automatic = false) {}
@@ -190,9 +200,16 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
     };
   }
 
-  async ready(): Promise<{ ready: boolean; blockers: FilmBlocker[] }> {
-    const results = await Promise.all([this.models.ready(this.automatic), this.media.ready()]);
-    return { ready: results.every(r => r.ready), blockers: results.flatMap(r => r.blockers) };
+  async ready() {
+    const [models, media] = await Promise.all([this.models.ready(this.automatic), this.media.ready()]);
+    if (this.automatic && models.ready && !models.blockers.length && media.pauseBefore && this.media.freezeDeferred)
+      return { ready: true, blockers: [], pauseBefore: media.pauseBefore };
+    return { ready: models.ready && media.ready, blockers: [...models.blockers, ...media.blockers] };
+  }
+  async freezeDeferred(run: FilmProductionRun, pauseBefore?: "video") {
+    if (!this.automatic || !this.media.freezeDeferred || !run.input.policy.autoVideo || !filmPauseBefore(run))
+      throw new FilmNotSentError("FILM_PROFILE_CHANGED", "当前任务没有可继续授权的制作环节。");
+    return this.media.freezeDeferred(run, pauseBefore);
   }
   async plan(context: FilmExecutionContext): Promise<FilmOperationPlan> {
     const planned = await this.planNext(context);
@@ -204,6 +221,10 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
   private async planNext(context: FilmExecutionContext): Promise<FilmOperationPlan> {
     const { run, stage } = context;
     const operation = (key: string, kind: FilmOperationPlan["kind"], metadata: Record<string, unknown> = {}): FilmOperationPlan => {
+      if (kind === "tts" || kind === "video") {
+        const grant = run.mediaGrants?.find(g => g.media[kind]);
+        if (grant) metadata = { ...metadata, mediaGrantHash: grant.hash };
+      }
       if (stage === "screenplay" && Number(metadata.episodeNo) > 1) {
         const previous = filmFindArtifact(run, `screenplay:${Number(metadata.episodeNo) - 1}`);
         if (previous) metadata = { ...metadata, previousScriptContext: ref(previous) };
@@ -217,12 +238,14 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
     };
     if (!filmFindArtifact(run, "configuration")) return operation("configuration", "local");
     if (stage === "postprocess") {
+      assertFilmMediaStage(run, "tts");
       const all = filmAllShots(run);
       if (run.input.policy.audioPolicy === "replace-dialogue") for (const { shot } of all) for (const line of shot.dialogue) {
         const current = filmFindArtifact(run, `speech:${line.lineId}`);
         const redo = run.rework?.targetKind === "speech" && run.rework.lineId === line.lineId && current?.generation !== run.generation;
         if (!current || redo) return { ...operation(`speech:${line.lineId}`, "tts", { shotId: shot.shotId, lineId: line.lineId }), ...await this.media.quote(run, "tts", { text: line.text, characterId: line.characterId }) };
       }
+      assertFilmMediaStage(run, "video");
       if (run.input.policy.autoVideo) for (const { shot } of all) {
         if (filmFindArtifact(run, `generated_video:${shot.shotId}`)) continue;
         const metadata = { shotId: shot.shotId };
@@ -291,6 +314,7 @@ export class DefaultFilmProductionExecutor implements FilmProductionExecutor {
   async execute(request: FilmExecutionRequest): Promise<FilmExecutionResult> {
     const { run, stage, operation } = request;
     if (run.input.policy.knowledgeEnabled || run.input.policy.expertMethods.length) return rejected("FILM_REFERENCE_UNAVAILABLE", "所选资料或专家方法尚无已授权来源，请关闭后继续。");
+    assertFilmMediaStage(run, operation.kind);
     if (operation.kind === "local") return this.local(request);
     if (operation.kind === "image") {
       const metadata = operation.metadata ?? {};

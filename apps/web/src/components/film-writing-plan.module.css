@@ -1,0 +1,17 @@
+.plan { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.plan .row :is(h2, h3), .plan > p, .plan .scene p:last-child { margin: 0; }
+.row { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+.row select { width: auto; }
+.row span[role="status"] { margin-left: auto; font-size: 12px; }
+.strip { display: flex; gap: 8px; overflow-x: auto; padding: 4px 4px 8px; }
+.strip button { flex: 0 0 138px; }
+.details { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 24px; }
+.scene { align-self: start; padding: 16px; background: var(--studio-bg); border-radius: 12px; }
+.scene p, .prompt { white-space: pre-wrap; line-height: 1.8; }
+.scene summary { cursor: pointer; min-height: var(--studio-control-height); display: list-item; padding-block: 10px; color: var(--studio-accent); }
+.prompt { user-select: text; }
+@media (max-width: 760px) {
+  .details { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .strip button { flex-basis: 124px; }
+  .plan > div:last-of-type > button { flex-grow: 1; }
+}

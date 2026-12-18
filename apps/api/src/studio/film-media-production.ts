@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { FilmArtifact, FilmArtifactDraft, FilmExecutionRequest, FilmExecutionResult, FilmMediaObject, FilmProductionRun, FilmScope, FilmShot, RealMediaConfiguration } from "@ai-drama/contracts";
-import { FILM_SUPPORTED_ASPECT_RATIOS, FilmNotSentError, filmMediaObjectSchema, filmScopeSchema, isAutoStoryboardDashScopeImageConfiguration } from "@ai-drama/contracts";
+import { FILM_SUPPORTED_ASPECT_RATIOS, FilmNotSentError, filmMediaObjectSchema, filmPauseBefore, filmScopeSchema, isAutoStoryboardDashScopeImageConfiguration } from "@ai-drama/contracts";
 import { PersistenceError } from "@ai-drama/database";
 import { filmHash, filmScopeWithin } from "@ai-drama/domain";
 import {
@@ -79,7 +79,7 @@ export class FilmMediaProduction implements FilmMediaPort {
     const identity = createHmac("sha256", key).update(this.deps.workspaceId + ":film-image:" + configuration.version).digest("hex");
     return { configuration, binding: { vendor: "bailian", model: configuration.model, configVersion: configuration.version, credentialRef: identity } };
   }
-  async ready() {
+  async ready(): ReturnType<FilmMediaPort["ready"]> {
     const blockers: Array<{ code: string; message: string }> = [];
     if (!this.deps.mediaRuntime.enabled || !this.deps.mediaRuntime.receiptCipher || (!this.deps.featureConfig && !this.deps.autoVideo)) blockers.push({ code: "FILM_MEDIA_UNAVAILABLE", message: "真实媒体能力或回执加密尚未配置。" });
     if (this.deps.autoVideo) {
@@ -89,10 +89,14 @@ export class FilmMediaProduction implements FilmMediaPort {
       if (!binding || binding.source !== "enabled" || binding.modelUnavailable || !["openai", "bailian"].includes(binding.vendor)) blockers.push({ code: "FILM_IMAGE_CONFIG_REQUIRED", message: "请在管理端启用可用的分镜生图模型。" });
       else if (binding.vendor !== "bailian" || binding.model !== "qwen-image-3.0") blockers.push({ code: "FILM_IMAGE_PROFILE_UNSUPPORTED", message: "当前分镜配置无法生成已验证的 9:16 首帧，请在管理端选择兼容配置。" });
     }
-    if (this.deps.autoVideo) blockers.push(...(await this.deps.autoVideo.ready()).blockers);
-    if (this.deps.autoSpeech) blockers.push(...(await this.deps.autoSpeech.ready()).blockers);
     try { await this.toolsReady(); } catch { blockers.push({ code: "FILM_LOCAL_MEDIA_UNAVAILABLE", message: "本地媒体校验工具尚未就绪。" }); }
-    return { ready: blockers.length === 0, blockers };
+    const speech = await this.deps.autoSpeech?.ready(), video = await this.deps.autoVideo?.ready();
+    // Missing infrastructure, image pricing or encryption must never be disguised as a deferred stage.
+    const pauseBefore = !blockers.length && speech && video
+      ? !speech.ready ? "tts" : !video.ready ? "video" : undefined : undefined;
+    if (video && !speech) blockers.push({ code: "FILM_TTS_DISABLED", message: "当前渠道没有启用自动配音。" });
+    blockers.push(...speech?.blockers ?? [], ...video?.blockers ?? []);
+    return { ready: blockers.length === 0, blockers, ...(pauseBefore ? { pauseBefore } : {}) };
   }
   private imageProfile(run: FilmProductionRun, configuration?: RealMediaConfiguration): void {
     if (!(FILM_SUPPORTED_ASPECT_RATIOS as readonly string[]).includes(run.input.settings.aspectRatio))
@@ -155,17 +159,28 @@ export class FilmMediaProduction implements FilmMediaPort {
   }
   async freeze(run: FilmProductionRun): Promise<Record<string, unknown>> {
     this.imageProfile(run);
-    const ready = await this.ready(); if (!ready.ready) fail(ready.blockers[0]!.code, ready.blockers[0]!.message);
+    const ready = await this.ready(), pause = filmPauseBefore(run);
+    if (!ready.ready && (!run.input.policy.autoVideo || !pause || !ready.pauseBefore || (pause === "video" && ready.pauseBefore === "tts")))
+      fail(ready.blockers[0]!.code, ready.blockers[0]!.message);
     const image = (await this.locked(run, "image", true)).selection;
     this.imageProfile(run, image.configuration);
     if (run.input.settings.imageProvider && ![image.configuration.providerKey, image.binding.vendor].includes(run.input.settings.imageProvider)) fail("FILM_MEDIA_SELECTION_CHANGED", "当前分镜模型与管理端启用模型不一致。");
     if (run.input.policy.autoVideo) {
       if (!this.deps.autoSpeech) fail("FILM_TTS_DISABLED", "当前渠道没有启用自动配音。");
       if (!this.deps.autoVideo) fail("FILM_VIDEO_DISABLED", "当前渠道没有启用自动视频。");
-      return { image, tts: await this.deps.autoSpeech.freeze(run), video: await this.deps.autoVideo.freeze(run) };
+      return { image, ...(pause === "tts" ? {} : { tts: await this.deps.autoSpeech.freeze(run) }),
+        ...(pause ? {} : { video: await this.deps.autoVideo.freeze(run) }) };
     }
     const tts = run.input.policy.audioPolicy === "replace-dialogue" ? (await this.locked(run, "tts", true)).selection : undefined;
     return { image, ...(tts ? { tts } : {}) };
+  }
+  async freezeDeferred(run: FilmProductionRun, pauseBefore?: "video"): ReturnType<NonNullable<FilmMediaPort["freezeDeferred"]>> {
+    const stage = filmPauseBefore(run);
+    if (!stage || !this.deps.autoSpeech || !this.deps.autoVideo || !run.input.policy.autoVideo)
+      fail("FILM_PROFILE_CHANGED", "当前任务没有可补充的媒体配置。");
+    await this.locked(run, "image");
+    return { ...(stage === "tts" ? { tts: await this.deps.autoSpeech.freeze(run) } : {}),
+      ...(pauseBefore ? {} : { video: await this.deps.autoVideo.freeze(run) }) };
   }
   async video(request: FilmExecutionRequest): Promise<FilmExecutionResult> {
     if (!this.deps.autoVideo || !request.run.input.policy.autoVideo) throw new FilmNotSentError("FILM_VIDEO_DISABLED", "自动视频暂不可用。");

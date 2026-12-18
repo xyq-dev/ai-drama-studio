@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { filmBudgetSchema, type FilmProductionRun, type FilmMediaView } from "@ai-drama/contracts";
+import { filmBudgetSchema, type FilmProductionOptions, type FilmProductionRun, type FilmMediaView } from "@ai-drama/contracts";
 import { filmCharacterNames, readFilmScreenplay } from "../lib/film-screenplay-edit";
 import type { FilmProductionClient, FilmPendingRequest } from "../lib/film-production-client";
 import { FilmAutoShell, FILM_STEPS, FilmIcon } from "./film-auto-shell";
@@ -54,6 +54,7 @@ export function filmProgress(run: FilmProductionRun, media: FilmMediaView | null
 type Props = {
   run: FilmProductionRun; media: FilmMediaView | null; title: string; feedback: ReactNode;
   client: FilmProductionClient; submit: (request: FilmPendingRequest) => Promise<boolean>;
+  config?: FilmProductionOptions["autoVideo"];
   busy: boolean; canGenerate: boolean; onOpen: () => void; onRefresh: () => void;
 };
 
@@ -76,7 +77,7 @@ function BudgetChange({ run, submit, client, busy }: Pick<Props, "run" | "submit
   </details>;
 }
 
-export function FilmAutoProgress({ run, title, media, feedback, client, submit, busy, canGenerate, onOpen, onRefresh }: Props) {
+export function FilmAutoProgress({ run, title, media, feedback, client, submit, busy, canGenerate, config, onOpen, onRefresh }: Props) {
   const [selected, setSelected] = useState("");
   const progress = filmProgress(run, media);
   const { step, details, frames } = progress;
@@ -88,6 +89,11 @@ export function FilmAutoProgress({ run, title, media, feedback, client, submit, 
   const limits = run.budgetRevisions?.at(-1) ?? run.input.policy;
   const unknown = run.calls.filter(c => c.state === "unknown");
   const blocked = unknown.some(c => !c.providerRequestId) || run.calls.some(c => c.state === "submitted");
+  const waiting = stopped && run.blockers[0]?.code;
+  const deferred = waiting === "FILM_AWAITING_TTS" || waiting === "FILM_AWAITING_VIDEO";
+  const next = deferred && canGenerate && config && config.pauseBefore !== "tts"
+    && !(waiting === "FILM_AWAITING_VIDEO" && config.pauseBefore === "video") ? config : null;
+  const nextLabel = waiting === "FILM_AWAITING_VIDEO" ? "视频与合成" : next?.pauseBefore === "video" ? "配音" : "配音、视频与合成";
   const finalTitle = progress.title || title;
   return <FilmAutoShell><main className={styles.page} data-testid="film-auto-progress">
     <section className={styles.panel}>
@@ -111,11 +117,16 @@ export function FilmAutoProgress({ run, title, media, feedback, client, submit, 
       {feedback}
       {unknown.length > 0 && <p role="alert" className={styles.error}>{blocked ? "上次调用结果未知，请先核实原回执，不能重复生成。" : "上次调用待核实，可查询原请求后继续生成。"}</p>}
       <p className={styles.reminder}><FilmIcon name="shield" />可离开页面，稍后在「我的作品」查看。已调用 {run.callsUsed} / {limits.maxCalls} 次，最高 ¥{limits.maximumAmount}</p>
+      {deferred && <p className={styles.scope} role="status">{next
+        ? `下一步将制作${nextLabel}，沿用本次总费用和调用上限。确认后可能产生费用。`
+        : "已保存当前成果。下一环节配置就绪后，请刷新进度并确认继续。"}</p>}
       {stopped && canGenerate && !run.calls.some(c => ["reserved", "pending", "submitted", "unknown"].includes(c.state))
         && <BudgetChange key={run.budgetRevisions?.length ?? 0} run={run} submit={submit} client={client} busy={busy} />}
       <div className={styles.actions}>
         {active && <button type="button" disabled={busy} onClick={() => void submit(client.actionRequest(run, "pause"))}><FilmIcon name="pause" />暂停生成</button>}
-        {stopped && <button type="button" disabled={busy || !canGenerate || blocked} onClick={() => void submit(client.actionRequest(run, "resume"))}>
+        {next && <button type="button" disabled={busy || blocked || run.calls.some(c => ["reserved", "pending", "unknown"].includes(c.state))}
+          onClick={() => void submit(client.continueMediaRequest(run, next.configVersion))}>确认继续{nextLabel}</button>}
+        {stopped && !deferred && <button type="button" disabled={busy || !canGenerate || blocked} onClick={() => void submit(client.actionRequest(run, "resume"))}>
           {unknown.length ? "核实并继续生成" : "继续生成"}</button>}
         {(stopped || run.state === "WAITING_EXTERNAL_VIDEO") && <button type="button" disabled={busy} onClick={onRefresh}>刷新进度</button>}
         {stopped && <button type="button" disabled={busy} onClick={() => {

@@ -155,11 +155,13 @@ try {
   assert.ok(csrf && !csrf.httpOnly && csrf.secure && csrf.sameSite === "Strict");
   evidence.checks.cookies = { session: "HttpOnly Secure SameSite=Lax Path=/", csrf: "readable Secure SameSite=Strict Path=/" };
 
-  await page.getByRole("heading", { level: 1, name: "自动创作", exact: true }).waitFor();
+  await page.getByRole("heading", { level: 1, name: "一键生成短剧", exact: true }).waitFor();
   await page.goto(`${SITE}/create#manual-start`);
   const title = `统一登录验收 ${Date.now()}`;
   const premise = "夜班便利店店员发现班次记录被人改过。";
-  await page.getByLabel("故事想法").fill(premise);
+  await page.getByTestId("film-auto-start").waitFor();
+  await page.getByLabel("故事灵感").fill(premise);
+  await page.getByRole("button", { name: /AI 自动生成/ }).waitFor();
   assert.equal(await page.getByRole("button", { name: "开始构思" }).count(), 0);
   await capture(page, "desktop-create");
   // Create a private fixture with a real same-origin session and CSRF, without starting paid generation.
