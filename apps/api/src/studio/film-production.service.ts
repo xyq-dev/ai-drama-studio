@@ -19,6 +19,7 @@ export interface FilmProductionDependencies {
   enabled: boolean | (() => boolean);
   autoVideo?: FilmProductionOptions["autoVideo"];
   preflightMembership?: () => Promise<void>;
+  settleOperation?: (key: string, outcome: "sent" | "unknown" | "unsent") => Promise<void>;
   /** Membership/operation authorization is checked before creating a new run; replay does not spend again. */
   authorizeStart?: (projectId: string, input: FilmProductionStart, context: StudioContext) => Promise<void>;
   clock?: () => Date; schedule?: (work: () => Promise<void>) => void; leaseMs?: number; heartbeatMs?: number;
@@ -631,6 +632,11 @@ export class FilmProductionService {
             : { outcome: "unknown", code: issue.code, message: "请求回执未确认，已停止新调用。" };
         } finally { clearInterval(timer); await heartbeat; }
         run = await this.finish(scope, request, outcome, leaseLost, definitelyNotSent);
+        // Voice reservations are settled by the existing Bailian journal. Receipt queries never incur another hold.
+        if (!pending && request.run.input.policy.autoVideo && filmIsPaid(request.call.kind) && request.call.kind !== "tts") {
+          await this.deps.settleOperation?.(request.call.clientRequestKey, definitelyNotSent ? "unsent" : outcome.outcome === "unknown" ? "unknown" : "sent")
+            .catch(() => undefined); // The durable call is authoritative. Never resubmit to repair accounting.
+        }
         if (outcome.outcome === "pending" || leaseLost || !ACTIVE.has(run.state)) break;
       }
       await this.release(scope);

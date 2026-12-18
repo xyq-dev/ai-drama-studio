@@ -19,6 +19,7 @@ const f = loadTs(resolve(web, "src/components/film-production.test-fixtures.ts")
 const { FILM_TEST_PROJECT: projectId, FILM_TEST_RUN: runId, filmFixtureId } = f;
 const path = `/projects/${projectId}/film-runs`;
 const runPath = `${path}/${runId}`;
+const onlyAuto = process.env.FILM_BROWSER_CASE === "auto";
 const onlyPostprocess = process.env.FILM_BROWSER_CASE === "postprocess";
 const onlyAspect = process.env.FILM_BROWSER_CASE === "aspect";
 const onlyInheritance = process.env.FILM_BROWSER_CASE === "inheritance";
@@ -30,6 +31,7 @@ const csrf = "f".repeat(43);
 let run = null, media = null, options = f.filmFixtureOptions(), lastWrite = null, postprocessScenario = null;
 const calls = [], errors = [], externalRequests = [], screenshots = [], manualVideoAdoptions = [], manualPostprocess = [], aspectSelections = [], inheritanceCases = [];
 const receipts = new Map();
+const autoDownloads = new Map();
 const uploadSessions = new Map();
 const imageSessions = new Map();
 let uploadedAsset = null;
@@ -89,6 +91,11 @@ function installManualPostprocess() {
 async function handle(req, res) {
   const url = new URL(req.url, "http://127.0.0.1"), route = url.pathname.replace(/^\/api\/v1/, ""), method = req.method;
   if (method === "GET") {
+    const episode = autoDownloads.get(url.pathname);
+    if (episode) {
+      res.writeHead(200, { "Content-Type": "video/mp4", "Content-Length": episode.length, "Cache-Control": "no-store" });
+      return res.end(episode);
+    }
     if (route === "/auth/session") return send(res, { enabled: true, authenticated: true, role: "creator", username: "隔离验收", accountId: filmFixtureId(4) });
     if (route === `/projects/${projectId}`) return send(res, { id: projectId, title: "雨夜便利店 · 隔离验收示例", version: 1 });
     if (route === `/projects/${projectId}/auto-runs/latest`) return send(res, { run: null });
@@ -243,7 +250,13 @@ const nav = (label) => page.getByRole("navigation", { name: "制作导航" }).ge
 try {
   for (let i = 0; i < 60; i++) { if (next.exitCode !== null) throw new Error(`Next exited: ${log.slice(-2000)}`); try { const response = await fetch(`${origin}/projects/${projectId}/film`); if (response.ok) break; } catch {} await delay(500); }
   browser = await chromium.launch({ ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}), args: ["--no-sandbox", "--disable-dev-shm-usage"] });
-  if (!onlyPostprocess && !onlyAspect && !onlyInheritance) {
+  if (onlyAuto || process.env.FILM_TEST_SNAPSHOT_DIR && !process.env.FILM_BROWSER_CASE) {
+    const { checkAutoEpisode } = await import("./film-auto-browser-check.mjs");
+    const cases = await checkAutoEpisode({ browser, origin, csrf, directory: process.env.FILM_TEST_SNAPSHOT_DIR, output,
+      registerDelivery: (path, bytes) => autoDownloads.set(path, bytes) });
+    console.log(JSON.stringify({ passed: true, autoEpisode: cases, paidCalls: 0 }));
+  }
+  if (!onlyAuto && !onlyPostprocess && !onlyAspect && !onlyInheritance) {
   for (const width of [1440, 390]) {
     page = await openPage(width, width === 390 ? 844 : 1000);
     const posted = [];
@@ -406,7 +419,7 @@ try {
     manualVideoAdoptions.push({ viewport, artifactId: candidate.id, request: structuredClone(lastWrite), preview: previewMetadata, result: { state: run.state, currentStage: run.currentStage, readyShots: media.shots.filter(shot => shot.video).length } });
   }
   }
-  if (!onlyAspect && !onlyInheritance) for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+  if (!onlyAuto && !onlyAspect && !onlyInheritance) for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
     if (page) await page.context().close();
     const { speech, delivery } = installManualPostprocess(), steps = [];
     page = await openPage(viewport.width, viewport.height, "delivery");
@@ -564,6 +577,7 @@ try {
       replay: { key: pending.key, body: pending.body, receivedKey: replay.headers()["idempotency-key"], receivedBody: replay.postDataJSON() } });
   }
   assert.equal(errors.length, 0, errors.join("\n")); assert.equal(externalRequests.length, 0); assert.equal(calls.some((call) => /VIDEO_GENERATE|video\.generate/.test(call.route)), false);
+  if (!onlyAuto) {
   const postprocessChecks = ["1440/390 manual speech preview and exact adoption CAS", "adoption preserves policy and does not implicitly resume", "explicit resume exposes the next delivery candidate", "manual delivery preview/adoption and decoded playback", "explicit final resume reaches PREVIEW_READY without changing generation", "no document overflow and shared top navigation"];
   const inheritanceChecks = ["1440/390 continue and rework preserve incompatible draft values and send no write", "creative fields and worldbuilding stay read-only in inheritance modes", "explicit restoration changes only normalized settings and worldbuilding", "start requires renewed consent and preserves objective/source refs/other policy", "historical pending requests replay their exact body and key", "no document overflow and shared top navigation"];
   const evidence = JSON.stringify({ kind: "real-next-chromium-with-stateful-mock-api", case: onlyInheritance ? "inheritance" : onlyAspect ? "aspect" : onlyPostprocess ? "postprocess" : "all", note: "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates local playable VP8/Opus WebM and PCM WAV samples only. No real provider or production data is used. Any padded 12 MiB File checks transport integrity only, not media acceptance.", browser: browser.version(), ...(playback ? { playback } : {}), manualVideoAdoptions, manualPostprocess, ...(onlyAspect ? { aspectSelections } : {}), ...(onlyInheritance ? { inheritanceCases } : {}), screenshots, calls, errors, externalRequests, paidCalls: 0, videoGenerationCalls: 0, ...(largeReceipt ? { uploadStreamBytes: largeReceipt.byteSize, uploadStreamSha256: largeReceipt.sha256 } : {}), checks: onlyInheritance ? inheritanceChecks : onlyAspect ? ["1440/390 unsupported historical aspect remains visible and unchanged in draft", "only advertised 9:16 can be selected for a new start", "unsupported submit sends no write", "explicitly choosing 9:16 submits the new selected value", "no document overflow and shared top navigation"] : onlyPostprocess ? postprocessChecks : ["public auto-only routes, old links, no write until explicit text budget and single dispatch at 1440/390", "four-entry setup and explicit budget", "pause/resume keep same task", "editable screenplay saves unadopted candidate", "real image bytes rendered", "image change invalidates prompt/package", "scene ZIP download", "File video upload and one-file/two-shot mapping", "12 MiB browser File through Next streaming route reaches API byte-for-byte", "candidate video metadata and advancing decoded playback", "1440/390 manual video preview, exact adoption CAS, and postprocess pause", "1440/1280/390 no document overflow", "shared top navigation without creator sidebar", "upload dialog Escape returns focus", ...postprocessChecks] }, null, 2);
@@ -571,6 +585,7 @@ try {
   await writeFile(resolve(output, evidenceName), evidence);
   await writeFile(resolve(screenshotOutput, evidenceName), evidence);
   console.log(JSON.stringify({ passed: true, screenshots: screenshots.length, writes: calls.length, paidCalls: 0, videoGenerationCalls: 0, output, screenshotOutput }));
+  }
 } catch (error) {
   if (page) await page.screenshot({ path: resolve(output, "failure.png"), fullPage: true }).catch(() => {});
   console.error(error); process.exitCode = 1;

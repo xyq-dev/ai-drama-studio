@@ -16,7 +16,7 @@ import { FilmProductionStartForm, emptyFilmStart } from "./film-production-start
 import { FILM_RUN_LABELS, FilmStagePanel, FilmStageStrip } from "./film-stage-panel";
 import { FilmShotWorkspace } from "./film-shot-workspace";
 import { FilmVideoReturns } from "./film-video-returns";
-import { FilmAutoShell } from "./film-auto-shell";
+import { FilmAutoWorkbench } from "./film-auto-workbench";
 import { FilmAutoProgress } from "./film-auto-progress";
 import { FilmDelivery } from "./film-delivery";
 import styles from "./film-production.module.css";
@@ -225,13 +225,8 @@ export function FilmProductionWorkspace({ projectId, selectedRunId, writingId, i
     if (!showWorkbench) return <FilmAutoProgress run={run} title={title} media={media} feedback={autoFeedback}
       client={client} submit={submit} busy={disabled} canGenerate={canGenerate}
       onOpen={() => setAutoWorkbench(true)} onRefresh={() => void refresh(true)} />;
-    // auto-workbench
-    return <FilmAutoShell><main className={styles.page} data-testid="film-auto-workbench">
-      {autoFeedback}
-      {media && !mediaPending ? <FilmDelivery run={run} media={media} busy={disabled} canContinue={canGenerate}
-        onAccept={acceptArtifact} onContinue={() => submit(client.actionRequest(run, "resume"))} />
-        : <p role="status">正在读取制作素材…</p>}
-    </main></FilmAutoShell>;
+    return <FilmAutoWorkbench key={run.id} run={run} title={title} media={media} feedback={autoFeedback}
+      client={client} submit={submit} busy={disabled} onRefresh={() => void refresh(true)} canGenerate={canGenerate} />;
   }
   const workspace = <CreatorShell navigationMode="top" activePath="/studio" headerContent={<span title={title}>{title}</span>}
     topNavigation={<nav ref={navigation} className={styles.navigation} aria-label="制作导航">{VIEWS.map((item) => <button type="button" key={item.key} disabled={!run && item.key !== "flow"} aria-current={currentView === item.key ? "page" : undefined} onClick={() => changeView(item.key)}>{item.label}</button>)}</nav>}>
