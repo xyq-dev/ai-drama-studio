@@ -1,3 +1,4 @@
+import buildRetiredPages from "../../apps/web/e2e/build-retired-pages.cjs";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
@@ -890,7 +891,8 @@ async function main() {
       && body.dependencies?.postgres?.status === "ok"
       && body.dependencies?.redis?.status === "ok"
       && body.dependencies?.queue?.status === "ok", 60_000);
-    spawnApp("web", ["pnpm", "--filter", "@ai-drama/web", "start"], appEnv({ NODE_ENV: "production" }));
+    const nextBin = createRequire(join(repo, "apps/web/package.json")).resolve("next/dist/bin/next");
+    spawnApp("web", [process.execPath, nextBin, "start", buildRetiredPages(), "--hostname", "127.0.0.1", "--port", "3000"], appEnv({ NODE_ENV: "production" }));
     await waitHttp(webOrigin, (status) => status === 200, 60_000);
     return { apiReady, workerReady };
   });

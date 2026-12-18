@@ -1,4 +1,5 @@
 /** Real Next + Nest + disposable PostgreSQL. No model, storage, or media provider calls. */
+import buildRetiredPages from "../apps/web/e2e/build-retired-pages.cjs";
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
@@ -395,7 +396,7 @@ try {
   app.useBodyParser('json', { limit: '300kb' });
   await app.listen(3001, '127.0.0.1');
   web = spawn(process.execPath, [requireWeb.resolve('next/dist/bin/next'), process.env.WORKBENCH_BROWSER_WEB_MODE === 'dev' ? 'dev' : 'start', '--hostname', '127.0.0.1', '--port', '3012'], {
-    cwd: resolve(root, 'apps/web'), stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: process.env.WORKBENCH_BROWSER_WEB_MODE === 'dev' ? 'development' : 'production', NEXT_TELEMETRY_DISABLED: '1' },
+    cwd: buildRetiredPages(), stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: process.env.WORKBENCH_BROWSER_WEB_MODE === 'dev' ? 'development' : 'production', NEXT_TELEMETRY_DISABLED: '1' },
   });
   for (const stream of [web.stdout, web.stderr]) stream.on('data', chunk => { webLogs = (webLogs + chunk.toString()).slice(-8000); });
   for (let i = 0; ; i++) {

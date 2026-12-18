@@ -10,6 +10,8 @@ import {
 import { ApiError } from "../lib/studio-client";
 import { filmReworkTarget } from "../lib/film-rework-scope";
 import { WORKBENCH_DRAFTS_CLEARED_EVENT } from "../lib/script-workbench-drafts";
+import { FilmWritingHistory, FILM_VIEWS as VIEWS } from "./film-creation";
+import { writingOnly } from "../lib/film-creation";
 import { CreatorShell } from "./creator-shell";
 import { FilmProductionStartForm, emptyFilmStart } from "./film-production-start";
 import { FILM_RUN_LABELS, FilmStagePanel, FilmStageStrip } from "./film-stage-panel";
@@ -19,14 +21,13 @@ import { FilmDelivery } from "./film-delivery";
 import styles from "./film-production.module.css";
 
 const defaultClient = new FilmProductionClient();
-const VIEWS = [{ key: "flow", label: "创作流程" }, { key: "script", label: "剧本" }, { key: "shots", label: "分镜与提示词" }, { key: "videos", label: "视频回传" }, { key: "delivery", label: "成片预览" }] as const;
 type View = (typeof VIEWS)[number]["key"];
 const isView = (value: string): value is View => VIEWS.some((view) => view.key === value);
 const startDraftKey = (projectId: string) => `ads-workbench-draft:film:start:${projectId}`;
 const message = (error: unknown) => error instanceof ApiError ? error.detail : error instanceof Error ? error.message : "操作没有完成，请稍后重试。";
 
-export function FilmProductionWorkspace({ projectId, selectedRunId, initialView = "flow", client = defaultClient }: {
-  projectId: string; selectedRunId?: string; initialView?: string; client?: FilmProductionClient;
+export function FilmProductionWorkspace({ projectId, selectedRunId, writingId, initialView = "flow", client = defaultClient }: {
+  projectId: string; selectedRunId?: string; writingId?: string; initialView?: string; client?: FilmProductionClient;
 }) {
   const [view, setView] = useState<View>(isView(initialView) ? initialView : "flow");
   const [title, setTitle] = useState("制作工作台");
@@ -191,6 +192,9 @@ export function FilmProductionWorkspace({ projectId, selectedRunId, initialView 
     const target = active.previousElementSibling ?? active;
     container.scrollLeft += target.getBoundingClientRect().left - container.getBoundingClientRect().left - 12;
   }, [currentView]);
+  if (runRead && !run && !pending && !readError && (writingId || writingOnly(options))) {
+    return <FilmWritingHistory projectId={projectId} title={title} writingId={writingId} options={options} initialView={initialView} />;
+  }
   const pageTitle = showSetup ? "自动创作" : currentView === "flow" ? "创作流程" : currentView === "script" ? "编剧正文" : currentView === "shots" ? "分镜与视频提示词" : currentView === "videos" ? "视频回传" : "成片预览";
 
   return <CreatorShell navigationMode="top" activePath="/studio" headerContent={<span title={title}>{title}</span>}
@@ -218,7 +222,7 @@ export function FilmProductionWorkspace({ projectId, selectedRunId, initialView 
             : view === "videos" ? <FilmVideoReturns run={run} media={media} client={client} blocked={disabled || mediaPending} onRefresh={() => refresh(true)} onDownload={download} onAccept={acceptArtifact} />
             : <FilmDelivery run={run} media={media} busy={disabled || mediaPending} canContinue={!!options?.enabled && !!options?.executorReady} onAccept={acceptArtifact} onContinue={() => submit(client.actionRequest(run, "resume"))} />}</>
         : <section className={styles.card}><div className={styles.empty}><p>{mediaError ?? "正在读取分镜和制作素材…"}</p><button type="button" className={styles.secondary} onClick={() => { void refresh(); }}>刷新素材状态</button></div></section>}
-      <footer className={styles.actions} style={{ marginTop: 24 }}><a className={styles.textButton} href={`/projects/${projectId}/board`}>返回创作工作台</a><a className={styles.textButton} href={`/projects/${projectId}/auto`}>查看旧版自动任务</a><a className={styles.textButton} href={`/projects/${projectId}/script`}>打开剧本工作台</a><a className={styles.textButton} href={`/projects/${projectId}`}>手动工作台</a>
+      <footer className={styles.actions} style={{ marginTop: 24 }}>
         {run && !["CANCELED", "FAILED", "PREVIEW_READY"].includes(run.state) ? <button type="button" className={styles.textButton} disabled={disabled} onClick={() => { if (window.confirm("取消本次自动制作？已有成果保留，已发出的请求仍会核实结果；后续任务停止发送。")) void submit(client.actionRequest(run, "cancel")); }}>取消此任务</button> : null}</footer>
     </main>
   </CreatorShell>;

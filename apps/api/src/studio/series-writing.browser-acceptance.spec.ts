@@ -119,7 +119,7 @@ function startWeb() {
   const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: "production", NEXT_TELEMETRY_DISABLED: "1" };
   if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
   const child = spawn(process.execPath, [nextBin, "start", "--hostname", "127.0.0.1", "--port", String(WEB_PORT)],
-    { cwd: join(ROOT, "apps", "web"), env, stdio: ["ignore", "pipe", "pipe"] });
+    { cwd: createRequire(join(ROOT, "apps/web/package.json"))("./e2e/build-retired-pages.cjs")() as string, env, stdio: ["ignore", "pipe", "pipe"] });
   let logs = "";
   const append = (chunk: Buffer) => { logs = `${logs}${chunk.toString()}`.slice(-8_000); };
   child.stdout?.on("data", append);

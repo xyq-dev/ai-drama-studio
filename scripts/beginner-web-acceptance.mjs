@@ -16,6 +16,7 @@
  * It initializes only the dedicated, empty database named below with the existing migrations and the existing
  * provisioning commands. Mock media and local compose switches are turned on for these child processes only.
  */
+import buildRetiredPages from "../apps/web/e2e/build-retired-pages.cjs";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -429,7 +430,7 @@ async function main() {
       }, "worker ready (queue)");
       const nextBin = createRequire(join(root, "apps/web/package.json")).resolve("next/dist/bin/next");
       startProcess("web", [nextBin, "start", "--hostname", "127.0.0.1", "--port", "3010"],
-        { ...process.env, NEXT_PUBLIC_API_BASE_URL: apiOrigin }, join(root, "apps/web"));
+        { ...process.env, NEXT_PUBLIC_API_BASE_URL: apiOrigin }, buildRetiredPages());
       await waitFor(async () => (await fetch(webOrigin)).ok || "web not up", "web");
       if (!(await fetch(`${webOrigin}/api/v1/health/live`)).ok) throw new Error("web /api/v1 rewrite did not reach the API");
       const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE;

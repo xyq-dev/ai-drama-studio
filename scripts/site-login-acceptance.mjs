@@ -155,22 +155,25 @@ try {
   assert.ok(csrf && !csrf.httpOnly && csrf.secure && csrf.sameSite === "Strict");
   evidence.checks.cookies = { session: "HttpOnly Secure SameSite=Lax Path=/", csrf: "readable Secure SameSite=Strict Path=/" };
 
-  await page.getByRole("heading", { level: 1, name: "AI 自动创作", exact: true }).waitFor();
+  await page.getByRole("heading", { level: 1, name: "自动创作", exact: true }).waitFor();
   await page.goto(`${SITE}/create#manual-start`);
-  // A real write from the creation page: create a work (CSRF header, idempotency key, origin all real).
   const title = `统一登录验收 ${Date.now()}`;
-  await page.getByLabel("你想拍一个什么样的故事？").fill("夜班便利店店员发现班次记录被人改过。");
-  await page.getByRole("button", { name: "开始构思" }).click();
-  await page.getByLabel("作品名称").fill(title);
+  const premise = "夜班便利店店员发现班次记录被人改过。";
+  await page.getByLabel("故事想法").fill(premise);
+  assert.equal(await page.getByRole("button", { name: "开始构思" }).count(), 0);
   await capture(page, "desktop-create");
-  await page.getByRole("button", { name: "确认创建作品" }).click();
-  // An operator's own work opens the creator workbench. Admin review stays a separate visit from 作品管理.
-  await page.waitForURL(/\/projects\/[0-9a-f-]+\/create$/);
+  // Create a private fixture with a real same-origin session and CSRF, without starting paid generation.
+  const status = await page.evaluate(async ({ title, premise, token }) => (await fetch("/api/v1/projects", {
+    method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": token, "Idempotency-Key": crypto.randomUUID() },
+    body: JSON.stringify({ title, premise, episodeCount: 1, targetEpisodeSeconds: 60 }),
+  })).status, { title, premise, token: csrf.value });
+  assert.equal(status, 201);
   const projects = await (await page.request.get(`${SITE}/api/v1/projects`)).json();
   const created = projects.items.find((item) => item.title === title);
   assert.ok(created, "the created work is listed");
-  assert.equal(new URL(page.url()).pathname, `/projects/${created.id}/create`);
-  await page.getByRole("heading", { level: 1, name: title }).waitFor();
+  await page.goto(`${SITE}/projects/${created.id}/create`);
+  await page.waitForURL(`${SITE}/projects/${created.id}/film`);
+  await page.getByText(title, { exact: true }).first().waitFor();
   evidence.checks.createdWork = true;
   // The same real route, on the work just created: the real handler answers with the session, and refuses without it.
   const storiesPath = `/api/v1/projects/${created.id}/stories`;

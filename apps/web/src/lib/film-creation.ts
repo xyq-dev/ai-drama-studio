@@ -1,0 +1,115 @@
+import {
+  autoCreationHardCap, autoCreationNormalCalls, autoCreationStartSchema,
+  filmProductionStartSchema, isActiveModelChannel,
+  type AutoCreationOptionsView, type FilmProductionOptions, type FilmProductionStart,
+} from "@ai-drama/contracts";
+import { AutoCreationClient, autoOptionsUnavailable, normalizeAutoOptions, type AutoStartBody } from "./auto-creation-client";
+import { suggestTitle } from "./beginner-start";
+import { FilmProductionClient } from "./film-production-client";
+import { isEntityId, tokenRequired } from "./title-writing-client";
+
+export function writingOnly(options: FilmProductionOptions | null) {
+  return !!options && !options.enabled && options.storageReady && !options.executorReady &&
+    options.entryModes.includes("idea") && options.blockers.length > 0 && options.blockers.every(b => b?.code === "FILM_DISABLED");
+}
+
+export function activeWriter(options: AutoCreationOptionsView | null) {
+  if (!options || !Number.isSafeInteger(options.revisionRounds?.max) || options.revisionRounds.max < 0 || autoOptionsUnavailable(options) || tokenRequired(options) || !isActiveModelChannel(options.defaultProvider)) return null;
+  const provider = options.providers.find(p => p?.providerKey === options.defaultProvider);
+  return provider?.ready && provider.defaultModel && Array.isArray(provider.models) && provider.models.includes(provider.defaultModel) ? provider : null;
+}
+
+// The text service accepts call counts only. Never translate a monetary limit into
+// unpriced consent, submit the author's script as an idea, or authorize media.
+export function writingRequest(input: FilmProductionStart, options: AutoCreationOptionsView): AutoStartBody {
+  const provider = activeWriter(options);
+  if (!provider?.defaultModel) throw Error("编剧配置已变化，请刷新后重新确认。");
+  const { episodeCount, episodeSeconds, aspectRatio, style } = input.settings;
+  const { maxCalls, maximumAmount, allowUnpricedCalls, maxRevisionRounds } = input.policy;
+  if (input.entry !== "idea" || !input.idea.trim() || maximumAmount !== undefined || !allowUnpricedCalls)
+    throw Error("自动编剧仅支持按调用次数计费，请确认本次费用方式。");
+  if (episodeCount < 1 || episodeCount > 6 || ![60, 90].includes(episodeSeconds) || aspectRatio !== "9:16")
+    throw Error("自动编剧支持 1–6 集，每集 60 或 90 秒，画幅为 9:16。");
+  const revisionRounds = Math.min(maxRevisionRounds, options.revisionRounds.max);
+  const callBudget = Math.min(maxCalls, autoCreationHardCap(episodeCount, revisionRounds));
+  if (callBudget < autoCreationNormalCalls(episodeCount)) throw Error(`本次编剧至少需要 ${autoCreationNormalCalls(episodeCount)} 次调用。`);
+  const idea = [input.idea.trim(), `画面比例${aspectRatio}。`, style.trim() && `风格：${style.trim()}。`].filter(Boolean).join(" ");
+  if (idea.length > 300) throw Error("故事想法、画幅与风格合计不能超过 300 字，请缩短后重试。");
+  const request: AutoStartBody = {
+    idea, episodeCount, episodeSeconds, revisionRounds, callBudget,
+    providerKey: provider.providerKey, model: provider.defaultModel,
+    constraints: { genre: "", audience: "", maxCharacters: null, maxLocations: null, forbiddenThemes: [], endingRequirement: "" },
+    materials: [], autoStoryboardAfterScripts: false, storyboardSource: "upload",
+  };
+  if (!autoCreationStartSchema.safeParse(request).success) throw Error("请检查编剧设置和可用模型。");
+  return request;
+}
+
+export type NewFilmRequest = {
+  projectKey: string; runKey: string; projectId: string | null;
+  input: FilmProductionStart; writing: AutoStartBody | null; creator: boolean;
+};
+export const NEW_FILM_PENDING = "ads-workbench-draft:film:new:pending";
+export const NEW_FILM_DRAFT = "ads-workbench-draft:film:new:form";
+
+export function readNewFilmRequest(): NewFilmRequest | null {
+  const raw = sessionStorage.getItem(NEW_FILM_PENDING);
+  if (!raw) return null;
+  const value = JSON.parse(raw) as NewFilmRequest;
+  if (!isEntityId(value?.projectKey) || !isEntityId(value.runKey) || typeof value.creator !== "boolean" ||
+      (value.projectId !== null && !isEntityId(value.projectId)) ||
+      !filmProductionStartSchema.safeParse(value.input).success ||
+      (value.writing !== null && (!autoCreationStartSchema.safeParse(value.writing).success ||
+        value.writing.storyboardSource !== "upload" || value.writing.autoStoryboardAfterScripts ||
+        !Number.isInteger(value.writing.callBudget) || value.writing.callBudget > value.input.policy.maxCalls ||
+        value.writing.episodeCount !== value.input.settings.episodeCount || value.writing.episodeSeconds !== value.input.settings.episodeSeconds ||
+        value.input.entry !== "idea" || !value.input.policy.allowUnpricedCalls || value.input.policy.maximumAmount !== undefined))) {
+    throw Error("上次请求无法核实，请先在我的作品查看进度。");
+  }
+  return value;
+}
+
+export function retainRequest(request: NewFilmRequest) {
+  const previous = readNewFilmRequest();
+  if (previous && previous.runKey !== request.runKey) throw Error("上次请求尚未确认，请刷新后核实。");
+  sessionStorage.setItem(NEW_FILM_PENDING, JSON.stringify(request));
+}
+
+export function releaseRequest(request: NewFilmRequest) {
+  if (readNewFilmRequest()?.runKey === request.runKey) sessionStorage.removeItem(NEW_FILM_PENDING);
+}
+
+// Only the explicit submit handler calls this. A lost receipt reuses both identities,
+// including when creation succeeded but the browser did not receive the project ID.
+export async function submitNewFilm(request: NewFilmRequest, film: FilmProductionClient,
+  writer: AutoCreationClient, onCreated: (next: NewFilmRequest) => void, live: () => boolean) {
+  const { input, writing, projectKey, runKey } = request;
+  let id = request.projectId;
+  if (!id) {
+    const { episodeCount, episodeSeconds } = input.settings;
+    const source = input.entry === "script" ? input.authorScript! : input.idea;
+    const plan = episodeCount <= 6 && [60, 90].includes(episodeSeconds)
+      ? { episodeCount, targetEpisodeSeconds: episodeSeconds } : {};
+    const { body } = await film.studio.write<{ id: string }>({ path: "/projects", idempotencyKey: projectKey,
+      body: { title: suggestTitle(source) || "未命名作品", premise: input.entry === "idea" && source.length <= 4000 ? source : "",
+        ...plan, ...(request.creator ? { writingStart: true } : {}) } });
+    if (!isEntityId(body?.id)) throw Error("未收到作品编号，请核实原请求。");
+    if (!live()) return;
+    id = body.id;
+    const saved = { ...request, projectId: id };
+    retainRequest(saved);
+    onCreated(saved);
+  }
+  if (!live()) return;
+  if (writing) {
+    const run = await writer.start(id, writing, { token: "", idempotencyKey: runKey });
+    return `/projects/${id}/film?view=script&writing=${run.runId}`;
+  }
+  const run = await film.submit({ ...film.startRequest(id, input), key: runKey });
+  if (!isEntityId(run.id)) throw Error("未收到制作任务编号，请核实原请求。");
+  return `/projects/${id}/film?run=${run.id}`;
+}
+
+export async function currentWriter(writer: AutoCreationClient) {
+  return normalizeAutoOptions(await writer.options());
+}

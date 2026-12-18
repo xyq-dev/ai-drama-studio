@@ -345,14 +345,14 @@ ${premiseBlock(SECOND_DIRECTION)}`);
 });
 
 describe("old inspiration centre entry", () => {
-  it("sends /categories to the inspiration section of /create with the direction flag", () => {
+  it("sends /categories to automatic creation without reopening the retired picker", () => {
     let thrown: unknown;
     try {
       CategoriesPage();
     } catch (caught) {
       thrown = caught;
     }
-    expect(String((thrown as { digest?: string }).digest)).toContain(";/create?direction=1#inspiration;");
+    expect(String((thrown as { digest?: string }).digest)).toContain(";/create;");
   });
 
   it("offers the direction saved by the old centre on the flagged link, without adding it", async () => {

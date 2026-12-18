@@ -4,6 +4,7 @@
  * It does not use route.fulfill or a mocked fetch. Existing business tables abort
  * initialization; this script does not reset them.
  */
+import buildRetiredPages from "../apps/web/e2e/build-retired-pages.cjs";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -223,7 +224,7 @@ async function main() {
     web = startProcess(process.execPath, [nextBin, "start", "--hostname", "127.0.0.1", "--port", webPort], {
       ...process.env,
       NEXT_PUBLIC_API_BASE_URL: apiOrigin,
-    }, join(root, "apps/web"));
+    }, buildRetiredPages());
     await waitForApi();
     await waitForOk(webOrigin);
     const proxied = await fetch(`${webOrigin}/api/v1/health/live`);

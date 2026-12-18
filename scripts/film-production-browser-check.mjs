@@ -242,6 +242,55 @@ try {
   for (let i = 0; i < 60; i++) { if (next.exitCode !== null) throw new Error(`Next exited: ${log.slice(-2000)}`); try { const response = await fetch(`${origin}/projects/${projectId}/film`); if (response.ok) break; } catch {} await delay(500); }
   browser = await chromium.launch({ ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}), args: ["--no-sandbox", "--disable-dev-shm-usage"] });
   if (!onlyPostprocess && !onlyAspect && !onlyInheritance) {
+  for (const width of [1440, 390]) {
+    page = await openPage(width, width === 390 ? 844 : 1000);
+    const posted = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && request.url().includes("/api/v1/")) posted.push(new URL(request.url()).pathname);
+    });
+    await page.route("**/api/v1/film-runs/options", route => route.fulfill({ json: {
+      ...f.filmFixtureOptions(), enabled: false, executorReady: false, blockers: [{ code: "FILM_DISABLED", message: "新创作流程尚未启用。" }],
+    } }));
+    await page.route("**/api/v1/writing/auto-runs/options", route => route.fulfill({ json: {
+      enabled: true, storageReady: true, code: "AUTO_CREATION_READY", defaultProvider: "deepseek", viewerIsCreator: true,
+      providers: [{ providerKey: "deepseek", label: "DeepSeek", ready: true, models: ["deepseek-v4-pro"], defaultModel: "deepseek-v4-pro" }],
+      episodePlanReady: true, research: {}, media: { mockOnly: true, missing: [], realProviders: [] }, revisionRounds: { max: 2 },
+    } }));
+    await page.route("**/api/v1/account/membership?preflight=writing", route => route.fulfill({ json: { denial: null } }));
+    await page.route("**/api/v1/projects", route => route.fulfill({ status: 201, json: { id: projectId } }));
+    const writing = { projectId, runId, state: "running", currentEpisodes: {}, callsUsed: 1, callCap: 10, stages: [] };
+    await page.route(url => url.pathname.startsWith(`/api/v1/projects/${projectId}/auto-runs`), route => route.fulfill({ json: { run: writing } }));
+    for (const entry of ["/", "/create#manual-start"]) {
+      await page.goto(origin + entry);
+      await page.getByRole("heading", { level: 1, name: "自动创作", exact: true }).waitFor();
+      await page.getByRole("button", { name: "生成剧本", exact: true }).waitFor();
+      assert.equal(await page.getByText(/手动创建|开始构思|高级编辑|剧本工作台|编剧助手/).count(), 0);
+      assert.equal(await page.locator('[aria-label="创作入口"] button').count(), 4);
+      assert.equal(await page.getByRole("navigation", { name: "制作导航" }).getByRole("button").count(), 5);
+    }
+    await shot(`00-create-${width}`);
+    await page.getByRole("button", { name: /已有完整剧本/ }).click();
+    await page.getByLabel("完整作者剧本").fill("原稿不会作为想法发送。");
+    assert.ok(await page.getByRole("button", { name: "开始自动制作" }).isDisabled());
+    await page.getByRole("button", { name: /一句话创作/ }).click();
+    await page.getByLabel("故事想法").fill("三年前，便利店店员收到一封来自明天的信。");
+    await page.reload();
+    await page.getByRole("button", { name: "生成剧本" }).waitFor();
+    assert.ok((await page.getByLabel("故事想法").inputValue()).startsWith("三年前"));
+    await page.getByLabel("费用控制方式").selectOption("calls");
+    await page.getByLabel(/我同意按调用次数/).check();
+    assert.ok(await page.getByRole("button", { name: "生成剧本" }).isDisabled());
+    await page.getByLabel(/我确认本次只生成剧本/).check();
+    assert.deepEqual(posted, []);
+    await page.getByRole("button", { name: "生成剧本" }).click();
+    await page.waitForURL(`${origin}/projects/${projectId}/film?view=script&writing=${runId}`);
+    await page.getByRole("button", { name: "停止编剧" }).waitFor();
+    await page.goto(`${origin}/projects/${projectId}/create?step=story`);
+    await page.waitForURL(`${origin}/projects/${projectId}/film`);
+    await page.getByRole("button", { name: "停止编剧" }).waitFor();
+    assert.deepEqual(posted, ["/api/v1/projects", `/api/v1/projects/${projectId}/auto-runs`]);
+    await page.context().close();
+  }
   page = await openPage(1440, 1000);
   await page.getByLabel("故事想法").waitFor();
   const startButton = await page.getByRole("button", { name: "开始自动制作", exact: true }).boundingBox();
@@ -515,7 +564,7 @@ try {
   assert.equal(errors.length, 0, errors.join("\n")); assert.equal(externalRequests.length, 0); assert.equal(calls.some((call) => /VIDEO_GENERATE|video\.generate/.test(call.route)), false);
   const postprocessChecks = ["1440/390 manual speech preview and exact adoption CAS", "adoption preserves policy and does not implicitly resume", "explicit resume exposes the next delivery candidate", "manual delivery preview/adoption and decoded playback", "explicit final resume reaches PREVIEW_READY without changing generation", "no document overflow and shared top navigation"];
   const inheritanceChecks = ["1440/390 continue and rework preserve incompatible draft values and send no write", "creative fields and worldbuilding stay read-only in inheritance modes", "explicit restoration changes only normalized settings and worldbuilding", "start requires renewed consent and preserves objective/source refs/other policy", "historical pending requests replay their exact body and key", "no document overflow and shared top navigation"];
-  const evidence = JSON.stringify({ kind: "real-next-chromium-with-stateful-mock-api", case: onlyInheritance ? "inheritance" : onlyAspect ? "aspect" : onlyPostprocess ? "postprocess" : "all", note: "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates local playable VP8/Opus WebM and PCM WAV samples only. No real provider or production data is used. Any padded 12 MiB File checks transport integrity only, not media acceptance.", browser: browser.version(), ...(playback ? { playback } : {}), manualVideoAdoptions, manualPostprocess, ...(onlyAspect ? { aspectSelections } : {}), ...(onlyInheritance ? { inheritanceCases } : {}), screenshots, calls, errors, externalRequests, paidCalls: 0, videoGenerationCalls: 0, ...(largeReceipt ? { uploadStreamBytes: largeReceipt.byteSize, uploadStreamSha256: largeReceipt.sha256 } : {}), checks: onlyInheritance ? inheritanceChecks : onlyAspect ? ["1440/390 unsupported historical aspect remains visible and unchanged in draft", "only advertised 9:16 can be selected for a new start", "unsupported submit sends no write", "explicitly choosing 9:16 submits the new selected value", "no document overflow and shared top navigation"] : onlyPostprocess ? postprocessChecks : ["four-entry setup and explicit budget", "pause/resume keep same task", "editable screenplay saves unadopted candidate", "real image bytes rendered", "image change invalidates prompt/package", "scene ZIP download", "File video upload and one-file/two-shot mapping", "12 MiB browser File through Next streaming route reaches API byte-for-byte", "candidate video metadata and advancing decoded playback", "1440/390 manual video preview, exact adoption CAS, and postprocess pause", "1440/1280/390 no document overflow", "shared top navigation without creator sidebar", "upload dialog Escape returns focus", ...postprocessChecks] }, null, 2);
+  const evidence = JSON.stringify({ kind: "real-next-chromium-with-stateful-mock-api", case: onlyInheritance ? "inheritance" : onlyAspect ? "aspect" : onlyPostprocess ? "postprocess" : "all", note: "All project, model, quote and media validation replies are synthetic fixtures. FFmpeg creates local playable VP8/Opus WebM and PCM WAV samples only. No real provider or production data is used. Any padded 12 MiB File checks transport integrity only, not media acceptance.", browser: browser.version(), ...(playback ? { playback } : {}), manualVideoAdoptions, manualPostprocess, ...(onlyAspect ? { aspectSelections } : {}), ...(onlyInheritance ? { inheritanceCases } : {}), screenshots, calls, errors, externalRequests, paidCalls: 0, videoGenerationCalls: 0, ...(largeReceipt ? { uploadStreamBytes: largeReceipt.byteSize, uploadStreamSha256: largeReceipt.sha256 } : {}), checks: onlyInheritance ? inheritanceChecks : onlyAspect ? ["1440/390 unsupported historical aspect remains visible and unchanged in draft", "only advertised 9:16 can be selected for a new start", "unsupported submit sends no write", "explicitly choosing 9:16 submits the new selected value", "no document overflow and shared top navigation"] : onlyPostprocess ? postprocessChecks : ["public auto-only routes, old links, no write until explicit text budget and single dispatch at 1440/390", "four-entry setup and explicit budget", "pause/resume keep same task", "editable screenplay saves unadopted candidate", "real image bytes rendered", "image change invalidates prompt/package", "scene ZIP download", "File video upload and one-file/two-shot mapping", "12 MiB browser File through Next streaming route reaches API byte-for-byte", "candidate video metadata and advancing decoded playback", "1440/390 manual video preview, exact adoption CAS, and postprocess pause", "1440/1280/390 no document overflow", "shared top navigation without creator sidebar", "upload dialog Escape returns focus", ...postprocessChecks] }, null, 2);
   const evidenceName = onlyInheritance ? "inheritance-evidence.json" : onlyAspect ? "aspect-ratio-evidence.json" : onlyPostprocess ? "postprocess-evidence.json" : "evidence.json";
   await writeFile(resolve(output, evidenceName), evidence);
   await writeFile(resolve(screenshotOutput, evidenceName), evidence);
