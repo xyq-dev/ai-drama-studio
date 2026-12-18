@@ -163,13 +163,13 @@ function killGroup(pid) {
   }
 }
 
-function spawnApp(name, args, env) {
+function spawnApp(name, args, env, cwd = repo) {
   mkdirSync(outputDir, { recursive: true });
   const logPath = join(outputDir, `${name}.log`);
   const fd = openSync(logPath, "a");
   state.logFds.push(fd);
   const child = spawn(args[0], args.slice(1), {
-    cwd: repo,
+    cwd,
     env,
     detached: true,
     stdio: ["ignore", fd, fd],
@@ -892,7 +892,7 @@ async function main() {
       && body.dependencies?.redis?.status === "ok"
       && body.dependencies?.queue?.status === "ok", 60_000);
     const nextBin = createRequire(join(repo, "apps/web/package.json")).resolve("next/dist/bin/next");
-    spawnApp("web", [process.execPath, nextBin, "start", buildRetiredPages(), "--hostname", "127.0.0.1", "--port", "3000"], appEnv({ NODE_ENV: "production" }));
+    spawnApp("web", [process.execPath, nextBin, "start", "--hostname", "127.0.0.1", "--port", "3000"], appEnv({ NODE_ENV: "production" }), buildRetiredPages());
     await waitHttp(webOrigin, (status) => status === 200, 60_000);
     return { apiReady, workerReady };
   });

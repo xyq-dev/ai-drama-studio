@@ -114,3 +114,76 @@ it("reads the current episode revision from historical works without opening ano
   await screen.findByText("昨晚有封从未来寄来的信。");
   expect(screen.queryByRole("button", { name: "提交审核" })).toBeNull();
 });
+
+it("looks up an exact receipt with the original key even after model changes, with no paid retry", async () => {
+  const input = { ...emptyFilmStart(), idea: "她从三年前收到一封信。" };
+  input.policy.allowUnpricedCalls = true;
+  const request = { input, writing: writingRequest(input, normalizeAutoOptions(textOptions)!), projectId,
+    projectKey: crypto.randomUUID(), runKey: crypto.randomUUID(), creator: false };
+  retainRequest(request);
+  const navigate = vi.spyOn(window.location, "assign").mockImplementation(() => {});
+  const requests: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    requests.push(init?.method ?? "GET");
+    if (path.endsWith("/start-receipt")) {
+      expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(request.runKey);
+      return json({ receipt: { projectId, runId } });
+    }
+    if (path.endsWith("/auto-runs/options")) return json({ ...textOptions, defaultProvider: null });
+    return json(session);
+  }));
+  render(<NewFilm initialOptions={archive} />);
+  fireEvent.click(await screen.findByRole("button", { name: "查询上次请求" }));
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith(`/projects/${projectId}/film?view=script&writing=${runId}`));
+  expect(requests.every(method => method === "GET")).toBe(true);
+  expect(readNewFilmRequest()).toBeNull();
+});
+
+it("requires uncertain-call confirmation and reuses the same resume identity after reload", async () => {
+  let resumed = false;
+  const run = { runId, projectId, providerKey: "deepseek", currentEpisodes: {}, state: "needs_attention", callsUsed: 2, callCap: 10,
+    stages: [{ stageKey: "research", state: "unknown", attemptNo: 2 }],
+    calls: [{ stageKey: "research", state: "unknown", attemptNo: 2, callId: "unknown-2" }] };
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.endsWith("/resume")) {
+      writes.push({ path, key: new Headers(init?.headers).get("Idempotency-Key"), body: JSON.parse(String(init?.body)) });
+      if (writes.length === 1) throw Error("连接中断");
+      resumed = true;
+    }
+    return path.includes("/auto-runs/") ? json({ run: resumed ? { ...run, state: "running" } : run }) : json(session);
+  }));
+  const history = <FilmWritingHistory projectId={projectId} writingId={runId} title="三年前" initialView="script" options={archive} />;
+  const first = render(history);
+  const button = await screen.findByRole("button", { name: "从已保存的阶段继续" });
+  expect(button.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getByLabelText(/我确认重发可能重复计费/));
+  expect(writes).toEqual([]);
+  fireEvent.click(button);
+  await screen.findByText(/未收到继续回执/);
+  first.unmount();
+  render(history);
+  fireEvent.click(await screen.findByRole("button", { name: "重试上次继续请求" }));
+  await screen.findByRole("button", { name: "停止编剧" });
+  expect(writes).toHaveLength(2);
+  expect(writes[0]).toEqual(writes[1]);
+  expect(writes[0]!.key).toBeTruthy();
+  expect(writes[0]!.body).toEqual({ confirmUncertainCallIds: ["unknown-2"] });
+});
+
+it("merges current revisions and not-yet-saved drafts per episode and keeps download available", async () => {
+  const run = { runId, projectId, state: "completed", packageStatus: "ready", callsUsed: 5, callCap: 12, episodeCount: 2,
+    currentEpisodes: { "1": "episode:1", "2": "episode:2" },
+    stages: [1, 2].map(episodeNo => ({ stageKey: `episode:${episodeNo}`, kind: "episode", state: "completed",
+      output: { episodeNo, title: episodeNo === 1 ? "已被替换的初稿" : "第二封信", scenes: [], handoffFacts: [] } })) };
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path.endsWith("/latest")) return json({ run });
+    if (path.endsWith("/script-workbench")) return json({ project: { id: projectId },
+      episodes: [{ episodeNo: 1, currentScriptRevisionId: "current", script: { id: "current", content: { text: "新的第一集" } } }] });
+    return json(session);
+  }));
+  render(<FilmWritingHistory projectId={projectId} title="三年前" initialView="script" options={archive} />);
+  await screen.findByText("新的第一集");
+  expect(screen.getByText(/第二封信/)).toBeTruthy();
+  expect(screen.queryByText(/已被替换的初稿/)).toBeNull();
+  expect(screen.getByRole("link", { name: "下载自动生成的剧本包" }).getAttribute("href")).toContain(runId);
+});

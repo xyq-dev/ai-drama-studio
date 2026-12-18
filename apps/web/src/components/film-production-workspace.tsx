@@ -192,7 +192,7 @@ export function FilmProductionWorkspace({ projectId, selectedRunId, writingId, i
     const target = active.previousElementSibling ?? active;
     container.scrollLeft += target.getBoundingClientRect().left - container.getBoundingClientRect().left - 12;
   }, [currentView]);
-  if (runRead && !run && !pending && !readError && (writingId || writingOnly(options))) {
+  if ((writingId && !selectedRunId) || (runRead && !run && !pending && !readError && writingOnly(options))) {
     return <FilmWritingHistory projectId={projectId} title={title} writingId={writingId} options={options} initialView={initialView} />;
   }
   const pageTitle = showSetup ? "自动创作" : currentView === "flow" ? "创作流程" : currentView === "script" ? "编剧正文" : currentView === "shots" ? "分镜与视频提示词" : currentView === "videos" ? "视频回传" : "成片预览";
