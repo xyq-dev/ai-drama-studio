@@ -13,6 +13,7 @@ import {
   type FilmMediaPort, type FilmMediaTools, type FilmObjectStore, type MediaProviderAdapter, type MediaProviderOutput,
   type RealMediaEnvironment,
 } from "@ai-drama/providers";
+import type { FilmAutoVideo } from "./film-auto-video";
 import type { FilmAutoSpeech } from "./film-auto-speech";
 import type { FeatureConfigService } from "../admin/feature-config.service";
 
@@ -27,7 +28,7 @@ interface FrozenMedia { image: FrozenSelection; tts?: FrozenSelection }
 export interface FilmMediaProductionDependencies extends FilmMediaTools {
   workspaceId: string; objects: FilmObjectStore; mediaRuntime: Runtime; featureConfig: FeatureConfig | null;
   autoSpeech?: FilmAutoSpeech;
-  autoImage?: boolean;
+  autoVideo?: FilmAutoVideo;
   mediaWorkerRoot?: string; pythonBin?: string;
   authorizeOperation: (run: FilmProductionRun, kind: "image" | "tts", operationKey: string) => Promise<void>;
   /** Trusted test seams only; HTTP input cannot replace the runtime or output download policy. */
@@ -80,14 +81,15 @@ export class FilmMediaProduction implements FilmMediaPort {
   }
   async ready() {
     const blockers: Array<{ code: string; message: string }> = [];
-    if (!this.deps.mediaRuntime.enabled || !this.deps.mediaRuntime.receiptCipher || (!this.deps.featureConfig && !this.deps.autoImage)) blockers.push({ code: "FILM_MEDIA_UNAVAILABLE", message: "真实媒体能力或回执加密尚未配置。" });
-    if (this.deps.autoImage) {
+    if (!this.deps.mediaRuntime.enabled || !this.deps.mediaRuntime.receiptCipher || (!this.deps.featureConfig && !this.deps.autoVideo)) blockers.push({ code: "FILM_MEDIA_UNAVAILABLE", message: "真实媒体能力或回执加密尚未配置。" });
+    if (this.deps.autoVideo) {
       try { await this.autoImage(); } catch { blockers.push({ code: "FILM_IMAGE_CONFIG_REQUIRED", message: "请检查百炼生图渠道及价格。" }); }
     } else {
-    const binding = await this.deps.featureConfig?.readBinding("storyboard");
-    if (!binding || binding.source !== "enabled" || binding.modelUnavailable || !["openai", "bailian"].includes(binding.vendor)) blockers.push({ code: "FILM_IMAGE_CONFIG_REQUIRED", message: "请在管理端启用可用的分镜生图模型。" });
-    else if (binding.vendor !== "bailian" || binding.model !== "qwen-image-3.0") blockers.push({ code: "FILM_IMAGE_PROFILE_UNSUPPORTED", message: "当前分镜配置无法生成已验证的 9:16 首帧，请在管理端选择兼容配置。" });
+      const binding = await this.deps.featureConfig?.readBinding("storyboard");
+      if (!binding || binding.source !== "enabled" || binding.modelUnavailable || !["openai", "bailian"].includes(binding.vendor)) blockers.push({ code: "FILM_IMAGE_CONFIG_REQUIRED", message: "请在管理端启用可用的分镜生图模型。" });
+      else if (binding.vendor !== "bailian" || binding.model !== "qwen-image-3.0") blockers.push({ code: "FILM_IMAGE_PROFILE_UNSUPPORTED", message: "当前分镜配置无法生成已验证的 9:16 首帧，请在管理端选择兼容配置。" });
     }
+    if (this.deps.autoVideo) blockers.push(...(await this.deps.autoVideo.ready()).blockers);
     if (this.deps.autoSpeech) blockers.push(...(await this.deps.autoSpeech.ready()).blockers);
     try { await this.toolsReady(); } catch { blockers.push({ code: "FILM_LOCAL_MEDIA_UNAVAILABLE", message: "本地媒体校验工具尚未就绪。" }); }
     return { ready: blockers.length === 0, blockers };
@@ -101,7 +103,7 @@ export class FilmMediaProduction implements FilmMediaPort {
   }
   private async locked(run: FilmProductionRun, kind: "image" | "tts", freeze = false, query = false): Promise<{ runtime: Runtime; selection: FrozenSelection }> {
     if (kind === "image" && run.input.policy.autoVideo) {
-      if (!this.deps.autoImage) fail("FILM_IMAGE_CONFIG_REQUIRED", "当前渠道没有启用自动分镜。");
+      if (!this.deps.autoVideo) fail("FILM_IMAGE_CONFIG_REQUIRED", "当前渠道没有启用自动分镜。");
       const selection = await this.autoImage();
       const expected = (filmFindArtifact(run, "configuration")?.content.media as unknown as FrozenMedia | undefined)?.image;
       if (!freeze && (!expected || filmHash(expected) !== filmHash(selection))) fail("FILM_MEDIA_CONFIGURATION_CHANGED", "分镜凭据或价格已变化，已停止发送。");
@@ -149,12 +151,21 @@ export class FilmMediaProduction implements FilmMediaPort {
     if (run.input.settings.imageProvider && ![image.configuration.providerKey, image.binding.vendor].includes(run.input.settings.imageProvider)) fail("FILM_MEDIA_SELECTION_CHANGED", "当前分镜模型与管理端启用模型不一致。");
     if (run.input.policy.autoVideo) {
       if (!this.deps.autoSpeech) fail("FILM_TTS_DISABLED", "当前渠道没有启用自动配音。");
-      return { image, tts: await this.deps.autoSpeech.freeze(run) };
+      if (!this.deps.autoVideo) fail("FILM_VIDEO_DISABLED", "当前渠道没有启用自动视频。");
+      return { image, tts: await this.deps.autoSpeech.freeze(run), video: await this.deps.autoVideo.freeze(run) };
     }
     const tts = run.input.policy.audioPolicy === "replace-dialogue" ? (await this.locked(run, "tts", true)).selection : undefined;
     return { image, ...(tts ? { tts } : {}) };
   }
-  async quote(run: FilmProductionRun, kind: "image" | "tts", metadata: Record<string, unknown>) {
+  async video(request: FilmExecutionRequest): Promise<FilmExecutionResult> {
+    if (!this.deps.autoVideo || !request.run.input.policy.autoVideo) throw new FilmNotSentError("FILM_VIDEO_DISABLED", "自动视频暂不可用。");
+    return this.deps.autoVideo.submit(request);
+  }
+  async quote(run: FilmProductionRun, kind: "image" | "tts" | "video", metadata: Record<string, unknown>) {
+    if (kind === "video") {
+      if (!this.deps.autoVideo || !run.input.policy.autoVideo) fail("FILM_VIDEO_DISABLED", "自动视频暂不可用。");
+      return this.deps.autoVideo.quote(run, metadata);
+    }
     if (kind === "tts" && run.input.policy.autoVideo) {
       if (!this.deps.autoSpeech) fail("FILM_TTS_DISABLED", "当前渠道没有启用自动配音。");
       return this.deps.autoSpeech.quote(run, metadata);
@@ -333,6 +344,10 @@ export class FilmMediaProduction implements FilmMediaPort {
     } finally { await rm(dir, { recursive: true, force: true }); }
   }
   async poll(request: FilmExecutionRequest): Promise<FilmExecutionResult> {
+    if (request.run.input.policy.autoVideo && request.operation.kind === "video") {
+      if (!this.deps.autoVideo) return { outcome: "unknown", code: "FILM_VIDEO_DISABLED", message: "原视频查询暂不可用。" };
+      return this.deps.autoVideo.poll(request);
+    }
     if (request.run.input.policy.autoVideo && request.operation.kind === "tts") {
       if (!this.deps.autoSpeech) return { outcome: "unknown", code: "FILM_TTS_DISABLED", message: "原配音查询暂不可用。" };
       return this.deps.autoSpeech.poll(request);
@@ -397,10 +412,11 @@ export class FilmMediaProduction implements FilmMediaPort {
         const ext = object.mimeType === "audio/wav" ? "wav" : object.mimeType === "video/webm" ? "webm" : "mp4", file = `input-${files.size}.${ext}`;
         await filmReadObjectFile(this.deps.objects, scope(request.run), object, join(dir, file)); files.set(object.objectKey, file); return file;
       };
+      const auto = request.run.input.policy.autoVideo === true;
       const planShots: Record<string, unknown>[] = [];
       for (const { shot, artifact: planning } of shots) {
         dependencies.set(planning.id, planning);
-        const video = artifacts.find(a => a.kind === "external_video" && Array.isArray(a.content.shots)
+        const video = artifacts.find(a => a.kind === (auto ? "generated_video" : "external_video") && Array.isArray(a.content.shots)
           && a.content.shots.some((s: { shotId?: string; shotRevisionId?: string }) => s.shotId === shot.shotId && s.shotRevisionId === planning.id));
         if (!video) return reject("FILM_COMPOSE_VIDEO_MISSING", "镜头视频缺失或版本已变化。");
         const segment = (video.content.shots as Array<{ shotId: string; startMs: number; endMs: number }>).find(s => s.shotId === shot.shotId)!;
@@ -410,9 +426,10 @@ export class FilmMediaProduction implements FilmMediaPort {
           if (!a || a.content.text !== line.text || a.content.shotId !== shot.shotId) return reject("FILM_COMPOSE_SPEECH_MISSING", "配音缺失或台词版本已变化。");
           speech.push({ file: await download(a), lineId: line.lineId, text: line.text, durationMs: a.content.durationMs });
         }
-        planShots.push({ shotId: shot.shotId, videoFile: await download(video), startMs: segment.startMs, endMs: segment.endMs, speech });
+        planShots.push({ shotId: shot.shotId, videoFile: await download(video), startMs: segment.startMs, endMs: segment.endMs, speech,
+          ...(auto ? { soundHint: shot.environment + " " + shot.action, expectedLineIds: shot.dialogue.map(line => line.lineId) } : {}) });
       }
-      await writeFile(join(dir, "plan.json"), JSON.stringify({ aspectRatio: request.run.input.settings.aspectRatio, audioPolicy: request.run.input.policy.audioPolicy, shots: planShots }), { flag: "wx", mode: 0o600 });
+      await writeFile(join(dir, "plan.json"), JSON.stringify({ aspectRatio: request.run.input.settings.aspectRatio, audioPolicy: request.run.input.policy.audioPolicy, shots: planShots, ...(auto ? { autoSoundtrack: true } : {}) }), { flag: "wx", mode: 0o600 });
       const path = join(dir, "delivery.mp4"), root = this.deps.mediaWorkerRoot ?? resolve(__dirname, "../../../../services/media-worker/src");
       let result: { stdout: string };
       try { result = await execute(this.deps.pythonBin ?? "python3", ["-m", "media_worker.film_compose", "--input-dir", dir, "--output", path],
@@ -425,6 +442,9 @@ export class FilmMediaProduction implements FilmMediaPort {
       }
       const measurement = JSON.parse(result.stdout) as Record<string, unknown>;
       if (measurement.ok !== true || measurement.decoded !== true) return reject("FILM_COMPOSE_UNVERIFIED", "合成结果尚未通过完整解码。");
+      if (auto && ((measurement.quality as { status?: string } | undefined)?.status !== "PASS"
+        || Math.abs(Number(measurement.durationMs) - request.run.input.settings.episodeSeconds * 1000) > 200))
+        return reject("FILM_COMPOSE_QUALITY_FAILED", "成片质检或时长校验未通过，已保留各镜头和对白。");
       const hash = await filmHashFile(path);
       if (hash.checksumSha256 !== measurement.checksumSha256 || hash.byteSize !== measurement.byteSize) return reject("FILM_COMPOSE_CHECKSUM_INVALID", "合成文件校验不一致。");
       const object = filmMediaObjectSchema.parse({ ...hash, objectKey: filmObjectKey(scope(request.run), request.call.id, hash.checksumSha256, "mp4"), mimeType: "video/mp4",

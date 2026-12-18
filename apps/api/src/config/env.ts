@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { loadMediaArchiveEnvironment, RealMediaEnvironmentError, type RealMediaEnvironment } from "@ai-drama/providers";
+import { loadRealMediaEnvironment, loadMediaArchiveEnvironment, RealMediaEnvironmentError, type RealMediaEnvironment } from "@ai-drama/providers";
 
 const apiEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -40,6 +40,8 @@ const apiEnvSchema = z.object({
   AUTO_CREATION_ENABLED: z.enum(["true", "false"]).default("false"),
   AUTO_CREATION_RESEARCH_FETCH: z.enum(["true", "false"]).default("false"),
   SERIES_WRITING_ENABLED: z.enum(["true", "false"]).default("false"),
+  FILM_AUTO_VIDEO_ENABLED: z.enum(["true", "false"]).default("false"),
+  FILM_AUTO_MAX_CALLS: z.coerce.number().int().min(1).max(1000).default(100),
   FILM_PRODUCTION_ENABLED: z.enum(["true", "false"]).default("false"),
   FILM_PRODUCTION_ALLOW_PRODUCTION: z.enum(["true", "false"]).default("false"),
   FILM_PRODUCTION_MAX_CALLS_PER_DAY: z.coerce.number().int().min(1).max(5000).default(200),
@@ -123,6 +125,13 @@ export interface ApiEnv {
   /** Series writing (1–60 episodes); also needs title writing to be on (same production gate, providers and operator). Off by default. */
   SERIES_WRITING_ENABLED: boolean;
   /** Independent professional workflow. Production authorization is process-only; default off. */
+  FILM_AUTO_VIDEO_ENABLED?: boolean;
+  FILM_AUTO_MAX_CALLS?: number;
+  FILM_AUTO_BUDGET_CNY?: string;
+  FILM_TEXT_MAX_CNY?: string;
+  FILM_VISION_MAX_CNY?: string;
+  FILM_TTS_PRICE_PER_CHARACTER_CNY?: string;
+  FILM_AUTO_MEDIA_ENV?: RealMediaEnvironment;
   FILM_PRODUCTION_ENABLED?: boolean;
   FILM_PRODUCTION_ALLOW_PRODUCTION?: boolean;
   FILM_PRODUCTION_MAX_CALLS_PER_DAY?: number;
@@ -168,6 +177,7 @@ export interface ApiEnv {
 const PROCESS_ONLY_KEYS = [
   "BAILIAN_TTS_API_KEY", "BAILIAN_TTS_WORKSPACE_ID",
   "LOCAL_SPEECH_PYTHON", "LOCAL_SPEECH_MODEL_DIR",
+  "FILM_AUTO_BUDGET_CNY", "FILM_TEXT_MAX_CNY", "FILM_VISION_MAX_CNY", "FILM_TTS_PRICE_PER_CHARACTER_CNY",
   "FILM_VISION_MODELS", "FILM_MEDIA_WORK_DIR", "FILM_MEDIA_WORKER_ROOT",
   "STORAGE_SETTINGS_ENABLED", "STORAGE_SETTINGS_KEY", "STORAGE_SETTINGS_ALLOWED_ENDPOINTS",
   "OPENAI_API_KEY",
@@ -267,6 +277,8 @@ export function loadApiEnv(
     // A release directory's .env must never authorize paid production execution.
     TITLE_WRITING_ALLOW_PRODUCTION: processEnv.TITLE_WRITING_ALLOW_PRODUCTION,
     VIMAX_ALLOW_PRODUCTION: processEnv.VIMAX_ALLOW_PRODUCTION,
+    FILM_AUTO_VIDEO_ENABLED: processEnv.FILM_AUTO_VIDEO_ENABLED,
+    FILM_AUTO_MAX_CALLS: processEnv.FILM_AUTO_MAX_CALLS,
     FILM_PRODUCTION_ALLOW_PRODUCTION: processEnv.FILM_PRODUCTION_ALLOW_PRODUCTION,
   });
   if (!parsed.success) {
@@ -285,7 +297,18 @@ export function loadApiEnv(
   // site login refuses access for it instead of treating it as switched off. Other variables keep dropping "".
   if (processEnv.SITE_AUTH_ENABLED === "") processOnly.SITE_AUTH_ENABLED = "";
   let mediaEnvironment: RealMediaEnvironment;
-  try { mediaEnvironment = loadMediaArchiveEnvironment(processEnv); }
+  let autoMedia: RealMediaEnvironment | undefined;
+  try {
+    mediaEnvironment = loadMediaArchiveEnvironment(processEnv);
+    // Old channel credentials and arbitrary endpoints cannot enable a film run.
+    if (parsed.data.FILM_AUTO_VIDEO_ENABLED === "true" && parsed.data.FILM_PRODUCTION_ENABLED === "true") {
+      const fields = ["REAL_MEDIA_ENABLED", "REAL_MEDIA_PRICE_VERSION", "REAL_MEDIA_MAX_SINGLE_CNY",
+        "DASHSCOPE_MEDIA_API_KEY", "DASHSCOPE_MEDIA_CREDENTIAL_VERSION", "DASHSCOPE_MEDIA_PREVIOUS_API_KEY",
+        "DASHSCOPE_MEDIA_PREVIOUS_CREDENTIAL_VERSION", "DASHSCOPE_IMAGE_WORKSPACE_ID",
+        "DASHSCOPE_MEDIA_PRICE_IMAGE", "DASHSCOPE_MEDIA_PRICE_VIDEO_SECOND"];
+      autoMedia = loadRealMediaEnvironment({ ...mediaEnvironment, ...Object.fromEntries(fields.map(k => [k, processEnv[k]])) });
+    }
+  }
   catch (error) {
     if (error instanceof RealMediaEnvironmentError) throw new EnvValidationError(error.fields.slice());
     throw error;
@@ -312,6 +335,8 @@ export function loadApiEnv(
     AUTO_CREATION_ENABLED: parsed.data.AUTO_CREATION_ENABLED === "true",
     AUTO_CREATION_RESEARCH_FETCH: parsed.data.AUTO_CREATION_RESEARCH_FETCH === "true",
     SERIES_WRITING_ENABLED: parsed.data.SERIES_WRITING_ENABLED === "true",
+    FILM_AUTO_VIDEO_ENABLED: parsed.data.FILM_AUTO_VIDEO_ENABLED === "true",
+    ...(autoMedia ? { FILM_AUTO_MEDIA_ENV: autoMedia } : {}),
     FILM_PRODUCTION_ENABLED: parsed.data.FILM_PRODUCTION_ENABLED === "true",
     FILM_PRODUCTION_ALLOW_PRODUCTION: parsed.data.FILM_PRODUCTION_ALLOW_PRODUCTION === "true",
     VIMAX_PLANNING_ENABLED: parsed.data.VIMAX_PLANNING_ENABLED === "true",

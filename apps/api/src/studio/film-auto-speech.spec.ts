@@ -4,14 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BAILIAN_TTS_MODEL, filmProductionStartSchema, type DubbingVoiceOption,
   type FilmExecutionRequest, type FilmShot } from "@ai-drama/contracts";
-import { BOOTSTRAP_OPERATOR_OWNER_ID, filmMakeArtifact, filmNewCall, newFilmRun } from "@ai-drama/domain";
-import { filmSha256, type FilmObjectStore } from "@ai-drama/providers";
+import { InMemoryFilmProductionStore, runWithStoreCreatorAccess } from "@ai-drama/database";
+import { BOOTSTRAP_OPERATOR_OWNER_ID, filmAdoptArtifact, filmMakeArtifact, filmNewCall, newFilmRun } from "@ai-drama/domain";
+import { DefaultFilmProductionExecutor, filmSha256, type FilmMediaPort, type FilmObjectStore } from "@ai-drama/providers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SpeechRefusal, type SpeechReservation } from "./bailian-speech-budget";
 import { renderBailianTts } from "./bailian-tts-transport";
 import { validDubbingUpload, type DubbingTakeRecord, type DubbingVoiceRecord } from "./dubbing-library";
 import type { DubbingSqlStore } from "./dubbing-sql";
 import { FilmAutoSpeech } from "./film-auto-speech";
+import { FilmProductionService } from "./film-production.service";
 
 const male = "xunanchuan_v3.1", female = "longanlingxin_v3.1";
 const voices: DubbingVoiceOption[] = [
@@ -27,8 +29,7 @@ async function setup(options: { lock?: boolean; previous?: boolean; otherText?: 
   const workDir = await mkdtemp(join(tmpdir(), "film-speech-"));
   scratch.push(workDir);
   const workspaceId = randomUUID(), projectId = randomUUID(), ownerAccountId = randomUUID();
-  const input = filmProductionStartSchema.parse({ idea: "回家", policy: { maximumAmount: "1" } });
-  input.policy.autoVideo = true;
+  const input = filmProductionStartSchema.parse({ idea: "回家", policy: { maximumAmount: "1", autoVideo: true, autoConfigVersion: "offline" } });
   const run = newFilmRun({ workspaceId, projectId, ownerAccountId, actorId: "creator:" + ownerAccountId, input });
   const adminView = { workspaceId: "ws-fixture", revision: 7, enabled: true, generationEnabled: true, recommendationEnabled: true,
     productionAllowed: true, maxCallsPerDay: 100, verification: "passed" as const, keyConfigured: true, source: "console" as const, verifiedAt: null };
@@ -86,7 +87,7 @@ async function setup(options: { lock?: boolean; previous?: boolean; otherText?: 
   call.state = "submitted";
   const request: FilmExecutionRequest = { run, call, operation, stage: "postprocess", instruction: null, artifacts: run.artifacts };
   const submit = () => service.speech(request, shot, line);
-  return { run, request, service, config, adminView, deps, settle, reserve, reserveFor, transport, submit, records, put, call, line };
+  return { run, request, service, config, adminView, deps, settle, reserve, reserveFor, transport, submit, records, put, call, line, shot };
 }
 
 describe("Film automatic dialogue", () => {
@@ -122,6 +123,68 @@ describe("Film automatic dialogue", () => {
     const f = await setup(options);
     expect(await f.submit()).toMatchObject({ outcome: "answered", artifacts: [{ content: { voiceId, speed } }] });
     expect(JSON.parse(String(f.transport.mock.calls[0]![1]!.body)).input).toMatchObject({ voice: voiceId, rate: speed });
+  });
+
+  it.each([true, false])("runs one targeted re-dub and restores the old version without another provider call (video ready %s)", async videoReady => {
+    const f = await setup();
+    const { run, call, shot, line } = f;
+    const first = await f.submit();
+    if (first.outcome !== "answered") throw new Error("missing first recording");
+    const original = filmMakeArtifact(run, "postprocess", first.artifacts[0]!, run.createdAt);
+    run.artifacts.push(original);
+    filmAdoptArtifact(run, original.id, null, "policy_accepted");
+    call.state = "answered"; call.artifactIds.push(original.id); run.callsUsed = 1;
+    run.state = videoReady ? "PREVIEW_READY" : "NEEDS_ATTENTION";
+    run.currentStage = videoReady ? null : "postprocess";
+    const preview = { episodeNo: 1, object: { mimeType: "video/mp4", checksumSha256: "b".repeat(64), byteSize: 512, objectKey: "offline" } };
+    if (videoReady) {
+      for (const [kind, key] of [["generated_video", "generated_video:" + shot.shotId], ["delivery", "delivery:1"]] as const) {
+        const artifact = filmMakeArtifact(run, "postprocess", { key, kind, content: preview, scope: original.scope,
+          dependencies: kind === "delivery" ? [{ artifactId: original.id, contentHash: original.contentHash }] : original.dependencies,
+          validation: original.validation }, run.createdAt);
+        run.artifacts.push(artifact);
+        filmAdoptArtifact(run, artifact.id, null, "policy_accepted");
+      }
+    }
+    const unused = vi.fn(async (): Promise<never> => { throw new Error("unexpected provider call"); });
+    const compose = vi.fn<FilmMediaPort["compose"]>(async request => ({ outcome: "answered", completeStage: false, artifacts: [{
+      key: "delivery:1", kind: "delivery", content: preview, scope: original.scope, validation: original.validation,
+      dependencies: request.operation.dependencies,
+    }] }));
+    const executor = new DefaultFilmProductionExecutor({ ready: unused, freeze: unused, send: unused }, {
+      ready: unused, freeze: unused, video: unused, image: unused, readImage: unused, poll: unused, compose,
+      quote: (r, kind, metadata) => kind === "tts" ? f.service.quote(r, metadata) : unused(),
+      speech: f.service.speech.bind(f.service),
+    }, true);
+    const store = new InMemoryFilmProductionStore();
+    await store.create(run, randomUUID());
+    const schedule = vi.fn<(work: () => Promise<void>) => void>();
+    const service = new FilmProductionService({ store, workspaceId: run.workspaceId, executor, schedule, enabled: true,
+      autoVideo: { configVersion: "offline", maximumAmount: "1", maxCalls: 100, currency: "CNY" } });
+    const redo = () => service.rework(run.projectId, run.id, { expectedVersion: run.rowVersion, instruction: "换成女声",
+      targetKind: "speech", stage: "cinedance", scope: original.scope, lineId: line.lineId, voiceId: female, speed: 1.2 });
+    await expect(redo()).rejects.toMatchObject({ code: "FILM_BUDGET_OWNER" });
+    await runWithStoreCreatorAccess({ kind: "scoped", actorId: run.actorId, ownerAccountId: run.ownerAccountId }, async () => {
+      const { run: queued } = await redo();
+      expect(queued).toMatchObject({ state: "POSTPROCESSING", currentStage: "postprocess", stages: run.stages });
+      expect(queued.artifacts.find(a => a.id === original.id)?.current).toBe(true);
+      await schedule.mock.calls[0]![0]();
+      const revised = (await service.get(run.projectId, run.id)).run;
+      const active = revised.artifacts.find(a => a.current && a.key === original.key)!;
+      expect(active).toMatchObject({ revisionNo: 2, content: { voiceId: female, speed: 1.2 } });
+      expect(revised).toMatchObject({ state: videoReady ? "PREVIEW_READY" : "PAUSED", callsUsed: 2, rework: null });
+      await service.acceptArtifact(run.projectId, run.id, original.id, { expectedVersion: revised.rowVersion,
+        expectedCurrentArtifactId: active.id, contentHash: original.contentHash });
+      if (videoReady) await schedule.mock.calls[1]![0]();
+      const restored = (await service.get(run.projectId, run.id)).run;
+      expect(restored.artifacts.find(a => a.current && a.key === original.key)).toMatchObject({ revisionNo: 3, content: original.content });
+      expect(restored).toMatchObject({ state: videoReady ? "PREVIEW_READY" : "PAUSED", callsUsed: 2 });
+      expect(restored.calls.filter(c => c.kind === "tts")).toHaveLength(2);
+      expect(compose).toHaveBeenCalledTimes(videoReady ? 2 : 0);
+      expect(f.reserve).toHaveBeenCalledTimes(2);
+      expect(f.transport).toHaveBeenCalledTimes(2);
+      expect(unused).not.toHaveBeenCalled();
+    });
   });
 
   it("blocks missing pricing, configuration drift, tampered quotes, cancellation and aliases for another owner without sending", async () => {

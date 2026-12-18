@@ -9,7 +9,7 @@ import {
   PostgresSeriesWritingStore,
   PostgresTitleWritingStore,
   PostgresWritingCandidateStore,
-  PostgresFilmProductionStore, PersistenceError,
+  PostgresFilmProductionStore, PersistenceError, storeActorId,
   RuntimeStore,
   ShortSequelStore,
   TextChainService,
@@ -22,11 +22,11 @@ import {
 } from "@ai-drama/database";
 import { studioWritingProviders } from "./writing-channels";
 import { writingFeatureBinding } from "./feature-writing-binding";
-import { sampleVideoGenerationEnabled, realMediaAccessAllowed, filmMediaObjectSchema, type AutoCreationOptionsView, type TitleRunKind } from "@ai-drama/contracts";
+import { sampleVideoGenerationEnabled, realMediaAccessAllowed, filmMediaObjectSchema, type FilmProductionRun, type AutoCreationOptionsView, type TitleRunKind } from "@ai-drama/contracts";
 import {
-  AutoCreationEngine, SeriesWritingEngine, TitleWritingEngine, WritingCandidateExecutor, DefaultFilmProductionExecutor, createFetchTransport, createResearchFetcher, titleWritingProviderConfigs,
+  ServerRealMediaRuntime, AutoCreationEngine, SeriesWritingEngine, TitleWritingEngine, WritingCandidateExecutor, DefaultFilmProductionExecutor, createFetchTransport, createResearchFetcher, titleWritingProviderConfigs,
 } from "@ai-drama/providers";
-import { AUTO_CREATION_DEFAULT_ALLOWED_HOSTS, OCEAN_ENGINE_ENTRY_URLS } from "@ai-drama/domain";
+import { creatorAccountIdFromActor, filmHash, AUTO_CREATION_DEFAULT_ALLOWED_HOSTS, OCEAN_ENGINE_ENTRY_URLS } from "@ai-drama/domain";
 import { AutoCreationService } from "./auto-creation.service";
 import { ShortSequelAiService } from "./short-sequel-ai.service";
 import { SeriesWritingService } from "./series-writing.service";
@@ -71,7 +71,11 @@ import { AssetUploadService } from "./asset-upload.service";
 import { FilmProductionService } from "./film-production.service";
 import { FilmMediaService } from "./film-media.service";
 import { PostgresFilmMediaStore } from "./film-media-store";
-import { requireWritingForNewProject } from "../membership/creator-task-guard";
+import { FilmAutoSpeech } from "./film-auto-speech";
+import { FilmAutoVideo } from "./film-auto-video";
+import { FilmMediaProduction } from "./film-media-production";
+import { FilmModelGateway } from "./film-model-gateway";
+import { openCreatorHold, requireWritingForNewProject } from "../membership/creator-task-guard";
 
 /** Title writing recovery pass. Only expired leases are fenced, so a live run is never touched. */
 const TITLE_WRITING_MAINTENANCE_MS = 15_000;
@@ -184,7 +188,7 @@ export class StudioRuntime implements OnModuleDestroy {
     const siteLoginValid = siteAuthFromEnv(env).kind === "enabled";
     const realAccessAllowed=realMediaAccessAllowed({nodeEnv:env.NODE_ENV,siteAuthConfigured:siteLoginValid,
       allowProduction:env.REAL_MEDIA_ENV?.REAL_MEDIA_ALLOW_PRODUCTION==="true"});
-    // Retain encrypted receipts for existing assets. Neither current channel has a paid media adapter.
+    // Archive access is separate from the explicitly enabled automatic film runtime.
     const receiptCipher = createRealMediaReceiptCipher(env.REAL_MEDIA_ENV ?? {});
     const titleWritingAllowProduction = env.TITLE_WRITING_ALLOW_PRODUCTION && siteLoginValid;
     const titleWritingEnabled = env.TITLE_WRITING_ENABLED && (nonProduction || titleWritingAllowProduction);
@@ -488,8 +492,44 @@ export class StudioRuntime implements OnModuleDestroy {
       enabled: realComposeAllowed && env.M4_LOCAL_COMPOSE_ENABLED && Boolean(composeObjectDir), jobs,
       store: new PostgresVoiceComposeStore(pool, jobs), speech: speechStore });
     const filmWorkDir = env.FILM_MEDIA_WORK_DIR ?? "/tmp/ai-drama-film-media";
+    const filmEnv = env.FILM_AUTO_MEDIA_ENV;
+    const amount = env.FILM_AUTO_BUDGET_CNY;
+    const filmEnabled = Boolean(siteLoginValid && realComposeAllowed && env.FILM_PRODUCTION_ENABLED && env.FILM_AUTO_VIDEO_ENABLED
+      && (nonProduction || env.FILM_PRODUCTION_ALLOW_PRODUCTION) && filmEnv?.REAL_MEDIA_ENABLED === "true"
+      && amount && /^\d{1,9}(?:\.\d{1,8})?$/.test(amount) && /[1-9]/.test(amount));
+    const prices = { text: env.FILM_TEXT_MAX_CNY ?? "", vision: env.FILM_VISION_MAX_CNY ?? "" };
+    const visionModels = (env.FILM_VISION_MODELS ?? "").split(",").map(model => model.trim()).filter(Boolean);
+    const maxCalls = Math.min(env.FILM_AUTO_MAX_CALLS ?? 100, env.FILM_PRODUCTION_MAX_CALLS_PER_DAY ?? 200);
+    const autoVideo = filmEnabled ? { maximumAmount: amount!, currency: "CNY" as const, maxCalls,
+      configVersion: filmHash({ prices, visionModels, amount, maxCalls, tts: env.FILM_TTS_PRICE_PER_CHARACTER_CNY ?? null,
+        version: filmEnv?.REAL_MEDIA_PRICE_VERSION ?? null, image: filmEnv?.DASHSCOPE_MEDIA_PRICE_IMAGE ?? null,
+        video: filmEnv?.DASHSCOPE_MEDIA_PRICE_VIDEO_SECOND ?? null, maximum: filmEnv?.REAL_MEDIA_MAX_SINGLE_CNY ?? null }) } : undefined;
+    const authorizeOperation = async (run: FilmProductionRun, kind: "text" | "vision" | "image" | "tts" | "video", key: string) => {
+      if (!filmEnabled || !run.input.policy.autoVideo || run.workspaceId !== workspaceId || run.input.policy.autoConfigVersion !== autoVideo?.configVersion)
+        throw new PersistenceError("FILM_PROFILE_CHANGED", "自动成片配置已变化，未发送请求。");
+      const account = creatorAccountIdFromActor(run.actorId);
+      if ((!account && run.actorId !== "server-owner") || (account && account !== run.ownerAccountId))
+        throw new PersistenceError("FILM_ACTOR_INVALID", "请使用作品所属账号重试。");
+      const feature = kind === "text" || kind === "vision" ? "writing" : kind === "tts" ? "voice" : kind;
+      const hold = await openCreatorHold(membership, workspaceId, { actorId: run.actorId, idempotencyKey: key }, feature, run.projectId, "film-" + kind);
+      if (hold.denied) throw new PersistenceError(hold.denied.code, hold.denied.message);
+      hold.keep();
+    };
+    let filmExecutor = DefaultFilmProductionExecutor.archiveOnly();
+    if (filmEnabled && filmEnv) {
+      const mediaRuntime = new ServerRealMediaRuntime(workspaceId, filmEnv, true);
+      const common = { workspaceId, objects: objectStore, workDir: filmWorkDir };
+      const media = new FilmMediaProduction({ ...common, mediaRuntime, featureConfig, authorizeOperation,
+        ...(env.FILM_MEDIA_WORKER_ROOT ? { mediaWorkerRoot: env.FILM_MEDIA_WORKER_ROOT } : {}),
+        autoVideo: new FilmAutoVideo({ ...common, mediaRuntime, authorizeOperation }),
+        autoSpeech: new FilmAutoSpeech({ ...common, admin: bailianTtsAdmin, reserveFor, director,
+          records: new DubbingSqlStore(pool, workspaceId, objectStore), unitPrice: env.FILM_TTS_PRICE_PER_CHARACTER_CNY ?? "" }) });
+      const gateway = new FilmModelGateway({ workspaceId, config: featureConfig, enabled: () => filmEnabled, prices, visionModels, authorizeOperation });
+      filmExecutor = new DefaultFilmProductionExecutor(gateway, media, true);
+    }
     const filmProduction = new FilmProductionService({ workspaceId, store: new PostgresFilmProductionStore(pool),
-      executor: DefaultFilmProductionExecutor.archiveOnly(), enabled: false,
+      executor: filmExecutor, enabled: filmEnabled, ...(autoVideo ? { autoVideo } : {}),
+      preflightMembership: async () => { await requireWritingForNewProject(workspaceId, storeActorId(), undefined, membership); },
       limits: { maxActiveRuns: env.FILM_PRODUCTION_MAX_ACTIVE_RUNS ?? 1, maxCallsPerDay: env.FILM_PRODUCTION_MAX_CALLS_PER_DAY ?? 200 },
       authorizeStart: async (_projectId, _input, context) => { await requireWritingForNewProject(workspaceId, context.actorId, undefined, membership); } });
     const filmMedia = new FilmMediaService({ core: filmProduction, workspaceId, store: new PostgresFilmMediaStore(pool), objects: objectStore,

@@ -7,10 +7,12 @@ import { promisify } from "node:util";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { lookup } from "node:dns/promises";
+import type { LookupAddress } from "node:dns";
 import { request as httpsRequest } from "node:https";
 import type { LookupFunction } from "node:net";
 import { FILM_IMAGE_MAX_BYTES, FILM_VIDEO_MAX_BYTES, filmMediaObjectSchema, type FilmMediaObject, type FilmSettings, type FilmVideoProbe } from "@ai-drama/contracts";
-import { blockedAddress } from "./research-fetch";
+import { blockedAddress, pinnedLookup } from "./research-fetch";
+import { safeDashScopeMediaOutputUrl } from "./real-media-adapters";
 import type { MediaFilePut } from "./media-object-stream";
 import type { MediaProviderAdapter, MediaProviderOutput } from "./media-adapter";
 
@@ -144,6 +146,58 @@ export async function filmValidateVideo(path: string, tools: FilmMediaTools,
   await filmDecode(path, tools);
   return { width: v.width!, height: v.height!, durationMs, frameRate, videoCodec: v.codec_name,
     audioCodec: audio[0]?.codec_name ?? null, hasAudio: audio.length > 0, decoded: true, ...hash };
+}
+
+/** Stream one provider MP4 into a caller-owned temporary folder. Never pass a signed URL to FFmpeg. */
+export async function filmDownloadVideo(output: MediaProviderOutput, adapter: MediaProviderAdapter,
+  path: string, signal?: AbortSignal): Promise<void> {
+  const deadline = AbortSignal.timeout(180_000);
+  const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  let created = false;
+  try {
+    stop.throwIfAborted();
+    if (output.kind !== "VIDEO" || output.retrieval.kind !== "URI" || adapter.providerKey !== "dashscope-media") throw invalid();
+    const resolved = await adapter.resolveOutput(output);
+    if (resolved.headers || !resolved.uri.startsWith("https://") || !output.retrieval.uri.startsWith("https://")
+      || safeDashScopeMediaOutputUrl(resolved.uri) !== safeDashScopeMediaOutputUrl(output.retrieval.uri)) throw invalid();
+    const url = new URL(resolved.uri);
+    stop.throwIfAborted();
+    const addresses = await new Promise<LookupAddress[]>((resolve, reject) => {
+      const abort = () => reject(invalid());
+      stop.addEventListener("abort", abort, { once: true });
+      lookup(url.hostname, { all: true }).then(resolve, reject).finally(() => stop.removeEventListener("abort", abort));
+    });
+    if (!addresses.length || addresses.some(a => blockedAddress(a.address))) throw invalid();
+    const first = addresses[0]!;
+    const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
+      // No redirects, auth headers, implicit retries, connection reuse or secondary DNS lookup.
+      const req = httpsRequest(url, { method: "GET", signal: stop, agent: false, servername: url.hostname,
+        lookup: pinnedLookup(first.address, first.family) }, resolve);
+      req.once("error", reject);
+      req.end();
+    });
+    const type = response.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
+    const declared = response.headers["content-length"];
+    if (response.statusCode !== 200 || response.headers["content-range"]
+      || (type && type !== "video/mp4" && type !== "application/octet-stream")
+      || (response.headers["content-encoding"] && response.headers["content-encoding"] !== "identity")
+      || (declared !== undefined && (!/^\d+$/.test(declared) || Number(declared) <= 0 || Number(declared) > FILM_VIDEO_MAX_BYTES))) {
+      response.destroy(); throw invalid();
+    }
+    let size = 0;
+    const file = createWriteStream(path, { flags: "wx", mode: 0o600 });
+    file.once("open", () => { created = true; });
+    await pipeline(response, new Transform({ transform(chunk: Buffer, _encoding, done) {
+      size += chunk.byteLength;
+      if (size > FILM_VIDEO_MAX_BYTES || (declared !== undefined && size > Number(declared))) return done(invalid());
+      done(null, chunk);
+    } }), file, { signal: stop });
+    if (!response.complete || !size || (declared !== undefined && size !== Number(declared))) throw invalid();
+  } catch {
+    if (created) await rm(path, { force: true });
+    // Never raise a network error containing the signed result URL.
+    throw invalid("FILM_VIDEO_DOWNLOAD_FAILED");
+  }
 }
 
 /** Same fixed result hosts / pinned public DNS policy as the established worker materializer. */

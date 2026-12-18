@@ -48,6 +48,19 @@ describe("loadApiEnv", () => {
     expect(loadApiEnv(valid).FILM_PRODUCTION_ENABLED).toBe(false);
   });
 
+  it("isolates one-click generation behind process-only keys and whitelists only the film channels", () => {
+    const flags = { FILM_AUTO_VIDEO_ENABLED: "true", FILM_PRODUCTION_ENABLED: "true", REAL_MEDIA_ENABLED: "true",
+      FILM_AUTO_BUDGET_CNY: "50", DASHSCOPE_MEDIA_API_KEY: "synthetic-film", MINIMAX_API_KEY: "ignored-test", REAL_MEDIA_PRICE_VERSION: "version-1" };
+    const inactive = loadApiEnv(valid, flags);
+    expect(inactive.FILM_AUTO_VIDEO_ENABLED).toBe(false);
+    expect(inactive.FILM_AUTO_MEDIA_ENV).toBeUndefined();
+    expect(inactive.FILM_AUTO_BUDGET_CNY).toBeUndefined();
+    const active = loadApiEnv({ ...valid, ...flags });
+    expect(active.FILM_AUTO_MEDIA_ENV).toEqual({ REAL_MEDIA_ENABLED: "true", DASHSCOPE_MEDIA_API_KEY: "synthetic-film", REAL_MEDIA_PRICE_VERSION: "version-1" });
+    expect(active.REAL_MEDIA_ENV?.DASHSCOPE_MEDIA_API_KEY).toBeUndefined();
+    for (const FILM_AUTO_MAX_CALLS of ["0","1001","1.5"]) expect(() => loadApiEnv({ ...valid, FILM_AUTO_MAX_CALLS })).toThrow();
+  });
+
   it("rejects invalid film process authorization and unbounded global limits", () => {
     expect(() => loadApiEnv({ ...valid, FILM_PRODUCTION_ALLOW_PRODUCTION: "yes" })).toThrow(/FILM_PRODUCTION_ALLOW_PRODUCTION/);
     expect(() => loadApiEnv({ ...valid, FILM_PRODUCTION_MAX_CALLS_PER_DAY: "5001" })).toThrow(/FILM_PRODUCTION_MAX_CALLS_PER_DAY/);
