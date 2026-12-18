@@ -106,3 +106,21 @@ it("restores the latest paused run and raises its versioned limits independently
   expect(client.reworkRequest(run, { stage: "cinedance", instruction: "重配此句", scope: run.input.scope, targetKind: "speech", lineId: "L01", voiceId: "test", speed: 1 }).body)
     .toMatchObject({ expectedVersion: run.rowVersion, targetKind: "speech", lineId: "L01", voiceId: "test", speed: 1 });
 });
+
+it("keeps screenplay recovery and frame repair available after the revision limit with no new candidate", async () => {
+  const client = new FilmProductionClient(), run = filmFixtureRun();
+  run.input.policy.autoVideo = true; run.state = "NEEDS_ATTENTION"; run.currentStage = "screenplay";
+  run.artifacts = run.artifacts.filter(a => a.current);
+  run.blockers = [{ code: "FILM_REVISION_LIMIT", message: "请检查剧本。" }];
+  vi.spyOn(client, "latest").mockResolvedValue(run);
+  vi.spyOn(client, "media").mockResolvedValue(filmFixtureMedia(run));
+  vi.spyOn(client, "project").mockResolvedValue({ title: "夜", id: projectId });
+  vi.spyOn(client, "options").mockResolvedValue(options);
+  const send = vi.spyOn(client, "submit");
+  render(<FilmProductionWorkspace projectId={projectId} client={client} />);
+  fireEvent.click(await screen.findByText("检查并修复创作阶段"));
+  expect(screen.getByLabelText("八个创作阶段").querySelector('[aria-current="step"]')?.textContent).toContain("编剧");
+  fireEvent.click(await screen.findByText("检查分镜图和视频提示词"));
+  expect(screen.getByLabelText("上传分镜图")).toBeTruthy();
+  expect(send).not.toHaveBeenCalled();
+});

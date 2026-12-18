@@ -210,6 +210,8 @@ export function FilmProductionWorkspace({ projectId, selectedRunId, writingId, i
       && options.storageReady && !options.blockers.length;
     const candidate = run.artifacts.find(a => a.stage !== "postprocess" && a.generation === run.generation && !a.current
       && !a.stale && !a.adoption && a.validation.status === "passed" && a.kind !== "screenplay_candidate");
+    const stopped = run.state === "NEEDS_ATTENTION" || run.state === "PAUSED";
+    const repairStage = candidate?.stage ?? run.currentStage;
     const autoFeedback = <>
       {alerts}
       {mediaError || mediaPending ? <p className={styles.notice} role="status">
@@ -217,10 +219,15 @@ export function FilmProductionWorkspace({ projectId, selectedRunId, writingId, i
         <button type="button" className={styles.textButton} onClick={() => void refresh(true)}>刷新素材状态</button></p> : null}
       {!canGenerate && options && !ready ? <p className={styles.notice}>自动制作暂不可用。已有成果仍可查看。</p> : null}
       {showWorkbench && !ready && <button type="button" className={styles.secondary} onClick={() => setAutoWorkbench(false)}>返回生成进度</button>}
-      {candidate && candidate.stage !== "postprocess" && ["PAUSED", "NEEDS_ATTENTION"].includes(run.state) && !media?.shots.length &&
-        <details className={styles.notice}><summary>检查待采用成果</summary>
-          <FilmStagePanel run={run} selected={stageChosen.current ? stage : candidate.stage} onSelect={chooseStage} busy={disabled || !canGenerate}
+      {stopped && repairStage && repairStage !== "postprocess" &&
+        <details className={styles.notice}><summary>{candidate ? "检查待采用成果" : "检查并修复创作阶段"}</summary>
+          <FilmStagePanel run={run} selected={stageChosen.current ? stage : repairStage} onSelect={chooseStage} busy={disabled || !canGenerate}
             onAccept={acceptArtifact} onEdit={editArtifact} onRework={rework} /></details>}
+      {media && !!media.shots.length && (stopped || view === "shots") &&
+        <details className={styles.notice} open={view === "shots"}><summary>检查分镜图和视频提示词</summary>
+          <FilmShotWorkspace run={run} media={media} busy={disabled || mediaPending || !canGenerate || (!stopped && !ready)}
+            onSave={savePrompt} onRegenerate={regenerate} onDownload={download} onUploadFrame={uploadFrame} onAccept={acceptArtifact} />
+        </details>}
     </>;
     if (!showWorkbench) return <FilmAutoProgress run={run} title={title} media={media} feedback={autoFeedback}
       client={client} submit={submit} busy={disabled} canGenerate={canGenerate}
