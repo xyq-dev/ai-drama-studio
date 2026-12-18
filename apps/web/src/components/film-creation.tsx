@@ -16,6 +16,7 @@ import { workbenchScriptText } from "@ai-drama/domain/script-workbench";
 import { workbenchPlan, workbenchScript } from "../lib/script-workbench-model";
 import { textOf } from "../lib/studio-model";
 import { isEntityId } from "../lib/title-writing-client";
+import { FilmAutoStart } from "./film-auto-start";
 import { CreatorShell } from "./creator-shell";
 import { FilmProductionStartForm, emptyFilmStart } from "./film-production-start";
 import { FilmStageStrip } from "./film-stage-panel";
@@ -139,7 +140,7 @@ export function NewFilm({ existing, initialOptions }: { existing?: Existing; ini
     try {
       if (!retry && readNewFilmRequest()) throw Error("还有待确认的请求，请刷新查看。");
       const request = retry ?? {
-        input: value, creator: !!provider && writing.options?.viewerIsCreator === true,
+        input: value, creator: value.policy.autoVideo === true || (!!provider && writing.options?.viewerIsCreator === true),
         projectKey: crypto.randomUUID(), runKey: crypto.randomUUID(), projectId: existing?.id ?? null,
         writing: onlyText && writing.options ? writingRequest(value, writing.options) : null,
       };
@@ -153,6 +154,11 @@ export function NewFilm({ existing, initialOptions }: { existing?: Existing; ini
         if (existing && (existing.episodeCount !== value.settings.episodeCount || existing.targetEpisodeSeconds !== value.settings.episodeSeconds))
           throw Error("集数与时长需符合原作品的设置。其他规格请新建作品。");
       } else if (!retry && (!options?.enabled || !options.executorReady || !options.storageReady || options.blockers.length)) return;
+      if (!retry && value.policy.autoVideo) {
+        if (!options?.videoGenerationEnabled || !options.autoVideo || options.autoVideo.configVersion !== value.policy.autoConfigVersion)
+          throw Error("自动成片配置有变化，请刷新后重新确认预算。");
+        await film.preflight(value);
+      }
       if (!alive.current) return;
       retainRequest(request);
       job = request; setPending(job); setMissingReceipt(""); sent = true;
@@ -178,14 +184,10 @@ export function NewFilm({ existing, initialOptions }: { existing?: Existing; ini
       } else setError("未收到完整回执。设置已保留，请核实原请求，避免重复创建或扣费。");
     } finally { if (alive.current) { locked.current = false; setBusy(false); } }
   }
-  return <Frame title={existing?.title || "新作品"}>
-    <header className={styles.heading}><div><h1>自动创作</h1>
-      <p className={`${styles.muted} ${styles.pageDescription}`}>{onlyText ? "写下故事想法，生成分集剧本。" : "保存创作设置，生成本集剧本与逐镜制作包。"}</p>
-    </div></header>
-    <FilmStageStrip run={null} selected="synopsis" onSelect={() => {}} />
+  const feedback = <>
     {failure || error || access.reason ? <p className={styles.error} role="alert">{failure || error || access.reason}</p> : null}
     {pending ? <section className={styles.notice} aria-label="请求待核实">
-      <strong>上次启动尚未确认</strong><p>{pending.writing ? `仅编剧 · ${pending.writing.model} · 最多 ${pending.writing.callBudget} 次，费用未知` : "自动制作"}。</p>
+      <strong>上次启动尚未确认</strong><p>{pending.writing ? `仅编剧 · ${pending.writing.model} · 最多 ${pending.writing.callBudget} 次，费用未知` : pending.input.policy.autoVideo ? `自动成片 · 最多 ¥${pending.input.policy.maximumAmount} · ${pending.input.policy.maxCalls} 次` : "自动制作"}。</p>
       {pending.writing && pending.projectId && <button type="button" className={styles.secondary} disabled={busy}
         onClick={() => void reconcile(pending)}>查询上次请求</button>}
       {missingReceipt === pending.runKey && <p role="status">暂未查到回执，请先查看我的作品。</p>}
@@ -193,6 +195,17 @@ export function NewFilm({ existing, initialOptions }: { existing?: Existing; ini
         <button type="button" className={styles.secondary} disabled={busy} onClick={() => void start(pending.input, pending)}>按原请求重试（可能计费）</button>}
       <button type="button" className={styles.textButton} disabled={busy} onClick={() => abandon(pending)}>放弃核实</button>
       <a className={styles.textButton} href="/studio">查看我的作品</a></section> : null}
+  </>;
+  if (hydrated && options?.videoGenerationEnabled && options.autoVideo && (!pending || pending.input.policy.autoVideo)) {
+    return <FilmAutoStart input={input} config={options.autoVideo} options={options} feedback={feedback}
+      busy={busy} pending={!!pending} onChange={update} onStart={start} />;
+  }
+  return <Frame title={existing?.title || "新作品"}>
+    <header className={styles.heading}><div><h1>自动创作</h1>
+      <p className={`${styles.muted} ${styles.pageDescription}`}>{onlyText ? "写下故事想法，生成分集剧本。" : "保存创作设置，生成本集剧本与逐镜制作包。"}</p>
+    </div></header>
+    <FilmStageStrip run={null} selected="synopsis" onSelect={() => {}} />
+    {feedback}
     {writingOnly(options) && !provider && !writing.loading ? <p className={styles.notice}>
       {autoOptionsUnavailable(writing.options) || "当前账号没有可直接使用的编剧服务。"}
       <button type="button" onClick={writing.recheck} className={styles.textButton}>重新检查</button></p> : null}
@@ -254,7 +267,7 @@ export function FilmWritingHistory({ projectId, title, writingId, options, initi
           const saved = await savedScripts(projectId, controller.signal);
           if (controller.signal.aborted) return;
           setScripts(saved);
-          if (!saved.length && writingOnly(options)) {
+          if (!saved.length && (writingOnly(options) || options?.videoGenerationEnabled)) {
             const info = await film.project(projectId, controller.signal);
             if (controller.signal.aborted) return;
             setProject(info);
@@ -272,7 +285,7 @@ export function FilmWritingHistory({ projectId, title, writingId, options, initi
   }, [projectId, writingId, version, options]);
 
   if (loaded && !run && !scripts.length) {
-    return project && writingOnly(options) ? <NewFilm existing={project} initialOptions={options} /> : children;
+    return project && (writingOnly(options) || options?.videoGenerationEnabled) ? <NewFilm existing={project} initialOptions={options} /> : children;
   }
   async function cancel() {
     if (!run || canceling || !window.confirm("停止本次编剧？已完成的内容会保留。")) return;

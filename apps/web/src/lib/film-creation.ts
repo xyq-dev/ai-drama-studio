@@ -91,7 +91,7 @@ export async function submitNewFilm(request: NewFilmRequest, film: FilmProductio
     const plan = episodeCount <= 6 && [60, 90].includes(episodeSeconds)
       ? { episodeCount, targetEpisodeSeconds: episodeSeconds } : {};
     const { body } = await film.studio.write<{ id: string }>({ path: "/projects", idempotencyKey: projectKey,
-      body: { title: suggestTitle(source) || "未命名作品", premise: input.entry === "idea" && source.length <= 4000 ? source : "",
+      body: { title: suggestTitle(source) || (input.policy.autoVideo ? "AI 原创短剧" : "未命名作品"), premise: input.entry === "idea" && source.length <= 4000 ? source : "",
         ...plan, ...(request.creator ? { writingStart: true } : {}) } });
     if (!isEntityId(body?.id)) throw Error("未收到作品编号，请核实原请求。");
     if (!live()) return;

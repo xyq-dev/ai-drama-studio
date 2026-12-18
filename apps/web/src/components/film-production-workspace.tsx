@@ -16,6 +16,8 @@ import { FilmProductionStartForm, emptyFilmStart } from "./film-production-start
 import { FILM_RUN_LABELS, FilmStagePanel, FilmStageStrip } from "./film-stage-panel";
 import { FilmShotWorkspace } from "./film-shot-workspace";
 import { FilmVideoReturns } from "./film-video-returns";
+import { FilmAutoShell } from "./film-auto-shell";
+import { FilmAutoProgress } from "./film-auto-progress";
 import { FilmDelivery } from "./film-delivery";
 import styles from "./film-production.module.css";
 
@@ -28,6 +30,7 @@ const message = (error: unknown) => error instanceof ApiError ? error.detail : e
 export function FilmProductionWorkspace({ projectId, selectedRunId, writingId, initialView = "flow", client = defaultClient }: {
   projectId: string; selectedRunId?: string; writingId?: string; initialView?: string; client?: FilmProductionClient;
 }) {
+  const [autoWorkbench, setAutoWorkbench] = useState(false);
   const [view, setView] = useState<View>(isView(initialView) ? initialView : "flow");
   const [title, setTitle] = useState("制作工作台");
   const [projectVersion, setProjectVersion] = useState<number | undefined>();
@@ -193,6 +196,43 @@ export function FilmProductionWorkspace({ projectId, selectedRunId, writingId, i
   }, [currentView]);
   const pageTitle = showSetup ? "自动创作" : currentView === "flow" ? "创作流程" : currentView === "script" ? "编剧正文" : currentView === "shots" ? "分镜与视频提示词" : currentView === "videos" ? "视频回传" : "成片预览";
 
+  const alerts = <>
+      {readError ? <div className={styles.error} role="alert">{readError}<button type="button" className={styles.textButton} onClick={() => { void refresh(); }}>重新读取</button></div> : null}
+      {actionError ? <div className={styles.error} role="alert">{actionError}</div> : null}
+      {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
+      {pending ? <section className={styles.notice} aria-label="请求待核实"><strong>上次请求的结果尚未确认</strong><p>原请求标识已保留，核实前不会创建新的生成请求。</p><button type="button" className={styles.secondary} disabled={busy} onClick={() => { void submit(pending); }}>{busy ? "正在核实…" : "核实原请求"}</button></section> : null}
+      {run?.blockers.length ? <section className={styles.notice} aria-label="需要处理的问题"><strong>需要处理后继续</strong><ul style={{ marginBottom: 0, paddingLeft: 20 }}>{run.blockers.map((blocker, index) => <li key={`${blocker.code}:${index}`}>{blocker.message}</li>)}</ul></section> : null}
+  </>;
+  if (run?.input.policy.autoVideo && (!writingId || selectedRunId)) {
+    const ready = run.state === "PREVIEW_READY";
+    const showWorkbench = ready || autoWorkbench;
+    const canGenerate = !!options?.enabled && options.executorReady && options.videoGenerationEnabled
+      && options.storageReady && !options.blockers.length;
+    const candidate = run.artifacts.find(a => a.stage !== "postprocess" && a.generation === run.generation && !a.current
+      && !a.stale && !a.adoption && a.validation.status === "passed" && a.kind !== "screenplay_candidate");
+    const autoFeedback = <>
+      {alerts}
+      {mediaError || mediaPending ? <p className={styles.notice} role="status">
+        {mediaError || "正在读取与当前任务一致的媒体版本。"}
+        <button type="button" className={styles.textButton} onClick={() => void refresh(true)}>刷新素材状态</button></p> : null}
+      {!canGenerate && options && !ready ? <p className={styles.notice}>自动制作暂不可用。已有成果仍可查看。</p> : null}
+      {showWorkbench && !ready && <button type="button" className={styles.secondary} onClick={() => setAutoWorkbench(false)}>返回生成进度</button>}
+      {candidate && candidate.stage !== "postprocess" && ["PAUSED", "NEEDS_ATTENTION"].includes(run.state) && !media?.shots.length &&
+        <details className={styles.notice}><summary>检查待采用成果</summary>
+          <FilmStagePanel run={run} selected={stageChosen.current ? stage : candidate.stage} onSelect={chooseStage} busy={disabled || !canGenerate}
+            onAccept={acceptArtifact} onEdit={editArtifact} onRework={rework} /></details>}
+    </>;
+    if (!showWorkbench) return <FilmAutoProgress run={run} title={title} media={media} feedback={autoFeedback}
+      client={client} submit={submit} busy={disabled} canGenerate={canGenerate}
+      onOpen={() => setAutoWorkbench(true)} onRefresh={() => void refresh(true)} />;
+    // auto-workbench
+    return <FilmAutoShell><main className={styles.page} data-testid="film-auto-workbench">
+      {autoFeedback}
+      {media && !mediaPending ? <FilmDelivery run={run} media={media} busy={disabled} canContinue={canGenerate}
+        onAccept={acceptArtifact} onContinue={() => submit(client.actionRequest(run, "resume"))} />
+        : <p role="status">正在读取制作素材…</p>}
+    </main></FilmAutoShell>;
+  }
   const workspace = <CreatorShell navigationMode="top" activePath="/studio" headerContent={<span title={title}>{title}</span>}
     topNavigation={<nav ref={navigation} className={styles.navigation} aria-label="制作导航">{VIEWS.map((item) => <button type="button" key={item.key} disabled={!run && item.key !== "flow"} aria-current={currentView === item.key ? "page" : undefined} onClick={() => changeView(item.key)}>{item.label}</button>)}</nav>}>
     <main className={styles.page} data-testid="film-production-workspace">
@@ -203,11 +243,7 @@ export function FilmProductionWorkspace({ projectId, selectedRunId, writingId, i
           <button type="button" className={styles.secondary} disabled={disabled} onClick={() => { changeStart({ ...emptyFilmStart(), entry: "continue", settings: { ...run.input.settings }, policy: { ...run.input.policy, allowUnpricedCalls: false } }); setShowStart(true); }}>新建接力任务</button>
         </div> : null}
       </header>
-      {readError ? <div className={styles.error} role="alert">{readError}<button type="button" className={styles.textButton} onClick={() => { void refresh(); }}>重新读取</button></div> : null}
-      {actionError ? <div className={styles.error} role="alert">{actionError}</div> : null}
-      {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
-      {pending ? <section className={styles.notice} aria-label="请求待核实"><strong>上次请求的结果尚未确认</strong><p>原请求标识已保留，核实前不会创建新的生成请求。</p><button type="button" className={styles.secondary} disabled={busy} onClick={() => { void submit(pending); }}>{busy ? "正在核实…" : "核实原请求"}</button></section> : null}
-      {run?.blockers.length ? <section className={styles.notice} aria-label="需要处理的问题"><strong>需要处理后继续</strong><ul style={{ marginBottom: 0, paddingLeft: 20 }}>{run.blockers.map((blocker, index) => <li key={`${blocker.code}:${index}`}>{blocker.message}</li>)}</ul></section> : null}
+      {alerts}
       {loading ? <section className={styles.card} aria-label="正在读取制作工作台" aria-busy="true"><div className={styles.skeleton} style={{ width: "40%" }} /><div className={styles.skeleton} /><div className={styles.skeleton} style={{ width: "70%" }} /></section>
         : !runRead ? <section className={styles.card}><div className={styles.empty}><h2>暂时无法读取制作任务</h2><p>尚不能确认这部作品是否已有任务，请重新读取后继续。</p><button type="button" className={styles.secondary} onClick={() => { void refresh(); }}>重新读取任务</button></div></section>
         : showSetup ? <><FilmStageStrip run={null} selected="synopsis" onSelect={() => { /* The stages are a read-only preview until a task exists. */ }} /><FilmProductionStartForm value={start} options={options} sourceRun={run} busy={disabled} onChange={changeStart}

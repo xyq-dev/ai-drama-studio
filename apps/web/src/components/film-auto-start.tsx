@@ -1,0 +1,154 @@
+"use client";
+
+import { useRef, useState, type ReactNode } from "react";
+import { filmProductionStartSchema, type FilmProductionOptions, type FilmProductionStart } from "@ai-drama/contracts";
+import { IDEA_TEMPLATES } from "../lib/beginner-start";
+import { FilmAutoShell, FILM_STEPS, FilmIcon } from "./film-auto-shell";
+import styles from "./film-auto.module.css";
+
+type Config = NonNullable<FilmProductionOptions["autoVideo"]>;
+type Draft = { amount: string; calls: string };
+
+// Build an allow-listed input. Old session drafts can contain hidden sources, models or unpriced consent.
+function payload(input: FilmProductionStart, config: Config, budget: Draft) {
+  const script = input.entry === "script";
+  return filmProductionStartSchema.safeParse({
+    entry: script ? "script" : "idea", idea: script ? "" : input.idea.trim(),
+    ...(script ? { authorScript: input.authorScript } : {}),
+    settings: { episodeCount: 1, episodeSeconds: input.settings.episodeSeconds === 90 ? 90 : 60,
+      aspectRatio: "9:16", style: input.settings.style || "写实电影" },
+    policy: { autoVideo: true, autoConfigVersion: config.configVersion, autoAccept: true, autoPostprocess: true,
+      maximumAmount: budget.amount, maxCalls: Number(budget.calls), allowUnpricedCalls: false, currency: "CNY" },
+  });
+}
+
+export function FilmBudgetFields({ value, onChange, disabled }: { value: Draft; onChange: (value: Draft) => void; disabled: boolean }) {
+  return <div className={styles.budgetFields}>
+    <label>最高费用（元）<input disabled={disabled} inputMode="decimal" maxLength={18} value={value.amount}
+      onChange={e => onChange({ ...value, amount: e.target.value.trim() })} /></label>
+    <label>最多调用（次）<input disabled={disabled} inputMode="numeric" maxLength={4} value={value.calls}
+      onChange={e => onChange({ ...value, calls: e.target.value.trim() })} /></label>
+  </div>;
+}
+
+export function FilmAutoStart({ input, config, options, feedback, busy, pending, onChange, onStart }: {
+  input: FilmProductionStart; config: Config; options: FilmProductionOptions; feedback: ReactNode; busy: boolean; pending: boolean;
+  onChange: (input: FilmProductionStart) => void; onStart: (input: FilmProductionStart) => Promise<void>;
+}) {
+  const [localError, setLocalError] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [rights, setRights] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [budget, setBudget] = useState<Draft>(() => input.policy.autoVideo
+    ? { amount: input.policy.maximumAmount ?? "", calls: String(input.policy.maxCalls) }
+    : { amount: config.maximumAmount, calls: String(config.maxCalls) });
+  const fileInput = useRef<HTMLInputElement>(null);
+  const script = input.entry === "script";
+  const text = script ? input.authorScript ?? "" : input.idea;
+  const ready = options.enabled && options.executorReady && options.storageReady && options.supportedAspectRatios.includes("9:16")
+    && !options.blockers.length && options.entryModes.includes(script ? "script" : "idea");
+  const locked = busy || pending || importing;
+  const max = script ? 120000 : 5000;
+  const update = (patch: Partial<FilmProductionStart>) => {
+    setLocalError("");
+    onChange({ ...input, ...patch });
+  };
+  function inspire() {
+    const index = IDEA_TEMPLATES.findIndex(item => item.idea === text);
+    if (text.trim() && index < 0 && !window.confirm("用示例灵感替换当前想法？")) return;
+    update({ idea: IDEA_TEMPLATES[(index + 1) % IDEA_TEMPLATES.length]!.idea });
+  }
+  async function importText(file?: File) {
+    if (!file || locked) return;
+    if (text && !window.confirm("用文件内容替换当前原稿？")) return;
+    setImporting(true);
+    try {
+      if (!/\.(txt|md)$/i.test(file.name) || file.size > 480_000) throw Error();
+      const content = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+      if (!content.trim() || content.length > 120000 || content.includes("\0")) throw Error();
+      setRights(false);
+      update({ authorScript: content });
+    } catch { setLocalError("请上传不超过 12 万字、非空的 UTF-8 文本文件（.txt 或 .md）。"); }
+    finally { setImporting(false); }
+  }
+  async function start() {
+    if (locked || !ready) return;
+    if (text.length > max) { setLocalError("正文超过字数限制，请缩短后再生成。"); return; }
+    if (script && (!text.trim() || !rights)) { setLocalError("请提供完整剧本，并确认拥有使用权。"); return; }
+    const result = payload(input, config, budget);
+    if (!result.success || !/^\d+$/.test(budget.calls) || Number(budget.amount) <= 0) {
+      setLocalError(result.success || result.error.issues[0]?.path[0] === "policy" ? "请填写有效的正数金额和 1–1000 的整数调用次数。" : "请检查正文和创作设置。");
+      return;
+    }
+    setLocalError("");
+    await onStart(result.data);
+  }
+  return <FilmAutoShell><main className={styles.page} data-testid="film-auto-start">
+    <section className={styles.panel}>
+      <h1>一键生成短剧 <FilmIcon name="sparkle" size={26} /></h1>
+      <p className={styles.intro}>{script ? "使用你的原稿制作单集短剧。" : "不填也能直接生成，AI 会为你原创故事。"}</p>
+      <div className={styles.editor}>
+        <textarea aria-label={script ? "剧本原稿" : "故事灵感"} disabled={locked} value={text}
+          placeholder={script ? "粘贴完整剧本，或选择文本文件…" : "写一句故事灵感，或导入已有剧本…"}
+          onChange={e => update(script ? { authorScript: e.target.value } : { idea: e.target.value })} />
+        <div className={styles.tools}>
+          {options.entryModes.includes("script") && <button type="button" disabled={locked}
+            onClick={() => { setRights(false); update({ entry: script ? "idea" : "script" }); }}>
+            <FilmIcon name="clip" />{script ? "返回想法" : "导入剧本"}</button>}
+          {script ? <><input type="file" ref={fileInput} aria-label="选择剧本文件" hidden accept=".txt,.md" disabled={locked}
+            onChange={e => { void importText(e.target.files?.[0]); e.target.value = ""; }} />
+            <button type="button" disabled={locked} onClick={() => fileInput.current?.click()}>{importing ? "读取中…" : "选择文件"}</button></>
+            : <button type="button" disabled={locked} onClick={inspire}><FilmIcon name="bulb" />给我灵感</button>}
+          <span data-over={text.length > max}>{text.length} / {max}</span>
+        </div>
+      </div>
+      {script && <label className={styles.rights}><input type="checkbox" checked={rights} disabled={locked}
+        onChange={e => { setRights(e.target.checked); setLocalError(""); }} />我有权使用这份剧本制作短剧</label>}
+      <div className={styles.settings}>
+        <label><FilmIcon name="film" /><select disabled={locked} aria-label="单集时长" value={input.settings.episodeSeconds === 90 ? 90 : 60}
+          onChange={e => update({ settings: { ...input.settings, episodeSeconds: Number(e.target.value) } })}>
+          <option value={60}>单集 60 秒</option><option value={90}>单集 90 秒</option></select></label>
+        <span><FilmIcon name="phone" />竖屏 9:16</span>
+        <label><FilmIcon name="clap" /><select disabled={locked} aria-label="画面风格" value={input.settings.style || "写实电影"}
+          onChange={e => update({ settings: { ...input.settings, style: e.target.value } })}>
+          <option value="写实电影">真人电影感</option><option>国风水墨</option><option>清新动漫</option>
+          {input.settings.style && !["写实电影", "国风水墨", "清新动漫"].includes(input.settings.style) && <option>{input.settings.style}</option>}
+        </select></label>
+      </div>
+      <h2>AI 自动完成</h2>
+      <ol className={styles.steps}>{FILM_STEPS.map(([icon, name]) =>
+        <li key={icon}><span className={styles.icon} data-kind={icon}><FilmIcon name={icon} size={26} /></span>{name}</li>)}</ol>
+      <div className={styles.budget}>
+        <span><FilmIcon name="shield" />最多 ¥{budget.amount || "—"} · {budget.calls || "—"} 次，超额前暂停</span>
+        <button type="button" disabled={locked} aria-expanded={editing} onClick={() => setEditing(!editing)}>{editing ? "收起设置" : "预算设置"} 〉</button>
+      </div>
+      {editing && <FilmBudgetFields value={budget} disabled={locked} onChange={next => { setBudget(next); setLocalError(""); }} />}
+      {feedback}
+      {localError && <p className={styles.error} role="alert">{localError}</p>}
+      {!ready && <p className={styles.error} role="alert">{options.blockers.map(b => b.message).join(" ") || "暂时无法自动制作，请刷新后再试。"}</p>}
+      <button type="button" className={styles.primary} disabled={locked || !ready} onClick={() => void start()}>
+        <FilmIcon name="sparkle" size={24} />{busy ? "正在确认…" : "AI 自动生成"}</button>
+      <p className={styles.after}>完成后自动进入工作台，可逐镜修改</p>
+    </section>
+    <Sample />
+  </main></FilmAutoShell>;
+}
+
+function Sample() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [second, setSecond] = useState(false);
+  return <>
+    <button type="button" className={styles.sample} aria-label="查看雨停之前的示例分镜" onClick={() => { setSecond(false); dialog.current?.showModal(); }}>
+      <span className={styles.tag}><FilmIcon name="film" />示例分镜</span>
+      <span className={styles.posterTitle}>雨停之前</span>
+      <span className={styles.caption}>都市悬疑 / 分镜示例</span>
+      <span className={styles.sampleAction}><i><FilmIcon name="play" size={22} /></i><span>查看示例</span></span>
+    </button>
+    <dialog ref={dialog} className={styles.preview} aria-label="雨停之前示例分镜">
+      <img alt={second ? "雨中的女子回眸" : "雨夜车站，一人撑红伞"} src={second ? "/design/auto-film/poster.webp" : "/design/auto-film/station.webp"} />
+      <div><span>雨停之前 · {second ? "2" : "1"}/2</span>
+        <button type="button" onClick={() => setSecond(!second)}>{second ? "上一镜" : "下一镜"}</button>
+        <button type="button" onClick={() => dialog.current?.close()}>关闭</button></div>
+    </dialog>
+  </>;
+}
