@@ -13,6 +13,7 @@ import {
   featureRollbackRequestSchema,
   featureTestRequestSchema,
   type FeatureKey,
+  type FeatureConfigView,
   type FeatureVendor,
 } from "@ai-drama/contracts";
 import { sessionAllowsStaffPermission, type StaffPermission } from "@ai-drama/domain";
@@ -209,6 +210,9 @@ export class FeatureConfigController {
       const key = this.feature(feature);
       const input = featureDraftSaveSchema.safeParse(body);
       if (!input.success || !isActiveFeatureChannel(key, input.data.vendor)) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+      if (input.data.reviewedPreviousImage && (key !== "storyboard" || input.data.secretAction !== "bind_vendor"))
+        throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+      if (input.data.reviewedPreviousImage) assertStaffPermission(session, "probe_models");
       if (input.data.secretAction !== "keep") assertStaffPermission(session, "maintain_model_keys");
       const view = await backend.saveDraft(key, input.data);
       const label = `${FEATURE_LABELS[key]} · ${vendorLabel(input.data.vendor)}`;
@@ -228,6 +232,7 @@ export class FeatureConfigController {
     @Body() body: unknown,
     @Res({ passthrough: true }) response: AdminResponse,
   ) {
+    const background = feature === "storyboard" && headers.prefer === "respond-async";
     return this.send(response, async () => {
       const { auth, backend } = this.configured();
       this.requireOperator(headers, auth, "probe_models");
@@ -239,16 +244,25 @@ export class FeatureConfigController {
         || (key === "storyboard") !== (input.data.imagePriceVersion !== undefined)) {
         throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
       }
-      const result = await backend.testDraft(key, input.data);
-      await noteOperation({
-        action: "测试功能配置",
-        target: `${FEATURE_LABELS[key]} · ${vendorLabel(input.data.vendor)}`,
-        result: result.probe?.ok === false ? "failed" : "success",
-        source: "管理后台 /admin/features",
-        detail: "测试结果已记录。完整密钥未写入。",
+      const run = async (started?: (view: FeatureConfigView) => void) => {
+        const result = started ? await backend.testDraft(key, input.data, started) : await backend.testDraft(key, input.data);
+        await noteOperation({
+          action: "测试功能配置",
+          target: `${FEATURE_LABELS[key]} · ${vendorLabel(input.data.vendor)}`,
+          result: result.probe?.ok === false ? "failed" : "success",
+          source: "管理后台 /admin/features",
+          detail: result.probe?.outcome === "unknown" ? "结果待核实，请核对供应商记录。" : "测试结果已记录。完整密钥未写入。",
+        });
+        return result;
+      };
+      if (!background) return run();
+      // The original promise owns completion and auditing even if the requesting browser disconnects.
+      // Only an atomically persisted 'testing' draft can resolve this response early.
+      return new Promise((resolve, reject) => {
+        void run(view => resolve({ view, probe: { ok: false, outcome: "accepted", message: "正在试生成。" } }))
+          .then(resolve, reject);
       });
-      return result;
-    });
+    }, background ? 202 : 200);
   }
 
   @Post("features/:feature/enable")
@@ -354,11 +368,11 @@ export class FeatureConfigController {
     return session;
   }
 
-  private async send(response: AdminResponse, work: () => unknown | Promise<unknown>): Promise<unknown> {
+  private async send(response: AdminResponse, work: () => unknown | Promise<unknown>, okStatus = 200): Promise<unknown> {
     setAdminResponseHeaders(response);
     try {
       const body = await work();
-      response.status(200);
+      response.status(okStatus);
       return body;
     } catch (cause) {
       if (cause instanceof SiteAuthError || cause instanceof StaffAccessError) {
