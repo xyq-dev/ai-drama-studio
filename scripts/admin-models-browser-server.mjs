@@ -41,9 +41,7 @@ const env = loadApiEnv({
   NODE_ENV: "test", DATABASE_URL: "postgresql://unused:unused@127.0.0.1:1/no_database",
   REDIS_URL: "redis://127.0.0.1:1", S3_ENDPOINT: "http://127.0.0.1:1", S3_REGION: "test", S3_BUCKET: "unused",
   S3_ACCESS_KEY_ID: "unused", S3_SECRET_ACCESS_KEY: "unused", APP_WORKSPACE_ID: "11111111-1111-4111-8111-111111111111",
-  FRAME_GENERATION_ENABLED: "true", REAL_MEDIA_ENABLED: "true",
-  REAL_MEDIA_RECEIPT_KEY: randomBytes(32).toString("base64"),
-  REAL_MEDIA_PRICE_VERSION: "fixture-cny", REAL_MEDIA_MAX_SINGLE_CNY: "2",
+  // Match a fresh site. FF storyboard access must come entirely from the admin UI.
   MODEL_ADMIN_ENABLED: "true",
   MODEL_ADMIN_MASTER_KEY: randomBytes(32).toString("hex"), MODEL_ADMIN_CONFIG_PATH: join(directory, "models.enc"),
   SITE_AUTH_ENABLED: "true", SITE_AUTH_USERNAME: "admin", SITE_AUTH_PUBLIC_ORIGIN: "http://127.0.0.1:3820",
@@ -65,7 +63,7 @@ const featureConfig = await FeatureConfigService.open({
     vendorSecret: async (feature, vendor) =>
       feature === "writing" && vendor === "deepseek" ? backend.vendorSecret(vendor) : null,
   },
-  policy: { ffApiWritingStorageReady: async () => true,
+  policy: { frameContext: frameGate, ffApiWritingStorageReady: async () => true,
     probeBlockReason: (feature, vendor, model, imagePriceCny) => featureProbeBlockReason(feature, vendor, frameGate, model, imagePriceCny) },
   usage: new FeatureUsageStore(join(directory, "feature-usage.json")),
   homeWorkspaceId: env.APP_WORKSPACE_ID,
@@ -113,14 +111,19 @@ const frames = new StudioFrameProvider({
 });
 app.use("/__fixture/activated-frame", async (req, res) => {
   if (req.method !== "POST" || req.headers["x-fixture-run"] !== password) return res.sendStatus(403);
+  const quoteOnly = req.headers["x-fixture-mode"] === "quote";
   try {
     const q = await frames.quote("image", 0);
+    if (quoteOnly) return res.json({ price: q.price });
     let authorized = false;
     const image = await frames.image("一座安静的图书馆", [], randomBytes(16).toString("hex"),
       q.version, async () => { authorized = true; });
     res.json({ model: q.model, provider: q.provider, price: q.price, authorized, mime: image.mimeType,
       width: image.bytes.readUInt32BE(16), height: image.bytes.readUInt32BE(20) });
-  } catch {
+  } catch (error) {
+    if (quoteOnly && ["FRAME_GENERATION_DISABLED", "FRAME_PRICE_EXCEEDED"].includes(error?.code)) {
+      return res.status(409).json({ code: error.code });
+    }
     res.sendStatus(500);
   }
 });

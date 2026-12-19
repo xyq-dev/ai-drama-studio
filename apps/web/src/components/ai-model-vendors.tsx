@@ -70,7 +70,7 @@ function ChannelKeysPanel({ platformAdmin }: { platformAdmin: boolean }) {
   const [client] = useState(() => createAdminModelsClient());
   const deepseek = useChannelView(client.deepseek);
   const [editing, setEditing] = useState(false);
-  const panel = { client, deepseek, onManage: () => setEditing(true), direct: deepseek.view
+  const panel = { client, deepseek, platformAdmin, onManage: () => setEditing(true), direct: deepseek.view
     ? <VendorSettings client={client} view={deepseek.view} onSave={deepseek.setView} />
     : null,
   };

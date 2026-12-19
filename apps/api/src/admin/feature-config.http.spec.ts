@@ -17,6 +17,7 @@ let HASH = "";
 
 function backend() {
   return {
+    setFrameSettings: vi.fn(async () => ({ revision: 3, features: [] })),
     ffApiImage: { view: vi.fn(() => ({})), check: vi.fn(() => ({ status: "listed" })), save: vi.fn(() => ({ keyConfigured: true })), sync: vi.fn(() => ({ status: "listed" })), ensureFresh: vi.fn(() => ({ status: "listed" })) },
     ffApi: { check: vi.fn(() => ({ status: "listed" })), view: vi.fn(() => ({})), save: vi.fn(() => ({ keyConfigured: true })), sync: vi.fn(() => ({ status: "listed" })) },
     skills: vi.fn(async () => ({ revision: 0, skills: [] })),
@@ -98,6 +99,40 @@ describe("feature config HTTP boundary", () => {
     const view = await response.json() as { csrfToken: string; role: string };
     return { cookie, csrf: view.csrfToken, role: view.role };
   }
+
+  it("reserves frame spending policy for platform administrators with same-origin JSON, CSRF and explicit consent", async () => {
+    const auth = await start({ staff: true });
+    const path = "/admin/features/storyboard/settings";
+    const body = { mode: "test", expectedRevision: 2, maxSingleCny: "1.50", confirmCost: true };
+    const put = (headers: Record<string, string>, data: unknown = body) =>
+      request(path, { method: "PUT", headers, body: JSON.stringify(data) });
+    const signIn = async (user: string) => {
+      const session = await login(user);
+      return { origin: ORIGIN, cookie: session.cookie, "content-type": "application/json", "x-csrf-token": session.csrf };
+    };
+    expect((await put({ origin: ORIGIN, "content-type": "application/json" })).status).toBe(401);
+    expect((await put(await signIn("creator-a"))).status).toBe(401);
+    const staff = await signIn("staff");
+    auth.syncStaff("staff", { status: "active", permissions: ["maintain_model_keys", "probe_models", "enable_models"] });
+    expect((await put(staff)).status).toBe(403);
+    const admin = await signIn("admin");
+    expect((await put({ ...admin, origin: "https://other.example" })).status).toBe(403);
+    expect((await put({ ...admin, "x-csrf-token": "" })).status).toBe(403);
+    expect((await put({ ...admin, "content-type": "text/plain" })).status).toBe(415);
+    for (const fields of [{ mode: "production" }, { confirmCost: false }, { mode: "live", confirmCost: false },
+      { expectedRevision: -1 }, { receiptKey: SECRET }, { production: true }, { REAL_MEDIA_ENABLED: true },
+      ...[null, 2, "0", "0.00000000", "-1", "+1", "01", "0.000000001", "1e2", "100000000"].map(maxSingleCny => ({ maxSingleCny }))]) {
+      expect((await put(admin, { ...body, ...fields })).status).toBe(400);
+    }
+    expect(store.setFrameSettings).not.toHaveBeenCalled();
+    const response = await put(admin);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(store.setFrameSettings).toHaveBeenCalledExactlyOnceWith(body);
+    expect((await put(admin, { ...body, mode: "off", confirmCost: false, maxSingleCny: null })).status).toBe(200);
+    expect(store.testDraft).not.toHaveBeenCalled();
+    expect(store.enable).not.toHaveBeenCalled();
+  });
 
   it("protects FF API connection reads, credential changes, and directory requests separately", async () => {
     const auth = await start({ staff: true });

@@ -247,6 +247,7 @@ export class StudioRuntime implements OnModuleDestroy {
               feature === "writing" && vendor === "deepseek" ? adminModels?.vendorSecret(vendor) ?? null : null,
           },
           policy: {
+            frameContext: { env, siteLoginValid },
             readSkillRuns: () => readSkillRuns(pool, workspaceId),
             ffApiWritingStorageReady: () => titleStore.ffApiStorageReady(),
             probeBlockReason: (feature, vendor, model, imagePriceCny) =>

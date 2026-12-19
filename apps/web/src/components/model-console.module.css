@@ -142,6 +142,25 @@
 .dialogBody .charge{border:none;background:#fff7e7;color:#8c5010;font-size:13px}
 
 
+.frameActions{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:68px}
+.frameActions .flat{padding:2px 0;min-height:24px}
+.quoteAmount{margin-left:auto;color:#08745d;font-variant-numeric:tabular-nums;white-space:nowrap}
+.frameSaved{color:#087957}
+.frameModes{padding:0;margin:0;min-width:0;border:0}
+.frameModes legend,.frameLimit label{font-weight:600;padding:0}
+.frameModes>div{display:grid;grid-template-columns:1fr 1.6fr 1.4fr;gap:4px;background:#f3f5fa;border-radius:10px;padding:4px;margin:8px 0}
+.frameModes label{display:grid;place-items:center;position:relative;text-align:center;min-height:38px;font-size:13px;font-weight:550;color:var(--sub);border:1px solid transparent;border-radius:8px}
+.frameModes label[data-selected="true"]{color:var(--blue);border-color:#cbd6ff;background:white;box-shadow:0 1px 3px #1832580e}
+.frameModes label:focus-within{outline:2px solid #6171fc;outline-offset:1px}
+.frameModes label input{position:absolute;inset:0;margin:0;padding:0;border:none;opacity:0;cursor:pointer;height:100%}
+.frameLimit input{font-variant-numeric:tabular-nums}
+.frameLimit input[aria-invalid="true"]{border-color:#bd4d41}
+.frameLimit small{margin-top:6px}
+.frameLimit small[data-warning="true"]{color:#9b4e07}
+.frameInfo{display:flex;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;font-size:12px;color:var(--sub)}
+.dialogBody .frameConfirm{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:1.65;font-weight:400;cursor:pointer;color:var(--text)}
+.frameConfirm input[type="checkbox"]{appearance:auto;accent-color:var(--blue);margin:3px 0 0;width:16px;height:16px;flex:none;cursor:pointer}
+
 @media(max-width:1340px){
   .connections{grid-template-columns:255px minmax(0,1fr);gap:16px}
   .detail{--in:20px}
@@ -233,6 +252,11 @@
   .fbase,.fnote{font-size:12px}
   .dialogBody,.dialog header,.dialog footer{padding:16px}
   .dialog footer{flex-wrap:wrap}
+  .frameActions{min-width:54px}
+  .frameModes label{font-size:12px}
+  .frameLimit input{font-size:16px}
+  .summary:has(.quoteAmount){flex-wrap:wrap;gap:8px 10px;padding:12px}
+  .quoteAmount{font-size:13px}
   .dialog .primary,.dialog .normal{padding-inline:10px}
 }
 @media(max-width:380px){

@@ -7,6 +7,7 @@ import {
   FEATURE_LABELS,
   FEATURE_VENDOR_LABELS,
   ffApiCheckSchema, ffApiConnectionSaveSchema, ffApiSyncSchema,
+  frameSettingsSaveSchema,
   featureDraftSaveSchema,
   featureEnableRequestSchema,
   featureRollbackRequestSchema,
@@ -128,6 +129,29 @@ export class FeatureConfigController {
       const { auth, backend } = this.configured();
       this.requireOperator(headers, auth);
       return backend.view();
+    });
+  }
+
+  @Put("features/storyboard/settings")
+  setFrameSettings(
+    @Headers() headers: RequestHeaders, @Body() body: unknown, @Res({ passthrough: true }) response: AdminResponse,
+  ) {
+    return this.send(response, async () => {
+      const { auth, backend } = this.configured();
+      const session = this.requireOperator(headers, auth);
+      if (!session.isSuperAdmin) throw new FeatureConfigError(403, "FRAME_SETTINGS_FORBIDDEN", "仅平台管理员可修改生图设置。");
+      authorizeJsonWrite(auth, headers);
+      const parsed = frameSettingsSaveSchema.safeParse(body);
+      if (!parsed.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+      const view = await backend.setFrameSettings(parsed.data);
+      const labels = { off: "关闭生图", test: "仅管理员试生成", live: "开放给创作者" };
+      const { mode, maxSingleCny } = parsed.data;
+      await noteOperation({
+        actor: session.username, action: "修改生图设置", target: "FF API 分镜生图", result: "success",
+        source: "管理后台 /admin/features",
+        detail: labels[mode] + (maxSingleCny ? "，每张上限 " + maxSingleCny + " 元" : ""),
+      });
+      return view;
     });
   }
 

@@ -106,6 +106,15 @@ export async function checkFfImages(page, output, evidence) {
   };
   const active = async feature => (await read("features")).features.find(f => f.feature === feature).live;
   const originalWriting = await active("writing");
+  const storyboard = page.locator('[data-feature="storyboard"]');
+  const provider = page.getByLabel("分镜生图渠道", { exact:true });
+  const selected = page.getByLabel("分镜生图模型", { exact:true });
+  const settings = page.getByRole("dialog", { name:"分镜生图设置", exact:true });
+  const openSettings = () => button("生图设置",storyboard).click();
+  const modes = { off:"关闭生图", test:"仅管理员试生成", live:"开放给创作者" };
+  const modeControl = mode => settings.getByRole("radio", { name:modes[mode], exact:true });
+  const cap = settings.getByLabel("单张费用上限（元）", { exact:true });
+  const save = button("保存设置",settings);
   const shots = async name => {
     for (const [device, width, height] of [["mobile",390,844], ["desktop",1440,1000]]) {
       await page.setViewportSize({ width, height });
@@ -119,6 +128,41 @@ export async function checkFfImages(page, output, evidence) {
     }
   };
 
+  async function saveAccess(mode, limit, capture) {
+    const previous = (await read("features")).frameSettings;
+    const before = await status();
+    await modeControl(mode).check();
+    if (mode !== "off") {
+      await cap.fill(limit);
+      assert(await save.isDisabled(), "Paid access requires explicit confirmation");
+      await settings.getByRole("checkbox", {name:"我已了解生图费用",exact:true}).check();
+    }
+    if (capture) await shots(capture);
+    const result = page.waitForResponse(r => r.url().endsWith("/features/storyboard/settings") && r.request().method() === "PUT");
+    await save.click();
+    const response = await result;
+    assert.equal(response.status(),200);
+    await settings.waitFor({ state:"hidden" });
+    const persisted = (await read("features")).frameSettings;
+    assert.deepEqual(persisted, (await response.json()).frameSettings);
+    assert.equal(persisted.mode, mode);
+    assert.equal(persisted.source, "admin");
+    assert(persisted.version > previous.version);
+    if (mode !== "off") {
+      assert.equal(Number(persisted.maxSingleCny), Number(limit));
+      assert.equal(persisted.receiptReady, true);
+    }
+    assert(!Object.keys(persisted).some(k => /key|secret|token/i.test(k)));
+    const after = await status();
+    for (const name of ["generated", "shared", "invalid"]) assert.equal(after[name], before[name]);
+  }
+
+  // A platform administrator can open the dialog before any dedicated image key, trial, or activation.
+  assert.equal((await read("features")).frameSettings.mode,"off");
+  await openSettings();
+  assert(await modeControl("off").isChecked());
+  await button("取消",settings).click();
+  await settings.waitFor({state:"hidden"});
   await page.goto(origin + "/admin/ai-models");
   await button("填入密钥").click();
   const input = dialog.getByLabel("API Key", { exact: true });
@@ -160,6 +204,31 @@ export async function checkFfImages(page, output, evidence) {
   await button("取消",dialog).click();
   assert.deepEqual(await status(), { checks:3, generated:0, shared:0, invalid:0 });
   assert(await button("测试",row(unpriced)).isDisabled());
+  // Follow the disabled probe directly to the settings for this exact channel and model.
+  await button("测试",row(model)).click();
+  const manage = dialog.getByRole("link", { name:"去生图设置", exact:true });
+  await manage.waitFor();
+  assert.equal(await button("确认测试",dialog).count(),0);
+  await shots("frame-blocked");
+  await manage.click();
+  await settings.waitFor();
+  assert.equal(await provider.inputValue(),"ff-api-image");
+  assert.equal(await selected.inputValue(),model);
+  await modeControl("test").check();
+  assert.equal(Number(await cap.inputValue()),1.5);
+  await cap.fill("0");
+  assert.equal(await cap.getAttribute("aria-invalid"),"true");
+  assert(await save.isDisabled());
+  await saveAccess("test","2.00","frame-settings");
+  assert.equal(new URL(page.url()).searchParams.get("settings"),null);
+  await page.reload();
+  await storyboard.getByText("仅试生成",{exact:true}).waitFor();
+  await openSettings();
+  assert(await modeControl("test").isChecked());
+  assert.equal(Number(await cap.inputValue()),2);
+  await button("取消",settings).click();
+  await settings.waitFor({state:"hidden"});
+  await page.goto(origin + "/admin/ai-models");
   await button("测试",row(model)).click();
   await dialog.getByText(singlePrice).waitFor();
   await shots("quote");
@@ -199,11 +268,14 @@ export async function checkFfImages(page, output, evidence) {
   assert.deepEqual(await active("storyboard"),untested);
   assert.deepEqual(await status(), { checks:8, generated:1, shared:0, invalid:0 });
   await dialog.getByRole("link", { name:"用于分镜生图" }).click();
-  const provider = page.getByLabel("分镜生图渠道", { exact:true });
-  const selected = page.getByLabel("分镜生图模型", { exact:true });
   await provider.waitFor();
   assert.equal(await provider.inputValue(),"ff-api-image");
   assert.equal(await selected.inputValue(),model);
+  assert(await button("保存并启用").isDisabled());
+  await openSettings();
+  await page.setViewportSize({width:390,height:844});
+  await saveAccess("live","2.00");
+  assert.deepEqual(await active("storyboard"),untested);
   await button("保存并启用").click();
   await button("确认启用",dialog).click();
   await dialog.waitFor({state:"hidden"});
@@ -212,7 +284,6 @@ export async function checkFfImages(page, output, evidence) {
     r.request().method() === "POST" && r.request().postDataJSON().ifStale === true);
   await page.reload();
   assert((await automatic).ok());
-  const storyboard = page.locator('[data-feature="storyboard"]');
   await storyboard.getByText("已启用",{exact:true}).waitFor();
   await storyboard.getByText(singlePrice).first().waitFor();
   assert(Date.parse((await read("models/ff-api-image")).syncedAt) > 0);
@@ -224,7 +295,7 @@ export async function checkFfImages(page, output, evidence) {
   // The phone's first viewport ends above this control. Capture the scrolled state as well.
   await page.setViewportSize({ width:390, height:844 });
   await storyboard.evaluate(element => element.scrollIntoView({ block:"center", behavior:"instant" }));
-  for (const item of [storyboard.getByText(singlePrice).first(), button("刷新报价",storyboard), button("试生成",storyboard)]) {
+  for (const item of [storyboard.getByText(singlePrice).first(), button("刷新报价",storyboard), button("试生成",storyboard), button("生图设置",storyboard)]) {
     const rect = await item.boundingBox();
     assert(rect && rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= 390 && rect.y + rect.height <= 844);
   }
@@ -276,6 +347,26 @@ export async function checkFfImages(page, output, evidence) {
   assert.deepEqual(await active("writing"),originalWriting);
   await generate();
   assert.deepEqual(await status(), { checks:before.checks + 2, generated:2, shared:2, invalid:0 });
+  // Saved access policy must apply immediately to the previously enabled shared binding as well.
+  const shared = await active("storyboard");
+  for (const [mode, limit, code] of [
+    ["live","1.49","FRAME_PRICE_EXCEEDED"], ["test","2.00","FRAME_GENERATION_DISABLED"],
+    ["off",null,"FRAME_GENERATION_DISABLED"],
+  ]) {
+    await openSettings();
+    await saveAccess(mode,limit);
+    const result = await fetch("http://127.0.0.1:3841/__fixture/activated-frame", {
+      method: "POST", headers: { "x-fixture-run": process.env.ADMIN_MODELS_TEST_PASSWORD, "x-fixture-mode":"quote" },
+    });
+    assert.equal(result.status,409);
+    assert.deepEqual(await result.json(),{code});
+    assert.deepEqual(await active("storyboard"),shared);
+    assert.equal(await button("试生成",storyboard).isDisabled(),mode !== "test");
+  }
+  assert.deepEqual(await active("writing"),originalWriting);
+  assert.equal((await status()).shared,2);
+  evidence.checks.frameSettings = { noEnvironmentFlags:true, catalogShortcut:true, explicitConsent:true,
+    survivesReload:true, trialOnly:true, separateActivation:true, capEnforced:true, offEnforced:true, realCalls:0 };
   evidence.checks.ffImages = { catalogFilter:true, invalidKey:true, priceRequired:true,
     priceRefresh:true, selectionRefresh:true, staleConfirmationBlocked:true, stalePriceCleared:true, automaticRefresh:true,
     canceled:true, separateEnable:true, frameProvider:true, dedicatedAndShared:true, writingUnchanged:true, realCalls:0 };

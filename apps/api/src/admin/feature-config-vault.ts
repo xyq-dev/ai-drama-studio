@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import * as fs from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
-import { ffApiModelIdSchema, ffApiPricingSchema, creatorSkillIdSchema, type CreatorSkillId, FEATURE_KEYS, FEATURE_VENDOR_KEYS, type FeatureDraftStatus, type FeatureKey, type FeatureVendor } from "@ai-drama/contracts";
+import { frameCapSchema, frameSettingsModeSchema, ffApiModelIdSchema, ffApiPricingSchema, creatorSkillIdSchema, type CreatorSkillId, FEATURE_KEYS, FEATURE_VENDOR_KEYS, type FeatureDraftStatus, type FeatureKey, type FeatureVendor } from "@ai-drama/contracts";
 
 /**
  * Encrypted per-feature drafts. Sibling of models.enc, same MODEL_ADMIN_MASTER_KEY.
@@ -58,7 +58,20 @@ const ffApiSchema = z.object({
   && r.pricing.images.every((p) => !p || p.unit === "image")
 ));
 export type FfApiRecord = z.infer<typeof ffApiSchema>;
+// Separate from the shared media archive. A UI change must never rotate the Worker key.
+const frameSettingsSchema = z.object({
+  mode: frameSettingsModeSchema,
+  maxSingleCny: frameCapSchema.nullable(),
+  version: revisionSchema.min(1),
+  production: z.boolean(),
+  receiptKey: z.string().length(44).refine(value => {
+    const bytes = Buffer.from(value, "base64");
+    return bytes.length === 32 && bytes.toString("base64") === value;
+  }),
+}).strict().refine(settings => settings.mode === "off" || settings.maxSingleCny !== null);
+export type FrameSettingsRecord = z.infer<typeof frameSettingsSchema>;
 const documentSchema = z.object({
+  frameSettings: frameSettingsSchema.optional(),
   ffApi: ffApiSchema.optional(),
   ffApiImage: ffApiSchema.optional(),
   revision: revisionSchema,
@@ -100,6 +113,7 @@ export interface FeatureRecord {
   slots: Partial<Record<FeatureVendor, FeatureSlotRecord>>;
 }
 export interface FeatureVaultDocument {
+  frameSettings?: FrameSettingsRecord;
   ffApi?: FfApiRecord;
   ffApiImage?: FfApiRecord;
   skillSwitches?: Partial<Record<CreatorSkillId, boolean>>;

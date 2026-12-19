@@ -1,6 +1,6 @@
 import { skillSettingsViewSchema, skillRunSchema, type CreatorSkillId } from "@ai-drama/contracts";
 import type {
-  FeatureConfigView, FeatureDraftSave, FeatureEnableRequest, FeatureKey, FeatureMutationResult, FeatureRollbackRequest, FeatureTestRequest,
+  FeatureConfigView, FrameSettingsSave, FeatureDraftSave, FeatureEnableRequest, FeatureKey, FeatureMutationResult, FeatureRollbackRequest, FeatureTestRequest,
   UsageRecordView, UsageSummaryView,
 } from "@ai-drama/contracts";
 import { withSession } from "./site-session";
@@ -78,6 +78,7 @@ export function createFeatureConfigClient(fetchImpl?: FetchLike) {
       skillSettingsViewSchema.parse(await request<unknown>(`/skills/${id}`, "PUT", { enabled, expectedRevision })),
     skillRuns: async () => skillRunSchema.array().parse((await request<{ runs: unknown }>("/skills/runs", "GET")).runs),
     view: () => request<FeatureConfigView>("/features", "GET"),
+    saveFrameSettings: (body: FrameSettingsSave) => request<FeatureConfigView>("/features/storyboard/settings", "PUT", body),
     saveDraft: (feature: FeatureKey, body: FeatureDraftSave) => request<FeatureConfigView>(`/features/${feature}/draft`, "PUT", body),
     testDraft: (feature: FeatureKey, body: FeatureTestRequest) => request<FeatureMutationResult>(`/features/${feature}/test`, "POST", body),
     enable: (feature: FeatureKey, body: FeatureEnableRequest) => request<FeatureConfigView>(`/features/${feature}/enable`, "POST", body),
