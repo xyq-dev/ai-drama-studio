@@ -143,7 +143,7 @@ export class StudioFrameProvider implements FrameProvider {
     // Only the enabled storyboard binding can select FF API. A failed vault read must never
     // redirect an operator's request to the environment's legacy DashScope model.
     const image = kind === "image" ? await featureConfig?.readBinding("storyboard").catch(unavailable) : null;
-    if (image) {
+    if (image && featureConfig) {
       if (image.feature !== "storyboard" || image.source !== "enabled" || image.modelUnavailable
         || !isFfImageChannel(image.vendor) || !ffApiKeySchema.safeParse(image.secret).success
         || !ffApiModelIdSchema.safeParse(image.model).success || image.model.includes(image.secret) || /^sk-/i.test(image.model)) return unavailable();
@@ -152,9 +152,16 @@ export class StudioFrameProvider implements FrameProvider {
       key = image.secret;
       model = image.model;
       // Neither the admin display cache nor a previously confirmed quote authorizes a new dispatch.
-      const current = await featureConfig!.currentImageQuote(image.vendor, key, model).catch(() => null);
+      const current = await featureConfig.currentImageQuote(image.vendor, key, model).catch(() => null);
       if (!current || !Number.isSafeInteger(current.version) || current.version < 1)
         return abort("FRAME_PRICE_REQUIRED", "无法核对 FF API 最新生图报价，未发送生成请求。请稍后重新查看报价。");
+      // Switching to another channel while the catalog GET is pending need not
+      // change the original channel's key or directory revision.
+      const active = await featureConfig.readBinding("storyboard").catch(unavailable);
+      if (!active || active.source !== "enabled" || active.modelUnavailable || active.vendor !== image.vendor
+        || active.configVersion !== image.configVersion || active.credentialRef !== image.credentialRef
+        || active.model !== model || active.secret !== key)
+        return abort("FRAME_PRICE_CHANGED", "查价期间分镜配置已变更，未发送生成请求，请重新确认报价。");
       cost = ffImagePrice(current.unitPrice);
       versionId = [image.vendor, image.configVersion, image.credentialRef, FF_IMAGE_SIZE, current.version].join(":");
       url = FF_IMAGE_URL;

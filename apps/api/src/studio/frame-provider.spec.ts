@@ -335,6 +335,19 @@ describe("FF API storyboard binding", () => {
     expect(transport).not.toHaveBeenCalled();
   });
 
+  it("rejects a binding switched while the final FF API price lookup is in flight", async () => {
+    const { provider, transport, binding, readBinding, currentImageQuote, tariff } = ffHarness();
+    const { version } = await provider.quote("image", 0);
+    currentImageQuote.mockImplementationOnce(async () => {
+      readBinding.mockResolvedValue({ ...binding, vendor: "ff-api", configVersion: "image-v2" });
+      return tariff;
+    });
+    const authorize = vi.fn(async () => {});
+    await expect(provider.image("街景", [], "one", version, authorize)).rejects.toMatchObject({ code: "FRAME_PRICE_CHANGED" });
+    expect(authorize).not.toHaveBeenCalled();
+    expect(transport).not.toHaveBeenCalled();
+  });
+
   it.skipIf(noCodec).each(["ff-api-image", "ff-api"])("generates via %s with a final rights check and returns a verified 9:16 frame", async vendor => {
     const { provider, transport, binding } = ffHarness();
     binding.vendor = vendor;
