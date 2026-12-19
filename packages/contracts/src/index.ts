@@ -409,3 +409,4 @@ export type { ProjectLibraryScript } from "./project-library";
 
 export * from "./skill-admin";
 export * from "./film-media";
+export * from "./frame-board";
