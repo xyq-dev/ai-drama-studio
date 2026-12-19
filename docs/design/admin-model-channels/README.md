@@ -1,6 +1,6 @@
 # 红果后台 · AI 大模型
 
-2026-12-19 · [现有画布](https://www.figma.com/design/dboh2Kg4ZNPIgVkY5BxVLv/Hongguo?node-id=262-23241) · [Figma 交互说明](https://www.figma.com/design/dboh2Kg4ZNPIgVkY5BxVLv/Hongguo?node-id=263-61667) · [桌面原型](https://www.figma.com/proto/dboh2Kg4ZNPIgVkY5BxVLv/Hongguo?page-id=99%3A1920&node-id=262-23242&starting-point-node-id=262-23242) · [手机原型](https://www.figma.com/proto/dboh2Kg4ZNPIgVkY5BxVLv/Hongguo?page-id=99%3A1920&node-id=262-48520&starting-point-node-id=262-48520)
+2026-12-20 · [现有画布](https://www.figma.com/design/dboh2Kg4ZNPIgVkY5BxVLv/Hongguo?node-id=262-23241) · [Figma 交互说明](https://www.figma.com/design/dboh2Kg4ZNPIgVkY5BxVLv/Hongguo?node-id=263-61667) · [桌面原型](https://www.figma.com/proto/dboh2Kg4ZNPIgVkY5BxVLv/Hongguo?page-id=99%3A1920&node-id=262-23242&starting-point-node-id=262-23242) · [手机原型](https://www.figma.com/proto/dboh2Kg4ZNPIgVkY5BxVLv/Hongguo?page-id=99%3A1920&node-id=262-48520&starting-point-node-id=262-48520)
 
 平台管理员先到 **渠道与密钥** 添加凭据、读取目录，再到 **功能配置** 选择各项功能使用的模型。检测连接、实际调用、启用配置分开处理，方便判断失败发生在哪一步。进入后台的旧链接仍可用。
 
@@ -71,6 +71,17 @@
 | --- | --- | --- |
 | 从测试窗口进入设置 | [![测试窗口](models-frame-blocked-desktop.png)](models-frame-blocked-desktop.png) | [![手机测试窗口](models-frame-blocked-mobile.png)](models-frame-blocked-mobile.png) |
 | 设置使用范围及费用上限 | [![生图设置](models-frame-settings-desktop.png)](models-frame-settings-desktop.png) | [![手机生图设置](models-frame-settings-mobile.png)](models-frame-settings-mobile.png) |
+
+### 试生成结果与断线恢复
+
+沿用原测试弹窗。测试进行中可关闭，重新打开可查看进度。仅在 FF API 明确返回未扣费的上游失败时提示未扣费。回执不明时提供「查询原结果」，只读取红果保存的测试状态。可用的请求号和北京时间方便核对。核实前拦截再次试生成，核实后仍需单独确认费用。[查看核对规则](../../FF_API_MODEL_SETTINGS.md#查询原测试结果)。
+
+| 模拟场景 | 桌面 1440 × 1000 | 手机 390 × 844 |
+| --- | --- | --- |
+| 上游明确超时 | [![桌面回执](models-probe-timeout-desktop.png)](models-probe-timeout-desktop.png) | [![手机回执](models-probe-timeout-mobile.png)](models-probe-timeout-mobile.png) |
+| 网关 502 无法核实 | [![桌面查询](models-probe-unknown-desktop.png)](models-probe-unknown-desktop.png) | [![手机查询](models-probe-unknown-mobile.png)](models-probe-unknown-mobile.png) |
+
+浏览器验收还会模拟首次响应丢失，检查找回成功结果、关闭重开和只读查询时的生图请求次数。上图使用本地模拟数据，未调取生产记录。
 
 ### 实时报价与确认
 

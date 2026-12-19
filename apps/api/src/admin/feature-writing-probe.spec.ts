@@ -84,7 +84,18 @@ describe("FF API image probe", () => {
     const unknown = await probe({ ...image, vendor: "ff-api" });
     expect(unknown).toMatchObject({ ok: false, outcome: "unknown" });
     expect(JSON.stringify([refused, unknown])).not.toContain(input.apiKey);
-    expect(imageTransport).toHaveBeenCalledTimes(2);
+    const requestId = "8cdaaa35-318b-5056-939d-12c707d923ef";
+    imageTransport.mockResolvedValueOnce({ status: 504, headers: { "X-Request-Id": requestId },
+      bytes: Buffer.from(JSON.stringify({ error: { code: "image_upstream_timeout", message: input.apiKey } })) });
+    const timeout = await probe(image);
+    expect(timeout).toMatchObject({ ok: false, outcome: "failed", message: expect.stringContaining("未扣费"),
+      providerRequestId: requestId, cost: { status: "present", currency: "CNY", amount: "0" } });
+    expect(JSON.stringify(timeout)).not.toContain(input.apiKey);
+    imageTransport.mockResolvedValueOnce({ status: 504, headers: {}, bytes: Buffer.from("<html>timeout</html>") });
+    const gateway = await probe(image);
+    expect(gateway).toMatchObject({ ok: false, outcome: "unknown", message: expect.stringContaining("可能已计费") });
+    expect(gateway.cost).toBeUndefined();
+    expect(imageTransport).toHaveBeenCalledTimes(4);
     expect(chatTransport).not.toHaveBeenCalled();
   });
 });

@@ -121,6 +121,8 @@ const featureKeySchema = z.enum(FEATURE_KEYS);
 const vendorSchema = z.enum(FEATURE_VENDOR_KEYS);
 
 export const featureDraftSaveSchema = z.object({
+  /** Only for an explicit new image draft after an unresolved paid attempt. */
+  reviewedPreviousImage: z.literal(true).optional(),
   expectedRevision: revision,
   vendor: vendorSchema,
   model: ffApiModelIdSchema,
@@ -166,6 +168,9 @@ export type FeatureProbeOutcome = "unknown" | "accepted" | "timeout" | "failed";
 
 export interface FeatureSlotView {
   vendor: FeatureVendor;
+  /** Opaque handle for one bound image draft. It is neither a credential nor an activation token. */
+  imageDraftId?: string;
+  imageTestAt?: string;
   /** FF directory refresh uses the channel revision, not the feature configuration revision. */
   ffRevision?: number;
   ffStatus?: FfApiConnectionView["status"];

@@ -299,15 +299,16 @@ function GatewayPanel({ client, channel, connection, bindings, editing, setEditi
             const bound = imageQuote(matching);
             const priced = quote && quote.unit_price === bound?.unit_price && quote.version === bound.version;
             const tested = available && slot?.model === entry.id && slot.draftStatus === "passed" && !slot.vendorKeyChanged;
-            const status = image && !quote ? "未获取报价" : tested ? "已验证" : image ? "已获取报价" : "待验证";
+            const running = image && slot?.draftStatus === "testing" && !!slot.imageDraftId;
+            const status = running && slot.model === entry.id ? "测试中" : image && !quote ? "未获取报价" : tested ? "已验证" : image ? "已获取报价" : "待验证";
             return <div className={s.mrow} key={entry.id} data-model={entry.id}>
               <div><b>{entry.id}</b>{quote && <small className={s.imagePrice}>{perImage(quote.unit_price)}</small>}</div>
               <span>{image ? "文生图" : "编剧"}</span>
               <StateBadge label={status} tone={status === "未获取报价" ? "warn" : tested ? "good" : image ? "ready" : "idle"} />
               <div className={s.modelActions}>
-                <button type="button" className={s.flat} disabled={!available || !bindings.view || (image && !priced)}
+                <button type="button" className={s.flat} disabled={!bindings.view || (running ? slot.model !== entry.id : !available || (image && !priced))}
                   onClick={() => bindings.view && setProbe({ view: bindings.view, model: entry.id, vendor: channel, image })}>
-                  <BoardIcon name="play" size={12} /> 测试
+                  <BoardIcon name="play" size={12} /> {running && slot.model === entry.id ? "查看进度" : "测试"}
                 </button>
                 {available && <a className={s.flat} href={modelLink(channel, entry.id, image)}>选用</a>}
               </div>

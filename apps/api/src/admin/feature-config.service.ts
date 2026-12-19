@@ -84,6 +84,7 @@ export interface FeatureProbeInput {
 }
 
 export interface FeatureProbeResult {
+  providerRequestId?: string;
   ok: boolean;
   staleBeforeDispatch?: boolean;
   outcome?: FeatureProbeOutcome;
@@ -164,6 +165,13 @@ export class FeatureConfigService {
   readonly ffApi: FfApiConnectionService;
   readonly ffApiImage: FfApiConnectionService;
   private readonly inflight = new Map<string, { request: FeatureTestRequest; promise: Promise<FeatureMutationResult> }>();
+  // Includes the FF time limit plus local decoding. A restarted process cannot
+  // infer billing from an interrupted probe, even after this deadline.
+  private abandoned(slot: FeatureSlotRecord, vendor: FeatureVendor): boolean {
+    return slot.draftStatus === "testing" && !this.inflight.has("storyboard:" + vendor)
+      && (!slot.updatedAt || this.now().getTime() - Date.parse(slot.updatedAt) >= 10 * 60_000);
+  }
+
   private readonly productionFlights = new Map<string, Promise<{ ok: boolean; message: string; configVersion: string; vendor: string; model: string; credentialRef: string }>>();
 
   constructor(
@@ -291,8 +299,21 @@ export class FeatureConfigService {
     const retained = new Set((await this.usage.read()).locks.map((item) => item.credentialRef));
     const doc = await this.vault.update((current) => {
       const slot = this.slot(current, feature, body.vendor);
-      const secret = body.secretAction === "replace" ? body.apiKey : boundSecret;
-      if (body.secretAction === "replace" || body.secretAction === "bind_vendor") {
+      if (feature === "storyboard") {
+        const abandoned = this.abandoned(slot, body.vendor);
+        if (slot.draftStatus === "testing" && !abandoned) {
+          throw new FeatureConfigError(409, "FEATURE_IMAGE_RUNNING", "已有生图测试正在处理，请先查询原结果。");
+        }
+        if ((abandoned || ["unknown", "timeout", "accepted"].includes(slot.draftStatus))
+          && !(body.reviewedPreviousImage && body.secretAction === "bind_vendor")) {
+          throw new FeatureConfigError(409, "FEATURE_IMAGE_REVIEW_REQUIRED", "上次生图费用待核实，请先核对 FF API 调用记录。");
+        }
+      }
+      // Reusing a credential on a different image model must not reuse the old draft identity.
+      const rebind = feature === "storyboard" && body.secretAction === "keep" && slot.model !== body.model
+        && slot.credentialRef ? current.credentials[slot.credentialRef] : undefined;
+      const secret = body.secretAction === "replace" ? body.apiKey : rebind ?? boundSecret;
+      if (body.secretAction === "replace" || body.secretAction === "bind_vendor" || rebind) {
         const ref = id("fc");
         current.credentials[ref] = secret!;
         slot.credentialRef = ref;
@@ -315,7 +336,8 @@ export class FeatureConfigService {
     return this.toView(doc);
   }
 
-  async testDraft(feature: FeatureKey, body: FeatureTestRequest): Promise<FeatureMutationResult> {
+  async testDraft(feature: FeatureKey, body: FeatureTestRequest,
+    onStarted?: (view: FeatureConfigView) => void): Promise<FeatureMutationResult> {
     requireFeatureChannel(feature, body.vendor);
     if (body.confirmCost !== true) throw new FeatureConfigError(400, "FEATURE_TEST_UNCONFIRMED", "还没有确认测试费用，没有发起调用。");
     const key = `${feature}:${body.vendor}`;
@@ -327,7 +349,7 @@ export class FeatureConfigService {
       }
       return current.promise;
     }
-    const promise = this.runTest(feature, body).finally(() => {
+    const promise = this.runTest(feature, body, onStarted).finally(() => {
       if (this.inflight.get(key)?.promise === promise) this.inflight.delete(key);
     });
     this.inflight.set(key, { request: body, promise });
@@ -597,7 +619,8 @@ export class FeatureConfigService {
     return toUsageView(row);
   }
 
-  private async runTest(feature: FeatureKey, body: FeatureTestRequest): Promise<FeatureMutationResult> {
+  private async runTest(feature: FeatureKey, body: FeatureTestRequest,
+    onStarted?: (view: FeatureConfigView) => void): Promise<FeatureMutationResult> {
     const before = await this.vault.read();
     if (before.revision !== body.expectedRevision) throw new FeatureConfigError(409, "ADMIN_CONFIG_CONFLICT", "配置已更新，请重新读取后再测试。");
     const slot = before.features[feature].slots[body.vendor] ?? emptySlot();
@@ -607,13 +630,17 @@ export class FeatureConfigService {
     const secret = before.credentials[slot.credentialRef];
     if (!secret) throw new FeatureConfigError(409, "FEATURE_DRAFT_INCOMPLETE", "草稿密钥不可用，没有发起调用。");
     if (slot.draftStatus === "testing") throw new FeatureConfigError(409, "FEATURE_TEST_STALE", "已发起检测，请核对原检测结果。");
+    if (feature === "storyboard" && ["unknown", "timeout", "accepted"].includes(slot.draftStatus))
+      throw new FeatureConfigError(409, "FEATURE_IMAGE_REVIEW_REQUIRED", "上次生图费用待核实，请先核对 FF API 调用记录。");
+    if (feature === "storyboard" && slot.draftStatus !== "saved")
+      throw new FeatureConfigError(409, "FEATURE_TEST_STALE", "请先核对原测试结果。");
     const imagePriceCny = feature === "storyboard"
       ? await this.verifyImagePrice(body.vendor, slot.model, secret, before, body)
       : undefined;
     const blocked = this.blockReason(before, feature, body.vendor, slot.model, imagePriceCny);
     if (blocked) throw new FeatureConfigError(feature === "storyboard" ? 409 : 503, "FEATURE_PROBE_REFUSED", blocked);
     const vendorRequestId = `probe_${randomUUID()}`;
-    await this.vault.update((current) => {
+    const started = await this.vault.update((current) => {
       const fresh = this.slot(current, feature, body.vendor);
       fresh.draftStatus = "testing";
       fresh.testToken = vendorRequestId;
@@ -621,8 +648,11 @@ export class FeatureConfigService {
       fresh.failureMessage = null;
       fresh.updatedAt = this.now().toISOString();
     }, body.expectedRevision);
+    // Only acknowledge the POST once the compare-and-swap and all preflight checks have passed.
+    // A lost HTTP response must not abort this one in-process call or start a second one.
+    if (feature === "storyboard" && onStarted) onStarted(await this.toView(started));
     const finger = this.fingerprint(feature, body.vendor, slot.model, slot.credentialRef);
-    const result = await this.callProbe({
+    let result = await this.callProbe({
       ...(imagePriceCny && { imagePriceCny, checkFrameSettings: async () => {
         const current = await this.vault.read();
         const pending = current.features.storyboard.slots[body.vendor];
@@ -634,27 +664,35 @@ export class FeatureConfigService {
       } }),
       feature, vendor: body.vendor, model: slot.model, apiKey: secret, vendorRequestId, kind: "admin_test",
     }, secret);
-    const message = publicMessage(result.message, secret, result.ok);
     // The provider has answered even if a later save makes its receipt stale.
-    await this.writeUsage({
-      kind: "admin_test",
-      workspaceId: "admin-test",
-      projectId: null,
-      projectLabel: "管理员测试",
-      episodeId: null,
-      episodeLabel: "不计入分集",
-      taskId: vendorRequestId,
-      actorId: "operator",
-      feature,
-      vendor: body.vendor,
-      model: slot.model,
-      configVersion: null,
-      credentialRef: slot.credentialRef,
-      result: result.ok ? "succeeded" : result.outcome === "unknown" ? "unknown" : "failed",
-      usage: normalizeUsage(result.usage),
-      cost: normalizeCost(result.cost),
-      vendorRequestId,
-    }, [secret]);
+    try {
+      await this.writeUsage({
+        kind: "admin_test",
+        workspaceId: "admin-test",
+        projectId: null,
+        projectLabel: "管理员测试",
+        episodeId: null,
+        episodeLabel: "不计入分集",
+        taskId: vendorRequestId,
+        actorId: "operator",
+        feature,
+        vendor: body.vendor,
+        model: slot.model,
+        configVersion: null,
+        credentialRef: slot.credentialRef,
+        result: result.ok ? "succeeded" : result.outcome === "unknown" ? "unknown" : "failed",
+        usage: normalizeUsage(result.usage),
+        cost: normalizeCost(result.cost),
+        vendorRequestId: result.providerRequestId ?? vendorRequestId,
+      }, [secret], started.features[feature].slots[body.vendor]?.updatedAt ?? undefined);
+    } catch (error) {
+      if (feature !== "storyboard") throw error;
+      // Never leave a successful-but-unrecorded paid test enabled, or unlock an automatic retry.
+      result = { ok: false, outcome: "unknown", providerRequestId: result.providerRequestId,
+        message: "测试记录保存失败，费用待核实。请核对 FF API 调用记录，勿重复提交。" };
+    }
+    const detail = result.providerRequestId && !result.ok ? result.message + " 请求号 " + result.providerRequestId : result.message;
+    const message = publicMessage(detail, secret, result.ok);
     let view: FeatureConfigView;
     try {
       const keyChanged = slot.boundVendor && secret !== await this.vendorSecret(feature, body.vendor, before);
@@ -670,7 +708,11 @@ export class FeatureConfigService {
         }
         fresh.testedFingerprint = finger;
         fresh.updatedAt = this.now().toISOString();
-        if (result.ok) {
+        if (result.staleBeforeDispatch) {
+          fresh.testedFingerprint = fresh.testToken = null;
+          fresh.draftStatus = "saved";
+          fresh.failureMessage = message;
+        } else if (result.ok) {
           fresh.draftStatus = "passed";
           fresh.testToken = id("tt");
           fresh.failureMessage = null;
@@ -702,6 +744,8 @@ export class FeatureConfigService {
       if (error instanceof FeatureConfigError) {
         return { ok: false, message: publicMessage(error.message, secret, false), usage: { status: "unknown" }, cost: { status: "unknown" } };
       }
+      if (input.feature === "storyboard") return { ok: false, outcome: "unknown",
+        message: "试生成结果待核实，请核对 FF API 调用记录，勿重复提交。" };
       return { ok: false, message: publicMessage(undefined, secret, false), usage: { status: "unknown" }, cost: { status: "unknown" } };
     }
   }
@@ -745,8 +789,8 @@ export class FeatureConfigService {
     return doc.credentials[lock.credentialRef] ?? null;
   }
 
-  private async writeUsage(input: Omit<StoredUsage, "id" | "attempt" | "startedAt" | "finishedAt" | "vendorLabel" | "modelLabel">, secrets: string[]): Promise<void> {
-    const startedAt = this.now().toISOString();
+  private async writeUsage(input: Omit<StoredUsage, "id" | "attempt" | "startedAt" | "finishedAt" | "vendorLabel" | "modelLabel">, secrets: string[], began?: string): Promise<void> {
+    const finishedAt = this.now().toISOString();
     await this.usage.update((doc) => {
       if (doc.records.some((item) => item.vendorRequestId === input.vendorRequestId)) return;
       const attempt = doc.records.filter((item) => item.workspaceId === input.workspaceId && item.taskId === input.taskId && item.feature === input.feature).length + 1;
@@ -756,8 +800,8 @@ export class FeatureConfigService {
         modelLabel: featureModelLabel(input.model, input.vendor),
         id: randomUUID(),
         attempt,
-        startedAt,
-        finishedAt: startedAt,
+        startedAt: began ?? finishedAt,
+        finishedAt,
       });
     }, secrets);
   }
@@ -1006,6 +1050,15 @@ export class FeatureConfigService {
         slot.ffStatus = connection?.status ?? "not_synced";
         slot.ffSyncedAt = connection?.syncedAt ?? null;
         slot.ffMessage = connection?.message ?? null;
+      }
+      if (feature === "storyboard" && saved.credentialRef) {
+        // A fresh bind always gets a new random credential reference. Never expose that reference.
+        slot.imageDraftId = createHash("sha256").update("image-draft/" + saved.credentialRef).digest("hex").slice(0, 32);
+        if (saved.updatedAt && !["blank", "saved"].includes(saved.draftStatus)) slot.imageTestAt = saved.updatedAt;
+        if (this.abandoned(saved, capability.vendor)) {
+          slot.draftStatus = "unknown";
+          slot.failureMessage = "测试中断，费用待核实。请核对 FF API 调用记录，勿重复提交。";
+        }
       }
       slot.probeBlockReason = this.blockReason(doc, feature, capability.vendor);
       const key = saved.credentialRef ? doc.credentials[saved.credentialRef] : null;

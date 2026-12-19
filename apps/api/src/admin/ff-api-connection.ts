@@ -98,6 +98,13 @@ function reconcile(doc: FeatureVaultDocument, vendor: FfImageChannel, record: Ff
     const slot = state.slots[vendor];
     if (!slot || (!rotated && slot.model && models.includes(slot.model))) continue;
     if (rotated) slot.credentialRef = null;
+    if (feature === "storyboard" && ["testing", "unknown", "timeout", "accepted"].includes(slot.draftStatus)) {
+      // Losing a model or rotating a key invalidates activation, not a potential charge.
+      slot.testedFingerprint = slot.testToken = null;
+      slot.draftStatus = "unknown";
+      slot.failureMessage ??= "测试期间渠道有变更，费用待核实。请核对 FF API 调用记录。";
+      continue;
+    }
     slot.testedFingerprint = slot.testToken = slot.failureMessage = null;
     slot.draftStatus = slot.credentialRef ? "saved" : "blank";
   }

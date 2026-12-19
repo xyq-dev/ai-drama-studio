@@ -14,7 +14,7 @@ import { z } from "zod";
 import type { FeatureConfigService } from "../admin/feature-config.service";
 import type { FrameSettingsRecord } from "../admin/feature-config-vault";
 import type { ApiEnv } from "../config/env";
-import { FF_IMAGE_SIZE, FF_IMAGE_URL, generateFfImage } from "./ff-image-transport";
+import { FF_IMAGE_SIZE, FF_IMAGE_URL, FfImageError, generateFfImage } from "./ff-image-transport";
 
 export type FrameReference = {
   mimeType: "image/jpeg" | "image/png";
@@ -309,8 +309,12 @@ export class StudioFrameProvider implements FrameProvider {
         apiKey: selection.key, model: selection.quote.model, prompt, idempotencyKey: id, authorize: () => authorize(selection.recheck),
         transport: this.deps.transport,
       });
-      const bytes = await materializeFfFrame(image.bytes, this.deps.env.FILM_MEDIA_WORK_DIR);
-      return { mimeType: "image/png", bytes, requestId: image.requestId };
+      try {
+        const bytes = await materializeFfFrame(image.bytes, this.deps.env.FILM_MEDIA_WORK_DIR);
+        return { mimeType: "image/png", bytes, requestId: image.requestId };
+      } catch {
+        throw new FfImageError("processing", z.string().uuid().safeParse(image.requestId).data);
+      }
     }
     const result = await this.send(selection, id, {
       model: selection.quote.model,

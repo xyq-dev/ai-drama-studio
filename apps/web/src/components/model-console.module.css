@@ -133,6 +133,8 @@
 .dialogBody{display:grid;gap:16px;padding:22px 24px;overflow-wrap:anywhere}
 .dialogBody>p{font-size:14px;line-height:1.7;color:#53637e}
 .dialogBody>label{font-weight:560}
+.dialogBody .probeId{padding:10px 12px;border-radius:9px;background:#f5f7fc}
+.probeId code{display:block;margin-top:4px;font-size:12px;color:var(--text);user-select:all;overflow-wrap:anywhere}
 .dialogBody input{margin-top:8px}
 .summary,.choice,.dialogBody .charge{padding:14px 16px;border:1px solid var(--stroke);border-radius:11px;background:#f9faff}
 .summary,.choice{display:flex;gap:14px;align-items:center}

@@ -398,3 +398,76 @@ it("on a revision conflict retains inputs, hides private errors and reloads with
   await screen.findByText("功能未启用");
   expect(calls).toHaveLength(1);
 });
+
+it("resumes an in-flight image test with a read only and does not accept another draft's passing token", async () => {
+  const view = configured("test");
+  const current = view.features[1]!.slots[0]!;
+  Object.assign(current, { draftStatus: "testing", imageDraftId: "a".repeat(32) });
+  const changed = structuredClone(view);
+  Object.assign(changed.features[1]!.slots[0]!, { draftStatus: "passed", imageDraftId: "b".repeat(32), testToken: token });
+  const calls = fixture(changed, () => { throw Error("unexpected write"); });
+  const publish = vi.fn();
+  render(<ModelProbeDialog choice={{ vendor: "ff-api-image", model, image: true, view }}
+    onView={publish} onClose={() => {}} />);
+  await screen.findByText(/原测试的模型或草稿已变更/);
+  expect(screen.queryByText(/测试已通过/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "确认测试" })).toBeNull();
+  expect(publish).not.toHaveBeenCalled();
+  expect(calls).toHaveLength(0);
+});
+
+it("requires separate review for an uncertain image, never replays a POST on status lookup", async () => {
+  const view = configured("test");
+  Object.assign(view.features[1]!.slots[0]!, { draftStatus: "unknown", imageDraftId: "a".repeat(32),
+    failureMessage: "测试费用待核实" });
+  const calls = fixture(view, () => { throw Error("unexpected write"); });
+  const publish = vi.fn();
+  render(<ModelProbeDialog choice={{ vendor: "ff-api-image", model, image: true, view }}
+    onView={publish} onClose={() => {}} />);
+  expect((screen.getByRole("button", { name: "确认测试" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "查询原结果" }));
+  await screen.findByText(/仅查询红果已保存/);
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(calls).toHaveLength(0);
+  expect(screen.queryByRole("button", { name: "确认测试" })).toBeNull();
+});
+
+it("starts a new billable attempt only after explicit review, confirmation and a new draft", async () => {
+  const view = configured("test");
+  const slot = view.features[1]!.slots[0]!;
+  Object.assign(slot, { draftStatus: "unknown", imageDraftId: "a".repeat(32) });
+  const calls = fixture(view, ({path}) => {
+    view.revision++;
+    if (path.endsWith("/draft")) {
+      Object.assign(slot, { draftStatus: "saved", imageDraftId: "b".repeat(32) });
+      return Response.json(view);
+    }
+    Object.assign(slot, { draftStatus: "passed", testToken: token });
+    throw new Error("lost acknowledgement");
+  });
+  render(<ModelProbeDialog choice={{ vendor: "ff-api-image", model, image: true, view }}
+    onView={() => {}} onClose={() => {}} />);
+  fireEvent.click(screen.getByRole("checkbox"));
+  expect(calls).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "确认测试" }));
+  await screen.findByText(/测试已通过/);
+  expect(calls.map(c => c.method)).toEqual(["PUT", "POST"]);
+  expect(calls[0]!.body.reviewedPreviousImage).toBe(true);
+  expect(calls[1]!.body.confirmCost).toBe(true);
+});
+
+it("refreshes the parent when settings prevent dispatch of an accepted test", async () => {
+  const view = configured("test");
+  Object.assign(view.features[1]!.slots[0]!, { draftStatus: "testing", imageDraftId: "a".repeat(32) });
+  const stopped = structuredClone(view);
+  stopped.revision++;
+  stopped.frameSettings!.mode = "off";
+  Object.assign(stopped.features[1]!.slots[0]!, { draftStatus: "saved", failureMessage: "生图设置已改变，未发送测试。" });
+  const calls = fixture(stopped, () => { throw Error("unexpected write"); });
+  const publish = vi.fn();
+  render(<ModelProbeDialog choice={{ vendor: "ff-api-image", model, image: true, view }}
+    onView={publish} onClose={() => {}} />);
+  await screen.findByText(/未发送测试/);
+  expect(publish).toHaveBeenCalledExactlyOnceWith(stopped);
+  expect(calls).toHaveLength(0);
+});

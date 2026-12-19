@@ -1,5 +1,5 @@
 // Isolated upstream for the real login → Next → Nest → encrypted vault acceptance test.
-// Browser requests are not intercepted and the test never reads a provider credential.
+// No fabricated browser receipts. One response is dropped after the real local API accepts it.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
@@ -40,6 +40,7 @@ export function imageFixture(sharedKey) {
   }));
   items[0].pricing = pricing;
   let dedicated = pricing;
+  let nextFailure;
   const stats = { checks: 0, generated: 0, shared: 0, invalid: 0 };
   const seen = new Set();
   return {
@@ -66,6 +67,13 @@ export function imageFixture(sharedKey) {
       seen.add(key);
       if (auth === "Bearer " + sharedKey) stats.shared++;
       else stats.generated++;
+      const failure = nextFailure;
+      nextFailure = undefined;
+      if (failure === "timeout") return {
+        status: 504, headers: { "x-request-id": randomUUID(), "content-type": "application/json" },
+        bytes: Buffer.from(JSON.stringify({ error: { code: "image_upstream_timeout", message: "fixture-only-message" } })),
+      };
+      if (failure === "gateway") return { status: 502, headers: {}, bytes: Buffer.from("Bad Gateway") };
       return { status: 200, headers: { "x-request-id": randomUUID() },
         bytes: Buffer.from(JSON.stringify({ created: 1, data: [{ b64_json: png().toString("base64") }] })) };
     },
@@ -78,6 +86,7 @@ export function imageFixture(sharedKey) {
           case "reprice": dedicated = { ...pricing, version: 5, unit_price: "1.75" }; break;
           case "offline": dedicated = null; break;
           case "restore": dedicated = { ...pricing, version: 6 }; break;
+          case "timeout": case "gateway": nextFailure = req.headers["x-fixture-mode"]; break;
           case "expire": {
             // Age only the local fixture cache, without waiting a full TTL in the browser suite.
             const snapshot = await vault.read();
@@ -263,7 +272,21 @@ export async function checkFfImages(page, output, evidence) {
   assert.deepEqual(await status(), { checks:7, generated:0, shared:0, invalid:0 });
   await button("测试",row(model)).click();
   await dialog.getByText(singlePrice).waitFor();
+  const featuresUrl = origin + "/api/v1/admin/features";
+  const testUrl = featuresUrl + "/storyboard/test";
+  const isRead = r => r.url() === featuresUrl && r.request().method() === "GET";
+  // Simulate losing the initial acknowledgement. Forward this POST exactly once, then
+  // discard the response. Recovery must read the same draft through Next and Nest.
+  let droppedStatus;
+  await page.route(testUrl, async route => {
+    const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
+    droppedStatus = response.status();
+    await route.abort("connectionreset");
+  }, { times: 1 });
+  const recovered = page.waitForResponse(r => droppedStatus !== undefined && isRead(r));
   await button("确认测试",dialog).click();
+  assert.equal((await recovered).status(),200);
+  assert.equal(droppedStatus,202);
   await dialog.getByRole("link", { name:"用于分镜生图" }).waitFor();
   assert.deepEqual(await active("storyboard"),untested);
   assert.deepEqual(await status(), { checks:8, generated:1, shared:0, invalid:0 });
@@ -365,6 +388,58 @@ export async function checkFfImages(page, output, evidence) {
   }
   assert.deepEqual(await active("writing"),originalWriting);
   assert.equal((await status()).shared,2);
+  // Only a native FF timeout with a trusted receipt proves a release. A bare
+  // intermediary error must stay uncertain and must not offer a blind retry.
+  await openSettings();
+  await saveAccess("test","2.00");
+  const failProbe = async (mode, expected, calls) => {
+    await changeDirectory(mode);
+    await button("试生成",storyboard).click();
+    const accepted = page.waitForResponse(r => r.url() === testUrl && r.request().method() === "POST");
+    await button("确认测试",dialog).click();
+    assert.equal((await accepted).status(),202);
+    await dialog.getByText(expected).first().waitFor();
+    assert.equal(await dialog.getByText(/fixture-only-message|Bad Gateway/).count(),0);
+    assert.equal(await button("确认测试",dialog).count(),0);
+    assert.equal((await status()).shared,calls);
+    assert.deepEqual(await active("storyboard"),shared);
+  };
+  await failProbe("timeout",/未扣费|不扣费/,3);
+  assert.match(await dialog.innerText(),/超时/);
+  await shots("probe-timeout");
+  await button("关闭",dialog).last().click();
+  await failProbe("gateway",/可能已计费|待核实|未确认/,4);
+  const lookup = button("查询原结果",dialog);
+  await lookup.waitFor();
+  assert.doesNotMatch(await dialog.innerText(),/未扣费|不扣费/);
+  await shots("probe-unknown");
+  const beforeLookup = await status();
+  const writes = [];
+  const recordWrite = req => {
+    if (req.url().startsWith(featuresUrl) && req.method() !== "GET") writes.push(req.method());
+  };
+  page.on("request",recordWrite);
+  const reread = page.waitForResponse(isRead);
+  await lookup.click();
+  assert.equal((await reread).status(),200);
+  await button("关闭",dialog).last().click();
+  await button("试生成",storyboard).click();
+  const confirm = button("确认测试",dialog);
+  const acknowledge = dialog.getByRole("checkbox");
+  assert(await confirm.isDisabled());
+  assert(!(await acknowledge.isChecked()));
+  await acknowledge.check();
+  assert(await confirm.isEnabled());
+  await button("关闭",dialog).first().click();
+  page.off("request",recordWrite);
+  assert.deepEqual(writes,[]);
+  assert.deepEqual(await status(),beforeLookup);
+  assert.deepEqual(await active("storyboard"),shared);
+  assert.deepEqual(await active("writing"),originalWriting);
+  await openSettings();
+  await saveAccess("off",null);
+  evidence.checks.probeRecovery = { droppedAcknowledgement:true, nativeTimeout:true,
+    ambiguousGateway:true, readOnlyLookup:true, repeatConsent:true, realCalls:0 };
   evidence.checks.frameSettings = { noEnvironmentFlags:true, catalogShortcut:true, explicitConsent:true,
     survivesReload:true, trialOnly:true, separateActivation:true, capEnforced:true, offEnforced:true, realCalls:0 };
   evidence.checks.ffImages = { catalogFilter:true, invalidKey:true, priceRequired:true,

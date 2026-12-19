@@ -37,6 +37,8 @@ export async function proxyImageRequest(request: Request, route: "test" | FrameR
     const value = request.headers.get(name);
     if (value) headers[name] = value;
   }
+  const background = route === "test" && request.headers.get("prefer") === "respond-async";
+  if (background) headers.prefer = "respond-async";
   const path = route === "test" ? "/api/v1/admin/features/storyboard/test"
     : `/api/v1/projects/${route.projectId}/auto-runs/${route.runId}/frames/${route.episodeNo}/generate`;
   try {
@@ -66,7 +68,7 @@ export async function proxyImageRequest(request: Request, route: "test" | FrameR
       outgoing.end(Buffer.concat(chunks));
     });
     const status = upstream.statusCode ?? 502;
-    if ((status !== 200 && status !== 201 && status < 400) || upstream.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
+    if ((status !== 200 && status !== 201 && !(background && status === 202) && status < 400) || upstream.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
       upstream.destroy();
       return unavailable();
     }
