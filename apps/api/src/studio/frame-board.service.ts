@@ -156,6 +156,9 @@ export class FrameBoardService {
     const target = available(board, targetId, true);
     if ("kind" in target && target.kind === "character") invalid("请从演员库上传并核验角色照片。");
     const actors = await this.actors(ctx, targetAssets(board, target));
+    const grants = actors.map(a => a.grantId);
+    const originalHash = filmSha256(bytes);
+    await this.store.checkUpload(ctx, [originalHash], grants);
     let decoded;
     try {
       const { width, height } = assertComfyUiSourceImage(bytes, type);
@@ -163,9 +166,8 @@ export class FrameBoardService {
       decoded = await filmMaterialize(bytes, "IMAGE", { workDir: this.deps.workDir ?? tmpdir() });
     } catch { invalid("请上传可解码的 PNG 或 JPEG 图片，大小不超过 8 MiB，长边不超过 4096 像素。"); }
     if (!("kind" in target) && !filmFrameMatchesAspectRatio(decoded, "9:16")) invalid("分镜图需要 9:16 竖屏。");
-    const grants = actors.map(a => a.grantId);
-    const hashes = [filmSha256(bytes), filmSha256(decoded.bytes)];
-    await this.store.checkUpload(ctx, hashes, grants);
+    const hashes = [originalHash, filmSha256(decoded.bytes)];
+    if (hashes[1] !== originalHash) await this.store.checkUpload(ctx, hashes, grants);
     const row = await this.store.put(ctx, targetId, { bytes: decoded.bytes, mimeType: "image/png" }, grants, bindings(actors), "upload");
     return this.store.mutate(ctx, version, "upload", { targetId, imageId: row.id, consent }, async (db, current) => {
       const now = await this.actors(ctx, targetAssets(current, target));

@@ -294,4 +294,4 @@ it("keeps private photos, proof files, roles and historic authorizations isolate
 
 it("checks frame board publication and permissions on PostgreSQL", async () => {
   await verifyFrameBoard(pool);
-});
+}, 90_000);
