@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { FF_API_IMAGE_CHANNEL, isFfImageChannel, type FfApiModelOption, FF_API_WRITING_ADAPTER, FF_API_WRITING_PROVIDER_KEY, ffApiModelIdSchema } from "./ff-api";
+import { FF_API_IMAGE_CHANNEL, isFfImageChannel, type FfApiConnectionView, type FfApiModelOption, FF_API_WRITING_ADAPTER, FF_API_WRITING_PROVIDER_KEY, ffApiModelIdSchema } from "./ff-api";
+import { realMediaAmountSchema } from "./real-media";
 import { isActiveModelChannel, WRITING_MODEL_CHANNELS, writingModelOptions } from "./writing-model-catalog";
 import {
   BAILIAN_AI_SDK_ADAPTER,
@@ -12,7 +13,7 @@ import {
  * Prototype short names (GPT Image, CosyVoice, DeepSeek Chat) are not an allowlist.
  *
  * Connected means an adapter exists in this repo:
- * - writing × ff-api: the explicitly synced directory for the saved FF API key.
+ * - writing × ff-api: the directory for the saved FF API key.
  * - writing × bailian: the approved Beijing writing catalog through the AI SDK adapter (bailian.ai-sdk.v1). The retired qwen provider key is not reused.
  * - storyboard × ff-api-image or ff-api: only the explicit image capability in that key’s directory.
  * - storyboard × google: no image adapter.
@@ -142,6 +143,9 @@ export const featureTestRequestSchema = z.object({
   expectedRevision: revision,
   vendor: vendorSchema,
   confirmCost: z.literal(true),
+  /** The displayed price and version are required together, only for storyboard probes. */
+  imagePriceCny: realMediaAmountSchema.refine((value) => /[1-9]/.test(value)).optional(),
+  imagePriceVersion: revision.min(1).optional(),
 }).strict();
 export type FeatureTestRequest = z.infer<typeof featureTestRequestSchema>;
 
@@ -162,6 +166,11 @@ export type FeatureProbeOutcome = "unknown" | "accepted" | "timeout" | "failed";
 
 export interface FeatureSlotView {
   vendor: FeatureVendor;
+  /** FF directory refresh uses the channel revision, not the feature configuration revision. */
+  ffRevision?: number;
+  ffStatus?: FfApiConnectionView["status"];
+  ffSyncedAt?: string | null;
+  ffMessage?: string | null;
   label: string;
   connected: boolean;
   gap: string | null;

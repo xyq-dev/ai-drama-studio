@@ -5,13 +5,13 @@ import {
   BAILIAN_TTS_MODEL, isFfImageChannel, type FeatureCardView,
   type FeatureConfigView, type FeatureSlotView, type FeatureVendor,
 } from "@ai-drama/contracts";
-import { type Gateway } from "../lib/admin-models-client";
-import { createFeatureConfigClient, featureErrorCopy } from "../lib/feature-config-client";
+import { AdminApiError, createAdminModelsClient, type Gateway } from "../lib/admin-models-client";
+import { createFeatureConfigClient, FeatureApiError, featureErrorCopy } from "../lib/feature-config-client";
 import { BailianTtsRow } from "./bailian-tts-admin";
 import { BoardIcon } from "./board-navigation";
 import {
   ChannelMark, FF_NAMES, imageBinding, ModelDialog, ModelProbeDialog, NO_QUOTE,
-  StateBadge, type ProbeSelection,
+  StateBadge, SyncedAt, catalogFailure, imageQuote, perImage, type ProbeSelection,
 } from "./model-console-controls";
 import s from "./model-console.module.css";
 
@@ -106,11 +106,14 @@ export function FeatureBindings({ writing, pending, onEdit, platformAdmin, view,
   platformAdmin: boolean; view: FeatureConfigView; onView: (next: FeatureConfigView) => void; refresh: () => Promise<void>;
 }) {
   const [client] = useState(() => createFeatureConfigClient());
+  const [catalog] = useState(() => createAdminModelsClient());
   const card = imageBinding(view);
   const [choice, setChoice] = useState<ImageChoice | undefined>(fromUrl);
   const [probe, setProbe] = useState<ProbeSelection>();
   const [dialog, setDialog] = useState<"enable" | "rollback" | "local">();
   const [busy, setBusy] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [quoteInvalid, setQuoteInvalid] = useState(false);
   const [error, setError] = useState("");
   const lock = useRef(false);
   const current = choice ?? imageDefault(card);
@@ -121,16 +124,45 @@ export function FeatureBindings({ writing, pending, onEdit, platformAdmin, view,
   const verified = matches && image?.draftStatus === "passed" && image.testToken;
   const active = live && !live.modelUnavailable && live.vendor === current.vendor && live.model === current.model
     && !image?.vendorKeyChanged && image?.isLive;
-  const priced = !!option?.imagePriceCny;
-  const block = image?.vendorKeyChanged ? null : image?.probeBlockReason;
-  const canEnable = !!(verified && !active && priced && !block && !image?.enableBlockReason);
-  const status = !image?.vendorKeyConfigured ? "缺密钥" : !image.models.length ? "待同步" : !current.model ? "待选择"
-    : !option ? "已下架" : !priced ? "缺报价" : active ? "已启用" : canEnable ? "待启用" :
-      matches && image.draftStatus === "failed" ? "测试失败" : verified ? "待处理" : "待测试";
+  const failure = catalogFailure(image?.ffStatus, image?.ffMessage);
+  const quote = !syncing && !quoteInvalid && !failure && image?.vendorKeyConfigured ? imageQuote(option) : undefined;
+  const block = image?.probeBlockReason;
+  const canEnable = !!(verified && !active && quote && !block && !image?.enableBlockReason);
+  const status = !image?.vendorKeyConfigured ? "缺密钥" : syncing ? "同步中" : failure ? failure : quoteInvalid ? "待刷新"
+    : !image.models.length ? image.ffStatus === "listed" ? "模型不可用" : "待同步" : !current.model ? "待选择"
+    : !option ? "模型不可用" : !quote ? "未获取报价" : block ? "功能未启用" : active ? "已启用" : canEnable ? "待启用"
+      : matches && image.draftStatus === "failed" ? "测试失败" : verified ? "待处理" : "已获取报价";
 
-  function choose(next: ImageChoice) {
+  async function syncQuote(vendor: Gateway) {
+    const slot = card?.slots.find(item => item.vendor === vendor);
+    if (lock.current || !slot?.vendorKeyConfigured || slot.ffRevision === undefined) return;
+    lock.current = true;
+    setSyncing(true);
+    setError("");
+    try {
+      const receipt = await catalog.syncFfApi(slot.ffRevision, vendor);
+      const next = await client.view();
+      const updated = imageBinding(next)?.slots.find(item => item.vendor === vendor);
+      if (!updated || (updated.ffRevision ?? -1) < receipt.revision || next.revision < view.revision) {
+        throw new AdminApiError(409, "ADMIN_CONFIG_CONFLICT");
+      }
+      onView(next);
+      setQuoteInvalid(false);
+    } catch (e) {
+      setQuoteInvalid(true);
+      setError(e instanceof AdminApiError && e.status === 409
+        ? "渠道已变更，请重新读取配置。" : "报价同步失败，请刷新报价后再试。");
+    } finally {
+      setSyncing(false);
+      lock.current = false;
+    }
+  }
+
+  function choose(next: ImageChoice, sync = true) {
     setChoice(next);
     setError("");
+    setQuoteInvalid(false);
+    if (sync) void syncQuote(next.vendor);
     const url = new URL(window.location.href);
     url.searchParams.set("feature", "storyboard");
     url.searchParams.set("vendor", next.vendor);
@@ -154,8 +186,9 @@ export function FeatureBindings({ writing, pending, onEdit, platformAdmin, view,
       const enabled = imageBinding(next)?.live;
       if (!enabled || !isFfImageChannel(enabled.vendor) || (!rollback &&
         (enabled.vendor !== current.vendor || enabled.model !== current.model))) throw new Error("No enablement receipt");
-      choose({ vendor: enabled.vendor, model: enabled.model });
+      choose({ vendor: enabled.vendor, model: enabled.model }, false);
     } catch (e) {
+      if (e instanceof FeatureApiError && e.code === "FEATURE_IMAGE_PRICE_CHANGED") setQuoteInvalid(true);
       setError(featureErrorCopy(e));
     } finally {
       setDialog(undefined);
@@ -167,7 +200,7 @@ export function FeatureBindings({ writing, pending, onEdit, platformAdmin, view,
     <section aria-label="功能绑定" className={s.features}>
       <div className={s.fhead}>
         <div><h2>创作功能</h2><p>选好渠道后，只显示支持该功能的模型。</p></div>
-        {card && <button type="button" className={s.primary} disabled={!canEnable}
+        {card && <button type="button" className={s.primary} disabled={!canEnable || busy || !!probe}
           onClick={() => setDialog("enable")}><BoardIcon name="check" size={16} />保存并启用</button>}
       </div>
       <div role="table" aria-label="功能绑定">
@@ -195,7 +228,7 @@ export function FeatureBindings({ writing, pending, onEdit, platformAdmin, view,
           <div className={s.frow} role="row" data-feature="storyboard" data-draft={!!current.model && !active}>
             <Purpose icon="image" title="分镜生图" subtitle="按镜头描述生成图片" />
             <Field title="渠道"><div className={s.dropdown}><ChannelMark id={current.vendor} />
-              <select aria-label="分镜生图渠道" value={current.vendor} onChange={e => {
+              <select aria-label="分镜生图渠道" value={current.vendor} disabled={busy || syncing} onChange={e => {
                 const vendor = e.target.value;
                 if (isFfImageChannel(vendor)) choose({ vendor, model: "" });
               }}>
@@ -203,19 +236,30 @@ export function FeatureBindings({ writing, pending, onEdit, platformAdmin, view,
               </select></div>
             </Field>
             <Field title="模型">
-              <select aria-label="分镜生图模型" value={current.model} disabled={!image.models.length || !image.vendorKeyConfigured}
-                onChange={e => choose({ ...current, model: e.target.value })}>
-                <option disabled value="">{!image.vendorKeyConfigured ? "请先配置密钥" : image.models.length ? "选择模型" : "请先同步模型"}</option>
-                {current.model && !option && <option disabled value={current.model}>模型已不可用</option>}
-                {image.models.map(item => <option key={item.id} value={item.id}>{item.id}</option>)}
-              </select>
+              <div className={s.modelChoice}>
+                <select aria-label="分镜生图模型" value={current.model} disabled={busy || syncing || !image.models.length || !image.vendorKeyConfigured}
+                  onChange={e => choose({ ...current, model: e.target.value })}>
+                  <option disabled value="">{!image.vendorKeyConfigured ? "请先配置密钥" : image.models.length ? "选择模型" : "暂无可用模型"}</option>
+                  {current.model && !option && <option disabled value={current.model}>{failure ? "请刷新报价" : "模型已不可用"}</option>}
+                  {image.models.map(item => <option key={item.id} value={item.id}>{item.id}</option>)}
+                </select>
+                {image.vendorKeyConfigured && <div className={s.quoteLine} aria-live="polite">
+                  {quote && <strong>{perImage(quote.unit_price)}</strong>}
+                  {!syncing && !quoteInvalid && <SyncedAt at={image.ffSyncedAt} />}
+                  <button type="button" className={s.flat} disabled={syncing || busy || !!probe || image.ffRevision === undefined}
+                    onClick={() => void syncQuote(current.vendor)}>
+                    <BoardIcon name="reset" size={13} />{syncing ? "刷新中…" : "刷新报价"}
+                  </button>
+                </div>}
+              </div>
             </Field>
-            <div role="cell"><StateBadge label={status} tone={active ? "good" : canEnable ? "ready" : "warn"} /></div>
+            <div role="cell"><StateBadge label={status} tone={status === "已启用" ? "good" : failure ? "error" :
+              canEnable || status === "已获取报价" ? "ready" : "warn"} /></div>
             <div role="cell">
-              {!image.vendorKeyConfigured || !image.models.length
+              {!image.vendorKeyConfigured || failure === "密钥无效"
                 ? <a className={s.flat} href={"/admin/ai-models?channel=" + image.vendor}>
-                  {image.vendorKeyConfigured ? "同步模型" : "配置密钥"}</a>
-                : <button type="button" className={s.small} disabled={!priced || !!block || busy || !!probe}
+                  {image.vendorKeyConfigured ? "更换密钥" : "配置密钥"}</a>
+                : <button type="button" className={s.small} disabled={!quote || !!block || busy || !!probe}
                   onClick={() => setProbe({ vendor: image.vendor, model: current.model, image: true, view })}>试生成</button>}
             </div>
           </div>
@@ -227,24 +271,26 @@ export function FeatureBindings({ writing, pending, onEdit, platformAdmin, view,
       </div>
       {card && <div className={s.fnote}>
         {error && <p role="alert">{error} <button type="button" className={s.flat} onClick={() => { setError(""); void refresh(); }}>重新读取</button></p>}
-        {option && !priced && <p role="status">{NO_QUOTE}</p>}
+        {!syncing && !error && (failure || quoteInvalid) && <p role="status">{failure === "密钥无效"
+          ? "请核对 FF API 密钥和模型访问权限。" : "报价暂不可用，请刷新报价后重新确认。"}</p>}
+        {!syncing && !failure && !quoteInvalid && option && !quote && <p role="status">{NO_QUOTE}</p>}
         {image?.vendorKeyChanged && <p role="status">密钥已更换，请使用新密钥重新测试并启用。</p>}
         {block && <p role="status">{block}</p>}
         {verified && image?.enableBlockReason && <p role="status">{image.enableBlockReason}</p>}
         {matches && image?.failureMessage && <p role="status">{image.failureMessage}</p>}
         {live && !active && <p>当前生图模型 · {live.vendorLabel} / {live.model}{live.modelUnavailable ? "（不可用）" : ""}
-          {choice && <button type="button" className={s.flat} onClick={() => {
+          {choice && <button type="button" className={s.flat} disabled={syncing || busy} onClick={() => {
             if (isFfImageChannel(live.vendor)) choose({ vendor: live.vendor, model: live.model });
           }}>恢复当前选择</button>}</p>}
         <p>分镜生图{storyScope}</p>
-        {card.canRollback && <button type="button" className={s.flat} onClick={() => setDialog("rollback")}>回退生图配置</button>}
+        {card.canRollback && <button type="button" className={s.flat} disabled={syncing || busy} onClick={() => setDialog("rollback")}>回退生图配置</button>}
       </div>}
       <div className={s.fbase}>
         <span>启用后只影响新任务，正在生成的内容沿用原配置。</span>
         {platformAdmin && <a className={s.flat} href="/admin/dubbing-director">AI 配音导演</a>}
         <a className={s.flat} href="/admin/ai-models">管理渠道与密钥</a>
       </div>
-      {probe && <ModelProbeDialog choice={probe} onView={onView} onClose={() => setProbe(undefined)} />}
+      {probe && <ModelProbeDialog choice={probe} onView={onView} onQuoteInvalid={() => setQuoteInvalid(true)} onClose={() => setProbe(undefined)} />}
       {dialog && <ModelDialog title={dialog === "local" ? "智能剪辑" : dialog === "enable" ? "启用分镜生图" : "回退生图配置"}
         busy={busy} onClose={() => setDialog(undefined)} footer={<>
           <button type="button" className={s.normal} disabled={busy} onClick={() => setDialog(undefined)}>{dialog === "local" ? "知道了" : "取消"}</button>
@@ -254,6 +300,7 @@ export function FeatureBindings({ writing, pending, onEdit, platformAdmin, view,
         {dialog === "local" ? <p>工作台使用内置剪辑、混音和字幕处理，不调用外部模型。</p>
           : <>
             <b>{dialog === "enable" ? FF_NAMES[current.vendor] + " · " + current.model : "恢复上一个生图配置版本"}</b>
+            {dialog === "enable" && quote && <p>当前报价 {perImage(quote.unit_price)}</p>}
             <p>{storyScope}仅影响新任务。</p>
           </>}
       </ModelDialog>}

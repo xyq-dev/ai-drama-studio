@@ -2,14 +2,51 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { FeatureConfigView, FeatureSlotView } from "@ai-drama/contracts";
+import {
+  FF_API_AUTH_ERROR, ffApiPricingSchema, type FeatureConfigView, type FeatureSlotView,
+  type FfApiConnectionView, type FfApiModelOption,
+} from "@ai-drama/contracts";
 import type { Gateway } from "../lib/admin-models-client";
 import { createFeatureConfigClient, FeatureApiError, featureErrorCopy } from "../lib/feature-config-client";
 import { useModalKeyboard } from "../lib/modal-keyboard";
 import s from "./model-console.module.css";
 
 export const FF_NAMES = { "ff-api-image": "FF API · 图片", "ff-api": "FF API · 通用" };
-export const NO_QUOTE = "暂无生图报价，请先配置 FRAME_FF_IMAGE_PRICES_CNY。";
+export const NO_QUOTE = "未获取生图报价，请刷新报价或在 FF API 核对售价。";
+
+export function catalogFailure(status: FfApiConnectionView["status"] | undefined, message?: string | null) {
+  if (status === "failed" && message === FF_API_AUTH_ERROR) return "密钥无效";
+  if (status === "failed" || status === "unknown") return "同步失败";
+}
+
+export function imageQuote(option?: FfApiModelOption) {
+  if (option?.capability !== "image") return;
+  const price = ffApiPricingSchema.safeParse(option.pricing);
+  if (price.success && price.data.unit === "image" && price.data.unit_price === option.imagePriceCny) return price.data;
+}
+
+// Pad, never round: a ¥0.001 quote must not be displayed as ¥0.00.
+export function perImage(amount: string) {
+  const [whole, fraction = ""] = amount.split(".");
+  return "¥" + whole + "." + fraction.replace(/0+$/, "").padEnd(2, "0") + "/张";
+}
+
+export function TokenRates({ model }: { model: FfApiModelOption }) {
+  const result = ffApiPricingSchema.safeParse(model.pricing);
+  if (!result.success || result.data.unit !== "million_tokens" || model.capability) return null;
+  const { rates } = result.data;
+  return <small className={s.rates}>
+    每百万 Token · 输入 ¥{rates.input}，输出 ¥{rates.output}，缓存读 ¥{rates.cache_read}，缓存写 ¥{rates.cache_write}
+  </small>;
+}
+
+export function SyncedAt({ at }: { at?: string | null }) {
+  if (!at || !Number.isFinite(Date.parse(at))) return null;
+  const label = new Date(at).toLocaleString("zh-CN", {
+    timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+  return <time dateTime={at} title="北京时间">上次同步 {label}</time>;
+}
 
 export function ChannelMark({ id }: { id: string }) {
   return <span aria-hidden="true" className={s.logo} data-brand={id}>
@@ -68,20 +105,22 @@ export type ProbeSelection = {
   view: FeatureConfigView;
 };
 
-export function ModelProbeDialog({ choice, onView, onClose, fromCatalog }: {
+export function ModelProbeDialog({ choice, onView, onClose, fromCatalog, onQuoteInvalid }: {
   choice: ProbeSelection;
   onView: (view: FeatureConfigView) => void;
   onClose: () => void;
   fromCatalog?: boolean;
+  onQuoteInvalid?: () => void;
 }) {
   const { vendor, model, image, view } = choice;
   const feature = image ? "storyboard" : "writing";
   const card = view.features.find((item) => item.feature === feature);
   const slot = card?.slots.find((slot) => slot.vendor === vendor && slot.connected);
   const option = slot?.models.find((entry) => entry.id === model);
+  const quote = image ? imageQuote(option) : undefined;
   const block = !slot?.vendorKeyConfigured || !option
     ? "渠道或模型已变化，请重新读取配置。"
-    : image && !option.imagePriceCny ? NO_QUOTE : slot.vendorKeyChanged ? null : slot.probeBlockReason;
+    : image && !quote ? NO_QUOTE : !image && slot.vendorKeyChanged ? null : slot.probeBlockReason;
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string }>();
   const pending = useRef(false);
@@ -99,15 +138,17 @@ export function ModelProbeDialog({ choice, onView, onClose, fromCatalog }: {
       onView(draft);
       const saved = draft.features.find((item) => item.feature === feature)?.slots
         .find((item) => item.vendor === vendor && item.model === model);
-      const price = saved?.models.find((item) => item.id === model)?.imagePriceCny;
+      const price = imageQuote(saved?.models.find((item) => item.id === model));
       if (!saved?.keyConfigured || saved.vendorKeyChanged || saved.draftStatus !== "saved" || (!saved.vendorKeyChanged && saved.probeBlockReason)
-        || (image && price !== option?.imagePriceCny)) {
+        || (image && (!quote || price?.unit_price !== quote.unit_price || price.version !== quote.version))) {
+        if (image) onQuoteInvalid?.();
         setResult({ ok: false, text: "草稿或报价已变化，本次未发起测试。请重新读取配置。" });
         return;
       }
       called = true;
       const receipt = await client.testDraft(feature, {
         expectedRevision: draft.revision, vendor, confirmCost: true,
+        ...(quote && { imagePriceCny: quote.unit_price, imagePriceVersion: quote.version }),
       });
       onView(receipt.view);
       const passed = receipt.view.features.find((item) => item.feature === feature)?.slots
@@ -119,6 +160,12 @@ export function ModelProbeDialog({ choice, onView, onClose, fromCatalog }: {
           : receipt.probe?.outcome === "failed" ? "测试未通过，请核对模型权限、余额和渠道配置。" : uncertain,
       });
     } catch (error) {
+      if (image && error instanceof FeatureApiError && ["FEATURE_IMAGE_PRICE_CHANGED", "FEATURE_PROBE_REFUSED"].includes(error.code)) {
+        onQuoteInvalid?.();
+        setResult({ ok: false, text: error.code === "FEATURE_IMAGE_PRICE_CHANGED" ? featureErrorCopy(error)
+          : "试生成未发出。请刷新报价并核对生图权限和单次费用上限。" });
+        return;
+      }
       const unknown = !(error instanceof FeatureApiError) || !error.status || error.status === 408 || error.status >= 500;
       setResult({ ok: false, text: called && unknown ? uncertain : featureErrorCopy(error) });
     } finally {
@@ -138,7 +185,7 @@ export function ModelProbeDialog({ choice, onView, onClose, fromCatalog }: {
       {result ? <p role={result.ok ? "status" : "alert"}>{result.text}</p> : block ? <p role="alert">{block}</p> : <>
         <p>{image ? "使用内置示例生成一张分镜图。" : card?.probeScale}</p>
         <p className={s.charge}>确认会更新本渠道的{image ? "生图" : "编剧"}草稿并调用一次模型，
-          {image ? "预计费用 ¥" + option?.imagePriceCny + " / 张。" : card?.probeCostNote}
+          {quote ? "预计费用 " + perImage(quote.unit_price) + "。" : card?.probeCostNote}
           不会自动启用。
         </p>
         {(slot?.draftStatus === "unknown" || slot?.draftStatus === "timeout" || slot?.draftStatus === "accepted") &&

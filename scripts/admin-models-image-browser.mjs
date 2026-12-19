@@ -6,11 +6,19 @@ import { resolve } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 
 const endpoint = "/v1/images/generations";
-const model = "gpt-image-2.5-sunburst";
+const model = "gpt-image-2.6-flare";
+const pricing = { currency: "CNY", unit: "image", unit_price: "1.5", version: 4 };
 const unpriced = "test-unpriced-png";
 const imageKey = "fixture-not-a-real-image-key";
 const statsPath = "/__fixture/ff-images";
-const status = () => fetch("http://127.0.0.1:3841" + statsPath).then(r => r.json());
+const fixtureUrl = "http://127.0.0.1:3841" + statsPath;
+const status = () => fetch(fixtureUrl).then(r => r.json());
+async function changeDirectory(mode) {
+  const result = await fetch(fixtureUrl, { method: "POST", headers: {
+    "x-fixture-run": process.env.ADMIN_MODELS_TEST_PASSWORD, "x-fixture-mode": mode,
+  } });
+  assert.equal(result.status, 204);
+}
 function png() {
   function chunk(type, bytes) {
     const header = Buffer.alloc(8), sum = Buffer.alloc(4);
@@ -30,6 +38,8 @@ export function imageFixture(sharedKey) {
     id, object: "model", owned_by: "ff", api_type: "image", billing_unit: "image",
     endpoint, size: "1024x1536", output_format: "png", quality: "max",
   }));
+  items[0].pricing = pricing;
+  let dedicated = pricing;
   const stats = { checks: 0, generated: 0, shared: 0, invalid: 0 };
   const seen = new Set();
   return {
@@ -39,8 +49,9 @@ export function imageFixture(sharedKey) {
       if (bearer === "Bearer " + sharedKey) return null;
       stats.checks++;
       if (bearer !== "Bearer " + imageKey) return new Response(null, { status: 403 });
-      return Response.json({ object: "list", data: [{ id: "text.model", object: "model" }, ...items,
-        { ...items[0], id: "unsupported-image", size: "512x512" }] });
+      if (!dedicated) return new Response(null, { status: 503 });
+      return Response.json({ object: "list", data: [{ id: "text.model", object: "model" },
+        { ...items[0], pricing: dedicated }, items[1], { ...items[0], id: "unsupported-image", size: "512x512" }] });
     },
     async send(req) {
       const h = new Headers(req.headers), key = h.get("idempotency-key"), auth = h.get("authorization");
@@ -58,7 +69,26 @@ export function imageFixture(sharedKey) {
       return { status: 200, headers: { "x-request-id": randomUUID() },
         bytes: Buffer.from(JSON.stringify({ created: 1, data: [{ b64_json: png().toString("base64") }] })) };
     },
-    register(app) { app.use(statsPath, (_req, res) => res.json(stats)); },
+    register(app, vault) {
+      app.use(statsPath, async (req, res) => {
+        if (req.method === "GET") return res.json(stats);
+        if (req.method !== "POST" || !process.env.ADMIN_MODELS_TEST_PASSWORD ||
+          req.headers["x-fixture-run"] !== process.env.ADMIN_MODELS_TEST_PASSWORD) return res.sendStatus(403);
+        switch (req.headers["x-fixture-mode"]) {
+          case "reprice": dedicated = { ...pricing, version: 5, unit_price: "1.75" }; break;
+          case "offline": dedicated = null; break;
+          case "restore": dedicated = { ...pricing, version: 6 }; break;
+          case "expire": {
+            // Age only the local fixture cache, without waiting a full TTL in the browser suite.
+            const snapshot = await vault.read();
+            await vault.update(doc => { doc.ffApiImage.syncedAt = new Date(0).toISOString(); }, snapshot.revision);
+            break;
+          }
+          default: return res.sendStatus(400);
+        }
+        res.sendStatus(204);
+      });
+    },
   };
 }
 
@@ -113,8 +143,14 @@ export async function checkFfImages(page, output, evidence) {
   await dialog.waitFor({state:"hidden"});
   const row = id => page.locator('[data-model="'+id+'"]');
   await row(model).waitFor();
-  await row(unpriced).getByText("缺报价").waitFor();
-  assert.deepEqual((await read("models/ff-api-image")).models.map(x=>x.id).sort(), [model,unpriced].sort());
+  await row(unpriced).getByText("未获取报价", {exact:true}).waitFor();
+  const singlePrice = /¥1\.50\s*\/\s*张/;
+  await row(model).getByText(singlePrice).waitFor();
+  const catalog = await read("models/ff-api-image");
+  assert.deepEqual(catalog.models.map(x=>x.id).sort(), [model,unpriced].sort());
+  assert.deepEqual(catalog.models.find(x=>x.id === model).pricing, pricing);
+  assert(!catalog.models.find(x=>x.id === unpriced).pricing);
+  assert(catalog.syncedAt && catalog.status === "listed");
   assert.equal(await row("text.model").count(),0);
   assert.equal(await row("unsupported-image").count(),0);
   await button("更换密钥").click();
@@ -123,19 +159,45 @@ export async function checkFfImages(page, output, evidence) {
   await shots("key");
   await button("取消",dialog).click();
   assert.deepEqual(await status(), { checks:3, generated:0, shared:0, invalid:0 });
-  await button("测试",row(unpriced)).click();
-  assert(await button("确认测试",dialog).isDisabled());
-  await button("取消",dialog).click();
+  assert(await button("测试",row(unpriced)).isDisabled());
   await button("测试",row(model)).click();
-  await dialog.getByText(/0\.18/).waitFor();
+  await dialog.getByText(singlePrice).waitFor();
+  await shots("quote");
   await button("取消",dialog).click();
   const untested = await active("storyboard");
   assert.deepEqual(await status(), { checks:3, generated:0, shared:0, invalid:0 });
+  // A stale confirmation must not submit even when the old price is below the cost ceiling.
   await button("测试",row(model)).click();
+  await dialog.getByText(singlePrice).waitFor();
+  await changeDirectory("reprice");
+  const refused = page.waitForResponse(r => r.url().endsWith("/features/storyboard/test") && r.request().method() === "POST");
+  await button("确认测试",dialog).click();
+  const conflict = await refused;
+  assert.equal(conflict.status(), 409);
+  assert.equal((await conflict.json()).error.code, "FEATURE_IMAGE_PRICE_CHANGED");
+  await dialog.getByRole("alert").filter({ hasText: /报价已变化/ }).waitFor();
+  await button("关闭",dialog).last().click();
+  assert.deepEqual(await status(), { checks:4, generated:0, shared:0, invalid:0 });
+  await button("刷新报价").click();
+  await row(model).getByText(/¥1\.75\s*\/\s*张/).waitFor();
+  assert.deepEqual((await read("models/ff-api")).models.find(x=>x.id === model).pricing, pricing);
+  await changeDirectory("offline");
+  await button("刷新报价").click();
+  await page.getByText(/同步失败/).first().waitFor();
+  assert.equal(await row(model).count(),0);
+  assert.deepEqual((await read("models/ff-api-image")).models,[]);
+  await changeDirectory("restore");
+  await button("刷新报价").click();
+  await row(model).getByText(singlePrice).waitFor();
+  const restored = await read("models/ff-api-image");
+  assert.deepEqual(restored.models.find(x=>x.id === model).pricing, { ...pricing, version:6 });
+  assert.deepEqual(await status(), { checks:7, generated:0, shared:0, invalid:0 });
+  await button("测试",row(model)).click();
+  await dialog.getByText(singlePrice).waitFor();
   await button("确认测试",dialog).click();
   await dialog.getByRole("link", { name:"用于分镜生图" }).waitFor();
   assert.deepEqual(await active("storyboard"),untested);
-  assert.deepEqual(await status(), { checks:3, generated:1, shared:0, invalid:0 });
+  assert.deepEqual(await status(), { checks:8, generated:1, shared:0, invalid:0 });
   await dialog.getByRole("link", { name:"用于分镜生图" }).click();
   const provider = page.getByLabel("分镜生图渠道", { exact:true });
   const selected = page.getByLabel("分镜生图模型", { exact:true });
@@ -145,13 +207,31 @@ export async function checkFfImages(page, output, evidence) {
   await button("保存并启用").click();
   await button("确认启用",dialog).click();
   await dialog.waitFor({state:"hidden"});
+  await changeDirectory("expire");
+  const automatic = page.waitForResponse(r => r.url().endsWith("/models/ff-api-image/sync") &&
+    r.request().method() === "POST" && r.request().postDataJSON().ifStale === true);
   await page.reload();
-  await page.locator('[data-feature="storyboard"]').getByText("已启用",{exact:true}).waitFor();
+  assert((await automatic).ok());
+  const storyboard = page.locator('[data-feature="storyboard"]');
+  await storyboard.getByText("已启用",{exact:true}).waitFor();
+  await storyboard.getByText(singlePrice).first().waitFor();
+  assert(Date.parse((await read("models/ff-api-image")).syncedAt) > 0);
   const live = await active("storyboard");
   assert.equal(live.vendor,"ff-api-image");
   assert.equal(live.model,model);
   assert.deepEqual(await active("writing"),originalWriting);
   await shots("features");
+  // The phone's first viewport ends above this control. Capture the scrolled state as well.
+  await page.setViewportSize({ width:390, height:844 });
+  await storyboard.evaluate(element => element.scrollIntoView({ block:"center", behavior:"instant" }));
+  for (const item of [storyboard.getByText(singlePrice).first(), button("刷新报价",storyboard), button("试生成",storyboard)]) {
+    const rect = await item.boundingBox();
+    assert(rect && rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= 390 && rect.y + rect.height <= 844);
+  }
+  const file = "models-pricing-mobile.png";
+  await page.screenshot({ path:resolve(output,file), animations:"disabled" });
+  evidence.screenshots.push({ file, width:390, height:844 });
+  await page.setViewportSize({ width:1440, height:1000 });
   await page.goto(origin + "/admin/ai-models");
   await row(model).getByText(/已验证|已启用/).waitFor();
   await shots("channels");
@@ -163,16 +243,28 @@ export async function checkFfImages(page, output, evidence) {
     });
     assert.equal(result.status,200);
     assert.deepEqual(await result.json(), {
-      model, provider: "ff-api", authorized: true, mime: "image/png", width:864, height:1536,
+      model, provider: "ff-api", price: "1.50000000", authorized: true, mime: "image/png", width:864, height:1536,
     });
   };
+  const before = await status();
+  assert(before.checks >= 10, "Enable and expired directory must re-read the current tariff");
   await generate();
-  assert.deepEqual(await status(), { checks:3, generated:2, shared:0, invalid:0 });
-  await provider.selectOption("ff-api");
+  assert.deepEqual(await status(), { checks:before.checks + 2, generated:2, shared:0, invalid:0 });
+  const selectAndSync = async (control, value) => {
+    const refreshed = page.waitForResponse(r => r.url().endsWith("/models/ff-api/sync") &&
+      r.request().method() === "POST" && !r.request().postDataJSON().ifStale);
+    await control.selectOption(value);
+    assert((await refreshed).ok());
+  };
+  await selectAndSync(provider, "ff-api");
   assert(!(await selected.locator("option").allTextContents()).includes("grok-4.7"));
-  await selected.selectOption(model);
+  await selectAndSync(selected, unpriced);
+  await storyboard.getByText("未获取报价", {exact:true}).waitFor();
+  assert(await button("试生成",storyboard).isDisabled());
+  await selectAndSync(selected, model);
+  await storyboard.getByText(singlePrice).first().waitFor();
   assert(await button("保存并启用").isDisabled());
-  await button("试生成",page.locator('[data-feature="storyboard"]')).click();
+  await button("试生成",storyboard).click();
   await button("确认测试",dialog).click();
   await dialog.getByText(/测试已通过/).waitFor();
   await button("关闭",dialog).last().click();
@@ -183,8 +275,9 @@ export async function checkFfImages(page, output, evidence) {
   assert.equal((await active("storyboard")).vendor,"ff-api");
   assert.deepEqual(await active("writing"),originalWriting);
   await generate();
-  assert.deepEqual(await status(), { checks:3, generated:2, shared:2, invalid:0 });
+  assert.deepEqual(await status(), { checks:before.checks + 2, generated:2, shared:2, invalid:0 });
   evidence.checks.ffImages = { catalogFilter:true, invalidKey:true, priceRequired:true,
+    priceRefresh:true, selectionRefresh:true, staleConfirmationBlocked:true, stalePriceCleared:true, automaticRefresh:true,
     canceled:true, separateEnable:true, frameProvider:true, dedicatedAndShared:true, writingUnchanged:true, realCalls:0 };
   await page.goto(origin + "/admin/features");
 }

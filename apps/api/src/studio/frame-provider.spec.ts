@@ -36,7 +36,7 @@ const flags = {
 const harness = (changes: Record<string, string | undefined> = {}, ff = false) => {
   const env = loadApiEnv({ ...defaults, ...flags, ...changes });
   const transport = vi.fn<RealMediaHttpTransport>(async () => { throw new Error("unexpected offline call"); });
-  const featureConfig = { readBinding: vi.fn(async () => ff ? {
+  const featureConfig = { currentImageQuote: vi.fn(async () => null), readBinding: vi.fn(async () => ff ? {
     source: "enabled" as const, feature: "writing" as const, vendor: "ff-api", model: "text-only",
     configVersion: "fixture", credentialRef: "fixture-ref", secret: "synthetic-ff-key",
   } : null) };
@@ -195,33 +195,34 @@ describe("private storyboard provider", () => {
 const ffModel = "gpt-image-2.5-sunburst";
 const ffHarness = (changes: Record<string, string | undefined> = {}) => {
   const { env, transport } = harness({
-    FRAME_FF_IMAGE_PRICES_CNY: JSON.stringify({ [ffModel]: "0.17000009" }),
     DASHSCOPE_MEDIA_API_KEY: undefined, DASHSCOPE_MEDIA_PRICE_IMAGE: undefined,
     ...changes,
   });
   const binding: FeatureServerBinding = { source: "enabled", feature: "storyboard", vendor: "ff-api-image", model: ffModel,
     configVersion: "image-v1", credentialRef: "private-image", secret: "synthetic-image-secret" };
   const readBinding = vi.fn(async (): Promise<FeatureServerBinding | null> => binding);
-  const provider = new StudioFrameProvider({ env, workspaceId, featureConfig: { readBinding }, siteLoginValid: true, transport });
-  return { env, transport, binding, readBinding, provider };
+  const tariff = { unitPrice: "0.17000009", version: 4 };
+  const currentImageQuote = vi.fn(async (_vendor: string, _key: string, model: string) => model === ffModel ? { ...tariff } : null);
+  const provider = new StudioFrameProvider({ env, workspaceId, featureConfig: { readBinding, currentImageQuote }, siteLoginValid: true, transport });
+  return { env, transport, binding, readBinding, provider, tariff, currentImageQuote };
 };
 
 describe("FF API storyboard binding", () => {
-  it.skipIf(noCodec)("uses the verified channel after restart and requires re-testing after a price change", async () => {
-    const { env, transport, binding } = ffHarness();
+  it.skipIf(noCodec)("uses the verified channel after restart and requires a fresh confirmation after repricing", async () => {
+    const { env, transport, binding } = ffHarness({ REAL_MEDIA_MAX_SINGLE_CNY: "2" });
     const dir = await mkdtemp(join(tmpdir(), "ff-frames-"));
     try {
       const vault = { path: join(dir, "config.enc"), masterKey: randomBytes(32) };
+      const pricing = { currency: "CNY", unit: "image", unit_price: "1.5", version: 4 };
       const directory = vi.fn<typeof fetch>(async () => Response.json({ object: "list", data: [{
         id: ffModel, api_type: "image", billing_unit: "image", quality: "max", size: "1024x1536",
-        endpoint: "/v1/images/generations", output_format: "png",
+        endpoint: "/v1/images/generations", output_format: "png", pricing,
       }] }));
       const context = { env, siteLoginValid: true, imageTransport: transport };
       const open = async () => FeatureConfigService.open({
         vault: await FeatureConfigVault.open(vault), usage: new FeatureUsageStore(join(dir, "usage.json")),
         directoryFetch: directory, probe: featureWritingProbe(directory, context), policy: {
-          ffImagePricesCny: env.FRAME_FF_IMAGE_PRICES_CNY,
-          probeBlockReason: (feature, vendor, model) => featureProbeBlockReason(feature, vendor, context, model),
+          probeBlockReason: (feature, vendor, model, imagePriceCny) => featureProbeBlockReason(feature, vendor, context, model, imagePriceCny),
         },
       });
       const admin = await open();
@@ -237,7 +238,8 @@ describe("FF API storyboard binding", () => {
 
       transport.mockResolvedValue({ ...reply({ created: 1, data: [{ b64_json: png(1024, 1536).toString("base64") }] }),
         headers: { "x-request-id": "fixture-ff-image" } });
-      const { view } = await admin.testDraft("storyboard", { vendor, expectedRevision: draft.revision, confirmCost: true });
+      const { view } = await admin.testDraft("storyboard", { vendor, expectedRevision: draft.revision, confirmCost: true,
+        imagePriceCny: pricing.unit_price, imagePriceVersion: pricing.version });
       const slot = view.features.find(f => f.feature === "storyboard")!.slots.find(s => s.vendor === vendor)!;
       expect(slot.testToken).toBeTruthy();
       await admin.enable("storyboard", { vendor, expectedRevision: view.revision, testToken: slot.testToken! });
@@ -248,32 +250,46 @@ describe("FF API storyboard binding", () => {
       });
       const provider = await reopenCreator();
       const quote = await provider.quote("image", 0);
-      expect(quote).toMatchObject({ provider: "ff-api", model: ffModel, price: "0.17000009" });
+      expect(quote).toMatchObject({ provider: "ff-api", model: ffModel, price: "1.50000000" });
       const result = await provider.image("城市街景", [], "image-task", quote.version, approved);
       expect(result.bytes.readUInt32BE(16)).toBe(864);
       for (const [call] of transport.mock.calls) expect(call.headers.Authorization).toBe("Bearer " + binding.secret);
 
-      env.FRAME_FF_IMAGE_PRICES_CNY![ffModel] = "0.19";
-      await expect((await reopenCreator()).quote("image", 0)).rejects.toMatchObject({ code: "FRAME_PROVIDER_UNAVAILABLE" });
+      pricing.version++;
+      await expect(provider.image("街景", [], "stale", quote.version, approved)).rejects.toMatchObject({ code: "FRAME_PRICE_CHANGED" });
+      pricing.unit_price = "1.75";
+      const newer = await (await reopenCreator()).quote("image", 0);
+      expect(newer).toMatchObject({ price: "1.75000000" });
+      expect(newer.version).not.toBe(quote.version);
+      directory.mockResolvedValueOnce(new Response("", { status: 401 }));
+      await expect(provider.image("街景", [], "failed", newer.version, approved)).rejects.toMatchObject({ code: "FRAME_PRICE_REQUIRED" });
+      pricing.unit_price = "2.01";
+      await expect(provider.quote("image", 0)).rejects.toMatchObject({ code: "FRAME_PRICE_EXCEEDED" });
       expect(transport).toHaveBeenCalledTimes(2);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   }, 30000);
 
-  it("accepts only process prices as positive CNY strings and never prints malformed environment values", () => {
-    expect(loadApiEnv(defaults, { FRAME_FF_IMAGE_PRICES_CNY: "not-price-table" }).FRAME_FF_IMAGE_PRICES_CNY).toBeUndefined();
-    for (const raw of ["not-price-table", "null", "[]", '{"__proto__":"0.20"}', '{"sk-private":"0.20"}',
-      '{"id":1}', '{"id":"0.0000000001"}', '{"id":"-0.1"}', '{"id":"0.00000000"}', '{"id":"1e2"}']) {
-      expect(() => ffHarness({ FRAME_FF_IMAGE_PRICES_CNY: raw })).toThrow(/^Invalid environment: FRAME_FF_IMAGE_PRICES_CNY$/);
+  it("ignores legacy prices and refuses stale, missing or invalid quotes without spending", async () => {
+    const { provider, transport, currentImageQuote, binding } = ffHarness({ FRAME_FF_IMAGE_PRICES_CNY: '{"legacy":"0.01"}' });
+    const quote = await provider.quote("image", 0);
+    expect(currentImageQuote).toHaveBeenCalledWith(binding.vendor, binding.secret, ffModel);
+    expect(quote.price).toBe("0.17000009");
+    for (const result of [null, { unitPrice: "0", version: 1 }, { unitPrice: "0.10", version: 0 }]) {
+      currentImageQuote.mockResolvedValueOnce(result);
+      await expect(provider.image("画面", [], "t", quote.version, approved)).rejects.toMatchObject({ code: "FRAME_PRICE_REQUIRED" });
     }
+    currentImageQuote.mockRejectedValueOnce(new Error("timeout"));
+    await expect(provider.quote("image", 0)).rejects.toMatchObject({ code: "FRAME_PRICE_REQUIRED" });
+    expect(transport).not.toHaveBeenCalled();
   });
 
   it.each(["FRAME_GENERATION_ENABLED", "FRAME_GENERATION_ALLOW_PRODUCTION", "REAL_MEDIA_ENABLED", "REAL_MEDIA_ALLOW_PRODUCTION",
-    "REAL_MEDIA_RECEIPT_KEY", "REAL_MEDIA_PRICE_VERSION", "REAL_MEDIA_MAX_SINGLE_CNY", "FRAME_FF_IMAGE_PRICES_CNY"])(
+    "REAL_MEDIA_RECEIPT_KEY", "REAL_MEDIA_PRICE_VERSION", "REAL_MEDIA_MAX_SINGLE_CNY"])(
     "blocks probes and creator requests without %s", async name => {
       const { provider, transport, env } = ffHarness({ [name]: undefined });
-      expect(ffImageProbeBlockReason({ env, siteLoginValid: true }, { model: ffModel })).toBeTruthy();
+      expect(ffImageProbeBlockReason({ env, siteLoginValid: true }, { imagePriceCny: "0.17" })).toBeTruthy();
       await expect(provider.quote("image", 0)).rejects.toBeInstanceOf(PersistenceError);
       expect(transport).not.toHaveBeenCalled();
     });
@@ -282,10 +298,10 @@ describe("FF API storyboard binding", () => {
     const { provider, transport, env, binding, readBinding } = ffHarness(flags);
     const ctx = { env, siteLoginValid: true };
     expect(ffImageProbeBlockReason({ env, siteLoginValid: false })).toBeTruthy();
-    expect(ffImageProbeBlockReason(ctx, { model: "other" })).toContain("单张价格");
-    expect(ffImageProbeBlockReason(ctx, { model: ffModel })).toBeNull();
+    expect(ffImageProbeBlockReason(ctx, {})).toContain("报价");
+    expect(ffImageProbeBlockReason(ctx, { imagePriceCny: "0.17000009" })).toBeNull();
     env.FRAME_MEDIA_ENV!.REAL_MEDIA_MAX_SINGLE_CNY = "0.17";
-    expect(ffImageProbeBlockReason(ctx, { model: ffModel })).toContain("上限");
+    expect(ffImageProbeBlockReason(ctx, { imagePriceCny: "0.17000009" })).toContain("上限");
     await expect(provider.quote("image", 0)).rejects.toMatchObject({ code: "FRAME_PRICE_EXCEEDED" });
     env.FRAME_MEDIA_ENV!.REAL_MEDIA_MAX_SINGLE_CNY = "1";
     readBinding.mockRejectedValueOnce(new Error("vault unavailable"));
@@ -302,7 +318,7 @@ describe("FF API storyboard binding", () => {
   });
 
   it("rejects all attached references and invalidates the quote after a binding or price change", async () => {
-    const { provider, transport, env, binding, readBinding } = ffHarness();
+    const { provider, transport, tariff, binding, readBinding } = ffHarness();
     const quote = await provider.quote("image", 0);
     expect(readBinding).toHaveBeenCalledWith("storyboard");
     expect(quote).toMatchObject({ model: ffModel, provider: "ff-api", price: "0.17000009" });
@@ -314,7 +330,7 @@ describe("FF API storyboard binding", () => {
     binding.configVersion = "image-v2";
     await expect(provider.image("街景", [], "one", quote.version, approved)).rejects.toMatchObject({ code: "FRAME_PRICE_CHANGED" });
     binding.configVersion = "image-v1";
-    env.FRAME_FF_IMAGE_PRICES_CNY![ffModel] = "0.18";
+    tariff.unitPrice = "0.18";
     await expect(provider.image("街景", [], "one", quote.version, approved)).rejects.toMatchObject({ code: "FRAME_PRICE_CHANGED" });
     expect(transport).not.toHaveBeenCalled();
   });

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   isActiveModelChannel,
+  isFfImageChannel,
   ffApiModelIdSchema,
   type FeatureCardView,
   type FeatureConfigView,
@@ -11,6 +12,7 @@ import {
 } from "@ai-drama/contracts";
 import { AutoCreationStatus } from "./auto-creation-status";
 import { FeatureBindings } from "./feature-bindings";
+import { createAdminModelsClient, needsCatalogRefresh } from "../lib/admin-models-client";
 import { AiModelsHeader } from "./ai-models-header";
 import { AdminFrame, AdminGateView, useOperatorGate } from "./admin-access";
 import { SAVED_SECRET_MASK } from "../lib/ai-model-vendors";
@@ -91,6 +93,31 @@ function formError(caught: unknown) {
   };
 }
 
+// GET is read-only. Only configured, stale directories need an authenticated sync.
+// Re-read the shared feature revision after both channels have settled.
+async function loadBindings(read: () => Promise<FeatureConfigView>) {
+  const view = await read();
+  const slots = view.features.find(card => card.feature === "storyboard")?.slots ?? [];
+  const stale = slots.flatMap(slot => isFfImageChannel(slot.vendor) && slot.connected &&
+    slot.vendorKeyConfigured && slot.ffRevision !== undefined && needsCatalogRefresh(slot.ffSyncedAt, slot.models)
+    ? [{ vendor: slot.vendor, revision: slot.ffRevision }] : []);
+  if (!stale.length) return view;
+  const client = createAdminModelsClient();
+  const receipts = await Promise.allSettled(stale.map(item => client.syncFfApi(item.revision, item.vendor, true)));
+  const next = await read();
+  const refreshed = next.features.find(card => card.feature === "storyboard")?.slots ?? [];
+  for (const slot of refreshed) {
+    const result = receipts[stale.findIndex(item => item.vendor === slot.vendor)];
+    if (!result || (result.status === "fulfilled" && result.value.revision <= (slot.ffRevision ?? -1))) continue;
+    // Network/HTTP failures can leave the old server-side listing intact. Never offer it for approval.
+    slot.models = [];
+    slot.ffStatus = "unknown";
+    slot.ffMessage = null;
+    slot.ffSyncedAt = null;
+  }
+  return next;
+}
+
 export function FeatureConfig() {
   const { gate, reload, platformAdmin } = useOperatorGate();
   const client = useMemo(() => createFeatureConfigClient(), []);
@@ -147,7 +174,7 @@ export function FeatureConfig() {
   const refresh = useCallback(async () => {
     const epoch = ++viewEpoch.current;
     try {
-      const next = await client.view();
+      const next = await loadBindings(client.view);
       if (!Array.isArray(next?.features)) throw new Error("Invalid feature settings");
       if (epoch === viewEpoch.current) {
         setFailed(false);

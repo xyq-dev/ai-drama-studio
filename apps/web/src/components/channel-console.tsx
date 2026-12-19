@@ -5,7 +5,7 @@ import {
   BAILIAN_TTS_MODEL, FF_API_BASE_URL, ffApiKeySchema,
   type AdminVendorView, type FfApiConnectionView,
 } from "@ai-drama/contracts";
-import { AdminApiError, type Gateway, type createAdminModelsClient } from "../lib/admin-models-client";
+import { AdminApiError, needsCatalogRefresh, type Gateway, type createAdminModelsClient } from "../lib/admin-models-client";
 import { createFeatureConfigClient } from "../lib/feature-config-client";
 import { SAVED_SECRET_MASK } from "../lib/ai-model-vendors";
 import { type SpeechConnection } from "./bailian-tts-admin";
@@ -13,7 +13,8 @@ import { BoardIcon } from "./board-navigation";
 import { ffStatus, useChannelView } from "./ff-api-connection";
 import { channelError } from "./channel-key-ui";
 import {
-  ChannelMark, FF_NAMES, ModelDialog, ModelProbeDialog, StateBadge, imageBinding, modelLink,
+  ChannelMark, FF_NAMES, ModelDialog, ModelProbeDialog, StateBadge, SyncedAt, TokenRates,
+  catalogFailure, imageBinding, imageQuote, modelLink, perImage,
   type ProbeSelection,
 } from "./model-console-controls";
 import s from "./model-console.module.css";
@@ -39,14 +40,26 @@ export function ChannelConsole({ client, deepseek, onManage, speech, direct }: {
   const [selected, setSelected] = useState<Channel>(() => channelParam(available));
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Gateway>();
-  const image = useChannelView(useCallback(() => client.ffApi("ff-api-image"), [client]));
-  const shared = useChannelView(client.ffApi);
   const [features] = useState(() => createFeatureConfigClient());
   const bindings = useChannelView(features.view);
+  const refreshFeatures = bindings.reload;
+  const readGateway = useCallback(async (channel: Gateway) => {
+    const current = await client.ffApi(channel);
+    if (!current.keyConfigured || !needsCatalogRefresh(current.syncedAt, current.models)) return current;
+    try {
+      const next = await client.syncFfApi(current.revision, channel, true);
+      if (next.revision !== current.revision) refreshFeatures();
+      return next;
+    } catch {
+      // A session can retain access to the key settings without permission to sync models.
+      return { ...current, status: "unknown" as const, message: null, models: [], syncedAt: null };
+    }
+  }, [client, refreshFeatures]);
+  const image = useChannelView(useCallback(() => readGateway("ff-api-image"), [readGateway]));
+  const shared = useChannelView(useCallback(() => readGateway("ff-api"), [readGateway]));
   const gateway = selected === "ff-api" ? shared : image;
   const refreshImage = image.reload;
   const refreshShared = shared.reload;
-  const refreshFeatures = bindings.reload;
   const refreshDirect = deepseek.reload;
   useEffect(() => {
     const restored = (event: PageTransitionEvent) => {
@@ -195,12 +208,14 @@ function GatewayPanel({ client, channel, connection, bindings, editing, setEditi
 }) {
   const { view, setView, failed, reload, epoch } = connection;
   const [syncing, setSyncing] = useState(false);
+  const [quoteInvalid, setQuoteInvalid] = useState(false);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [probe, setProbe] = useState<ProbeSelection>();
   const lock = useRef(false);
   const imageOnly = channel === "ff-api-image";
   const listed = view?.status === "listed" && !error && !syncing;
+  const failure = catalogFailure(view?.status, view?.message);
   const models = listed ? view.models.filter(m => !imageOnly || m.capability === "image") : [];
   const visible = models.filter(m => m.id.toLowerCase().includes(search.trim().toLowerCase()));
   const feature = imageOnly ? "storyboard" : "writing";
@@ -217,6 +232,7 @@ function GatewayPanel({ client, channel, connection, bindings, editing, setEditi
       if (token !== epoch.current) return;
       if (!next.keyConfigured || next.revision < view.revision) throw new AdminApiError(409, "ADMIN_CONFIG_CONFLICT");
       setView(next);
+      setQuoteInvalid(false);
       bindings.reload();
     } catch (e) {
       if (token === epoch.current) setError(e instanceof AdminApiError && e.status === 409
@@ -229,8 +245,8 @@ function GatewayPanel({ client, channel, connection, bindings, editing, setEditi
   return (
     <section className={s.detail} aria-label={names[channel]}>
       <ChannelBanner id={channel} action={featureLink} subtitle={FF_API_BASE_URL}>
-        {view && <StateBadge label={syncing ? "检测中" : listed ? "已连接" : error ? "待核对" : ffStatus(view)}
-          tone={listed ? "good" : "warn"} />}
+        {view && <StateBadge label={syncing ? "检测中" : listed ? "已连接" : error ? "待核对" : failure ?? ffStatus(view)}
+          tone={listed ? "good" : failure ? "error" : "warn"} />}
       </ChannelBanner>
       <div className={s.keySection}>
         <b>{keyTitle}</b>
@@ -250,41 +266,50 @@ function GatewayPanel({ client, channel, connection, bindings, editing, setEditi
               </button>}
           </div>
           <p role={error ? "alert" : "status"}>
-            {error || (listed ? "已读取 " + models.length + " 个模型。检测不会生成内容。" :
-              view.status === "failed" || view.status === "unknown" ? "请核对密钥、目录权限或网络连接。" :
+            {error || (syncing ? "正在读取模型和报价…" : listed ? "已读取 " + models.length + " 个模型。检测不会生成内容。" :
+              failure === "密钥无效" ? "请核对密钥和模型访问权限。" : failure ? "未能获取模型和报价，请稍后重试。" :
               view.keyConfigured ? "密钥已保存，需重新同步模型。" : "添加密钥后，检测能否读取模型列表。")}
           </p>
         </>}
       </div>
       <div className={s.catalog}>
         <div className={s.listHead}>
-          <h3>模型列表 <span>{models.length}</span></h3>
+          <div className={s.listTitle}>
+            <h3>模型列表 <span>{models.length}</span></h3>
+            {listed && !quoteInvalid && <SyncedAt at={view.syncedAt} />}
+          </div>
           <button type="button" className={s.flat} disabled={!view?.keyConfigured || syncing || !!error} onClick={() => void sync()}>
-            <BoardIcon name="reset" size={15} /> 同步模型
+            <BoardIcon name="reset" size={15} /> 刷新报价
           </button>
         </div>
         {models.length > 5 && <input type="search" aria-label="搜索模型" placeholder="搜索模型 ID" value={search} onChange={e => setSearch(e.target.value)} />}
         {bindings.failed && <ReadState failed reload={bindings.reload} />}
+        {quoteInvalid && <p role="status">报价暂不可用，请刷新报价后重新确认。</p>}
         {visible.length ? <div className={s.mtable}>
           <div className={s.mrow} data-heading><span>模型名称</span><span>支持能力</span><span>测试状态</span><span>操作</span></div>
           {visible.map(entry => {
             const image = entry.capability === "image";
             const card = image ? imageBinding(bindings.view) : bindings.view?.features.find(c => c.feature === "writing");
             const slot = card?.slots.find(x => x.vendor === channel);
-            const available = slot?.models.some(x => x.id === entry.id);
+            const matching = slot?.models.find(x => x.id === entry.id);
+            const available = !!matching && (slot?.ffRevision === undefined || slot.ffRevision === view?.revision);
+            const quote = !quoteInvalid && imageQuote(entry);
+            const bound = imageQuote(matching);
+            const priced = quote && quote.unit_price === bound?.unit_price && quote.version === bound.version;
             const tested = available && slot?.model === entry.id && slot.draftStatus === "passed" && !slot.vendorKeyChanged;
-            const status = tested ? "已验证" : image && !entry.imagePriceCny ? "缺报价" : "待验证";
+            const status = image && !quote ? "未获取报价" : tested ? "已验证" : image ? "已获取报价" : "待验证";
             return <div className={s.mrow} key={entry.id} data-model={entry.id}>
-              <b>{entry.id}</b>
+              <div><b>{entry.id}</b>{quote && <small className={s.imagePrice}>{perImage(quote.unit_price)}</small>}</div>
               <span>{image ? "文生图" : "编剧"}</span>
-              <StateBadge label={status} tone={tested ? "good" : status === "缺报价" ? "warn" : "idle"} />
+              <StateBadge label={status} tone={status === "未获取报价" ? "warn" : tested ? "good" : image ? "ready" : "idle"} />
               <div className={s.modelActions}>
-                <button type="button" className={s.flat} disabled={!available || !bindings.view}
+                <button type="button" className={s.flat} disabled={!available || !bindings.view || (image && !priced)}
                   onClick={() => bindings.view && setProbe({ view: bindings.view, model: entry.id, vendor: channel, image })}>
                   <BoardIcon name="play" size={12} /> 测试
                 </button>
                 {available && <a className={s.flat} href={modelLink(channel, entry.id, image)}>选用</a>}
               </div>
+              {!image && <TokenRates model={entry} />}
             </div>;
           })}
         </div> : <p className={s.empty}>
@@ -298,13 +323,15 @@ function GatewayPanel({ client, channel, connection, bindings, editing, setEditi
         onSaved={next => {
           epoch.current++;
           setView(next);
+          setQuoteInvalid(false);
           setError("");
           setSearch("");
           bindings.reload();
           setEditing(false);
         }}
         reload={() => { setEditing(false); setError(""); reload(); }} />}
-      {probe && <ModelProbeDialog choice={probe} onView={bindings.setView} onClose={() => setProbe(undefined)} fromCatalog />}
+      {probe && <ModelProbeDialog choice={probe} onView={bindings.setView} onQuoteInvalid={() => setQuoteInvalid(true)}
+        onClose={() => setProbe(undefined)} fromCatalog />}
     </section>
   );
 }

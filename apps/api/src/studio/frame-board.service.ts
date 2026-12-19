@@ -191,7 +191,8 @@ export class FrameBoardService {
     if (result.action === "deny") invalid(membershipDenialMessage(result.code, feature), result.code);
   }
 
-  private async prepare(ctx: FrameContext, board: FrameBoard, plan: FramePlan, targetId: string, materialize: boolean, confirmedQuote?: Operation["quote"]) {
+  private async prepare(ctx: FrameContext, board: FrameBoard, plan: FramePlan, targetId: string, materialize: boolean,
+    quoteFor: (kind: Kind, references: number) => Operation["quote"] | Promise<Operation["quote"]>) {
     const kind: Kind = plan.mode === "vision" ? "vision" : "image";
     const target = targetOf(board, targetId);
     const assets = targetAssets(board, target);
@@ -233,7 +234,7 @@ export class FrameBoardService {
         ...assets.map(asset => asset.name + "：" + asset.description)].join("。");
     }
     if (prompt.length > 2000) invalid("提示词和参考素材描述合计超过 2000 字，请精简后重试。");
-    const quote = confirmedQuote ?? await this.deps.provider.quote(kind, hashes.length);
+    const quote = await quoteFor(kind, hashes.length);
     if (grants.size && quote.provider !== "dashscope-media") invalid("演员仅授权百炼北京处理，请联系管理员核对模型渠道。");
     const grantIds = Array.from(grants);
     const actorBindings = bindings(actors);
@@ -249,11 +250,20 @@ export class FrameBoardService {
       || (plan.mode === "missing" && plan.prompt)) invalid("请确认选定的镜头范围，每次仅可重做一项。");
     await this.member(ctx, plan.mode === "vision" ? "vision" : "image", plan.targetIds.length);
     const operations: Operation[] = [];
+    // A single plan uses one FF text-to-image tariff. Never share it across requests,
+    // across reference counts or with the final pre-dispatch check for each actual call.
+    let imageQuote: Operation["quote"] | undefined;
+    const quoteFor = async (kind: Kind, references: number) => {
+      if (imageQuote && kind === "image" && !references) return imageQuote;
+      const value = await this.deps.provider.quote(kind, references);
+      if (value.provider === "ff-api" && kind === "image" && !references) imageQuote = value;
+      return value;
+    };
     for (const id of plan.targetIds) {
       const target = available(board, id, plan.mode !== "vision");
       if (plan.mode === "missing" && ("kind" in target || target.images.length || target.adoptedId))
         invalid("补图只能选择尚无候选图的镜头，请刷新核对。", "REVISION_CONFLICT");
-      const { operation } = await this.prepare(ctx, board, plan, id, false);
+      const { operation } = await this.prepare(ctx, board, plan, id, false, quoteFor);
       operations.push(operation);
     }
     const first = operations[0]!.quote;
@@ -291,7 +301,12 @@ export class FrameBoardService {
     const requestHash = filmHash(input);
     if (await this.replay(ctx, key, requestHash)) return this.store.read(ctx);
     const { quote, operations } = await this.estimate(ctx, plan);
-    if (quote.hash !== quoteHash || !confirmed) changed();
+    if (!confirmed) changed();
+    if (quote.hash !== quoteHash) {
+      if (quote.provider === "ff-api" && plan.mode !== "vision")
+        invalid("模型、素材或报价已变化，尚未提交，请核对最新报价。", "FRAME_PRICE_CHANGED");
+      changed();
+    }
     const tasks = operations.map(op => ({ ...op, id: randomUUID() }));
     // Atomic reservation of the entire confirmed set. Neither membership nor
     // provider calls are consumed if any reservation in the set fails.
@@ -324,13 +339,15 @@ export class FrameBoardService {
     let submitted = false, returned = false;
     try {
       const board = await this.store.read(ctx);
-      const { operation, refs, prompt } = await this.prepare(ctx, board, plan, targetId, true);
+      // FF image() re-reads the tariff and checks task.quote.version before authorize().
+      const { operation, refs, prompt } = await this.prepare(ctx, board, plan, targetId, true, (kind, count) =>
+        task.quote.provider === "ff-api" && kind === "image" ? task.quote : this.deps.provider.quote(kind, count));
       if (inputHash !== operation.inputHash) changed();
       const authorize = async () => {
         await this.member(ctx, kind, 0);
         await withFilmTransaction(this.deps.pool, async db => {
           const latest = await this.store.read(ctx, true);
-          if (inputHash !== (await this.prepare(ctx, latest, plan, targetId, false, task.quote)).operation.inputHash) changed();
+          if (inputHash !== (await this.prepare(ctx, latest, plan, targetId, false, () => task.quote)).operation.inputHash) changed();
           const result = await db.query(`UPDATE frame_call SET status='submitted',updated_at=now()
             WHERE id=$1 AND board_id=$2 AND status='reserved' RETURNING id`, [id, ctx.id]);
           if (!result.rows.length) changed();

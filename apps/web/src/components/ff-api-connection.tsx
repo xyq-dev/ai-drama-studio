@@ -5,6 +5,7 @@ import type { FfApiConnectionView } from "@ai-drama/contracts";
 import { SAVED_SECRET_MASK } from "../lib/ai-model-vendors";
 import { AdminApiError, createAdminModelsClient } from "../lib/admin-models-client";
 import { ChannelDrawer, ChannelSecretEditor } from "./channel-key-ui";
+import { TokenRates } from "./model-console-controls";
 import ui from "./ff-api-connection.module.css";
 
 export function ffStatus(view: FfApiConnectionView) {
@@ -21,7 +22,7 @@ export function ffStatus(view: FfApiConnectionView) {
   }
 }
 
-// Read local settings only. Lists are refreshed from the gateway exclusively by syncFfApi.
+// Keep only the latest request when a channel is refreshed or its key changes.
 export function useChannelView<T>(read: () => Promise<T>) {
   const [view, setView] = useState<T | null>(null);
   const [failed, setFailed] = useState(false);
@@ -241,13 +242,14 @@ function FfModelCatalog({
           </label>
           {visible.length ? (
             <ul className={ui.models}>
-              {visible.map(({ id, label }) => (
-                <li key={id}>
+              {visible.map((model) => (
+                <li key={model.id}>
                   <div>
-                    <strong>{label}</strong>
-                    {label !== id && <code>{id}</code>}
+                    <strong>{model.label}</strong>
+                    {model.label !== model.id && <code>{model.id}</code>}
+                    <TokenRates model={model} />
                   </div>
-                  <button type="button" onClick={() => onChoose(id)}>
+                  <button type="button" onClick={() => onChoose(model.id)}>
                     用于编剧
                   </button>
                 </li>

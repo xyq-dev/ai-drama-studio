@@ -66,7 +66,6 @@ describe("FF API image probe", () => {
       FRAME_GENERATION_ENABLED: "true", FRAME_GENERATION_ALLOW_PRODUCTION: "true",
       REAL_MEDIA_ENABLED: "true", REAL_MEDIA_ALLOW_PRODUCTION: "true",
       REAL_MEDIA_PRICE_VERSION: "cny-v1", REAL_MEDIA_MAX_SINGLE_CNY: "1",
-      FRAME_FF_IMAGE_PRICES_CNY: JSON.stringify({ "fixture-image": "0.20" }),
     });
     const image = { ...input, model: "fixture-image", feature: "storyboard", vendor: "ff-api-image", imagePriceCny: "0.20" } as const;
     const chatTransport = vi.fn<typeof fetch>();
@@ -75,7 +74,9 @@ describe("FF API image probe", () => {
     }));
     const probe = featureWritingProbe(chatTransport, { env, siteLoginValid: true, imageTransport });
     await expect(probe({ ...image, kind: "production" })).rejects.toMatchObject({ code: "FEATURE_PROBE_REFUSED" });
-    expect(await probe({ ...image, imagePriceCny: "0.10" })).toMatchObject({ ok: false, outcome: "failed" });
+    for (const imagePriceCny of [undefined, "0", "invalid", "1.01"]) {
+      await expect(probe({ ...image, imagePriceCny })).rejects.toMatchObject({ code: "FEATURE_PROBE_REFUSED" });
+    }
     expect(imageTransport).not.toHaveBeenCalled();
     const refused = await probe(image);
     expect(refused).toMatchObject({ ok: false, outcome: "failed" });

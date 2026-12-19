@@ -2,7 +2,7 @@
 
 [配音工作台](docs/design/dubbing-director/README.md)支持 AI 音色推荐、单句配音、本集缺音补齐和 A/B 录音导出。样音和生成使用[阿里云百炼云端配音](docs/BAILIAN_SPEECH.md)，由平台管理员在[后台接入、试音并启用](docs/design/bailian-voice-admin/README.md)。AI 选声在浏览器完成，提交前显示费用。草稿和录音仅保存在当前浏览器。
 
-**[后台 AI 大模型 · 渠道与密钥、功能配置](docs/design/admin-model-channels/README.md)** 支持 FF API 图片专用密钥和通用密钥。编剧使用 FF API 或 DeepSeek，配音使用百炼。独立分镜文字生图需核价、试生成、单独启用。详见[接入与回退](docs/FF_API_MODEL_SETTINGS.md)。
+**[后台 AI 大模型 · 渠道与密钥、功能配置](docs/design/admin-model-channels/README.md)** 支持 FF API 图片专用密钥和通用密钥。编剧使用 FF API 或 DeepSeek，配音使用百炼。分镜生图自动同步 FF API 按张报价，管理员试生成后单独启用，创作者提交前重新核价。详见[接入与回退](docs/FF_API_MODEL_SETTINGS.md)。
 
 ## 网页创作助手
 

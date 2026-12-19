@@ -39,7 +39,7 @@ interface Dependencies {
   env: ApiEnv;
   workspaceId: string;
   siteLoginValid: boolean;
-  featureConfig: Pick<FeatureConfigService, "readBinding"> | null;
+  featureConfig: Pick<FeatureConfigService, "readBinding" | "currentImageQuote"> | null;
   transport?: RealMediaHttpTransport;
 }
 type Selection = { quote: Quote; key: string; url: string };
@@ -71,27 +71,28 @@ type FrameAccess = Pick<Dependencies, "env" | "siteLoginValid">;
 
 function frameAccess({ env, siteLoginValid }: FrameAccess, workspaceId = env.APP_WORKSPACE_ID) {
   const media = env.FRAME_MEDIA_ENV;
-  if (!env.FRAME_GENERATION_ENABLED || !media || (env.NODE_ENV === "production" && !env.FRAME_GENERATION_ALLOW_PRODUCTION)
-    || !realMediaAccessAllowed({ nodeEnv: env.NODE_ENV, siteAuthConfigured: siteLoginValid, allowProduction: media.REAL_MEDIA_ALLOW_PRODUCTION === "true" }))
+  if (!env.FRAME_GENERATION_ENABLED || !media)
     return abort("FRAME_GENERATION_DISABLED", "独立分镜生成尚未启用，请联系管理员。");
+  if ((env.NODE_ENV === "production" && !env.FRAME_GENERATION_ALLOW_PRODUCTION)
+    || !realMediaAccessAllowed({ nodeEnv: env.NODE_ENV, siteAuthConfigured: siteLoginValid, allowProduction: media.REAL_MEDIA_ALLOW_PRODUCTION === "true" }))
+    return abort("FRAME_GENERATION_DISABLED", "当前环境未获分镜生成授权，请联系管理员核对生产权限和站点登录。");
   const runtime = new ServerRealMediaRuntime(workspaceId, media, true);
-  if (!runtime.enabled || !media.REAL_MEDIA_PRICE_VERSION) return unavailable();
+  if (!runtime.enabled || !media.REAL_MEDIA_PRICE_VERSION)
+    return abort("FRAME_PROVIDER_UNAVAILABLE", "分镜生成未就绪，请核对媒体开关、回执密钥和费用策略版本。");
   return { runtime, media, ceiling: price(media.REAL_MEDIA_MAX_SINGLE_CNY) };
 }
 
-function ffImagePrice(env: ApiEnv, model: string) {
-  const prices = env.FRAME_FF_IMAGE_PRICES_CNY;
-  if (!prices || !Object.hasOwn(prices, model))
-    return abort("FRAME_PRICE_REQUIRED", "请管理员配置所选 FF API 模型的 1024×1536 单张价格。");
-  return price(prices[model]);
+function ffImagePrice(value?: string) {
+  if (!value || !realMediaAmountSchema.safeParse(value).success || filmAmountUnits(value) <= 0n)
+    return abort("FRAME_PRICE_REQUIRED", "未获取所选模型的生图报价，请刷新报价或核对 FF API 权限。");
+  return filmAmountUnits(value);
 }
 
 /** An administrator's paid probe must pass the same gates as a creator's final quote. */
-export function ffImageProbeBlockReason(context: FrameAccess, selection?: { model: string }): string | null {
+export function ffImageProbeBlockReason(context: FrameAccess, selection?: { imagePriceCny?: string }): string | null {
   try {
     const { ceiling } = frameAccess(context);
-    if (!Object.keys(context.env.FRAME_FF_IMAGE_PRICES_CNY ?? {}).length) return "尚未配置 FF API 生图单价。";
-    if (selection && ffImagePrice(context.env, selection.model) > ceiling) return "所选模型超过单次费用上限。";
+    if (selection && ffImagePrice(selection.imagePriceCny) > ceiling) return "所选模型超过单次费用上限。";
     return null;
   } catch (error) {
     return error instanceof PersistenceError ? error.message : "请核对分镜生成开关和价格设置。";
@@ -150,9 +151,13 @@ export class StudioFrameProvider implements FrameProvider {
       provider = "ff-api";
       key = image.secret;
       model = image.model;
-      versionId = [image.vendor, image.configVersion, image.credentialRef, FF_IMAGE_SIZE].join(":");
+      // Neither the admin display cache nor a previously confirmed quote authorizes a new dispatch.
+      const current = await featureConfig!.currentImageQuote(image.vendor, key, model).catch(() => null);
+      if (!current || !Number.isSafeInteger(current.version) || current.version < 1)
+        return abort("FRAME_PRICE_REQUIRED", "无法核对 FF API 最新生图报价，未发送生成请求。请稍后重新查看报价。");
+      cost = ffImagePrice(current.unitPrice);
+      versionId = [image.vendor, image.configVersion, image.credentialRef, FF_IMAGE_SIZE, current.version].join(":");
       url = FF_IMAGE_URL;
-      cost = ffImagePrice(env, model);
     } else if (kind === "vision" && visual?.startsWith("ff-api:")) {
       const binding = await featureConfig?.readBinding("writing").catch(() => null);
       model = visual.slice("ff-api:".length);
@@ -250,7 +255,7 @@ export class StudioFrameProvider implements FrameProvider {
     }
     content.push({ text: labels.length ? labels.join("，") + "。按上述对应关系保持出场角色相貌、场景与道具一致。\n" + prompt : prompt });
     const selection = await this.select("image", references.length);
-    if (selection.quote.version !== expectedVersion) return abort("FRAME_PRICE_CHANGED", "分镜配置已变更，请重新确认报价。");
+    if (selection.quote.version !== expectedVersion) return abort("FRAME_PRICE_CHANGED", "分镜配置或价格已变更，未发送请求，请重新确认报价。");
     if (selection.quote.provider === "ff-api") {
       const image = await generateFfImage({
         apiKey: selection.key, model: selection.quote.model, prompt, idempotencyKey: id, authorize,

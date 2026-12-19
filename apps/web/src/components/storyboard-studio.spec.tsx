@@ -65,6 +65,33 @@ it("skips existing candidates, pending jobs and other scenes, and sends only the
   expect(posts()[1]?.headers.get("Idempotency-Key")).toMatch(/^[a-f0-9-]{36}$/);
 });
 
+it("refreshes a changed FF estimate without automatically submitting a second paid request", async () => {
+  const image = { ...quote, provider: "ff-api", model: "fixture-image", unitPrice: "1.50000000", amount: "1.50000000",
+    items: [{ targetId: "s4", price: "1.50", referenceCount: 0 }] };
+  const routes: Record<string, unknown> = { "/quote": image,
+    "/generate": Response.json({ error: { code: "FRAME_PRICE_CHANGED", message: "报价已变化" } }, { status: 409 }) };
+  const posts = mount(routes);
+  await startBatch();
+  await screen.findByText("¥1.50/张");
+  expect(screen.getByText(/以 FF API 结算为准/)).toBeTruthy();
+  routes["/quote"] = { ...image, hash: "new", unitPrice: "1.765", amount: "1.765", items: [{ ...image.items[0], price: "1.765" }] };
+  fireEvent.click(button("确认生成 1 张"));
+  await screen.findByText("¥1.765/张");
+  expect(within(screen.getByRole("dialog")).getByRole("alert").textContent).toMatch(/核对新报价/);
+  expect(posts().map(p => p.url)).toEqual([base + "/quote", base + "/generate", base + "/quote"]);
+  routes["/generate"] = board;
+  fireEvent.click(button("确认生成 1 张"));
+  await screen.findByText(/已收到生成结果/);
+  expect(posts()[3]?.body.quoteHash).toBe("new");
+});
+
+it("rejects an FF image quote whose unit price differs from the selected shot", async () => {
+  const posts = mount({ "/quote": { ...quote, provider: "ff-api", unitPrice: "0.01" } });
+  await startBatch();
+  await screen.findByText(/报价或生成范围无法核对/);
+  expect(posts()).toHaveLength(1);
+});
+
 it("rejects changed amounts before any model request", async () => {
   const posts = mount({ "/quote": { ...quote, amount: "0.21" } });
   await startBatch();

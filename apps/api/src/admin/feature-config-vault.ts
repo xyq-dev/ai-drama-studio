@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import * as fs from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
-import { ffApiModelIdSchema, creatorSkillIdSchema, type CreatorSkillId, FEATURE_KEYS, FEATURE_VENDOR_KEYS, type FeatureDraftStatus, type FeatureKey, type FeatureVendor } from "@ai-drama/contracts";
+import { ffApiModelIdSchema, ffApiPricingSchema, creatorSkillIdSchema, type CreatorSkillId, FEATURE_KEYS, FEATURE_VENDOR_KEYS, type FeatureDraftStatus, type FeatureKey, type FeatureVendor } from "@ai-drama/contracts";
 
 /**
  * Encrypted per-feature drafts. Sibling of models.enc, same MODEL_ADMIN_MASTER_KEY.
@@ -45,8 +45,18 @@ const ffApiSchema = z.object({
   message: z.string().max(100).nullable(),
   models: z.array(ffApiModelIdSchema).max(256),
   imageModels: z.array(ffApiModelIdSchema).max(256).optional(),
+  // Replaced atomically with the two ID lists. Keep nulls for unpriced models and
+  // avoid duplicating up to 512 long IDs in the bounded encrypted file.
+  pricing: z.object({
+    text: z.array(ffApiPricingSchema.nullable()).max(256),
+    images: z.array(ffApiPricingSchema.nullable()).max(256),
+  }).strict().optional(),
   syncedAt: z.string().datetime().nullable(),
-}).strict();
+}).strict().refine((r) => !r.pricing || (
+  r.pricing.text.length === r.models.length && r.pricing.images.length === (r.imageModels?.length ?? 0)
+  && r.pricing.text.every((p) => !p || p.unit === "million_tokens")
+  && r.pricing.images.every((p) => !p || p.unit === "image")
+));
 export type FfApiRecord = z.infer<typeof ffApiSchema>;
 const documentSchema = z.object({
   ffApi: ffApiSchema.optional(),

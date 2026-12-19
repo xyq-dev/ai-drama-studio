@@ -49,18 +49,16 @@ interface ImageProbeContext {
   imageTransport?: RealMediaHttpTransport;
 }
 
-export function featureProbeBlockReason(feature: string, vendor: string, context?: ImageProbeContext, model?: string): string | null {
+export function featureProbeBlockReason(feature: string, vendor: string, context?: ImageProbeContext, model?: string, imagePriceCny?: string): string | null {
   if (feature === "storyboard" && isFfImageChannel(vendor)) {
-    return context ? ffImageProbeBlockReason(context, model ? { model } : undefined) : "未配置生图测试环境。";
+    return context ? ffImageProbeBlockReason(context, model ? { imagePriceCny } : undefined) : "未配置生图测试环境。";
   }
   return feature === "writing" && isActiveModelChannel(vendor) ? null : "该渠道已停用。";
 }
 
 async function probeImage(input: FeatureProbeInput, context: ImageProbeContext): Promise<FeatureProbeResult> {
-  const prices = context.env.FRAME_FF_IMAGE_PRICES_CNY;
-  if (!prices || !Object.hasOwn(prices, input.model) || !input.imagePriceCny || input.imagePriceCny !== prices[input.model]) {
-    return { ok: false, outcome: "failed", message: "所选模型价格已变更，请刷新后重试。" };
-  }
+  // testDraft has just compared the confirmed price and version to a fresh directory response.
+  if (!input.imagePriceCny) return { ok: false, outcome: "failed", message: "未获取生图报价，请刷新报价。" };
   try {
     const result = await generateFfImage({
       apiKey: input.apiKey, model: input.model, prompt: "竖幅构图，窗边书桌上的一封信，清晨柔光，无人物，无文字。",
@@ -70,7 +68,7 @@ async function probeImage(input: FeatureProbeInput, context: ImageProbeContext):
     await materializeFfFrame(result.bytes, context.env.FILM_MEDIA_WORK_DIR);
     return {
       ok: true, message: "试生成成功，已校验图片尺寸和内容格式。", usage: { status: "present", amount: 1, unit: "image" },
-      cost: { status: "estimated", amount: input.imagePriceCny, currency: "CNY", rule: "按配置单价估算一张" },
+      cost: { status: "estimated", amount: input.imagePriceCny, currency: "CNY", rule: "按 FF API 最新报价估算一张" },
     };
   } catch (error) {
     if (error instanceof PersistenceError && error.code === "FRAME_PROVIDER_REJECTED") {
@@ -83,7 +81,7 @@ async function probeImage(input: FeatureProbeInput, context: ImageProbeContext):
 export function featureWritingProbe(fetchImpl: typeof fetch | undefined, context?: ImageProbeContext): FeatureProbe {
   const refusedProbe = networkRefusingFeatureProbe();
   return async (input) => {
-    if (!fetchImpl || featureProbeBlockReason(input.feature, input.vendor, context, input.model)) return refusedProbe(input);
+    if (!fetchImpl || featureProbeBlockReason(input.feature, input.vendor, context, input.model, input.imagePriceCny)) return refusedProbe(input);
     if (input.feature === "storyboard") {
       return context && input.kind === "admin_test" ? probeImage(input, context) : refusedProbe(input);
     }

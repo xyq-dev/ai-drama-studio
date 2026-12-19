@@ -249,8 +249,8 @@ export class StudioRuntime implements OnModuleDestroy {
           policy: {
             readSkillRuns: () => readSkillRuns(pool, workspaceId),
             ffApiWritingStorageReady: () => titleStore.ffApiStorageReady(),
-            ffImagePricesCny: env.FRAME_FF_IMAGE_PRICES_CNY ?? {},
-            probeBlockReason: (feature, vendor, model) => featureProbeBlockReason(feature, vendor, { env, siteLoginValid }, model),
+            probeBlockReason: (feature, vendor, model, imagePriceCny) =>
+              featureProbeBlockReason(feature, vendor, { env, siteLoginValid }, model, imagePriceCny),
           },
         });
       } catch (error) {

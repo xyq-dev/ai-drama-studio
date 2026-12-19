@@ -6,6 +6,9 @@ const loopback = "http://127.0.0.1:3841";
 const models = ["grok-4.7", "gpt-6.2-sol"];
 const key = "fixture-not-a-real-channel-key";
 const statsPath = "/__fixture/ff-requests";
+const pricing = { currency: "CNY", unit: "million_tokens", version: 3,
+  time_policy: "beijing_half_v1", time_band: "off_peak",
+  rates: { input: "1", output: "4", cache_read: "0.02", cache_write: "0.063" } };
 
 export function ffFixture() {
   const images = imageFixture(key);
@@ -19,7 +22,7 @@ export function ffFixture() {
     if (req.headers.get("authorization") === "Bearer " + key) {
       if (req.url === "https://api.playhubs.cn/v1/models" && req.method === "GET") {
         calls.catalog++;
-        return Response.json({ object: "list", data: [...models.map(id => ({ id, object: "model" })), ...images.items] });
+        return Response.json({ object: "list", data: [...models.map(id => ({ id, object: "model", pricing })), ...images.items] });
       }
       if (req.url === "https://api.playhubs.cn/v1/chat/completions" && req.method === "POST") {
         const body = await req.json();
@@ -34,8 +37,8 @@ export function ffFixture() {
     calls.invalid++;
     throw new Error("Unexpected request to local FF fixture");
   };
-  return { fetchMock, imageTransport: images.send, register: (app) => {
-    images.register(app);
+  return { fetchMock, imageTransport: images.send, register: (app, vault) => {
+    images.register(app, vault);
     app.use(statsPath, (_req, res) => res.json(calls));
   } };
 }
@@ -77,7 +80,11 @@ export async function checkFfBindings(page, output, evidence) {
   await page.getByLabel("API Key",{exact:true}).fill(key);
   await button("保存密钥").click();
   await page.getByRole("dialog").waitFor({state:"hidden"});
-  await expectCalls(0,0);
+  // Saving a new shared key must fetch its own directory without a paid probe.
+  await expectCalls(1,0);
+  const saved = await (await page.request.get(new URL("/api/v1/admin/models/ff-api", page.url()).href)).json();
+  assert.deepEqual(saved.models.find(item => item.id === models[0])?.pricing, pricing);
+  assert(saved.syncedAt && saved.status === "listed");
   await button("管理密钥").waitFor();
   await shot("desktop-settings");
   await button("同步模型").click();
@@ -87,7 +94,7 @@ export async function checkFfBindings(page, output, evidence) {
   await button("用于编剧").click();
   await button("保存草稿").click();
   await button("验证草稿").waitFor();
-  await expectCalls(1,0);
+  await expectCalls(2,0);
   assert.deepEqual(await live(),original);
   await shot("desktop-draft");
   await page.reload();
@@ -95,11 +102,11 @@ export async function checkFfBindings(page, output, evidence) {
   await button("验证草稿").click();
   await page.getByText(/可能产生供应商费用/).waitFor();
   await button("取消").click();
-  await expectCalls(1,0);
+  await expectCalls(2,0);
   await button("验证草稿").click();
   await button("确认验证").dblclick();
   await button("确认启用").waitFor();
-  await expectCalls(1,1);
+  await expectCalls(2,1);
   assert.deepEqual(await live(),original);
   await button("确认启用").click();
   await page.getByRole("dialog",{name:"确认启用"}).getByRole("button",{name:"确认启用"}).click();
@@ -141,7 +148,7 @@ export async function checkFfBindings(page, output, evidence) {
   await tabs.getByRole("link", { name: "功能配置", exact: true }).click();
   await tabs.locator('a[aria-current="page"][href="/admin/features"]').waitFor();
   assert.equal((await live()).model,models[0]);
-  await expectCalls(1,1);
+  await expectCalls(2,1);
   assert.equal(await button("配置配音").count(), 0);
   await page.getByLabel("分镜生图渠道", { exact: true }).waitFor();
   await button("配置编剧").click();
@@ -152,7 +159,7 @@ export async function checkFfBindings(page, output, evidence) {
   await vendor.selectOption("deepseek");
   await shot("desktop-deepseek");
   await button("关闭面板").click();
-  await expectCalls(1,1);
+  await expectCalls(2,1);
   const origin = new URL(start).origin;
   for (const path of ["ai-models/openai", "ai-models/bailian", "ai-models/anthropic", "ai-models/minimax", "media-keys"]) {
     await page.goto(origin + "/admin/" + path);
@@ -163,5 +170,5 @@ export async function checkFfBindings(page, output, evidence) {
   await page.goto(start);
   assert.equal((await live()).model, models[0]);
   evidence.checks.channels = { visible: ["ff-api-image", "deepseek", "bailian-tts", "ff-api"], retiredLinksRedirected: true, isolatedKeys: true };
-  evidence.checks.ffApi = { model: models[0], mockDirectoryCalls:1, mockWritingCalls:1, realProviderCalls:0, costCancel:true, survivesReload:true };
+  evidence.checks.ffApi = { model: models[0], mockDirectoryCalls:2, mockWritingCalls:1, realProviderCalls:0, costCancel:true, survivesReload:true };
 }
