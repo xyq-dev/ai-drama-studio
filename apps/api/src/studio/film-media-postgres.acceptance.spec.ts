@@ -8,11 +8,13 @@ import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { filmProductionStartSchema, type FilmArtifactDraft, type FilmMediaObject, type FilmShot } from "@ai-drama/contracts";
-import { createPostgresPool, PostgresFilmProductionStore, runMigrations, withFilmTransaction, type DatabasePool } from "@ai-drama/database";
+import { createPostgresPool, PostgresFilmProductionStore, runMigrations, runWithStoreCreatorAccess, withFilmTransaction, type DatabasePool } from "@ai-drama/database";
 import { filmAdoptArtifact, filmHash, filmMakeArtifact, newFilmRun } from "@ai-drama/domain";
 import type { FilmObjectStore } from "@ai-drama/providers";
 import { filmAcceptanceTarget, verifyEmptyFilmAcceptanceDatabase } from "../../../../packages/database/src/film-production-acceptance-guard";
 import { PostgresFilmMediaStore, type FilmMediaUploadRecord } from "./film-media-store";
+import { verifyFrameBoard } from "../../test/frame-board-postgres.fixture";
+import { CastingService } from "./casting.service";
 import { FilmMediaService } from "./film-media.service";
 import { FilmProductionService } from "./film-production.service";
 
@@ -67,7 +69,7 @@ async function fixture(unitCount: number, autoPostprocess = false) {
   const runStore = new PostgresFilmProductionStore(database, () => new Date(time).toISOString()); await runStore.create(run, randomUUID());
   const scheduled = vi.fn((_work: () => Promise<void>) => undefined);
   const core = new FilmProductionService({ workspaceId, store: runStore, enabled: true, schedule: scheduled, clock: () => new Date(time),
-    executor: { ready: async () => ({ ready: true, blockers: [] }), plan: async () => null, execute: async () => { throw new Error("No provider calls"); } } });
+    executor: { ready: async () => ({ ready: true, blockers: [] }), plan: async () => { throw new Error("No model planning"); }, execute: async () => { throw new Error("No provider calls"); } } });
   const uploads = new PostgresFilmMediaStore(database), values = new Map<string, Buffer>();
   const objects: FilmObjectStore = {
     put: vi.fn(async input => { if (values.has(input.key)) return "exists"; values.set(input.key, Buffer.from(input.bytes)); return "created"; }),
@@ -200,4 +202,96 @@ describe("film upload publication with the real four-connection pool", () => {
     await withFilmTransaction(database, async () => { late = release.promise.then(() => withFilmTransaction(database, async () => { query(); })); });
     release.release(); await expect(late).rejects.toMatchObject({ code: "FILM_TRANSACTION_CLOSED" }); expect(query).not.toHaveBeenCalled();
   });
+});
+
+it("keeps private photos, proof files, roles and historic authorizations isolated on PostgreSQL", async () => {
+  const workspaceId = (await q<{ id: string }>("INSERT INTO workspace(name) VALUES($1) RETURNING id", [randomUUID()])).rows[0]!.id;
+  const account = randomUUID(), other = randomUUID(), reviewer = randomUUID(), project = randomUUID(), another = randomUUID();
+  const run = randomUUID(), character = "C1";
+  await q(`INSERT INTO creator_account(id,workspace_id,username,password_hash,status)
+    VALUES ($1,$3,'one','fixture','ACTIVE'),($2,$3,'two','fixture','ACTIVE')`, [account, other, workspaceId]);
+  await q(`INSERT INTO project(id,workspace_id,owner_account_id,title)
+    VALUES ($1,$3,$4,'casting fixture'),($2,$3,$4,'second work')`, [project, another, workspaceId, account]);
+  await q(`INSERT INTO auto_creation_run(id,workspace_id,project_id,actor_id,idempotency_key,input_hash,input_json,
+    provider_key,model,state,call_cap,created_at,updated_at)
+    VALUES($1,$2,$3,'fixture','fixture',repeat('a',64),'{}','deepseek','fixture','completed',10,now(),now())`,
+  [run, workspaceId, project]);
+  await q(`INSERT INTO auto_creation_stage(run_id,workspace_id,stage_key,ordinal,state,output_json,output_hash,updated_at)
+    VALUES($1,$2,'bible',0,'completed',$3,repeat('b',64),now())`, [run, workspaceId,
+    JSON.stringify({ characters: [{ id: "C1", presence: "on_screen" }, { id: "C2", presence: "mentioned" }] })]);
+  const service = new CastingService(database, workspaceId);
+  const user = <T>(id: string, callback: () => T) =>
+    runWithStoreCreatorAccess({ kind: "scoped", ownerAccountId: id, actorId: "creator:" + id }, callback);
+  const denied = { code: "CASTING_NOT_AUTHORIZED" }, missing = { code: "NOT_FOUND" };
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=", "base64");
+  const anotherPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/ZioAAAAASUVORK5CYII=", "base64");
+  await expect(service.list(project)).rejects.toMatchObject(denied);
+  await user(account, async () => {
+    const { id: main } = await service.upload("photo", "image/png", png);
+    const { id: angle } = await service.upload("photo", "image/png", anotherPng);
+    const { id: proof } = await service.upload("proof", "image/png", png);
+    expect(main).not.toBe(proof);
+    expect(await service.upload("photo", "image/png", png)).toEqual({ id: main });
+    expect((await service.file(main)).bytes).toEqual(png);
+    await user(other, async () => {
+      await expect(service.list(project)).rejects.toMatchObject(missing);
+      await expect(service.file(main)).rejects.toMatchObject(missing);
+      await expect(service.file(proof)).rejects.toMatchObject(missing);
+    });
+    const terms = { portraitProofId: proof, photoProofId: proof, explicitConsent: true, uses: ["image"], expiresOn: "2099-01-01" };
+    await expect(service.submit(project, { ...terms, name: "A", photoIds: [proof] })).rejects.toMatchObject(missing);
+    const { grantId, actorId } = await service.submit(project, { ...terms, name: "A", photoIds: [main, angle] });
+    const bind = { grantId, writingRunId: run, characterId: character, expectedGrantId: null };
+    await expect(service.bind(project, bind)).rejects.toMatchObject(denied);
+    const review = (await service.reviews()).items[0];
+    expect(review).toMatchObject({ id: grantId, status: "pending", actor: { id: actorId, name: "A", photoIds: [main, angle] } });
+    expect((await service.reviewFile(grantId, proof)).bytes).toEqual(png);
+    const orphan = await service.upload("proof", "image/png", anotherPng);
+    await expect(service.reviewFile(grantId, orphan.id)).rejects.toMatchObject(missing);
+    const accept = { decision: "approved", reason: "offline test" };
+    await service.review(grantId, accept, reviewer);
+    await expect(service.review(grantId, accept, reviewer)).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
+    await expect(service.bind(project, { ...bind, characterId: "C2" })).rejects.toMatchObject(missing);
+    await expect(service.bind(another, bind)).rejects.toMatchObject(missing);
+    const concurrent = await Promise.allSettled([service.bind(project, bind), service.bind(project, bind)]);
+    expect(concurrent.filter(outcome => outcome.status === "fulfilled")).toHaveLength(1);
+    const resolve = () => service.resolve(project, account, [character], "image", run);
+    expect(await resolve()).toEqual([{ grantId, actorId, characterId: character,
+      photos: [{ bytes: png, mimeType: "image/png" }, { bytes: anotherPng, mimeType: "image/png" }] }]);
+    expect((await service.resolve(project, account, [character], "image", run, true))[0]?.photos)
+      .toEqual([{ bytes: png, mimeType: "image/png" }]);
+    expect(await service.resolve(project, account, [character], "image", randomUUID())).toEqual([]);
+    await expect(service.assertUnbound(project, account)).rejects.toMatchObject({ code: "CASTING_MAPPING_REQUIRED" });
+    await expect(service.assertProjectUsage(project, account, "video")).rejects.toMatchObject(denied);
+    await expect(service.checkGrants(another, account, [grantId], "image")).rejects.toMatchObject(denied);
+    await expect(service.checkGrants(project, account, [grantId], "commercial")).rejects.toMatchObject(denied);
+    const next = await service.submit(another, { ...terms, actorId, uses: ["image", "video"] });
+    await service.review(next.grantId, accept, reviewer);
+    await service.checkGrants(another, account, [next.grantId], "video");
+    await q("UPDATE casting_grant SET expires_on='2020-01-01' WHERE id=$1", [next.grantId]);
+    expect((await service.list(another)).grants[0]?.status).toBe("expired");
+    await expect(service.checkGrants(another, account, [next.grantId], "video")).rejects.toMatchObject(denied);
+    await q("UPDATE auto_creation_stage SET output_hash=repeat('f',64) WHERE run_id=$1", [run]);
+    await expect(resolve()).rejects.toMatchObject(denied);
+    await q("UPDATE auto_creation_stage SET output_hash=repeat('b',64) WHERE run_id=$1", [run]);
+    await service.revoke(project, { grantId });
+    await expect(resolve()).rejects.toMatchObject(denied);
+    await service.bind(project, { ...bind, grantId: null, expectedGrantId: grantId });
+    expect(await resolve()).toEqual([]);
+    await service.assertUnbound(project, account);
+    await service.assertProjectUsage(project, account, "video");
+    const updated = await service.submit(project, { ...terms, actorId, uses: ["image", "video", "commercial"] });
+    await service.review(updated.grantId, accept, reviewer);
+    await service.bind(project, { ...bind, grantId: updated.grantId });
+    await service.assertProjectUsage(project, account, "video");
+    await service.assertProjectUsage(project, account, "commercial");
+    await expect(service.assertProjectUsage(project, null, "video")).rejects.toMatchObject(denied);
+    await service.review(updated.grantId, { decision: "revoked", reason: "Withdrawn" }, reviewer);
+    await expect(service.assertProjectUsage(project, account, "commercial")).rejects.toMatchObject(denied);
+    await expect(service.checkGrants(project, account, [grantId], "image")).rejects.toMatchObject(denied);
+  });
+});
+
+it("checks frame board publication and permissions on PostgreSQL", async () => {
+  await verifyFrameBoard(pool);
 });

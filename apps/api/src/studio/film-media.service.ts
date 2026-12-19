@@ -14,10 +14,12 @@ import {
   FILM_DEFAULT_FRAME_REGENERATION_INSTRUCTION, filmAllShots, filmCurrentArtifacts, filmFindArtifact, filmFrameMatchesAspectRatio, filmMaterialize, filmObjectKey, filmReadImage, filmReadObjectFile, filmValidateVideo,
   filmWriteStream, type FilmMediaTools, type FilmObjectStore,
 } from "@ai-drama/providers";
+import type { CheckPortraitUsage } from "./portrait-access";
 import type { FilmProductionService } from "./film-production.service";
 import type { FilmMediaMutationOptions, FilmMediaStore, FilmMediaUploadRecord, FilmUploadScope } from "./film-media-store";
 
 export interface FilmMediaServiceDependencies extends FilmMediaTools {
+  checkPortraitUsage?: CheckPortraitUsage;
   workspaceId: string; core: FilmProductionService; store: FilmMediaStore; objects: FilmObjectStore;
   /** Returns only an original READY IMAGE with source UPLOAD, owned by this project. */
   uploadedAsset?: (projectId: string, assetId: string) => Promise<FilmMediaObject>;
@@ -196,6 +198,7 @@ export class FilmMediaService {
     const p = filmVideoUploadStartSchema.safeParse(raw); if (!p.success) fail("VALIDATION_ERROR", "视频上传参数无效。");
     const requestKey = this.key(key), run = await this.run(projectId, runId), scope = this.scope(projectId, runId), actorId = storeActorId();
     if (!await this.deps.store.ready()) fail("FILM_STORAGE_UNAVAILABLE", "视频上传的数据结构尚未安装。");
+    await this.deps.checkPortraitUsage?.(projectId, run.ownerAccountId, "video");
     const inputHash = filmHash(p.data), previous = await this.deps.store.byKey(scope, actorId, requestKey);
     if (previous) { if (previous.inputHash !== inputHash) fail("IDEMPOTENCY_KEY_REUSED", "该上传请求已用于不同文件。"); return { upload: publicUpload(previous) }; }
     if (run.rowVersion !== p.data.expectedVersion) fail("VERSION_CONFLICT", "任务已更新，请刷新后上传。");
@@ -209,7 +212,9 @@ export class FilmMediaService {
     return { upload: publicUpload(await this.deps.store.create(u)) };
   }
   async putUpload(projectId: string, runId: string, id: string, stream: AsyncIterable<Uint8Array>, headers: { contentType?: string; contentLength?: string }) {
-    await this.run(projectId, runId); const s = this.scope(projectId, runId), before = await this.upload(s, id);
+    const run = await this.run(projectId, runId);
+    await this.deps.checkPortraitUsage?.(projectId, run.ownerAccountId, "video");
+    const s = this.scope(projectId, runId), before = await this.upload(s, id);
     if (headers.contentType !== before.contentType || headers.contentLength && Number(headers.contentLength) !== before.byteSize) fail("FILM_UPLOAD_HEADERS_INVALID", "上传格式或大小与会话不一致。");
     if (["UPLOADED", "VALIDATING", "READY", "STALE"].includes(before.state)) return { upload: publicUpload(before) };
     const now = this.now();
@@ -243,6 +248,7 @@ export class FilmMediaService {
   }
   async completeUpload(projectId: string, runId: string, id: string, key: string | undefined) {
     this.key(key); let run = await this.run(projectId, runId); const s = this.scope(projectId, runId), now = this.now();
+    await this.deps.checkPortraitUsage?.(projectId, run.ownerAccountId, "video");
     let u = await this.upload(s, id);
     if (u.state === "READY" || u.state === "STALE") return { upload: publicUpload(u), run: await this.notifyReady(projectId, run, u) };
     const replay = run.artifacts.find(a => a.kind === "external_video" && a.content.uploadId === id);
@@ -274,6 +280,7 @@ export class FilmMediaService {
         await change(value => { value.probe = probe; value.checksumSha256 = probe.checksumSha256; value.receivedBytes = probe.byteSize; });
         const object: FilmMediaObject = { objectKey: filmObjectKey(s, u.id, probe.checksumSha256, u.contentType === "video/mp4" ? "mp4" : "webm"),
           checksumSha256: probe.checksumSha256, byteSize: probe.byteSize, mimeType: u.contentType, width: probe.width, height: probe.height, durationMs: probe.durationMs };
+        await this.deps.checkPortraitUsage?.(projectId, run.ownerAccountId, "video");
         await this.deps.objects.putFile({ key: object.objectKey, path, byteSize: object.byteSize, checksumSha256: object.checksumSha256, contentType: object.mimeType, ifNoneMatch: "*" });
         const artifact = { key: `external_video:${unit.unitId}`, kind: "external_video", content: { unitId: unit.unitId, uploadId: id, object, probe, shots: unit.shots },
           dependencies: [ref(pack!)], scope: { episodeNos: [...new Set(manifest.shots.filter(x => unit.shots.some(y => y.shotId === x.shot.shotId)).map(x => x.shot.episodeNo))], sceneIds: [], shotIds: unit.shots.map(x => x.shotId) },
@@ -312,6 +319,11 @@ export class FilmMediaService {
   async content(projectId: string, runId: string, artifactId: string, range?: string) {
     const run = await this.run(projectId, runId), artifact = run.artifacts.find(a => a.id === artifactId), object = objectOf(artifact);
     if (!object) fail("NOT_FOUND", "未找到媒体对象。");
+    // Video content streams double as download URLs, including range requests.
+    if (object.mimeType.startsWith("video/")) {
+      await this.deps.checkPortraitUsage?.(projectId, run.ownerAccountId, "video");
+      await this.deps.checkPortraitUsage?.(projectId, run.ownerAccountId, "commercial");
+    }
     await mkdir(this.deps.workDir, { recursive: true }); const dir = await mkdtemp(join(this.deps.workDir, "film-preview-")), path = join(dir, "source");
     try {
       await filmReadObjectFile(this.deps.objects, this.scope(projectId, runId), object, path);
@@ -328,6 +340,8 @@ export class FilmMediaService {
   }
   async downloadPackage(projectId: string, runId: string, artifactId: string) {
     const run = await this.run(projectId, runId), pack = filmCurrentArtifacts(run).find(a => a.id === artifactId), manifest = manifestOf(pack);
+    await this.deps.checkPortraitUsage?.(projectId, run.ownerAccountId, "video");
+    await this.deps.checkPortraitUsage?.(projectId, run.ownerAccountId, "commercial");
     if (manifest.aspectRatio !== run.input.settings.aspectRatio) fail("FILM_FRAME_ASPECT_RATIO_INVALID", "制作包画幅与创作设置不一致，请重新准备制作包。");
     await mkdir(this.deps.workDir, { recursive: true }); const dir = await mkdtemp(join(this.deps.workDir, "film-package-"));
     const files: Array<{ name: string; path: string }> = [];

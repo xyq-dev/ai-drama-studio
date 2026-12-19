@@ -40,6 +40,8 @@ const apiEnvSchema = z.object({
   AUTO_CREATION_ENABLED: z.enum(["true", "false"]).default("false"),
   AUTO_CREATION_RESEARCH_FETCH: z.enum(["true", "false"]).default("false"),
   SERIES_WRITING_ENABLED: z.enum(["true", "false"]).default("false"),
+  FRAME_GENERATION_ENABLED: z.enum(["true", "false"]).default("false"),
+  FRAME_GENERATION_ALLOW_PRODUCTION: z.enum(["true", "false"]).default("false"),
   FILM_AUTO_VIDEO_ENABLED: z.enum(["true", "false"]).default("false"),
   FILM_AUTO_MAX_CALLS: z.coerce.number().int().min(1).max(1000).default(100),
   FILM_PRODUCTION_ENABLED: z.enum(["true", "false"]).default("false"),
@@ -124,6 +126,11 @@ export interface ApiEnv {
   AUTO_CREATION_RESEARCH_HOSTS?: string;
   /** Series writing (1–60 episodes); also needs title writing to be on (same production gate, providers and operator). Off by default. */
   SERIES_WRITING_ENABLED: boolean;
+  /** Standalone storyboards are independent of video and full-film production. Process only. */
+  FRAME_GENERATION_ENABLED?: boolean;
+  FRAME_GENERATION_ALLOW_PRODUCTION?: boolean;
+  FRAME_REFERENCE_PRICE_CNY?: string;
+  FRAME_MEDIA_ENV?: RealMediaEnvironment;
   /** Independent professional workflow. Production authorization is process-only; default off. */
   FILM_AUTO_VIDEO_ENABLED?: boolean;
   FILM_AUTO_MAX_CALLS?: number;
@@ -175,6 +182,7 @@ export interface ApiEnv {
  * never used again.
  */
 const PROCESS_ONLY_KEYS = [
+  "FRAME_REFERENCE_PRICE_CNY",
   "BAILIAN_TTS_API_KEY", "BAILIAN_TTS_WORKSPACE_ID",
   "LOCAL_SPEECH_PYTHON", "LOCAL_SPEECH_MODEL_DIR",
   "FILM_AUTO_BUDGET_CNY", "FILM_TEXT_MAX_CNY", "FILM_VISION_MAX_CNY", "FILM_TTS_PRICE_PER_CHARACTER_CNY",
@@ -277,6 +285,8 @@ export function loadApiEnv(
     // A release directory's .env must never authorize paid production execution.
     TITLE_WRITING_ALLOW_PRODUCTION: processEnv.TITLE_WRITING_ALLOW_PRODUCTION,
     VIMAX_ALLOW_PRODUCTION: processEnv.VIMAX_ALLOW_PRODUCTION,
+    FRAME_GENERATION_ENABLED: processEnv.FRAME_GENERATION_ENABLED,
+    FRAME_GENERATION_ALLOW_PRODUCTION: processEnv.FRAME_GENERATION_ALLOW_PRODUCTION,
     FILM_AUTO_VIDEO_ENABLED: processEnv.FILM_AUTO_VIDEO_ENABLED,
     FILM_AUTO_MAX_CALLS: processEnv.FILM_AUTO_MAX_CALLS,
     FILM_PRODUCTION_ALLOW_PRODUCTION: processEnv.FILM_PRODUCTION_ALLOW_PRODUCTION,
@@ -297,9 +307,15 @@ export function loadApiEnv(
   // site login refuses access for it instead of treating it as switched off. Other variables keep dropping "".
   if (processEnv.SITE_AUTH_ENABLED === "") processOnly.SITE_AUTH_ENABLED = "";
   let mediaEnvironment: RealMediaEnvironment;
+  let frameMedia: RealMediaEnvironment | undefined;
   let autoMedia: RealMediaEnvironment | undefined;
   try {
     mediaEnvironment = loadMediaArchiveEnvironment(processEnv);
+    if (parsed.data.FRAME_GENERATION_ENABLED === "true") {
+      const fields = ["DASHSCOPE_MEDIA_API_KEY", "DASHSCOPE_MEDIA_CREDENTIAL_VERSION", "DASHSCOPE_IMAGE_WORKSPACE_ID",
+        "DASHSCOPE_MEDIA_PRICE_IMAGE", "REAL_MEDIA_ENABLED", "REAL_MEDIA_PRICE_VERSION", "REAL_MEDIA_MAX_SINGLE_CNY"];
+      frameMedia = loadRealMediaEnvironment({ ...mediaEnvironment, ...Object.fromEntries(fields.map(k => [k, processEnv[k]])) });
+    }
     // Old channel credentials and arbitrary endpoints cannot enable a film run.
     const submit = parsed.data.FILM_AUTO_VIDEO_ENABLED === "true" && parsed.data.FILM_PRODUCTION_ENABLED === "true";
     // An explicit film installation can still collect outstanding receipts while submissions are disabled.
@@ -337,6 +353,9 @@ export function loadApiEnv(
     AUTO_CREATION_ENABLED: parsed.data.AUTO_CREATION_ENABLED === "true",
     AUTO_CREATION_RESEARCH_FETCH: parsed.data.AUTO_CREATION_RESEARCH_FETCH === "true",
     SERIES_WRITING_ENABLED: parsed.data.SERIES_WRITING_ENABLED === "true",
+    FRAME_GENERATION_ENABLED: parsed.data.FRAME_GENERATION_ENABLED === "true",
+    FRAME_GENERATION_ALLOW_PRODUCTION: parsed.data.FRAME_GENERATION_ALLOW_PRODUCTION === "true",
+    ...(frameMedia ? { FRAME_MEDIA_ENV: frameMedia } : {}),
     FILM_AUTO_VIDEO_ENABLED: parsed.data.FILM_AUTO_VIDEO_ENABLED === "true",
     ...(autoMedia ? { FILM_AUTO_MEDIA_ENV: autoMedia } : {}),
     FILM_PRODUCTION_ENABLED: parsed.data.FILM_PRODUCTION_ENABLED === "true",

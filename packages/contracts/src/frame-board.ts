@@ -56,5 +56,10 @@ export interface FrameQuote {
   count: number;
   model: string;
   provider: "dashscope-media" | "ff-api";
-  items: Array<{ targetId: string; price: string; referenceCount: number }>;
+  items: Array<{
+    targetId: string;
+    price: string;
+    referenceCount: number;
+    actorBindings?: Array<{ characterId: string; grantId: string }>;
+  }>;
 }

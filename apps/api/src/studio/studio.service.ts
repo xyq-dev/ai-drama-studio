@@ -170,6 +170,7 @@ export class StudioService {
     private readonly realComposeEnabled = false,
     private readonly realSourcesOnly = false,
     private readonly qualityCheckEnabled: () => Promise<boolean> = async () => true,
+    private readonly checkPortraitExport?: (projectId: string) => Promise<void>,
   ) {}
 
   get workspace(): string {
@@ -1015,6 +1016,7 @@ export class StudioService {
     ) {
       throw new PersistenceError("COMPOSE_INPUT_CHANGED", "Episode export sources changed");
     }
+    await this.checkPortraitExport?.(projectId);
     const built = episodeExportBody(second, new Date().toISOString());
     return { filenameStem: built.filenameStem, bytes, manifest: built.manifest };
   }

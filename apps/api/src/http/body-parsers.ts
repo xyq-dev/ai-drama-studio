@@ -41,6 +41,13 @@ export function registerApiBodyParsers(app: INestApplication): void {
   // The unchanged 512 KiB artifact-content cap can expand to about 3 MiB in an ASCII \uXXXX JSON envelope.
   expressApp.useBodyParser("json", { limit: FILM_REVISION_JSON_BODY_BYTES, type: isFilmRevisionJson });
   expressApp.useBodyParser("json", { limit: DEFAULT_JSON_BODY_BYTES });
+  // Casting stores photos and evidence privately. Apply the smaller limit before
+  // buffering, without changing the 8 MiB limit for storyboard images.
+  expressApp.useBodyParser("raw", {
+    limit: 4 * 1024 * 1024,
+    type: request => request.method === "POST" && /^\/api\/v1\/casting\/files\/?(?:\?|$)/i.test(request.url ?? "") &&
+      /^image\/(png|jpeg)(?:;|$)/i.test(request.headers["content-type"] ?? ""),
+  });
   // Existing UploadSession image PUT bodies; video streams are deliberately not consumed here.
   expressApp.useBodyParser("raw", {
     limit: IMAGE_UPLOAD_BODY_BYTES,

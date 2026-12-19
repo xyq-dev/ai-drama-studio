@@ -73,7 +73,7 @@ jobs:
           FILM_ACCEPTANCE_DATABASE_NAME="${name}" \
           FILM_ACCEPTANCE_DATABASE_URL="postgresql://postgres@127.0.0.1:5432/${name}" \
           pnpm --filter @ai-drama/database film-production:acceptance
-      - name: Test four concurrent upload publications on a separate empty database
+      - name: Verify concurrent uploads, casting and frame history on a separate empty database
         run: |
           name="ads_film_acceptance_upload_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
           psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${name}"
@@ -118,6 +118,10 @@ jobs:
         run: |
           pnpm --filter @ai-drama/providers exec vitest run src/film-production-executor.spec.ts src/film-media-io.spec.ts src/film-vision-transport.spec.ts src/media-object-stream.spec.ts
           pnpm --filter @ai-drama/api exec vitest run src/studio/film-production.service.spec.ts src/studio/film-production-pipeline.spec.ts src/studio/film-model-gateway.spec.ts src/studio/film-media.spec.ts src/studio/film-media-cleanup.spec.ts src/http/body-parsers.http.spec.ts
+      - name: Test private casting, portrait authorization and storyboard generation offline
+        run: |
+          pnpm --filter @ai-drama/api exec vitest run src/studio/casting.spec.ts src/studio/frame-board.spec.ts src/studio/frame-provider.spec.ts src/studio/portrait-access.spec.ts src/http/storyboard.http.spec.ts
+          pnpm --filter @ai-drama/database exec vitest run src/migrations-only.spec.ts src/draft-migrations.spec.ts
       - name: Check automatic episode, budget and recovery without provider access
         env:
           FILM_TEST_SNAPSHOT_DIR: ${{ runner.temp }}/film-auto-snapshot
