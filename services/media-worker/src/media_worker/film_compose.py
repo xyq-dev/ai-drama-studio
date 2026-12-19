@@ -13,7 +13,8 @@ from pathlib import Path
 
 from media_worker.compose_cli import ComposeFailure, _die_with_parent, _directory, _file, _run_tool
 from media_worker.episode_quality import check_episode
-from media_worker.film_soundtrack import add_soundtrack, verify_spoken_line, write_score
+from media_worker.film_edit import validate_edits, video_filters
+from media_worker.film_soundtrack import add_soundtrack, choose_music, verify_spoken_line
 
 MAX_SHOTS = 500  # Same ceiling as filmSettingsSchema and filmShotPlanSchema.
 
@@ -156,11 +157,11 @@ def render(input_dir: Path, output: Path) -> dict:
     auto_soundtrack = plan.get("autoSoundtrack", False)
     if type(auto_soundtrack) is not bool or (auto_soundtrack and policy != "replace-dialogue"):
         raise ComposeFailure("FILM_SOUNDTRACK_INVALID", False)
-    score = root / "film-score.wav"
+    validate_edits(shots, auto_soundtrack)
+    scores: dict[str, Path] = {}
     if auto_soundtrack:
+        default_music = choose_music(shots)
         for shot in shots:
-            if not isinstance(shot, dict):
-                raise ComposeFailure("FILM_COMPOSE_PLAN_INVALID", False)
             lines = shot.get("speech", [])
             if not isinstance(lines, list) or not all(isinstance(line, dict) for line in lines):
                 raise ComposeFailure("FILM_SPEECH_PLAN_INVALID", False)
@@ -169,6 +170,7 @@ def render(input_dir: Path, output: Path) -> dict:
                 raise ComposeFailure("FILM_SPEECH_MISSING", False)
     total_ms = 0
     cues: list[dict] = []
+    cue_colors: list[str] = []
     shot_cues: list[list[dict]] = []
     segments: list[Path] = []
     segment_video_spans: list[Fraction] = []
@@ -195,9 +197,10 @@ def render(input_dir: Path, output: Path) -> dict:
         if not isinstance(speech, list) or len(speech) > 50:
             raise ComposeFailure("FILM_SPEECH_PLAN_INVALID", False)
         inputs = ["-threads", "2", "-i", str(video)]
-        filters = [f"[0:v]trim=start={start_ms / 1000:.6f}:end={end_ms / 1000:.6f},setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=25[v]"]
+        filters: list[str] = []
+        edit = shot.get("edit", {})
         audio_label = "[dry]" if auto_soundtrack else "[a]"
-        spoken_ms = Fraction(0)
+        spoken_ms = Fraction(edit.get("voiceDelayMs", 0) if speech else 0)
         local_cues: list[dict] = []
         if policy == "replace-dialogue" and speech:
             parts = []
@@ -214,21 +217,26 @@ def render(input_dir: Path, output: Path) -> dict:
                 text = line["text"]
                 if not isinstance(text, str) or not text.strip() or len(text) > 2000 or "\x00" in text:
                     raise ComposeFailure("FILM_SUBTITLE_INVALID", False)
-                local_cues.append({"startMs": spoken_ms, "endMs": spoken_ms + line_ms, "text": text, "lineId": line["lineId"]})
+                if edit.get("subtitle") != "none":
+                    caption_ms = spoken_ms + edit.get("subtitleOffsetMs", 0)
+                    if caption_ms < 0 or caption_ms + line_ms > clip_ms:
+                        raise ComposeFailure("FILM_EDIT_TIMING_INVALID", False)
+                    local_cues.append({"startMs": caption_ms, "endMs": caption_ms + line_ms, "text": text, "lineId": line["lineId"]})
+                    cue_colors.append(edit.get("subtitle", "white"))
                 inputs.extend(["-threads", "2", "-i", str(wav)])
                 delay_samples = round(spoken_ms * 48)
                 filters.append(f"[{number + 1}:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay={delay_samples}S|{delay_samples}S[speech{number}]")
                 parts.append(f"[speech{number}]")
                 spoken_ms += line_ms
-            filters.append(f"{''.join(parts)}amix=inputs={len(parts)}:normalize=0:dropout_transition=0,apad=whole_dur={clip_ms / 1000:.6f},atrim=0:{clip_ms / 1000:.6f}{audio_label}")
+            volume = f",volume={edit['voiceGain'] / 100:.2f}" if edit.get("voiceGain", 100) != 100 else ""
+            filters.append(f"{''.join(parts)}amix=inputs={len(parts)}:normalize=0:dropout_transition=0{volume},apad=whole_dur={clip_ms / 1000:.6f},atrim=0:{clip_ms / 1000:.6f}{audio_label}")
         elif policy == "preserve-original" and audio_streams:
             filters.append(f"[0:a]atrim=start={start_ms / 1000:.6f}:end={end_ms / 1000:.6f},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur={clip_ms / 1000:.6f},atrim=0:{clip_ms / 1000:.6f}{audio_label}")
         else:
             filters.append(f"anullsrc=r=48000:cl=stereo,atrim=0:{clip_ms / 1000:.6f}{audio_label}")
         if auto_soundtrack:
-            if index == 0:
-                write_score(score, shots)
-            filters.extend(add_soundtrack(inputs, score, index, shots, total_ms, clip_ms, spoken_ms))
+            filters.extend(add_soundtrack(inputs, root, scores, default_music, index, shots, total_ms, clip_ms, spoken_ms))
+        filters.extend(video_filters(inputs, segments[-1] if segments else None, edit, start_ms, end_ms, width, height))
         # A separately encoded AAC segment contributes encoder priming at every cut. Keep PCM
         # in the automatic intermediate and encode the episode's AAC stream exactly once.
         segment = root / (f"render-{index:03d}.mov" if auto_soundtrack else f"render-{index:03d}.mp4")
@@ -269,8 +277,10 @@ def render(input_dir: Path, output: Path) -> dict:
     if cues:
         header = f"[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Noto Sans CJK SC,34,&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,0,0,0,0,100,100,0,0,1,2,1,2,32,32,48,1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
         events = []
-        for cue in cues:
+        for cue, color in zip(cues, cue_colors, strict=True):
             text = cue["text"].replace("\\", "").replace("{", "（").replace("}", "）").replace("\r", "").replace("\n", "\\N")
+            if color == "yellow":
+                text = r"{\1c&H00D9FF&}" + text
             events.append(f"Dialogue: 0,{ass_time(cue['startMs'])},{ass_time(cue['endMs'])},Default,,0,0,0,,{text}")
         ass = root / "subtitles.ass"
         ass.write_text(header + "\n".join(events), "utf-8")

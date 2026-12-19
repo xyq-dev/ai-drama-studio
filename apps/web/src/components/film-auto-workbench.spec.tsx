@@ -205,3 +205,78 @@ it("blocks script edits beyond the automatic pipeline's dialogue limit and retai
   expect(props.submit).not.toHaveBeenCalled();
   expect(input.value.length).toBe(161);
 });
+
+it("opens editing only for a current quality-checked delivery and never exports an unadopted cut", async () => {
+  const { props, media } = fixture();
+  const view = render(<FilmAutoWorkbench {...props} />);
+  fireEvent.click(within(screen.getByLabelText("工作台导航")).getByRole("button", { name: "剪辑" }));
+  expect(screen.getByLabelText("原片视频").getAttribute("src")).toBe(media.deliveries[0]!.contentUrl);
+  fireEvent.click(screen.getByLabelText("导出成片"));
+  expect(screen.getByText(/确认并采用后再导出/)).toBeTruthy();
+  expect(screen.queryByText("下载剪辑版")).toBeNull();
+  fireEvent.click(screen.getByLabelText("关闭"));
+  fireEvent.change(screen.getByLabelText("剪辑输出画幅"), { target: { value: "1:1" } });
+  fireEvent.click(screen.getByRole("button", { name: "工作台" }));
+  fireEvent.click(within(screen.getByLabelText("工作台导航")).getByRole("button", { name: "剪辑" }));
+  expect((screen.getByLabelText("剪辑输出画幅") as HTMLSelectElement).value).toBe("1:1");
+  view.rerender(<FilmAutoWorkbench {...props} media={{ ...media, runVersion: -1 }} />);
+  expect(screen.queryByLabelText("原片视频")).toBeNull();
+  expect(within(screen.getByLabelText("工作台导航")).getByRole("button", { name: "剪辑" }).hasAttribute("disabled")).toBe(true);
+  expect(props.submit).not.toHaveBeenCalled();
+  sessionStorage.clear();
+});
+
+it("adopts the verified edit, rechecks rights before download and invalidates the preview after edits", async () => {
+  const { props } = fixture();
+  const bytes = new Uint8Array([0, 0, 0, 12, 102, 116, 121, 112, 105, 115, 111, 109]);
+  const { sha256Hex } = await import("../lib/real-media-client");
+  const hash = await sha256Hex(bytes);
+  const makeUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:edit");
+  const dispose = vi.spyOn(URL, "revokeObjectURL");
+  const fetch = vi.fn(async (path: string) => path.endsWith("?validate=1") ? new Response(null, { status: 204 })
+    : new Response(bytes, { headers: { "Content-Type": "video/mp4", "X-Edit-Sha256": hash } }));
+  vi.stubGlobal("fetch", fetch);
+  const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  render(<FilmAutoWorkbench {...props} />);
+  fireEvent.click(within(screen.getByLabelText("工作台导航")).getByRole("button", { name: "剪辑" }));
+  fireEvent.click(screen.getByText("生成剪辑预览"));
+  await waitFor(() => expect(makeUrl).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByText("原片"));
+  expect(screen.getByLabelText("原片视频")).toBeTruthy();
+  fireEvent.click(screen.getByText("剪辑版"));
+  fireEvent.click(screen.getByText("采用预览"));
+  await screen.findByText("已采用");
+  expect(download).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText("导出成片"));
+  fireEvent.click(screen.getByText("下载剪辑版"));
+  await waitFor(() => expect(download).toHaveBeenCalledOnce());
+  expect(fetch.mock.calls.map(([path]) => path.split("/").at(-1))).toEqual(["edit-preview", "edit-preview?validate=1", "edit-preview?validate=1"]);
+  fireEvent.change(screen.getByLabelText("剪辑输出画幅"), { target: { value: "1:1" } });
+  expect(dispose).toHaveBeenCalledWith("blob:edit");
+  expect(screen.queryByText("已采用")).toBeNull();
+  sessionStorage.clear();
+});
+
+it("blocks stale snapshots and imported tracks with missing audio, ignoring client-side ID changes and locked tracks", async () => {
+  const { defaults, readEditPlan, updatePlan } = await import("../lib/film-edit-plan");
+  const { previewRequest, requestEdit, validateEdit } = await import("../lib/film-edit-client");
+  const { run, media } = fixture();
+  const source = episodeDelivery(run, workbenchSources(run), media, 1)!;
+  const plan = { shots: media.shots.map(item => defaults(item.shot.shotId)), aspectRatio: "9:16" as const };
+  const first = plan.shots[0]!.shotId;
+  const next = updatePlan(plan, [first], { shotId: "foreign", music: "import", sfxGain: 0, ducking: false },
+    { music: false, sfx: true, video: false, voice: false, subtitle: false });
+  expect(next.shots[0]).toMatchObject({ shotId: first, music: "import", sfxGain: 100, ducking: true });
+  expect(next.shots[1]).toEqual(plan.shots[1]);
+  expect(readEditPlan(JSON.stringify({ ...next, shots: [...next.shots].reverse() }), plan)).toBe(plan);
+  expect(() => previewRequest(run, source, next, {})).toThrow("重新导入");
+  const file = { name: "private.wav", pcm: btoa("a".repeat(3200)) };
+  const data = previewRequest(run, source, next, { music: file, sfx: file });
+  expect(data.audio).toEqual({ rightsConfirmed: true, music: file.pcm });
+  const signal = new AbortController().signal;
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(new Uint8Array([0, 1]), {
+    headers: { "Content-Type": "video/mp4", "X-Edit-Sha256": "0".repeat(64) },
+  })).mockResolvedValueOnce(new Response(null, { status: 403 })));
+  await expect(requestEdit(run, data, signal)).rejects.toThrow("校验失败");
+  await expect(validateEdit(run, data, signal)).rejects.toThrow("授权");
+});

@@ -1,4 +1,5 @@
 import type { INestApplication } from "@nestjs/common";
+import { FILM_EDIT_IMPORT_MAX_BYTES } from "@ai-drama/contracts";
 import type { IncomingMessage } from "node:http";
 
 export const DEFAULT_JSON_BODY_BYTES = 300 * 1024;
@@ -47,6 +48,12 @@ export function registerApiBodyParsers(app: INestApplication): void {
     limit: 4 * 1024 * 1024,
     type: request => request.method === "POST" && /^\/api\/v1\/casting\/files\/?(?:\?|$)/i.test(request.url ?? "") &&
       /^image\/(png|jpeg)(?:;|$)/i.test(request.headers["content-type"] ?? ""),
+  });
+  // Bound imported PCM before the wider raw image parser buffers it. Plain edits use the ordinary JSON limit.
+  expressApp.useBodyParser("raw", {
+    limit: FILM_EDIT_IMPORT_MAX_BYTES,
+    type: request => request.method === "POST" && /^\/api\/v1\/projects\/[^/]+\/film-runs\/[^/]+\/edit-preview\/?(?:\?|$)/i.test(request.url ?? "") &&
+      request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() === "application/octet-stream",
   });
   // Existing UploadSession image PUT bodies; video streams are deliberately not consumed here.
   expressApp.useBodyParser("raw", {

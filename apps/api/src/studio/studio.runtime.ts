@@ -564,6 +564,8 @@ export class StudioRuntime implements OnModuleDestroy {
         await requireWritingForNewProject(workspaceId, context.actorId, undefined, membership);
       } });
     const filmMedia = new FilmMediaService({ core: filmProduction, workspaceId, store: new PostgresFilmMediaStore(pool), objects: objectStore,
+      mediaWorkerRoot: env.FILM_MEDIA_WORKER_ROOT,
+      authorizeEditPreview: filmEnabled ? async projectId => { await store.getProject(workspaceId, projectId); } : undefined,
       checkPortraitUsage: portraits.check, workDir: filmWorkDir, uploadedAsset: async (projectId, assetId) => {
         // A completed upload in the same owned project is the authority, never an arbitrary object key from the client.
         const result = await pool.query(

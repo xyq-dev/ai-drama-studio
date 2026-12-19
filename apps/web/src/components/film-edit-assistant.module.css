@@ -1,0 +1,125 @@
+.panel {
+  width: 100%; height: 100%; min-width: 0; min-height: 0; padding: 0 21px 14px; overflow: auto;
+  background: var(--studio-card); border-radius: var(--studio-radius-lg); border: 1px solid var(--studio-line);
+  font-size: 16px; line-height: 1.4; color: var(--studio-text); container-type: inline-size;
+}
+.panel :is(button, h2), .head, .scope, .segment, .option, .top, .choice, .field, .tools {
+  display: flex; align-items: center; gap: 10px; min-width: 0;
+}
+.panel svg { flex: none; }
+.panel b { font-weight: 600; }
+.panel button {
+  justify-content: center; background: transparent; font: inherit; color: var(--studio-muted);
+  border: none; padding: 0; gap: 5px; white-space: nowrap; min-height: 0; border-radius: 6px;
+}
+.panel :is(.field, .tools, .top, .segment, .option) button { min-height: 0; }
+.panel button:not(:disabled):hover, .tools [aria-pressed=true] { color: var(--studio-accent-hover); }
+.panel :disabled { cursor: not-allowed; }
+.panel button:focus-visible, .choice:focus-within { outline: 2px solid var(--studio-accent); outline-offset: 2px; }
+.head, .scope, .tools { justify-content: space-between; }
+.head { height: 58px; border-bottom: 1px solid var(--studio-line); }
+.head h2 { margin: 0; font-size: 20px; letter-spacing: -.15px; font-weight: 700; }
+.head h2 svg { color: var(--studio-accent); }
+.head button, .top button { gap: 7px; font-size: 14px; height: 44px; }
+.scope { height: 68px; }
+.segment { padding: 3px; border-radius: var(--studio-control-radius); gap: 1px; background: var(--studio-bg); }
+.segment button { width: 82px; height: 34px; border-radius: 8px; font-size: 14px; }
+.segment button[aria-pressed=true] {
+  background: var(--studio-card); color: var(--studio-accent-hover); border: 1px solid var(--studio-line);
+  font-weight: 600; box-shadow: 0 1px 3px #322c2121;
+}
+.option { height: 52px; gap: 12px; }
+.option + .option { border-top: 1px solid #f1f0ed; }
+.symbol { width: 32px; height: 32px; display: grid; place-items: center; flex: none; border-radius: 9px; }
+.option[data-track=voice] .symbol { color: #127765; background: #e1f5ef; }
+.option[data-track=music] .symbol { color: #356bc0; background: #e9f0fe; }
+.option[data-track=sfx] .symbol { color: #a96722; background: #fdf0de; }
+.option[data-track=video] .symbol { color: #8454b9; background: #f1eafc; }
+.option[data-track=subtitle] .symbol { color: #445469; background: #edf1f6; }
+.name { margin-right: auto; white-space: nowrap; font-weight: 500; }
+.option .play { color: #5d6c85; height: 44px; width: 38px; margin: 0 -10px; }
+.choice { position: relative; height: 44px; color: var(--studio-muted); gap: 8px; font-size: 15px; border-radius: 6px; }
+.choice span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.choice select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 !important; cursor: pointer; }
+.choice:has(select:disabled) { opacity: .7; }
+.option .switch { height: 44px; width: 44px; flex: none; margin: 0 -4px 0 4px; }
+.switch span { width: 36px; height: 21px; background: #b7b9b4; display: flex; align-items: center; padding: 3px; border-radius: 20px; }
+.switch[aria-checked=true] span { background: #ca493d; justify-content: flex-end; }
+.switch[aria-checked=mixed] span { background: var(--studio-warning); justify-content: center; }
+.switch span::after { content: ""; width: 15px; height: 15px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #0002; }
+.talk { margin-top: 9px; border-top: 1px solid var(--studio-line); }
+.top { height: 43px; }
+.top b { margin-right: auto; }
+.top .history { display: none; }
+.prompt {
+  height: 85px; font-size: 15px; padding: 12px 13px 10px; border: 1px solid var(--studio-input-line);
+  border-radius: 11px; display: flex; flex-direction: column; justify-content: space-between;
+}
+.prompt:focus-within { border-color: var(--studio-accent); }
+.field { gap: 6px; align-items: flex-start; }
+.field .tag {
+  font-size: 14px; line-height: 20px; font-weight: 500; padding: 2px 6px; border-radius: 5px; flex: none;
+  color: var(--studio-accent-hover); background: var(--studio-selected);
+}
+.panel .field textarea {
+  background: transparent; color: var(--studio-text); font: inherit; line-height: 24px; min-width: 0;
+  width: 100%; height: 35px; min-height: 0; resize: none; border: none; outline: none; padding: 0; border-radius: 0;
+}
+.prompt:has(textarea:focus) { height: auto; min-height: 85px; }
+.panel textarea:focus { height: auto; field-sizing: content; max-height: 96px; }
+.tools { font-size: 13px; color: var(--studio-muted); height: 20px; }
+.tools button { min-width: 36px; height: 34px; }
+.tools button:last-child { margin-right: -9px; }
+.panel .generate {
+  width: 100%; height: 46px; margin-top: 11px; font-size: 16px; gap: 8px; font-weight: 600; color: white;
+  background: var(--studio-accent); border-radius: var(--studio-control-radius);
+}
+.panel .generate:not(:disabled):hover { background: var(--studio-accent-hover); color: white; }
+.panel .error { font-size: 13px; color: var(--studio-error); margin: 4px 0 0; }
+.list { display: grid; margin-top: 12px; gap: 6px; max-height: 65dvh; overflow: auto; }
+.list button {
+  border: 1px solid var(--studio-line); border-radius: var(--studio-control-radius);
+  background: var(--studio-raised); color: var(--studio-text); text-align: start; padding: 8px 12px; min-height: 44px;
+}
+.list button:hover:not(:disabled) { background: var(--studio-selected); color: var(--studio-accent-hover); }
+@container (max-width: 380px) {
+  .segment button { width: 66px; font-size: 13px; }
+  .option { gap: 8px; }
+  .option .switch { margin-left: 0; }
+  .choice { gap: 4px; font-size: 13px; }
+  .name { font-size: 14px; }
+}
+@container (max-width: 310px) {
+  .segment button { width: 56px; }
+  .option .symbol { display: none; }
+}
+@media (max-width: 960px) {
+  .panel { border: 0; border-radius: 0 0 14px 14px; padding: 0 13px 12px; font-size: 14px; }
+  .head { display: none; }
+  .scope { height: 53px; }
+  .segment button { height: 31px; }
+  .option { height: 39px; }
+  .option .switch, .option .play, .choice, .panel .choice select { height: 38px; min-height: 0; }
+  .symbol { width: 27px; height: 27px; }
+  .symbol svg { width: 16px; height: 16px; }
+  .talk { margin-top: 4px; }
+  .top, .top button { height: 33px; }
+  .top button { font-size: 12px; gap: 5px; }
+  .top .history { display: flex; width: 32px; }
+  .prompt { height: 64px; padding: 7px 9px 6px; border-radius: 10px; font-size: 13px; }
+  .field .tag { font-size: 12px; line-height: 16px; }
+  .panel .field textarea { height: 24px; line-height: 20px; }
+  .prompt:has(textarea:focus) { min-height: 64px; }
+  .panel .field textarea:focus { height: auto; min-height: 24px; }
+  .tools { font-size: 12px; }
+  .tools svg { width: 15px; height: 15px; }
+  .tools button { height: 28px; }
+  .panel .generate { margin-top: 9px; height: 44px; font-size: 15px; }
+}
+
+@media (min-width: 961px) and (max-height: 1079px) {
+  .panel .scope { height: 58px; }
+  .panel .option { height: 47px; }
+  .panel .prompt { padding-block: 9px; height: 80px; }
+  .panel .field textarea:not(:focus) { line-height: 19px; height: 38px; }
+}

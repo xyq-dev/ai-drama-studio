@@ -45,6 +45,8 @@ export class SafeExceptionFilter implements ExceptionFilter {
 }
 
 function httpStatus(code: string): number {
+  if (code === "FILM_EDIT_BUSY") return 429;
+  if (code === "FILM_EDIT_TIMEOUT") return 504;
   if (code === "CASTING_NOT_AUTHORIZED") return 403;
   if (["CASTING_MAPPING_REQUIRED", "FRAME_PRICE_CHANGED", "FRAME_PROVIDER_UNKNOWN"].includes(code)) return 409;
   if (["FRAME_GENERATION_DISABLED", "FRAME_PROVIDER_UNAVAILABLE", "FRAME_VISION_UNVERIFIED"].includes(code)) return 503;

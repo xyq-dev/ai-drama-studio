@@ -15,10 +15,13 @@ import {
   filmWriteStream, type FilmMediaTools, type FilmObjectStore,
 } from "@ai-drama/providers";
 import type { CheckPortraitUsage } from "./portrait-access";
+import { FilmEditRenderer } from "./film-edit-preview";
 import type { FilmProductionService } from "./film-production.service";
 import type { FilmMediaMutationOptions, FilmMediaStore, FilmMediaUploadRecord, FilmUploadScope } from "./film-media-store";
 
 export interface FilmMediaServiceDependencies extends FilmMediaTools {
+  authorizeEditPreview?: (projectId: string) => Promise<void>;
+  mediaWorkerRoot?: string;
   checkPortraitUsage?: CheckPortraitUsage;
   workspaceId: string; core: FilmProductionService; store: FilmMediaStore; objects: FilmObjectStore;
   /** Returns only an original READY IMAGE with source UPLOAD, owned by this project. */
@@ -50,7 +53,8 @@ function manifestOf(artifact: FilmArtifact | undefined): FilmPackageManifest {
 }
 export class FilmMediaService {
   private maintaining = false;
-  constructor(private readonly deps: FilmMediaServiceDependencies) {}
+  readonly edits: FilmEditRenderer;
+  constructor(private readonly deps: FilmMediaServiceDependencies) { this.edits = new FilmEditRenderer(deps); }
   private now(): string { return (this.deps.clock?.() ?? new Date()).toISOString(); }
   private scope(projectId: string, runId: string): FilmUploadScope { return { workspaceId: this.deps.workspaceId, projectId, runId }; }
   private async run(projectId: string, runId: string): Promise<FilmProductionRun> { return (await this.deps.core.get(projectId, runId)).run; }

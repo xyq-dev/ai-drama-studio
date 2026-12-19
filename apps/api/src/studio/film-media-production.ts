@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { FilmArtifact, FilmArtifactDraft, FilmExecutionRequest, FilmExecutionResult, FilmMediaObject, FilmProductionRun, FilmScope, FilmShot, RealMediaConfiguration } from "@ai-drama/contracts";
@@ -8,11 +8,12 @@ import { FILM_SUPPORTED_ASPECT_RATIOS, FilmNotSentError, filmMediaObjectSchema, 
 import { PersistenceError } from "@ai-drama/database";
 import { filmHash, filmScopeWithin } from "@ai-drama/domain";
 import {
-  MediaSubmissionUnknownError, ServerRealMediaRuntime, filmAllShots, filmCurrentArtifacts, filmDownloadOutput, filmFindArtifact,
-  filmFrameMatchesAspectRatio, filmHashFile, filmMaterialize, filmObjectKey, filmReadImage, filmReadObjectFile, filmSha256, filmWriteStream,
+  MediaSubmissionUnknownError, ServerRealMediaRuntime, filmCurrentArtifacts, filmDownloadOutput, filmFindArtifact,
+  filmFrameMatchesAspectRatio, filmHashFile, filmMaterialize, filmObjectKey, filmReadImage, filmSha256, filmWriteStream,
   type FilmMediaPort, type FilmMediaTools, type FilmObjectStore, type MediaProviderAdapter, type MediaProviderOutput,
   type RealMediaEnvironment,
 } from "@ai-drama/providers";
+import { filmLocalPlan, renderFilmPlan } from "./film-local-compose";
 import type { FilmAutoVideo } from "./film-auto-video";
 import type { FilmAutoSpeech } from "./film-auto-speech";
 import type { FeatureConfigService } from "../admin/feature-config.service";
@@ -41,7 +42,6 @@ const ref = (a: FilmArtifact) => ({ artifactId: a.id, contentHash: a.contentHash
 const taskId = (r: FilmProductionRun, kind: "image" | "tts") => `${r.id}:media:${kind}`;
 const featureOf = (kind: "image" | "tts") => kind === "image" ? "storyboard" as const : "voice" as const;
 const reject = (code: string, message: string): Extract<FilmExecutionResult, { outcome: "rejected" }> => ({ outcome: "rejected", code, message, retryable: false });
-const objectOf = (a: FilmArtifact) => filmMediaObjectSchema.parse(a.content.object);
 const scope = (run: FilmProductionRun) => ({ workspaceId: run.workspaceId, projectId: run.projectId, runId: run.id });
 const RECEIPT_CHUNK_BYTES = 4 * 1024 * 1024;
 const RECEIPT_PLAIN_MAX_BYTES = 32 * 1024 * 1024;
@@ -426,52 +426,14 @@ export class FilmMediaProduction implements FilmMediaPort {
       checkpoint: { schema: "ads.film-provider-receipt.v1", kind, object, providerRequestId: request.call.providerRequestId } };
   }
   async compose(request: FilmExecutionRequest, episodeNo: number): Promise<FilmExecutionResult> {
-    const artifacts = filmCurrentArtifacts(request.run), shots = filmAllShots(request.run).filter(s => s.shot.episodeNo === episodeNo).sort((a, b) => a.shot.shotNo - b.shot.shotNo);
-    if (!shots.length) return reject("FILM_COMPOSE_SHOTS_REQUIRED", "当前集没有已采用的镜头。");
+    const input = filmLocalPlan(request.run, episodeNo);
+    if ("outcome" in input) return input;
     await this.toolsReady(); await mkdir(this.deps.workDir, { recursive: true });
     const dir = await mkdtemp(join(this.deps.workDir, "film-compose-"));
     try {
-      const files = new Map<string, string>(), dependencies = new Map<string, FilmArtifact>();
-      const download = async (artifact: FilmArtifact): Promise<string> => {
-        dependencies.set(artifact.id, artifact); const object = objectOf(artifact), existing = files.get(object.objectKey); if (existing) return existing;
-        const ext = object.mimeType === "audio/wav" ? "wav" : object.mimeType === "video/webm" ? "webm" : "mp4", file = `input-${files.size}.${ext}`;
-        await filmReadObjectFile(this.deps.objects, scope(request.run), object, join(dir, file)); files.set(object.objectKey, file); return file;
-      };
-      const auto = request.run.input.policy.autoVideo === true;
-      const planShots: Record<string, unknown>[] = [];
-      for (const { shot, artifact: planning } of shots) {
-        dependencies.set(planning.id, planning);
-        const video = artifacts.find(a => a.kind === (auto ? "generated_video" : "external_video") && Array.isArray(a.content.shots)
-          && a.content.shots.some((s: { shotId?: string; shotRevisionId?: string }) => s.shotId === shot.shotId && s.shotRevisionId === planning.id));
-        if (!video) return reject("FILM_COMPOSE_VIDEO_MISSING", "镜头视频缺失或版本已变化。");
-        const segment = (video.content.shots as Array<{ shotId: string; startMs: number; endMs: number }>).find(s => s.shotId === shot.shotId)!;
-        const speech: Record<string, unknown>[] = [];
-        if (request.run.input.policy.audioPolicy === "replace-dialogue") for (const line of shot.dialogue) {
-          const a = filmFindArtifact(request.run, `speech:${line.lineId}`);
-          if (!a || a.content.text !== line.text || a.content.shotId !== shot.shotId) return reject("FILM_COMPOSE_SPEECH_MISSING", "配音缺失或台词版本已变化。");
-          speech.push({ file: await download(a), lineId: line.lineId, text: line.text, durationMs: a.content.durationMs });
-        }
-        planShots.push({ shotId: shot.shotId, videoFile: await download(video), startMs: segment.startMs, endMs: segment.endMs, speech,
-          ...(auto ? { soundHint: shot.environment + " " + shot.action, expectedLineIds: shot.dialogue.map(line => line.lineId) } : {}) });
-      }
-      await writeFile(join(dir, "plan.json"), JSON.stringify({ aspectRatio: request.run.input.settings.aspectRatio, audioPolicy: request.run.input.policy.audioPolicy, shots: planShots, ...(auto ? { autoSoundtrack: true } : {}) }), { flag: "wx", mode: 0o600 });
-      const path = join(dir, "delivery.mp4"), root = this.deps.mediaWorkerRoot ?? resolve(__dirname, "../../../../services/media-worker/src");
-      let result: { stdout: string };
-      try { result = await execute(this.deps.pythonBin ?? "python3", ["-m", "media_worker.film_compose", "--input-dir", dir, "--output", path],
-        { env: { PATH: process.env.PATH, LANG: process.env.LANG ?? "C.UTF-8", PYTHONPATH: root }, signal: request.signal,
-          timeout: 15 * 60000, maxBuffer: 2 * 1024 * 1024 }); }
-      catch (error) {
-        const stdout = error && typeof error === "object" && "stdout" in error ? String(error.stdout) : "";
-        let code = "FILM_COMPOSE_FAILED"; try { const parsed = JSON.parse(stdout); if (typeof parsed.code === "string" && /^FILM_[A-Z_]+$/.test(parsed.code)) code = parsed.code; } catch { /* Fixed public error; no paths or process output. */ }
-        return reject(code, code === "FILM_DIALOGUE_TOO_LONG" ? "实际配音超过镜头时长，请调整台词或回传更长视频；未截断对白。" : "本地合成或媒体质检未完成。");
-      }
-      const measurement = JSON.parse(result.stdout) as Record<string, unknown>;
-      if (measurement.ok !== true || measurement.decoded !== true) return reject("FILM_COMPOSE_UNVERIFIED", "合成结果尚未通过完整解码。");
-      if (auto && ((measurement.quality as { status?: string } | undefined)?.status !== "PASS"
-        || Math.abs(Number(measurement.durationMs) - request.run.input.settings.episodeSeconds * 1000) > 200))
-        return reject("FILM_COMPOSE_QUALITY_FAILED", "成片质检或时长校验未通过，已保留各镜头和对白。");
-      const hash = await filmHashFile(path);
-      if (hash.checksumSha256 !== measurement.checksumSha256 || hash.byteSize !== measurement.byteSize) return reject("FILM_COMPOSE_CHECKSUM_INVALID", "合成文件校验不一致。");
+      const rendered = await renderFilmPlan(this.deps, request.run, input, dir, request.signal);
+      if ("outcome" in rendered) return rendered;
+      const { path, hash, measurement } = rendered;
       const object = filmMediaObjectSchema.parse({ ...hash, objectKey: filmObjectKey(scope(request.run), request.call.id, hash.checksumSha256, "mp4"), mimeType: "video/mp4",
         width: measurement.width, height: measurement.height, durationMs: measurement.durationMs });
       await this.deps.objects.putFile({ key: object.objectKey, path, byteSize: object.byteSize, checksumSha256: object.checksumSha256, contentType: object.mimeType, ifNoneMatch: "*" });
@@ -480,8 +442,8 @@ export class FilmMediaProduction implements FilmMediaPort {
       await this.deps.objects.put({ key: subtitles.objectKey, bytes: subtitleBytes, checksumSha256: subtitleHash, contentType: "text/vtt", ifNoneMatch: "*" });
       return { outcome: "answered", completeStage: false, artifacts: [{ key: `delivery:${episodeNo}`, kind: "delivery", content: { episodeNo, object, subtitles,
         quality: measurement.quality, audioPolicy: request.run.input.policy.audioPolicy,
-        subtitlePolicy: request.run.input.policy.audioPolicy === "replace-dialogue" ? "measured-speech" : "external-only", subtitleCues: measurement.subtitles }, dependencies: [...dependencies.values()].map(ref),
-        scope: { episodeNos: [episodeNo], sceneIds: [], shotIds: shots.map(s => s.shot.shotId) }, validation: { status: "passed", checks: [
+        subtitlePolicy: request.run.input.policy.audioPolicy === "replace-dialogue" ? "measured-speech" : "external-only", subtitleCues: measurement.subtitles }, dependencies: input.dependencies.map(ref),
+        scope: { episodeNos: [episodeNo], sceneIds: [], shotIds: input.shotIds }, validation: { status: "passed", checks: [
           { code: "REAL_COMPOSE_DECODED", passed: true, message: "已基于真实视频和配音合成，并完整解码核对时长、画幅与摘要。" },
           { code: "NO_TRUNCATION_OR_DOUBLE_DIALOGUE", passed: true, message: "配音按实测时长排布；原声策略防止双重对白，超长对白拒绝合成。" }] } }] };
     } finally { await rm(dir, { recursive: true, force: true }); }
