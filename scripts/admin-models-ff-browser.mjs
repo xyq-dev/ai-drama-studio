@@ -1,4 +1,5 @@
 // Test harness only. No provider transport, administrative test switch or fixture route ships in the application.
+import { imageFixture } from "./admin-models-image-browser.mjs";
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 const loopback = "http://127.0.0.1:3841";
@@ -7,13 +8,18 @@ const key = "fixture-not-a-real-channel-key";
 const statsPath = "/__fixture/ff-requests";
 
 export function ffFixture() {
+  const images = imageFixture(key);
   const calls = { catalog: 0, probes: 0, invalid: 0 };
   const fetchMock = async (input, init) => {
     const req = new Request(input, init);
+    if (req.url === "https://api.playhubs.cn/v1/models" && req.method === "GET") {
+      const imageOnly = images.directory(req);
+      if (imageOnly) return imageOnly;
+    }
     if (req.headers.get("authorization") === "Bearer " + key) {
       if (req.url === "https://api.playhubs.cn/v1/models" && req.method === "GET") {
         calls.catalog++;
-        return Response.json({ object: "list", data: models.map(id => ({ id, object: "model" })) });
+        return Response.json({ object: "list", data: [...models.map(id => ({ id, object: "model" })), ...images.items] });
       }
       if (req.url === "https://api.playhubs.cn/v1/chat/completions" && req.method === "POST") {
         const body = await req.json();
@@ -28,7 +34,10 @@ export function ffFixture() {
     calls.invalid++;
     throw new Error("Unexpected request to local FF fixture");
   };
-  return { fetchMock, register: (app) => app.use(statsPath, (_req, res) => res.json(calls)) };
+  return { fetchMock, imageTransport: images.send, register: (app) => {
+    images.register(app);
+    app.use(statsPath, (_req, res) => res.json(calls));
+  } };
 }
 
 export async function checkFfBindings(page, output, evidence) {
@@ -57,7 +66,8 @@ export async function checkFfBindings(page, output, evidence) {
     assert.equal(await button("同步模型").count(), 0);
     await tabs.getByRole("link", { name: "渠道与密钥", exact: true }).click();
     await tabs.locator('a[aria-current="page"][href="/admin/ai-models"]').waitFor();
-    await page.locator('[data-channel="ff-api"]').getByRole("link", { name: "FF API 接入设置" }).click();
+    if (page.viewportSize().width > 900) await page.getByRole("link", {name:"FF API 接入设置"}).click();
+    else await page.goto(new URL("/admin/ai-models/ff-api", page.url()).href);
     await page.getByRole("region", { name: "FF API 接入" }).waitFor();
   };
   const original = await live();
@@ -93,11 +103,11 @@ export async function checkFfBindings(page, output, evidence) {
   assert.deepEqual(await live(),original);
   await button("确认启用").click();
   await page.getByRole("dialog",{name:"确认启用"}).getByRole("button",{name:"确认启用"}).click();
-  await page.locator('[data-feature="writing"]').getByText(models[0],{exact:true}).waitFor();
+  await page.waitForFunction(name => document.querySelector('select[aria-label="编剧模型"]')?.value === name, models[0]);
   await page.reload();
   assert.equal((await live()).vendor,"ff-api");
   assert.equal((await live()).model,models[0]);
-  await page.locator('[data-feature="writing"]').getByText(models[0],{exact:true}).waitFor();
+  await page.waitForFunction(name => document.querySelector('select[aria-label="编剧模型"]')?.value === name, models[0]);
   const homeStatus = page.getByRole("region", { name: "首页自动创作" });
   await homeStatus.getByText(/首页自动创作仅支持 DeepSeek/).waitFor();
   assert.equal(await homeStatus.getByText("配置就绪").count(), 0);
@@ -117,13 +127,14 @@ export async function checkFfBindings(page, output, evidence) {
   await page.goto(start);
   await page.getByRole("link",{name:"渠道与密钥",exact:true}).click();
   const deepseek = page.locator('[data-channel="deepseek"]');
-  await deepseek.getByRole("button", {name:"添加密钥"}).waitFor();
+  await page.getByLabel("切换接入渠道").selectOption("deepseek");
+  await button("添加密钥").waitFor();
   const channelIds = () => page.locator("[data-channel]").evaluateAll(items => items.map(item => item.dataset.channel));
-  assert.deepEqual(await channelIds(), ["ff-api", "deepseek", "bailian-tts"]);
-  await deepseek.getByRole("button", {name:"添加密钥"}).click();
+  assert.deepEqual(await channelIds(), ["ff-api-image", "deepseek", "bailian-tts", "ff-api"]);
+  await button("添加密钥").click();
   await page.getByLabel("API Key", {exact: true}).fill("fake-deepseek-admin-browser-key-not-real");
   await button("保存密钥").click();
-  await deepseek.getByText("密钥已保存", {exact:true}).waitFor();
+  await button("管理密钥").waitFor();
   await shot("mobile-channels");
   await page.setViewportSize({width:1440,height:1000});
   await shot("desktop-channels");
@@ -132,7 +143,7 @@ export async function checkFfBindings(page, output, evidence) {
   assert.equal((await live()).model,models[0]);
   await expectCalls(1,1);
   assert.equal(await button("配置配音").count(), 0);
-  assert.equal(await button("配置生图").count(), 0);
+  await page.getByLabel("分镜生图渠道", { exact: true }).waitFor();
   await button("配置编剧").click();
   const vendor = page.getByRole("combobox", {name:"调用渠道"});
   await vendor.waitFor();
@@ -147,10 +158,10 @@ export async function checkFfBindings(page, output, evidence) {
     await page.goto(origin + "/admin/" + path);
     await page.waitForURL(origin + "/admin/ai-models");
     await deepseek.getByRole("button", {name:"管理密钥"}).waitFor();
-    assert.deepEqual(await channelIds(), ["ff-api", "deepseek", "bailian-tts"]);
+    assert.deepEqual(await channelIds(), ["ff-api-image", "deepseek", "bailian-tts", "ff-api"]);
   }
   await page.goto(start);
   assert.equal((await live()).model, models[0]);
-  evidence.checks.channels = { visible: ["ff-api", "deepseek", "bailian-tts"], retiredLinksRedirected: true, isolatedKeys: true };
+  evidence.checks.channels = { visible: ["ff-api-image", "deepseek", "bailian-tts", "ff-api"], retiredLinksRedirected: true, isolatedKeys: true };
   evidence.checks.ffApi = { model: models[0], mockDirectoryCalls:1, mockWritingCalls:1, realProviderCalls:0, costCancel:true, survivesReload:true };
 }

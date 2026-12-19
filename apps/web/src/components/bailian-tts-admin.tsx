@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   BAILIAN_PRICE_FEN_PER_TEN_THOUSAND, BAILIAN_SAMPLE_TEXT, BAILIAN_TTS_MODEL,
@@ -66,7 +66,13 @@ function Mark({ surface }: { surface: Surface }) {
 }
 
 /** Separate from writing providers. Only mounted for an explicitly identified platform administrator. */
-export function BailianTtsRow({ surface }: { surface: Surface }) {
+export type SpeechConnection = {
+  view?: View; label: string; failed: boolean; issue: boolean; click: () => void;
+};
+
+export function BailianTtsRow({ surface, children }: {
+  surface: Surface; children?: (connection: SpeechConnection) => ReactNode;
+}) {
   const [view, setView] = useState<View>();
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(() => typeof window !== "undefined"
@@ -102,7 +108,7 @@ export function BailianTtsRow({ surface }: { surface: Surface }) {
     }
   };
   return <>
-    {surface === "channel" ? (
+    {children ? children({ view, label, failed, issue, click }) : surface === "channel" ? (
       <li className={channel.row} data-channel="bailian-tts">
         <div className={channel.vendorCell}>
           <Mark surface={surface} />

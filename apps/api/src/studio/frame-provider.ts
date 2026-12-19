@@ -1,7 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { tmpdir } from "node:os";
 import {
-  FF_API_BASE_URL, ffApiKeySchema, ffApiModelIdSchema, isAutoStoryboardDashScopeImageConfiguration,
+  FF_API_BASE_URL, ffApiKeySchema, ffApiModelIdSchema, isAutoStoryboardDashScopeImageConfiguration, isFfImageChannel,
   isBailianPlanKey, realMediaAccessAllowed, realMediaAmountSchema,
 } from "@ai-drama/contracts";
 import { PersistenceError } from "@ai-drama/database";
@@ -13,6 +13,7 @@ import {
 import { z } from "zod";
 import type { FeatureConfigService } from "../admin/feature-config.service";
 import type { ApiEnv } from "../config/env";
+import { FF_IMAGE_SIZE, FF_IMAGE_URL, generateFfImage } from "./ff-image-transport";
 
 export type FrameReference = {
   mimeType: "image/jpeg" | "image/png";
@@ -66,6 +67,48 @@ const price = (value?: string) => {
     return abort("FRAME_PRICE_REQUIRED", "缺少有效的单次费用上限或参考图输入价格。");
   return filmAmountUnits(value);
 };
+type FrameAccess = Pick<Dependencies, "env" | "siteLoginValid">;
+
+function frameAccess({ env, siteLoginValid }: FrameAccess, workspaceId = env.APP_WORKSPACE_ID) {
+  const media = env.FRAME_MEDIA_ENV;
+  if (!env.FRAME_GENERATION_ENABLED || !media || (env.NODE_ENV === "production" && !env.FRAME_GENERATION_ALLOW_PRODUCTION)
+    || !realMediaAccessAllowed({ nodeEnv: env.NODE_ENV, siteAuthConfigured: siteLoginValid, allowProduction: media.REAL_MEDIA_ALLOW_PRODUCTION === "true" }))
+    return abort("FRAME_GENERATION_DISABLED", "独立分镜生成尚未启用，请联系管理员。");
+  const runtime = new ServerRealMediaRuntime(workspaceId, media, true);
+  if (!runtime.enabled || !media.REAL_MEDIA_PRICE_VERSION) return unavailable();
+  return { runtime, media, ceiling: price(media.REAL_MEDIA_MAX_SINGLE_CNY) };
+}
+
+function ffImagePrice(env: ApiEnv, model: string) {
+  const prices = env.FRAME_FF_IMAGE_PRICES_CNY;
+  if (!prices || !Object.hasOwn(prices, model))
+    return abort("FRAME_PRICE_REQUIRED", "请管理员配置所选 FF API 模型的 1024×1536 单张价格。");
+  return price(prices[model]);
+}
+
+/** An administrator's paid probe must pass the same gates as a creator's final quote. */
+export function ffImageProbeBlockReason(context: FrameAccess, selection?: { model: string }): string | null {
+  try {
+    const { ceiling } = frameAccess(context);
+    if (!Object.keys(context.env.FRAME_FF_IMAGE_PRICES_CNY ?? {}).length) return "尚未配置 FF API 生图单价。";
+    if (selection && ffImagePrice(context.env, selection.model) > ceiling) return "所选模型超过单次费用上限。";
+    return null;
+  } catch (error) {
+    return error instanceof PersistenceError ? error.message : "请核对分镜生成开关和价格设置。";
+  }
+}
+
+/** The FF API portrait preset is 2:3. Validate before cropping, then verify the same final 9:16 pixels used by the editor. */
+export async function materializeFfFrame(bytes: Buffer, workDir = tmpdir()): Promise<Buffer> {
+  try {
+    const image = assertComfyUiSourceImage(bytes, "image/png");
+    if (image.width !== 1024 || image.height !== 1536) return unknown();
+    const output = await filmMaterialize(bytes, "IMAGE", { workDir }, "1024x1536-to-9:16");
+    if (output.width !== 864 || output.height !== 1536) return unknown();
+    return pixels(output.bytes);
+  } catch { return unknown(); }
+}
+
 function checkPrompt(prompt: string) {
   if (!prompt.trim() || prompt.length > 2000)
     abort("FRAME_PROMPT_INVALID", "请填写不超过 2000 个字符的提示词。");
@@ -89,20 +132,28 @@ export class StudioFrameProvider implements FrameProvider {
   constructor(private readonly deps: Dependencies) {}
 
   private async select(kind: Kind, references: number): Promise<Selection> {
-    const { env, workspaceId, siteLoginValid, featureConfig } = this.deps;
-    const media = env.FRAME_MEDIA_ENV;
-    if (!env.FRAME_GENERATION_ENABLED || !media || (env.NODE_ENV === "production" && !env.FRAME_GENERATION_ALLOW_PRODUCTION)
-      || !realMediaAccessAllowed({ nodeEnv: env.NODE_ENV, siteAuthConfigured: siteLoginValid, allowProduction: media.REAL_MEDIA_ALLOW_PRODUCTION === "true" }))
-      return abort("FRAME_GENERATION_DISABLED", "独立分镜生成尚未启用，请联系管理员。");
+    const { env, workspaceId, featureConfig } = this.deps;
+    const { runtime, media, ceiling } = frameAccess(this.deps, workspaceId);
     if (!Number.isInteger(references) || references < 0 || references > 3 || (kind === "vision" && references !== 1))
       return abort("FRAME_REFERENCE_LIMIT", "生图最多使用 3 张参考图，看图须使用 1 张已采用的分镜图。");
-    const runtime = new ServerRealMediaRuntime(workspaceId, media, true);
-    if (!runtime.enabled || !media.REAL_MEDIA_PRICE_VERSION) return unavailable();
-    const ceiling = price(media.REAL_MEDIA_MAX_SINGLE_CNY);
     let provider: Quote["provider"] = "dashscope-media";
     let key: string, model: string, versionId: string, url: string, cost: bigint;
     const visual = env.FILM_VISION_MODELS?.split(",")[0]?.trim();
-    if (kind === "vision" && visual?.startsWith("ff-api:")) {
+    // Only the enabled storyboard binding can select FF API. A failed vault read must never
+    // redirect an operator's request to the environment's legacy DashScope model.
+    const image = kind === "image" ? await featureConfig?.readBinding("storyboard").catch(unavailable) : null;
+    if (image) {
+      if (image.feature !== "storyboard" || image.source !== "enabled" || image.modelUnavailable
+        || !isFfImageChannel(image.vendor) || !ffApiKeySchema.safeParse(image.secret).success
+        || !ffApiModelIdSchema.safeParse(image.model).success || image.model.includes(image.secret) || /^sk-/i.test(image.model)) return unavailable();
+      if (references) return abort("FRAME_REFERENCE_LIMIT", "FF API 仅支持文字生图，未发送参考图。请在「本镜参考图」中取消关联，或联系管理员核对授权渠道。");
+      provider = "ff-api";
+      key = image.secret;
+      model = image.model;
+      versionId = [image.vendor, image.configVersion, image.credentialRef, FF_IMAGE_SIZE].join(":");
+      url = FF_IMAGE_URL;
+      cost = ffImagePrice(env, model);
+    } else if (kind === "vision" && visual?.startsWith("ff-api:")) {
       const binding = await featureConfig?.readBinding("writing").catch(() => null);
       model = visual.slice("ff-api:".length);
       if (binding?.source !== "enabled" || binding.vendor !== "ff-api" || binding.modelUnavailable
@@ -200,6 +251,14 @@ export class StudioFrameProvider implements FrameProvider {
     content.push({ text: labels.length ? labels.join("，") + "。按上述对应关系保持出场角色相貌、场景与道具一致。\n" + prompt : prompt });
     const selection = await this.select("image", references.length);
     if (selection.quote.version !== expectedVersion) return abort("FRAME_PRICE_CHANGED", "分镜配置已变更，请重新确认报价。");
+    if (selection.quote.provider === "ff-api") {
+      const image = await generateFfImage({
+        apiKey: selection.key, model: selection.quote.model, prompt, idempotencyKey: id, authorize,
+        transport: this.deps.transport,
+      });
+      const bytes = await materializeFfFrame(image.bytes, this.deps.env.FILM_MEDIA_WORK_DIR);
+      return { mimeType: "image/png", bytes, requestId: image.requestId };
+    }
     const result = await this.send(selection, id, {
       model: selection.quote.model,
       input: { messages: [{ role: "user", content }] },

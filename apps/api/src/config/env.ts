@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ffApiModelIdSchema, realMediaAmountSchema } from "@ai-drama/contracts";
 import { loadRealMediaEnvironment, loadMediaArchiveEnvironment, RealMediaEnvironmentError, type RealMediaEnvironment } from "@ai-drama/providers";
 
 const apiEnvSchema = z.object({
@@ -130,6 +131,8 @@ export interface ApiEnv {
   FRAME_GENERATION_ENABLED?: boolean;
   FRAME_GENERATION_ALLOW_PRODUCTION?: boolean;
   FRAME_REFERENCE_PRICE_CNY?: string;
+  /** Verified price per FF API 1024×1536 image, by exact model id. Process only. */
+  FRAME_FF_IMAGE_PRICES_CNY?: Record<string, string>;
   FRAME_MEDIA_ENV?: RealMediaEnvironment;
   /** Independent professional workflow. Production authorization is process-only; default off. */
   FILM_AUTO_VIDEO_ENABLED?: boolean;
@@ -245,6 +248,22 @@ const API_KEYS = [
   "VIMAX_PLANNING_ENABLED",
 ] as const;
 
+function ffImagePrices(raw: string | undefined): Record<string, string> | undefined {
+  if (!raw) return undefined;
+  const invalid = () => new EnvValidationError(["FRAME_FF_IMAGE_PRICES_CNY"]);
+  if (raw.length > 65_536) throw invalid();
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { throw invalid(); }
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw invalid();
+  const prices: Record<string, string> = Object.create(null);
+  for (const [id, amount] of Object.entries(value)) {
+    if (!ffApiModelIdSchema.safeParse(id).success || /^(?:__proto__|constructor|prototype|sk-.*)$/iu.test(id)
+      || typeof amount !== "string" || !realMediaAmountSchema.safeParse(amount).success || !/[1-9]/.test(amount)) throw invalid();
+    prices[id] = amount;
+  }
+  return prices;
+}
+
 function pickEnv(
   processEnv: Record<string, string | undefined>,
   fileEnv: Record<string, string>,
@@ -308,6 +327,7 @@ export function loadApiEnv(
   if (processEnv.SITE_AUTH_ENABLED === "") processOnly.SITE_AUTH_ENABLED = "";
   let mediaEnvironment: RealMediaEnvironment;
   let frameMedia: RealMediaEnvironment | undefined;
+  const framePrices = ffImagePrices(processEnv.FRAME_FF_IMAGE_PRICES_CNY);
   let autoMedia: RealMediaEnvironment | undefined;
   try {
     mediaEnvironment = loadMediaArchiveEnvironment(processEnv);
@@ -356,6 +376,7 @@ export function loadApiEnv(
     FRAME_GENERATION_ENABLED: parsed.data.FRAME_GENERATION_ENABLED === "true",
     FRAME_GENERATION_ALLOW_PRODUCTION: parsed.data.FRAME_GENERATION_ALLOW_PRODUCTION === "true",
     ...(frameMedia ? { FRAME_MEDIA_ENV: frameMedia } : {}),
+    ...(framePrices ? { FRAME_FF_IMAGE_PRICES_CNY: framePrices } : {}),
     FILM_AUTO_VIDEO_ENABLED: parsed.data.FILM_AUTO_VIDEO_ENABLED === "true",
     ...(autoMedia ? { FILM_AUTO_MEDIA_ENV: autoMedia } : {}),
     FILM_PRODUCTION_ENABLED: parsed.data.FILM_PRODUCTION_ENABLED === "true",

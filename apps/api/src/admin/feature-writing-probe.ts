@@ -1,6 +1,10 @@
-import { isActiveModelChannel, type UsageAmount } from "@ai-drama/contracts";
-import { probeDeepseekWriting, sendFfApiWriting } from "@ai-drama/providers";
+import { isActiveModelChannel, isFfImageChannel, type UsageAmount } from "@ai-drama/contracts";
+import { probeDeepseekWriting, sendFfApiWriting, type RealMediaHttpTransport } from "@ai-drama/providers";
 import { z } from "zod";
+import { PersistenceError } from "@ai-drama/database";
+import type { ApiEnv } from "../config/env";
+import { ffImageProbeBlockReason, materializeFfFrame } from "../studio/frame-provider";
+import { generateFfImage } from "../studio/ff-image-transport";
 import { networkRefusingFeatureProbe, type FeatureProbe, type FeatureProbeInput, type FeatureProbeResult } from "./feature-config.service";
 
 const titleReply = z.object({ title: z.string().trim().max(40).regex(/\p{Script=Han}/u) }).strict();
@@ -39,14 +43,50 @@ async function probeWritingTitle(input: FeatureProbeInput, fetchImpl: typeof fet
   return { ok: false, message: "模型回复未通过编剧格式检查。", usage };
 }
 
-export function featureProbeBlockReason(feature: string, vendor: string): string | null {
+interface ImageProbeContext {
+  env: ApiEnv;
+  siteLoginValid: boolean;
+  imageTransport?: RealMediaHttpTransport;
+}
+
+export function featureProbeBlockReason(feature: string, vendor: string, context?: ImageProbeContext, model?: string): string | null {
+  if (feature === "storyboard" && isFfImageChannel(vendor)) {
+    return context ? ffImageProbeBlockReason(context, model ? { model } : undefined) : "未配置生图测试环境。";
+  }
   return feature === "writing" && isActiveModelChannel(vendor) ? null : "该渠道已停用。";
 }
 
-export function featureWritingProbe(fetchImpl: typeof fetch | undefined): FeatureProbe {
+async function probeImage(input: FeatureProbeInput, context: ImageProbeContext): Promise<FeatureProbeResult> {
+  const prices = context.env.FRAME_FF_IMAGE_PRICES_CNY;
+  if (!prices || !Object.hasOwn(prices, input.model) || !input.imagePriceCny || input.imagePriceCny !== prices[input.model]) {
+    return { ok: false, outcome: "failed", message: "所选模型价格已变更，请刷新后重试。" };
+  }
+  try {
+    const result = await generateFfImage({
+      apiKey: input.apiKey, model: input.model, prompt: "竖幅构图，窗边书桌上的一封信，清晨柔光，无人物，无文字。",
+      idempotencyKey: input.vendorRequestId, transport: context.imageTransport,
+    });
+    // Decode and crop using the creator path. Do not persist or return any upstream bytes.
+    await materializeFfFrame(result.bytes, context.env.FILM_MEDIA_WORK_DIR);
+    return {
+      ok: true, message: "试生成成功，已校验图片尺寸和内容格式。", usage: { status: "present", amount: 1, unit: "image" },
+      cost: { status: "estimated", amount: input.imagePriceCny, currency: "CNY", rule: "按配置单价估算一张" },
+    };
+  } catch (error) {
+    if (error instanceof PersistenceError && error.code === "FRAME_PROVIDER_REJECTED") {
+      return { ok: false, outcome: "failed", message: "FF API 拒绝请求，请核对图片模型权限、密钥和余额。" };
+    }
+    return { ok: false, outcome: "unknown", message: "试生成结果未确认，请先核对 FF API 调用记录，勿重复提交。" };
+  }
+}
+
+export function featureWritingProbe(fetchImpl: typeof fetch | undefined, context?: ImageProbeContext): FeatureProbe {
   const refusedProbe = networkRefusingFeatureProbe();
   return async (input) => {
-    if (!fetchImpl || featureProbeBlockReason(input.feature, input.vendor)) return refusedProbe(input);
+    if (!fetchImpl || featureProbeBlockReason(input.feature, input.vendor, context, input.model)) return refusedProbe(input);
+    if (input.feature === "storyboard") {
+      return context && input.kind === "admin_test" ? probeImage(input, context) : refusedProbe(input);
+    }
     if (input.vendor === "ff-api" && input.kind === "admin_test") return probeWritingTitle(input, fetchImpl);
     if (input.vendor === "deepseek") return probeDeepseekWriting({ apiKey: input.apiKey, model: input.model, fetchImpl });
     return refusedProbe(input);

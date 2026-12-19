@@ -17,7 +17,8 @@ let HASH = "";
 
 function backend() {
   return {
-    ffApi: { view: vi.fn(() => ({})), save: vi.fn(() => ({ keyConfigured: true })), sync: vi.fn(() => ({ status: "listed" })) },
+    ffApiImage: { view: vi.fn(() => ({})), check: vi.fn(() => ({ status: "listed" })), save: vi.fn(() => ({ keyConfigured: true })), sync: vi.fn(() => ({ status: "listed" })) },
+    ffApi: { check: vi.fn(() => ({ status: "listed" })), view: vi.fn(() => ({})), save: vi.fn(() => ({ keyConfigured: true })), sync: vi.fn(() => ({ status: "listed" })) },
     skills: vi.fn(async () => ({ revision: 0, skills: [] })),
     setSkill: vi.fn(async () => ({ revision: 1, skills: [] })),
     skillRuns: vi.fn(async () => []),
@@ -131,6 +132,46 @@ describe("feature config HTTP boundary", () => {
     expect(store.ffApi.sync).toHaveBeenCalledExactlyOnceWith(3);
   });
 
+  it("protects image credential checks, saves and probes independently, including CSRF and cross-channel attempts", async () => {
+    const auth = await start({ staff: true });
+    const path = "/admin/models/ff-api-image";
+    expect((await request(path)).status).toBe(401);
+    const creator = await login("creator-a");
+    expect((await request(path, { headers: { cookie: creator.cookie } })).status).toBe(401);
+    const session = await login("staff");
+    const headers = { cookie: session.cookie, origin: ORIGIN, "content-type": "application/json", "x-csrf-token": session.csrf };
+    const input = { secretAction: "replace", expectedRevision: 0, apiKey: SECRET };
+    const send = (url: string, body: object, method = "POST", h = headers) =>
+      request(url, { method, headers: h, body: JSON.stringify(body) });
+    const check = path + "/check";
+    expect((await send(check, input)).status).toBe(403);
+    auth.syncStaff("staff", { status: "active", permissions: ["probe_models"] });
+    expect((await send(check, input)).status).toBe(403);
+    expect((await send(path, input, "PUT")).status).toBe(403);
+    expect((await send(path + "/sync", { expectedRevision: 0 })).status).toBe(200);
+    expect(store.ffApiImage.sync).toHaveBeenCalledExactlyOnceWith(0);
+    auth.syncStaff("staff", { status: "active", permissions: ["maintain_model_keys", "probe_models"] });
+    expect((await send(check, input, "POST", { ...headers, "x-csrf-token": "" })).status).toBe(403);
+    expect((await send(check, { ...input, baseUrl: ORIGIN })).status).toBe(400);
+    const checked = await send(check, input);
+    expect(checked.status).toBe(200);
+    expect(checked.headers.get("cache-control")).toContain("no-store");
+    expect(await checked.text()).not.toContain(SECRET);
+    expect(store.ffApiImage.check).toHaveBeenCalledExactlyOnceWith(input);
+    expect(store.ffApiImage.save).not.toHaveBeenCalled();
+    expect((await send(path, { ...input, requireCheck: true }, "PUT")).status).toBe(200);
+    expect(store.ffApiImage.save).toHaveBeenCalledOnce();
+    expect(store.ffApi.check).not.toHaveBeenCalled();
+    const body = { vendor: "ff-api-image", expectedRevision: 0 };
+    const feature = "/admin/features/storyboard";
+    expect((await send(feature + "/draft", { ...input, ...body, model: "demo" }, "PUT")).status).toBe(400);
+    expect((await send(feature + "/draft", { ...body, model: "demo", secretAction: "bind_vendor" }, "PUT")).status).toBe(200);
+    expect((await send(feature + "/test", body)).status).toBe(400);
+    expect((await send(feature + "/test", { ...body, confirmCost: true })).status).toBe(200);
+    expect(store.testDraft).toHaveBeenCalledExactlyOnceWith("storyboard", { ...body, confirmCost: true });
+    expect((await send(feature + "/enable", { ...body, testToken: "tt_test_token_123456" })).status).toBe(403);
+  });
+
   it("rejects anonymous callers and creators before any config is read", async () => {
     await start();
     expect((await request("/admin/features")).status).toBe(401);
@@ -188,13 +229,13 @@ describe("feature config HTTP boundary", () => {
     const headers = { cookie, origin: ORIGIN, "content-type": "application/json", "x-csrf-token": csrf };
     for (const [feature, vendor] of [
       ["writing", "bailian"], ["writing", "openai"], ["writing", "minimax"], ["writing", "google"],
-      ["storyboard", "bailian"], ["storyboard", "ff-api"], ["voice", "minimax"], ["voice", "deepseek"],
+      ["storyboard", "bailian"], ["storyboard", "deepseek"], ["writing", "ff-api-image"], ["voice", "minimax"], ["voice", "deepseek"],
     ]) {
       const body = { expectedRevision: 0, vendor };
       for (const [action, data] of [
         ["draft", { ...body, model: "qwen-plus", secretAction: "replace", apiKey: SECRET }],
         ["test", { ...body, confirmCost: true }], ["enable", { ...body, testToken: "tt_test_token_123456" }],
-        ...feature === "writing" ? [] : [["rollback", { expectedRevision: 0 }]],
+        ...feature === "voice" ? [["rollback", { expectedRevision: 0 }]] : [],
       ] as const) {
         const res = await request("/admin/features/" + feature + "/" + action, {
           method: action === "draft" ? "PUT" : "POST", headers, body: JSON.stringify(data),

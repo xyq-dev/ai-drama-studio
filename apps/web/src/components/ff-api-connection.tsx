@@ -166,7 +166,7 @@ export function FfApiConnectionCard() {
                   disabled={!selectable}
                   onClick={() => setDrawer("catalog")}
                 >
-                  {selectable ? view.models.length + " 个模型 ›" : "待同步"}
+                  {selectable ? view.models.filter((m) => !m.capability).length + " 个编剧模型 ›" : "待同步"}
                 </button>
               </div>
             </>
@@ -211,7 +211,7 @@ export function FfApiConnectionCard() {
         />
       )}
       {drawer === "catalog" && view && selectable && (
-        <FfModelCatalog models={view.models} onClose={close} onChoose={choose} />
+        <FfModelCatalog models={view.models.filter((m) => !m.capability)} onClose={close} onChoose={choose} />
       )}
     </>
   );

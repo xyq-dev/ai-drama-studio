@@ -1,11 +1,19 @@
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { PersistenceError } from "@ai-drama/database";
 import type { RealMediaHttpTransport } from "@ai-drama/providers";
 import { FF_API_BASE_URL } from "@ai-drama/contracts";
 import { loadApiEnv } from "../config/env";
-import { StudioFrameProvider } from "./frame-provider";
+import { ffImageProbeBlockReason, StudioFrameProvider } from "./frame-provider";
+import { FeatureConfigVault } from "../admin/feature-config-vault";
+import { FeatureConfigService, type FeatureServerBinding } from "../admin/feature-config.service";
+import { FeatureUsageStore } from "../admin/feature-usage-store";
+import { featureProbeBlockReason, featureWritingProbe } from "../admin/feature-writing-probe";
 
 const noCodec = ["ffmpeg", "ffprobe"].some(bin => spawnSync(bin, ["-version"]).status !== 0);
 const workspaceId = "11111111-1111-4111-8111-111111111111";
@@ -180,5 +188,157 @@ describe("private storyboard provider", () => {
     expect(transport).toHaveBeenCalledOnce();
     await expect(harness({ FILM_VISION_MODELS: "ff-api:verified-model" }).provider.quote("vision", 1))
       .rejects.toMatchObject({ code: "FRAME_PROVIDER_UNAVAILABLE" });
+  }, 30000);
+});
+
+
+const ffModel = "gpt-image-2.5-sunburst";
+const ffHarness = (changes: Record<string, string | undefined> = {}) => {
+  const { env, transport } = harness({
+    FRAME_FF_IMAGE_PRICES_CNY: JSON.stringify({ [ffModel]: "0.17000009" }),
+    DASHSCOPE_MEDIA_API_KEY: undefined, DASHSCOPE_MEDIA_PRICE_IMAGE: undefined,
+    ...changes,
+  });
+  const binding: FeatureServerBinding = { source: "enabled", feature: "storyboard", vendor: "ff-api-image", model: ffModel,
+    configVersion: "image-v1", credentialRef: "private-image", secret: "synthetic-image-secret" };
+  const readBinding = vi.fn(async (): Promise<FeatureServerBinding | null> => binding);
+  const provider = new StudioFrameProvider({ env, workspaceId, featureConfig: { readBinding }, siteLoginValid: true, transport });
+  return { env, transport, binding, readBinding, provider };
+};
+
+describe("FF API storyboard binding", () => {
+  it.skipIf(noCodec)("uses the verified channel after restart and requires re-testing after a price change", async () => {
+    const { env, transport, binding } = ffHarness();
+    const dir = await mkdtemp(join(tmpdir(), "ff-frames-"));
+    try {
+      const vault = { path: join(dir, "config.enc"), masterKey: randomBytes(32) };
+      const directory = vi.fn<typeof fetch>(async () => Response.json({ object: "list", data: [{
+        id: ffModel, api_type: "image", billing_unit: "image", quality: "max", size: "1024x1536",
+        endpoint: "/v1/images/generations", output_format: "png",
+      }] }));
+      const context = { env, siteLoginValid: true, imageTransport: transport };
+      const open = async () => FeatureConfigService.open({
+        vault: await FeatureConfigVault.open(vault), usage: new FeatureUsageStore(join(dir, "usage.json")),
+        directoryFetch: directory, probe: featureWritingProbe(directory, context), policy: {
+          ffImagePricesCny: env.FRAME_FF_IMAGE_PRICES_CNY,
+          probeBlockReason: (feature, vendor, model) => featureProbeBlockReason(feature, vendor, context, model),
+        },
+      });
+      const admin = await open();
+      const input = { secretAction: "replace" as const, expectedRevision: 0, apiKey: binding.secret };
+      await admin.ffApiImage.check(input);
+      await admin.ffApiImage.save({ ...input, requireCheck: true });
+      const vendor = "ff-api-image";
+      const draft = await admin.saveDraft("storyboard", {
+        vendor, expectedRevision: (await admin.view()).revision, model: ffModel, secretAction: "bind_vendor",
+      });
+      expect(directory).toHaveBeenCalledOnce();
+      expect(transport).not.toHaveBeenCalled();
+
+      transport.mockResolvedValue({ ...reply({ created: 1, data: [{ b64_json: png(1024, 1536).toString("base64") }] }),
+        headers: { "x-request-id": "fixture-ff-image" } });
+      const { view } = await admin.testDraft("storyboard", { vendor, expectedRevision: draft.revision, confirmCost: true });
+      const slot = view.features.find(f => f.feature === "storyboard")!.slots.find(s => s.vendor === vendor)!;
+      expect(slot.testToken).toBeTruthy();
+      await admin.enable("storyboard", { vendor, expectedRevision: view.revision, testToken: slot.testToken! });
+      expect(transport).toHaveBeenCalledOnce();
+
+      const reopenCreator = async () => new StudioFrameProvider({
+        env, workspaceId, siteLoginValid: true, featureConfig: await open(), transport,
+      });
+      const provider = await reopenCreator();
+      const quote = await provider.quote("image", 0);
+      expect(quote).toMatchObject({ provider: "ff-api", model: ffModel, price: "0.17000009" });
+      const result = await provider.image("城市街景", [], "image-task", quote.version, approved);
+      expect(result.bytes.readUInt32BE(16)).toBe(864);
+      for (const [call] of transport.mock.calls) expect(call.headers.Authorization).toBe("Bearer " + binding.secret);
+
+      env.FRAME_FF_IMAGE_PRICES_CNY![ffModel] = "0.19";
+      await expect((await reopenCreator()).quote("image", 0)).rejects.toMatchObject({ code: "FRAME_PROVIDER_UNAVAILABLE" });
+      expect(transport).toHaveBeenCalledTimes(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30000);
+
+  it("accepts only process prices as positive CNY strings and never prints malformed environment values", () => {
+    expect(loadApiEnv(defaults, { FRAME_FF_IMAGE_PRICES_CNY: "not-price-table" }).FRAME_FF_IMAGE_PRICES_CNY).toBeUndefined();
+    for (const raw of ["not-price-table", "null", "[]", '{"__proto__":"0.20"}', '{"sk-private":"0.20"}',
+      '{"id":1}', '{"id":"0.0000000001"}', '{"id":"-0.1"}', '{"id":"0.00000000"}', '{"id":"1e2"}']) {
+      expect(() => ffHarness({ FRAME_FF_IMAGE_PRICES_CNY: raw })).toThrow(/^Invalid environment: FRAME_FF_IMAGE_PRICES_CNY$/);
+    }
+  });
+
+  it.each(["FRAME_GENERATION_ENABLED", "FRAME_GENERATION_ALLOW_PRODUCTION", "REAL_MEDIA_ENABLED", "REAL_MEDIA_ALLOW_PRODUCTION",
+    "REAL_MEDIA_RECEIPT_KEY", "REAL_MEDIA_PRICE_VERSION", "REAL_MEDIA_MAX_SINGLE_CNY", "FRAME_FF_IMAGE_PRICES_CNY"])(
+    "blocks probes and creator requests without %s", async name => {
+      const { provider, transport, env } = ffHarness({ [name]: undefined });
+      expect(ffImageProbeBlockReason({ env, siteLoginValid: true }, { model: ffModel })).toBeTruthy();
+      await expect(provider.quote("image", 0)).rejects.toBeInstanceOf(PersistenceError);
+      expect(transport).not.toHaveBeenCalled();
+    });
+
+  it("requires explicit permissions and exact prices even when a working legacy key exists", async () => {
+    const { provider, transport, env, binding, readBinding } = ffHarness(flags);
+    const ctx = { env, siteLoginValid: true };
+    expect(ffImageProbeBlockReason({ env, siteLoginValid: false })).toBeTruthy();
+    expect(ffImageProbeBlockReason(ctx, { model: "other" })).toContain("单张价格");
+    expect(ffImageProbeBlockReason(ctx, { model: ffModel })).toBeNull();
+    env.FRAME_MEDIA_ENV!.REAL_MEDIA_MAX_SINGLE_CNY = "0.17";
+    expect(ffImageProbeBlockReason(ctx, { model: ffModel })).toContain("上限");
+    await expect(provider.quote("image", 0)).rejects.toMatchObject({ code: "FRAME_PRICE_EXCEEDED" });
+    env.FRAME_MEDIA_ENV!.REAL_MEDIA_MAX_SINGLE_CNY = "1";
+    readBinding.mockRejectedValueOnce(new Error("vault unavailable"));
+    await expect(provider.quote("image", 0)).rejects.toMatchObject({ code: "FRAME_PROVIDER_UNAVAILABLE" });
+    for (const invalid of [{ feature: "writing" as const }, { modelUnavailable: true }, { vendor: "retired" }, { secret: "" }]) {
+      readBinding.mockResolvedValueOnce({ ...binding, ...invalid });
+      await expect(provider.quote("image", 0)).rejects.toMatchObject({ code: "FRAME_PROVIDER_UNAVAILABLE" });
+    }
+    binding.model = "other";
+    await expect(provider.quote("image", 0)).rejects.toMatchObject({ code: "FRAME_PRICE_REQUIRED" });
+    binding.model = "toString";
+    await expect(provider.quote("image", 0)).rejects.toMatchObject({ code: "FRAME_PRICE_REQUIRED" });
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it("rejects all attached references and invalidates the quote after a binding or price change", async () => {
+    const { provider, transport, env, binding, readBinding } = ffHarness();
+    const quote = await provider.quote("image", 0);
+    expect(readBinding).toHaveBeenCalledWith("storyboard");
+    expect(quote).toMatchObject({ model: ffModel, provider: "ff-api", price: "0.17000009" });
+    expect(JSON.stringify(quote)).not.toContain(binding.secret);
+    await expect(provider.quote("image", 1)).rejects.toMatchObject({ code: "FRAME_REFERENCE_LIMIT" });
+    binding.vendor = "ff-api";
+    await expect(provider.image("街景", [], "one", quote.version, approved)).rejects.toMatchObject({ code: "FRAME_PRICE_CHANGED" });
+    binding.vendor = "ff-api-image";
+    binding.configVersion = "image-v2";
+    await expect(provider.image("街景", [], "one", quote.version, approved)).rejects.toMatchObject({ code: "FRAME_PRICE_CHANGED" });
+    binding.configVersion = "image-v1";
+    env.FRAME_FF_IMAGE_PRICES_CNY![ffModel] = "0.18";
+    await expect(provider.image("街景", [], "one", quote.version, approved)).rejects.toMatchObject({ code: "FRAME_PRICE_CHANGED" });
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(noCodec).each(["ff-api-image", "ff-api"])("generates via %s with a final rights check and returns a verified 9:16 frame", async vendor => {
+    const { provider, transport, binding } = ffHarness();
+    binding.vendor = vendor;
+    const { version } = await provider.quote("image", 0);
+    await expect(provider.image("街景", [], "one", version, async () => { throw new PersistenceError("REVOKED", "授权已撤销"); }))
+      .rejects.toMatchObject({ code: "REVOKED" });
+    expect(transport).not.toHaveBeenCalled();
+    const authorize = vi.fn(async () => { expect(transport).not.toHaveBeenCalled(); });
+    transport.mockResolvedValueOnce({ ...reply({ created: 1, data: [{ b64_json: png(1024, 1536).toString("base64") }] }),
+      headers: { "x-request-id": "fixture-a1" } });
+    const result = await provider.image("街景", [], "one", version, authorize);
+    expect(transport).toHaveBeenCalledOnce();
+    expect(authorize).toHaveBeenCalledOnce();
+    const sent = transport.mock.calls[0]![0];
+    expect(sent.url).toBe(FF_API_BASE_URL + "/images/generations");
+    expect(sent.headers.Authorization).toBe("Bearer " + binding.secret);
+    expect(JSON.parse(sent.body!)).toMatchObject({ model: ffModel, prompt: "街景", n: 1, size: "1024x1536" });
+    expect(result.requestId).toBe("fixture-a1");
+    expect(result.bytes.readUInt32BE(16)).toBe(864);
+    expect(result.bytes.readUInt32BE(20)).toBe(1536);
+    expect(result.bytes.includes("sensitive-location")).toBe(false);
   }, 30000);
 });

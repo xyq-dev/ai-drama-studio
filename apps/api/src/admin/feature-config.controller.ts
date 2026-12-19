@@ -1,12 +1,12 @@
 import { Body, Controller, Get, Headers, Inject, Optional, Param, Post, Put, Query, Res } from "@nestjs/common";
 import {
-  isActiveModelChannel,
+  isActiveFeatureChannel,
   CREATOR_SKILL_RELEASES,
   creatorSkillIdSchema,
   skillToggleSchema,
   FEATURE_LABELS,
   FEATURE_VENDOR_LABELS,
-  ffApiConnectionSaveSchema, ffApiSyncSchema,
+  ffApiCheckSchema, ffApiConnectionSaveSchema, ffApiSyncSchema,
   featureDraftSaveSchema,
   featureEnableRequestSchema,
   featureRollbackRequestSchema,
@@ -41,40 +41,79 @@ export class FeatureConfigController {
 
   @Get("models/ff-api")
   ffApiConnection(@Headers() headers: RequestHeaders, @Res({ passthrough: true }) response: AdminResponse) {
-    return this.send(response, () => {
-      const { auth, backend } = this.configured();
-      this.requireOperator(headers, auth);
-      return backend.ffApi.view();
-    });
+    return this.connection("ffApi", "read", headers, response);
+  }
+
+  @Get("models/ff-api-image")
+  ffImageConnection(@Headers() headers: RequestHeaders, @Res({ passthrough: true }) response: AdminResponse) {
+    return this.connection("ffApiImage", "read", headers, response);
   }
 
   @Put("models/ff-api")
   saveFfApiConnection(@Headers() headers: RequestHeaders, @Body() body: unknown, @Res({ passthrough: true }) response: AdminResponse) {
-    return this.send(response, async () => {
-      const { auth, backend } = this.configured();
-      const session = this.requireOperator(headers, auth, "maintain_model_keys");
-      authorizeJsonWrite(auth, headers);
-      const input = ffApiConnectionSaveSchema.safeParse(body);
-      if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
-      const view = await backend.ffApi.save(input.data);
-      await noteOperation({ actor: session.username, action: input.data.secretAction === "replace" ? "保存渠道密钥" : "清除渠道密钥",
-        target: "FF API", result: "success", source: "管理后台 /admin/ai-models" });
-      return view;
-    });
+    return this.connection("ffApi", "save", headers, response, body);
+  }
+
+  @Put("models/ff-api-image")
+  saveFfImageConnection(@Headers() headers: RequestHeaders, @Body() body: unknown, @Res({ passthrough: true }) response: AdminResponse) {
+    return this.connection("ffApiImage", "save", headers, response, body);
   }
 
   @Post("models/ff-api/sync")
   syncFfApiModels(@Headers() headers: RequestHeaders, @Body() body: unknown, @Res({ passthrough: true }) response: AdminResponse) {
+    return this.connection("ffApi", "sync", headers, response, body);
+  }
+
+  @Post("models/ff-api-image/sync")
+  syncFfImageModels(@Headers() headers: RequestHeaders, @Body() body: unknown, @Res({ passthrough: true }) response: AdminResponse) {
+    return this.connection("ffApiImage", "sync", headers, response, body);
+  }
+
+  @Post("models/ff-api/check")
+  checkFfApiKey(@Headers() headers: RequestHeaders, @Body() body: unknown, @Res({ passthrough: true }) response: AdminResponse) {
+    return this.connection("ffApi", "check", headers, response, body);
+  }
+
+  @Post("models/ff-api-image/check")
+  checkFfImageKey(@Headers() headers: RequestHeaders, @Body() body: unknown, @Res({ passthrough: true }) response: AdminResponse) {
+    return this.connection("ffApiImage", "check", headers, response, body);
+  }
+
+  private connection(
+    channel: "ffApi" | "ffApiImage", action: "read" | "check" | "save" | "sync",
+    headers: RequestHeaders, response: AdminResponse, body?: unknown,
+  ) {
     return this.send(response, async () => {
       const { auth, backend } = this.configured();
-      const session = this.requireOperator(headers, auth, "probe_models");
+      const session = this.requireOperator(headers, auth);
+      const connection = backend[channel];
+      if (action === "read") return connection.view();
+      assertStaffPermission(session, action === "save" ? "maintain_model_keys" : "probe_models");
+      if (action === "check") assertStaffPermission(session, "maintain_model_keys");
       authorizeJsonWrite(auth, headers);
-      const input = ffApiSyncSchema.safeParse(body);
-      if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
-      const view = await backend.ffApi.sync(input.data.expectedRevision);
-      await noteOperation({ actor: session.username, action: "同步模型目录", target: "FF API",
-        result: view.status === "listed" ? "success" : "failed", detail: view.message ?? undefined, source: "管理后台 /admin/ai-models" });
-      return view;
+      const audit = { actor: session.username, target: channel === "ffApi" ? "FF API" : "FF API · 图片",
+        source: "管理后台 /admin/ai-models" };
+      if (action === "save") {
+        const input = ffApiConnectionSaveSchema.safeParse(body);
+        if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+        const view = await connection.save(input.data);
+        await noteOperation({ ...audit, action: input.data.secretAction === "replace" ? "保存渠道密钥" : "清除渠道密钥",
+          result: "success" });
+        return view;
+      }
+      let result;
+      if (action === "check") {
+        const input = ffApiCheckSchema.safeParse(body);
+        if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+        result = await connection.check(input.data);
+      } else {
+        const input = ffApiSyncSchema.safeParse(body);
+        if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+        result = await connection.sync(input.data.expectedRevision);
+      }
+      await noteOperation({ ...audit, action: action === "check" ? "检测候选密钥" : "同步模型目录",
+        result: result.status === "listed" ? "success" : "failed", detail: result.message ?? undefined });
+      return result;
     });
   }
 
@@ -140,7 +179,7 @@ export class FeatureConfigController {
       authorizeJsonWrite(auth, headers);
       const key = this.feature(feature);
       const input = featureDraftSaveSchema.safeParse(body);
-      if (!input.success || !isActiveModelChannel(input.data.vendor)) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+      if (!input.success || !isActiveFeatureChannel(key, input.data.vendor)) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
       if (input.data.secretAction !== "keep") assertStaffPermission(session, "maintain_model_keys");
       const view = await backend.saveDraft(key, input.data);
       const label = `${FEATURE_LABELS[key]} · ${vendorLabel(input.data.vendor)}`;
@@ -165,8 +204,8 @@ export class FeatureConfigController {
       this.requireOperator(headers, auth, "probe_models");
       authorizeJsonWrite(auth, headers);
       const input = featureTestRequestSchema.safeParse(body);
-      if (!input.success || !isActiveModelChannel(input.data.vendor)) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
       const key = this.feature(feature);
+      if (!input.success || !isActiveFeatureChannel(key, input.data.vendor)) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
       const result = await backend.testDraft(key, input.data);
       await noteOperation({
         action: "测试功能配置",
@@ -191,8 +230,8 @@ export class FeatureConfigController {
       this.requireOperator(headers, auth, "enable_models");
       authorizeJsonWrite(auth, headers);
       const input = featureEnableRequestSchema.safeParse(body);
-      if (!input.success || !isActiveModelChannel(input.data.vendor)) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
       const key = this.feature(feature);
+      if (!input.success || !isActiveFeatureChannel(key, input.data.vendor)) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
       const view = await backend.enable(key, input.data);
       await noteOperation({
         action: "启用功能配置",
@@ -266,7 +305,7 @@ export class FeatureConfigController {
   }
 
   private feature(value: string): FeatureKey {
-    if (value === "writing") return value;
+    if (value === "writing" || value === "storyboard") return value;
     throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
   }
 

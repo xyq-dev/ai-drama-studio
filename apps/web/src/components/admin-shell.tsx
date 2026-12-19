@@ -315,7 +315,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
   }
 
   return (
-    <div className={`${styles.shell}${isWorksList ? ` ${styles.worksShell}` : ""}`} data-ui="hongguo-admin">
+    <div className={`${styles.shell}${isWorksList ? ` ${styles.worksShell}` : ""}`} data-ui="hongguo-admin" data-models={inModels && !vendorDetail ? "true" : undefined}>
       {drawerOpen ? (
         <div className={styles.backdrop} aria-hidden="true" onClick={() => setOpen(false)} />
       ) : null}

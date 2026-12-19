@@ -44,11 +44,13 @@ const ffApiSchema = z.object({
   status: z.enum(["not_synced", "listed", "failed", "unknown"]),
   message: z.string().max(100).nullable(),
   models: z.array(ffApiModelIdSchema).max(256),
+  imageModels: z.array(ffApiModelIdSchema).max(256).optional(),
   syncedAt: z.string().datetime().nullable(),
 }).strict();
 export type FfApiRecord = z.infer<typeof ffApiSchema>;
 const documentSchema = z.object({
   ffApi: ffApiSchema.optional(),
+  ffApiImage: ffApiSchema.optional(),
   revision: revisionSchema,
   skillSwitches: z.partialRecord(creatorSkillIdSchema, z.boolean()).optional(),
   features: z.object({ writing: featureSchema, storyboard: featureSchema, voice: featureSchema }).strict(),
@@ -89,6 +91,7 @@ export interface FeatureRecord {
 }
 export interface FeatureVaultDocument {
   ffApi?: FfApiRecord;
+  ffApiImage?: FfApiRecord;
   skillSwitches?: Partial<Record<CreatorSkillId, boolean>>;
   revision: number;
   features: Record<FeatureKey, FeatureRecord>;
@@ -153,14 +156,14 @@ export class FeatureConfigVault {
 
   async update(
     mutate: (doc: FeatureVaultDocument) => void,
-    expectedRevision: number | { ffApiRevision: number } | { feature: FeatureKey; vendor: FeatureVendor; probeId: string },
+    expectedRevision: number | { ffApiRevision: number; connection: "ffApi" | "ffApiImage" } | { feature: FeatureKey; vendor: FeatureVendor; probeId: string },
   ): Promise<FeatureVaultDocument> {
     // A missing file is an empty vault. The first save creates it; a file that disappears after it was read is an error.
     return this.locked(async (doc) => {
       const matches = typeof expectedRevision === "number"
         ? doc.revision === expectedRevision
         : "ffApiRevision" in expectedRevision
-          ? (doc.ffApi?.revision ?? 0) === expectedRevision.ffApiRevision
+          ? (doc[expectedRevision.connection]?.revision ?? 0) === expectedRevision.ffApiRevision
           : doc.features[expectedRevision.feature].slots[expectedRevision.vendor]?.testToken === expectedRevision.probeId;
       if (!matches) throw new FeatureVaultError(409, "ADMIN_CONFIG_CONFLICT");
       if (doc.revision === Number.MAX_SAFE_INTEGER) throw new FeatureVaultError(503, "ADMIN_CONFIG_STORAGE_UNAVAILABLE");

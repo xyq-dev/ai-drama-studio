@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
-  FEATURE_LABELS,
   WRITING_MODEL_CHANNELS,
   type AdminVendorCheckResult,
   type AdminVendorView,
@@ -12,18 +11,16 @@ import { AdminFrame, AdminGateView, useOperatorGate } from "./admin-access";
 import {
   AI_MODELS_CATALOG_HREF,
   DEEPSEEK_CHANNEL,
-  FF_CHANNEL,
-  type AiModelChannel,
   SAVED_SECRET_MASK,
-  channelFeatures,
 } from "../lib/ai-model-vendors";
 import { createAdminModelsClient, AdminApiError } from "../lib/admin-models-client";
 import { useModalKeyboard } from "../lib/modal-keyboard";
 import { BailianTtsRow } from "./bailian-tts-admin";
 import { AiModelsHeader } from "./ai-models-header";
-import { FfApiConnectionCard, ffStatus, useChannelView } from "./ff-api-connection";
+import { FfApiConnectionCard, useChannelView } from "./ff-api-connection";
 import { ModelSelect } from "./model-select";
 import styles from "./ai-model-vendors.module.css";
+import { ChannelConsole } from "./channel-console";
 
 type Client = ReturnType<typeof createAdminModelsClient>;
 type CheckReceipt = Pick<AdminVendorCheckResult, "status" | "message">;
@@ -69,151 +66,33 @@ function ChannelPage({ title, children }: { title?: string; children?: ReactNode
   );
 }
 
-function supportedFeatures(vendor: AiModelChannel["id"]) {
-  const features = channelFeatures(vendor);
-  return features.length
-    ? features.map((feature) => FEATURE_LABELS[feature]).join("、")
-    : "未接入功能绑定";
-}
-
-function ChannelRow({
-  item,
-  view,
-  status,
-  failed,
-  onReload,
-  onManage,
-  model,
-  tone,
-}: {
-  item: AiModelChannel;
-  view: { keyConfigured: boolean } | null;
-  status?: string;
-  tone?: string;
-  failed: boolean;
-  onReload: () => void;
-  onManage?: () => void;
-  model?: AdminVendorView;
-}) {
-  const via = item.id === "ff-api" ? "统一接入" : "官方直连";
-  const badge = !view
-    ? failed
-      ? "读取失败"
-      : "正在读取…"
-    : (status ?? (view.keyConfigured ? "密钥已保存" : "待添加密钥"));
-  return (
-    <li className={styles.row} data-channel={item.id}>
-      <div className={styles.vendorCell}>
-        <span aria-hidden="true" className={styles.mark} data-vendor={item.id}>
-          {item.mark}
-        </span>
-        <div>
-          {!onManage && !failed ? (
-            <strong>{item.label}</strong>
-          ) : (
-            <a href={item.href}>
-              {item.label}
-              <span aria-hidden="true"> ›</span>
-            </a>
-          )}
-          <small>{via}</small>
-        </div>
-      </div>
-      <div className={styles.uses}>
-        {supportedFeatures(item.id)}
-        {model?.model && (
-          <small className={styles.detail}>
-            默认模型 · <SavedModel view={model} />
-          </small>
-        )}
-      </div>
-      <div className={styles.badgeWrap}>
-        <span
-          className={styles.badge}
-          role="status"
-          data-outcome={failed ? "failed" : (tone ?? (view?.keyConfigured ? "saved" : undefined))}
-        >
-          {badge}
-        </span>
-      </div>
-      {!onManage && !failed ? (
-        <a className={styles.rowAction} href={item.href} aria-label={item.label + " 接入设置"}>
-          接入设置
-        </a>
-      ) : (
-        <button
-          className={styles.rowAction}
-          type="button"
-          disabled={!failed && !view}
-          onClick={failed ? onReload : onManage}
-        >
-          {failed ? "重新读取" : view?.keyConfigured ? "管理密钥" : "添加密钥"}
-        </button>
-      )}
-    </li>
-  );
-}
-
-function FfKeyRow({ client }: { client: Client }) {
-  const { view, failed, reload } = useChannelView(client.ffApi);
-  return (
-    <ChannelRow
-      item={FF_CHANNEL}
-      view={view}
-      failed={failed}
-      onReload={reload}
-      status={view ? ffStatus(view) : undefined}
-      tone={view?.status}
-    />
-  );
-}
-
-function DeepSeekKeyRow({ client }: { client: Client }) {
-  const { view, setView, failed, reload } = useChannelView(client.deepseek);
+function ChannelKeysPanel({ platformAdmin }: { platformAdmin: boolean }) {
+  const [client] = useState(() => createAdminModelsClient());
+  const deepseek = useChannelView(client.deepseek);
   const [editing, setEditing] = useState(false);
+  const panel = { client, deepseek, onManage: () => setEditing(true), direct: deepseek.view
+    ? <VendorSettings client={client} view={deepseek.view} onSave={deepseek.setView} />
+    : null,
+  };
   return (
     <>
-      <ChannelRow
-        item={DEEPSEEK_CHANNEL}
-        view={view}
-        model={view ?? undefined}
-        failed={failed}
-        onReload={reload}
-        onManage={() => setEditing(true)}
-      />
-      {editing && view && (
+      {platformAdmin
+        ? <BailianTtsRow surface="channel">{(speech) => <ChannelConsole {...panel} speech={speech} />}</BailianTtsRow>
+        : <ChannelConsole {...panel} />}
+      {editing && deepseek.view && (
         <VendorEditor
           credentialsOnly
           client={client}
-          initial={view}
+          initial={deepseek.view}
           onClose={() => setEditing(false)}
           onChange={() => {}}
           onSave={(next) => {
-            setView(next);
+            deepseek.setView(next);
             setEditing(false);
           }}
         />
       )}
     </>
-  );
-}
-
-function ChannelKeysPanel({ platformAdmin }: { platformAdmin: boolean }) {
-  const [client] = useState(() => createAdminModelsClient());
-  return (
-    <section className={styles.table} aria-label="渠道与密钥">
-      <div className={styles.columns} aria-hidden="true">
-        <span>接入渠道</span>
-        <span>支持的功能</span>
-        <span>配置状态</span>
-        <span>操作</span>
-      </div>
-      <ul>
-        <FfKeyRow client={client} />
-        <DeepSeekKeyRow client={client} />
-        {platformAdmin && <BailianTtsRow surface="channel" />}
-      </ul>
-    </section>
   );
 }
 

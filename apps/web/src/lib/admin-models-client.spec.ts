@@ -14,6 +14,7 @@ describe("administrator browser transport (site login)", () => {
     const client = createAdminModelsClient(vi.fn()) as Record<string, unknown>;
     expect(Object.keys(client).sort()).toEqual([
       "checkDeepseek",
+      "checkFfApi",
       "deepseek",
       "ffApi",
       "saveDeepseek",

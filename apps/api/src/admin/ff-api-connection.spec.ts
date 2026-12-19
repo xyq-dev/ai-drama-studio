@@ -68,7 +68,7 @@ describe("FF API channel", () => {
     expect(same).toEqual(listed);
     const view = await service.view();
     expect(slot(view)).toMatchObject({ vendorKeyConfigured: true, model: null, models: listed.models });
-    expect(view.features.filter((f) => f.feature !== "writing").flatMap((f) => f.slots.map((s) => s.vendor))).not.toContain(vendor);
+    expect(view.features.find((f) => f.feature === "storyboard")?.slots.every((s) => !s.models.length)).toBe(true);
     const saved = await draft();
     await expect(draft("deepseek-flash")).rejects.toMatchObject({ code: "FEATURE_MODEL_NOT_APPROVED" });
     await expect(service.saveDraft("writing", { vendor, model, expectedRevision: saved.revision, secretAction: "replace", apiKey: NEXT }))

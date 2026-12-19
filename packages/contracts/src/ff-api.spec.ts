@@ -70,10 +70,16 @@ describe("FF API channel", () => {
   });
 
   it("supplies its own writing adapter and stays isolated from SDK and media channels", () => {
-    for (const feature of ["storyboard", "voice"] as const) {
-      expect(featureCapability(feature, vendor)).toBeNull();
-      expect(featureChoiceBlock({ feature, vendor, model: "demo", writingAllowlist: ["demo"] })).toMatchObject({ code: "FEATURE_VENDOR_UNCONNECTED" });
+    expect(featureCapability("voice", vendor)).toBeNull();
+    expect(featureChoiceBlock({ feature: "voice", vendor, model: "demo", writingAllowlist: ["demo"] })).toMatchObject({ code: "FEATURE_VENDOR_UNCONNECTED" });
+    for (const channel of ["ff-api-image", "ff-api"]) {
+      const input = { feature: "storyboard", vendor: channel, model: "demo", writingAllowlist: ["demo"] } as const;
+      expect(featureCapability("storyboard", channel)?.models).toEqual([]);
+      expect(featureChoiceBlock(input)).toMatchObject({ code: "FEATURE_MODEL_NOT_APPROVED" });
+      expect(featureChoiceBlock({ ...input, imageAllowlist: ["demo"] })).toEqual({ ok: true });
+      expect(featureDraftSaveSchema.safeParse({ expectedRevision: 0, vendor: channel, model: "demo", secretAction: "replace", apiKey: "example-key" }).success).toBe(false);
     }
+    expect(featureCapability("writing", "ff-api-image")).toBeNull();
     expect(storyboardProviderForVendor(vendor)).toBeNull();
     expect(writingProviderForVendor(vendor)).toBe(vendor);
     expect(storedTitleWritingProviderLabel(vendor)).toBe("FF API");

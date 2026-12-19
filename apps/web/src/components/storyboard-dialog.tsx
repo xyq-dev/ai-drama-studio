@@ -67,8 +67,9 @@ function QuoteForm({ targets, controls: { board, assetInfo }, mode, quote, submi
     {!vision && "number" in first && <div className={css.row}><span>画幅</span>9:16</div>}
     {quote && <>
       <div className={css.row}><span>预计费用及上限</span><strong>{yuan(quote.amount)}</strong></div>
-      <p className={css.muted}>将把{vision ? "本镜文字和已采用首帧" : "对应的画面描述及参考图"}发送到
+      <p className={css.muted}>将把{vision ? "本镜文字和已采用首帧" : quote.provider === "ff-api" ? "画面描述" : "对应的画面描述及参考图"}发送到
         {quote.provider === "ff-api" ? " FF API" : "阿里云百炼（北京）"} · {quote.model}。</p>
+      {!vision && quote.provider === "ff-api" && <p className={css.muted}>仅使用文字生成。图片将从 1024×1536 居中裁切为 9:16，两侧各裁去 80 像素。</p>}
     </>}
     <p className={css.note}>{mode === "missing" ? "保留已有的 " + sameScene.filter(s => s.images.length).length + " 张分镜图。"
       : vision ? "将覆盖本镜原视频提示词，不生成视频。" : "新图保留为候选，不自动替换已采用的画面。"}</p>

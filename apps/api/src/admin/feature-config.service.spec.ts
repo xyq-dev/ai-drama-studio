@@ -114,7 +114,7 @@ describe("feature configuration", () => {
       projectId: "project-1", episodeId: "episode-1" };
     await usage.update(doc => { doc.locks.push(lock); });
     const updated = await service.view();
-    expect(updated.features.map(row => row.feature)).toEqual(["writing"]);
+    expect(updated.features.map(row => row.feature)).toEqual(["writing", "storyboard"]);
     expect(card(updated, "writing").slots.map(row => row.vendor).sort()).toEqual(["deepseek", "ff-api"]);
     expect(card(updated, "writing").canRollback).toBe(false);
     expect(JSON.stringify(updated)).not.toContain(testToken);
@@ -344,7 +344,7 @@ describe("feature configuration", () => {
     expect(card(view, "writing").firstTime).toBe(false);
     expect(card(view, "writing").live).toMatchObject({ source: "legacy", vendor: "deepseek", model: "deepseek-flash" });
     expect(slot(view, "writing", "deepseek").vendorKeyConfigured).toBe(true);
-    expect(view.features).toHaveLength(1);
+    expect(card(view, "storyboard")).toMatchObject({ live: null, firstTime: true });
     expect(JSON.stringify(view)).not.toContain(KEYS.legacyWriting);
     // Presence checks during view() may ask every catalog vendor. readBinding still uses only the matching live slot.
     calls.length = 0;

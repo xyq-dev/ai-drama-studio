@@ -849,7 +849,7 @@ it("uses a catalog ID unchanged for the FF draft and requires separate cost and 
     testToken: "token_ff_fixture123",
   });
   expect(current.getByText(ffModel)).toBeTruthy();
-  expect(current.getByText("FF API")).toBeTruthy();
+  expect(current.getByText("FF API · 通用")).toBeTruthy();
   expect(current.getByText("已启用")).toBeTruthy();
   expect(current.queryByText("有草稿")).toBeNull();
 });

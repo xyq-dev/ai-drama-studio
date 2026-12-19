@@ -60,7 +60,8 @@ pnpm --filter @ai-drama/database migrate -- --only 20261219000200_frame_board
 | --- | --- |
 | 登记、审核、绑定、手动上传 | 已完成迁移、站点登录，账号拥有作品。审核另需作品审核权限。手动上传候选使用项目私有对象存储。 |
 | 独立生成 | 默认关闭。生产需单独批准 `FRAME_GENERATION_ENABLED`、`FRAME_GENERATION_ALLOW_PRODUCTION` 和 `REAL_MEDIA_ENABLED`、`REAL_MEDIA_ALLOW_PRODUCTION`，核对 `REAL_MEDIA_RECEIPT_KEY`、`REAL_MEDIA_PRICE_VERSION`、`REAL_MEDIA_MAX_SINGLE_CNY`。不要求打开成片或自动视频开关。 |
-| 生图 | 百炼北京 `qwen-image-3.0`，720×1280。使用 `DASHSCOPE_MEDIA_API_KEY`、`DASHSCOPE_MEDIA_CREDENTIAL_VERSION`，按需配置 `DASHSCOPE_IMAGE_WORKSPACE_ID`。输出单价 `DASHSCOPE_MEDIA_PRICE_IMAGE` 加参考图数乘 `FRAME_REFERENCE_PRICE_CNY`。编剧密钥不可替代媒体密钥。 |
+| FF API 文生图 | [后台配置](../admin-model-channels/README.md)正式启用后使用专用或通用图片凭据。按模型 ID 核价，仅文字生图。输入参考图或演员照片时拦截。 |
+| 未启用 FF API 时的独立生图 | 百炼北京 `qwen-image-3.0`，720×1280。使用 `DASHSCOPE_MEDIA_API_KEY`、`DASHSCOPE_MEDIA_CREDENTIAL_VERSION`，按需配置 `DASHSCOPE_IMAGE_WORKSPACE_ID`。输出单价 `DASHSCOPE_MEDIA_PRICE_IMAGE` 加参考图数乘 `FRAME_REFERENCE_PRICE_CNY`。编剧密钥不可替代媒体密钥。 |
 | 生成视频提示词 | 对有演员授权的画面，`FILM_VISION_MODELS` 首项需要为 `dashscope-media:qwen3-vl-plus`，配置 `FILM_VISION_MAX_CNY`。无演员的画面另支持已绑定的 FF API 视觉模型，不自动切换。 |
 
 部署与启用计费独立。缺少配置时可以验证界面与权限拦截，不能据此认定供应商计费、生图质量或真人一致性通过实测。
