@@ -27,11 +27,13 @@ function Prompt({ label, text }: { label: string; text: string }) {
   </div>;
 }
 
-function Episode({ plan, onContinue }: { plan: FilmWritingEpisode; onContinue?: Props["onContinue"] }) {
+function Episode({ plan, run, onContinue }: Props & { plan: FilmWritingEpisode }) {
   const [selected, setSelected] = useState(0);
   const [error, setError] = useState("");
   const current = plan.shots[selected] ?? plan.shots[0]!;
   const { scene, shot } = current;
+  const board = `/projects/${run.projectId}/storyboard?writing=${run.runId}&episode=${plan.episodeNo}&shot=${current.number}`;
+  const cast = plan.characters.filter(person => scene.characterIds.includes(person.id));
   function download() {
     setError("");
     try {
@@ -76,14 +78,20 @@ function Episode({ plan, onContinue }: { plan: FilmWritingEpisode; onContinue?: 
         <Prompt label="视频提示词" text={current.video} />
       </div>
     </div>
+    {cast.length > 0 && <div className={styles.cast} role="group" aria-label="本场指定演员">
+      <strong>指定演员</strong>
+      {cast.map(({ id, name }) => <a key={id} className={ui.secondary}
+        href={`${board}&character=${id}`} aria-label={`为${name}指定演员`}>{name}</a>)}
+    </div>}
     <div className={ui.actions}>
+      <a className={ui.primary} href={board}><BoardIcon name="image" size={17} />制作分镜图</a>
       <button type="button" className={ui.secondary} onClick={download}><BoardIcon name="download" size={17} />导出本集文本制作包</button>
-      {onContinue && <button type="button" className={ui.primary} onClick={() => onContinue(plan.script, plan.episodeNo)}>带入本集剧本继续制作</button>}
+      {onContinue && <button type="button" className={ui.secondary} onClick={() => onContinue(plan.script, plan.episodeNo)}>带入本集剧本继续制作</button>}
     </div>
     {error && <p role="alert" className={ui.error}>{error}</p>}
     <p className={ui.muted}>{onContinue
       ? "仅带入本集编剧稿。请在下一步核对正文和费用设置。"
-      : "本次编剧稿已保留。可先导出，待制作功能就绪后再用完整剧本生成画面、配音和视频。"}</p>
+      : "本次编剧稿已保留。可先整理分镜和演员，生成前再确认费用。"}</p>
   </>;
 }
 
@@ -102,6 +110,6 @@ export function FilmWritingPlan({ run, onContinue }: Props) {
     </div>
     <p className={ui.muted}>{WRITING_PLAN_NOTICE} 不含后续手动修改。</p>
     {run.quality === "needs_work" && <p className={ui.notice}>本次编剧仍有待修改项，请先核对剧本。</p>}
-    <Episode key={`${run.runId}-${plan.episodeNo}`} plan={plan} onContinue={onContinue} />
+    <Episode key={`${run.runId}-${plan.episodeNo}`} run={run} plan={plan} onContinue={onContinue} />
   </section>;
 }

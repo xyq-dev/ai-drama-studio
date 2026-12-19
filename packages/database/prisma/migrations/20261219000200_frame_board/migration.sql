@@ -40,11 +40,13 @@ CREATE TABLE frame_image (
   byte_size integer NOT NULL CHECK (byte_size BETWEEN 1 AND 8388608),
   checksum text NOT NULL CHECK (checksum ~ '^[a-f0-9]{64}$'),
   grant_ids uuid[] NOT NULL,
+  actor_bindings jsonb NOT NULL CHECK (jsonb_typeof(actor_bindings)='array'),
   ever_adopted boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (board_id,workspace_id,project_id,owner_account_id)
     REFERENCES frame_board(id,workspace_id,project_id,owner_account_id)
 );
+CREATE INDEX frame_image_private_digest ON frame_image(workspace_id,owner_account_id,checksum) WHERE cardinality(grant_ids)>0;
 CREATE INDEX frame_image_rights ON frame_image(workspace_id,project_id,owner_account_id) WHERE cardinality(grant_ids)>0;
 
 -- One row per provider exchange. Reservations are committed before the external

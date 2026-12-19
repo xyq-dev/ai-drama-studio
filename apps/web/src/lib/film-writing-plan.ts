@@ -58,7 +58,8 @@ function episodePlan(episode: AutoEpisode, bible: AutoBible, style: string) {
     ...shots.flatMap(item => ["", `镜头 ${item.number} · 第 ${item.scene.sceneNo} 场 · ${item.timing} · ${item.shot.framing} · ${item.shot.description}`,
       `【画面提示词】${item.image}`, `【视频提示词】${item.video}`]),
   ].join("\n");
-  return { episodeNo, title, shots, seconds, sceneCount: scenes.length, script, voices, text };
+  return { episodeNo, title, shots, seconds, sceneCount: scenes.length, script, voices, text,
+    characters: bible.characters.filter(person => person.presence === "on_screen") };
 }
 
 export function filmWritingPlans(run: AutoCreationRunView) {

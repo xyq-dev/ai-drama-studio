@@ -10,13 +10,13 @@ import type { AutoCreationService } from "./auto-creation.service";
 import type { CastingService } from "./casting.service";
 import type { FrameProvider, FrameReference } from "./frame-provider";
 import { addAsset, addSchema, adoptSchema, changed, editBoard, editSchema, initialBoard, invalid, parse, planSchema, submitSchema, targetOf } from "./frame-board";
-import { FrameStore, type FrameContext, type FrameObjects, type FrameScope } from "./frame-board.store";
+import { FrameStore, type ActorBinding, type FrameContext, type FrameObjects, type FrameScope } from "./frame-board.store";
 
 type Target = FrameAsset | FrameShot;
 type Kind = "image" | "vision";
 type Operation = {
   targetId: string; kind: Kind; inputHash: string; grantIds: string[]; referenceCount: number;
-  actorBindings: Array<{ characterId: string; grantId: string }>;
+  actorBindings: ActorBinding[];
   quote: Awaited<ReturnType<FrameProvider["quote"]>>;
 };
 type Task = Operation & { id: string };
@@ -35,8 +35,12 @@ function available(board: FrameBoard, id: string, addingImage = false) {
   if (addingImage && target.images.length >= 30) invalid("该项已达 30 个候选版本的上限。");
   return target;
 }
-function requireGrants(actual: string[], expected: string[]) {
-  if (expected.some(id => !actual.includes(id))) invalid("演员绑定已更换，不能使用未包含当前演员授权的候选图。");
+function bindings(actors: ActorBinding[]) {
+  return actors.map(({ characterId, grantId }) => ({ characterId, grantId }));
+}
+function requireBindings(actual: ActorBinding[], expected: ActorBinding[]) {
+  if (expected.some(a => !actual.some(b => a.characterId === b.characterId && a.grantId === b.grantId)))
+    invalid("演员绑定已更换，不能使用未包含当前演员授权的候选图。");
 }
 function targetAssets(board: FrameBoard, target: Target) {
   return "kind" in target ? [target] : board.assets.filter(a => target.assetIds.includes(a.id));
@@ -135,7 +139,7 @@ export class FrameBoardService {
       const row = await this.store.image(ctx, input.imageId, target.id);
       await this.check(ctx, row.grant_ids);
       const actors = await this.actors(ctx, targetAssets(board, target));
-      requireGrants(row.grant_ids, actors.map(a => a.grantId));
+      requireBindings(row.actor_bindings, actors);
       if (target.adoptedId === row.id) return false;
       if ("kind" in target) target.locked = true;
       else target.videoPrompt = "";
@@ -160,10 +164,13 @@ export class FrameBoardService {
     } catch { invalid("请上传可解码的 PNG 或 JPEG 图片，大小不超过 8 MiB，长边不超过 4096 像素。"); }
     if (!("kind" in target) && !filmFrameMatchesAspectRatio(decoded, "9:16")) invalid("分镜图需要 9:16 竖屏。");
     const grants = actors.map(a => a.grantId);
-    const row = await this.store.put(ctx, targetId, { bytes: decoded.bytes, mimeType: "image/png" }, grants, "upload");
+    const hashes = [filmSha256(bytes), filmSha256(decoded.bytes)];
+    await this.store.checkUpload(ctx, hashes, grants);
+    const row = await this.store.put(ctx, targetId, { bytes: decoded.bytes, mimeType: "image/png" }, grants, bindings(actors), "upload");
     return this.store.mutate(ctx, version, "upload", { targetId, imageId: row.id, consent }, async (db, current) => {
       const now = await this.actors(ctx, targetAssets(current, target));
-      if (filmHash(now.map(a => a.grantId)) !== filmHash(grants)) changed();
+      if (filmHash(bindings(now)) !== filmHash(row.actor_bindings)) changed();
+      await this.store.checkUpload(ctx, hashes, grants);
       await this.store.append(db, ctx, current, row);
     });
   }
@@ -193,7 +200,7 @@ export class FrameBoardService {
       const row = await this.store.image(ctx, imageId, source.id);
       await this.check(ctx, row.grant_ids);
       row.grant_ids.forEach(id => grants.add(id));
-      if (kind === "vision") requireGrants(row.grant_ids, actors.map(a => a.grantId));
+      if (kind === "vision") requireBindings(row.actor_bindings, actors);
       hashes.push(filmHash({ id: row.id, checksum: row.checksum, label }));
       if (materialize) refs.push({ ...await this.store.bytes(ctx, row), label });
     };
@@ -227,7 +234,7 @@ export class FrameBoardService {
     const quote = confirmedQuote ?? await this.deps.provider.quote(kind, hashes.length);
     if (grants.size && quote.provider !== "dashscope-media") invalid("演员仅授权百炼北京处理，请联系管理员核对模型渠道。");
     const grantIds = Array.from(grants);
-    const actorBindings = actors.map(({ characterId, grantId }) => ({ characterId, grantId }));
+    const actorBindings = bindings(actors);
     const inputHash = filmHash({ prompt, hashes, grantIds, actorBindings, targetId, kind, quote });
     const operation: Operation = { targetId, inputHash, kind, grantIds, actorBindings, referenceCount: hashes.length, quote };
     return { operation, refs, prompt };
@@ -333,7 +340,7 @@ export class FrameBoardService {
         : await this.deps.provider.vision(prompt, refs[0]!, id, task.quote.version, authorize);
       returned = true;
       if (!submitted) invalid("分镜模型未通过发送前检查。");
-      const image = typeof result === "string" ? null : await this.store.put(ctx, targetId, result, grantIds, "generated");
+      const image = typeof result === "string" ? null : await this.store.put(ctx, targetId, result, grantIds, task.actorBindings, "generated");
       const history = { id, targetId, imageId: image?.id, videoPrompt: typeof result === "string" ? result : undefined };
       await this.store.mutate(ctx, null, "generated", history, async (db, current) => {
         await this.check(ctx, grantIds);

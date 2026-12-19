@@ -16,6 +16,7 @@ export interface FrameContext extends FrameScope {
   initial: FrameBoard;
   updatedAt: string;
 }
+export type ActorBinding = { characterId: string; grantId: string };
 export interface ImageRecord {
   id: string;
   checksum: string;
@@ -24,6 +25,7 @@ export interface ImageRecord {
   target_id: string;
   source: FrameImage["source"];
   grant_ids: string[];
+  actor_bindings: ActorBinding[];
 }
 export type FrameObjects = Pick<FilmObjectStore, "get" | "put">;
 const LIMIT = 8 * 1024 * 1024;
@@ -94,7 +96,7 @@ export class FrameStore {
   async image(ctx: FrameContext, imageId: string, targetId?: string): Promise<ImageRecord> {
     return withFilmTransaction(this.pool, async db => {
       await this.scope(db, ctx);
-      const result = await db.query<ImageRecord>(`SELECT id,checksum,byte_size,mime_type,source,target_id,grant_ids FROM frame_image
+      const result = await db.query<ImageRecord>(`SELECT id,checksum,byte_size,mime_type,source,target_id,grant_ids,actor_bindings FROM frame_image
         WHERE id=$1 AND board_id=$2 AND workspace_id=$3 AND project_id=$4 AND owner_account_id=$5`,
       [imageId, ctx.id, ctx.workspaceId, ctx.projectId, ctx.owner]);
       const image = result.rows[0];
@@ -116,9 +118,23 @@ export class FrameStore {
     return { mimeType: row.mime_type, bytes: data };
   }
 
-  async put(ctx: FrameContext, targetId: string, ref: FrameReference, grantIds: string[], source: FrameImage["source"]): Promise<ImageRecord> {
+  /** Block exact reuploads of this owner's private files or previously protected results.
+   * This is a provenance check, not a substitute for the upload attestation. */
+  async checkUpload(ctx: FrameContext, hashes: string[], grants: string[]) {
+    return withFilmTransaction(this.pool, async db => {
+      const result = await db.query(`SELECT 1 FROM casting_file WHERE workspace_id=$1 AND owner_account_id=$2
+        AND digest=ANY($3::text[]) UNION ALL
+        SELECT 1 FROM frame_image WHERE workspace_id=$1 AND owner_account_id=$2 AND checksum=ANY($3::text[])
+        AND cardinality(grant_ids)>0 AND (project_id<>$4 OR NOT grant_ids <@ $5::uuid[]) LIMIT 1`,
+      [ctx.workspaceId, ctx.owner, hashes, ctx.projectId, grants]);
+      if (result.rows.length) invalid("不能通过普通上传复用肖像、凭证或受限画面，请核对演员库授权。", "CASTING_NOT_AUTHORIZED");
+    });
+  }
+
+  async put(ctx: FrameContext, targetId: string, ref: FrameReference, grantIds: string[], actorBindings: ActorBinding[],
+    source: FrameImage["source"]): Promise<ImageRecord> {
     const row: ImageRecord = { id: randomUUID(), target_id: targetId, mime_type: ref.mimeType, byte_size: ref.bytes.length,
-      checksum: filmSha256(ref.bytes), grant_ids: grantIds, source };
+      checksum: filmSha256(ref.bytes), grant_ids: grantIds, actor_bindings: actorBindings, source };
     if (row.byte_size <= 0 || row.byte_size > LIMIT) invalid("图片不能超过 8 MiB。");
     await this.objects.put({ key: objectKey(ctx, row), bytes: ref.bytes, contentType: "application/octet-stream", checksumSha256: row.checksum, ifNoneMatch: "*" });
     await this.bytes(ctx, row);
@@ -126,9 +142,9 @@ export class FrameStore {
   }
 
   async append(db: Db, ctx: FrameContext, board: FrameBoard, row: ImageRecord) {
-    await db.query(`INSERT INTO frame_image(id,board_id,workspace_id,project_id,owner_account_id,target_id,source,mime_type,byte_size,checksum,grant_ids)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[])`, [row.id, ctx.id, ctx.workspaceId, ctx.projectId, ctx.owner,
-      row.target_id, row.source, row.mime_type, row.byte_size, row.checksum, row.grant_ids]);
+    await db.query(`INSERT INTO frame_image(id,board_id,workspace_id,project_id,owner_account_id,target_id,source,mime_type,byte_size,checksum,grant_ids,actor_bindings)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[],$12::jsonb)`, [row.id, ctx.id, ctx.workspaceId, ctx.projectId, ctx.owner,
+      row.target_id, row.source, row.mime_type, row.byte_size, row.checksum, row.grant_ids, JSON.stringify(row.actor_bindings)]);
     targetOf(board, row.target_id).images.push({ id: row.id, source: row.source, createdAt: new Date().toISOString(),
       url: `/api/v1/projects/${ctx.projectId}/auto-runs/${ctx.runId}/frames/${ctx.episodeNo}/images/${row.id}/content` });
   }

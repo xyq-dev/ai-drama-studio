@@ -114,6 +114,8 @@ export async function verifyFrameBoard(pool: DatabasePool) {
     const revised = await service.generate(scope, { ...vision, quoteHash: (await service.quote(scope, vision)).hash, confirmed: true }, randomUUID());
     expect(revised.shots[0]!.videoPrompt).toContain("首帧");
     await expect(service.upload(scope, revised.version, "C1", picture, "image/png", true)).rejects.toThrow(/演员库/);
+    await expect(service.upload(scope, revised.version, shot, primary, "image/png", true)).rejects.toMatchObject({ code: "CASTING_NOT_AUTHORIZED" });
+    await expect(service.upload(scope, revised.version, "L2", proof, "image/png", true)).rejects.toMatchObject({ code: "CASTING_NOT_AUTHORIZED" });
     const second = await service.upload(scope, revised.version, shot, picture, "image/png", true);
     expect(second.shots[0]!.adoptedId).toBe(imageId);
     const replaced = await service.adopt(scope, { version: second.version, targetId: shot, imageId: second.shots[0]!.images[1]!.id });
@@ -143,6 +145,7 @@ export async function verifyFrameBoard(pool: DatabasePool) {
     await expect(service.quote(scope, { ...one, version: frozen.version })).rejects.toMatchObject({ code: "IDEMPOTENCY_IN_PROGRESS" });
     await casting.revoke(projectId, { grantId });
     await casting.bind(projectId, { characterId: "C1", writingRunId: runId, grantId: null, expectedGrantId: grantId });
+    await expect(service.upload(scope, frozen.version, "L2", picture, "image/png", true)).rejects.toMatchObject({ code: "CASTING_NOT_AUTHORIZED" });
     await expect(service.content(scope, imageId, false)).rejects.toMatchObject({ code: "CASTING_NOT_AUTHORIZED" });
     await expect(service.assertProjectUsage(projectId, owner, "commercial")).rejects.toMatchObject({ code: "CASTING_NOT_AUTHORIZED" });
     await expect(service.assertProjectUsage(projectId, null, "video")).rejects.toMatchObject({ code: "CASTING_NOT_AUTHORIZED" });

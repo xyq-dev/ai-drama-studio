@@ -94,3 +94,15 @@ it("copies the selected prompt and downloads an offline text package while media
   expect(text.match(/【视频提示词】/g)).toHaveLength(6);
   expect(text.match(/【画面提示词】/g)).toHaveLength(6);
 });
+
+it("keeps the selected episode and shot when opening casting, without submitting a generation", () => {
+  const data = run(), next = vi.fn();
+  render(<FilmWritingPlan run={data} onContinue={next} />);
+  const board = `/projects/${data.projectId}/storyboard?writing=${data.runId}`;
+  fireEvent.click(screen.getByRole("button", { name: /镜头 02/ }));
+  expect(screen.getByRole("link", { name: "制作分镜图" }).getAttribute("href")).toBe(board + "&episode=1&shot=02");
+  expect(screen.getByRole("link", { name: "为陈默指定演员" }).getAttribute("href")).toBe(board + "&episode=1&shot=02&character=C1");
+  fireEvent.change(screen.getByLabelText("制作包选集"), { target: { value: "2" } });
+  expect(screen.getByRole("link", { name: "制作分镜图" }).getAttribute("href")).toBe(board + "&episode=2&shot=01");
+  expect(next).not.toHaveBeenCalled();
+});

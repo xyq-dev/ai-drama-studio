@@ -13,5 +13,7 @@
 @media (max-width: 760px) {
   .details { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .strip button { flex-basis: 124px; }
-  .plan > div:last-of-type > button { flex-grow: 1; }
+  .plan > div:last-of-type > :is(a, button) { flex-grow: 1; }
 }
+.cast { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cast a { overflow-wrap: anywhere; max-width: 100%; }

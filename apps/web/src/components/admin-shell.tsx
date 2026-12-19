@@ -18,6 +18,7 @@ type LiveLink = { href: string; label: string; icon: string };
 
 const MAIN_LINKS: LiveLink[] = [
   { href: "/admin/works", label: "作品管理", icon: "/design/tailadmin-v2/icon-clapperboard.svg" },
+  { href: "/admin/casting", label: "肖像授权", icon: "/design/tailadmin-v2/icon-users-round.svg" },
   { href: "/admin/jobs", label: "生成任务", icon: "/design/tailadmin-v2/icon-list-video.svg" },
   { href: "/admin/usage", label: "调用记录", icon: "/design/tailadmin-v2/icon-chart.svg" },
   { href: "/admin/users", label: "用户与权限", icon: "/design/tailadmin-v2/icon-users-round.svg" },
@@ -90,6 +91,7 @@ function crumbFor(pathname: string): string[] {
     return ["管理后台", "AI 大模型", vendor?.shortLabel ?? "渠道与密钥"];
   }
   if (pathname.startsWith("/admin/works")) return ["管理后台", "创作内容", "作品管理"];
+  if (pathname.startsWith("/admin/casting")) return ["管理后台", "创作内容", "肖像授权"];
   if (pathname.startsWith("/admin/assets")) return ["管理后台", "创作内容", "素材库"];
   if (pathname.startsWith("/admin/jobs")) return ["管理后台", "任务与用量", "生成任务"];
   if (pathname.startsWith("/admin/usage")) return ["管理后台", "任务与用量", "调用记录"];
