@@ -32,7 +32,7 @@ describe("synchronous image operations", () => {
       const status = Number(req.headers["x-trace-id"] ?? 201);
       res.writeHead(status, { "Content-Type": "application/json", Location: "/elsewhere", "set-cookie": "blocked" })
         .end(JSON.stringify({ method: req.method, csrf: req.headers["x-csrf-token"], cookie: req.headers.cookie,
-          auth: req.headers.authorization, id: req.headers["idempotency-key"], origin: req.headers.origin, body }));
+          auth: req.headers.authorization, prefer: req.headers.prefer, id: req.headers["idempotency-key"], origin: req.headers.origin, body }));
     });
     server.listen(0, "127.0.0.1");
     try {
@@ -47,8 +47,12 @@ describe("synchronous image operations", () => {
       expect(await r.json()).toEqual({ method: "POST", csrf: "fixture", cookie: "ads_session=fixture", id: "example-id", origin, body: '{"title":"分镜"}' });
       expect((await proxyImageRequest(request({ "x-trace-id": "409" }), "test")).status).toBe(409);
       expect((await proxyImageRequest(request({ "x-trace-id": "307" }), "test")).status).toBe(502);
+      const accepted = await proxyImageRequest(request({ "x-trace-id": "202", prefer: "respond-async" }), "test");
+      expect(accepted.status).toBe(202);
+      expect(await accepted.json()).toMatchObject({ prefer: "respond-async", csrf: "fixture", cookie: "ads_session=fixture" });
+      expect((await proxyImageRequest(request({ "x-trace-id": "202" }), "test")).status).toBe(502);
       const probe = "/api/v1/admin/features/storyboard/test";
-      expect(calls).toEqual([`/api/v1/projects/${route.projectId}/auto-runs/${route.runId}/frames/1/generate`, probe, probe]);
+      expect(calls).toEqual([`/api/v1/projects/${route.projectId}/auto-runs/${route.runId}/frames/1/generate`, probe, probe, probe, probe]);
     } finally { server.close(); server.closeAllConnections(); }
   });
 });

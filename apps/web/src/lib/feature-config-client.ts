@@ -23,6 +23,8 @@ const CODE_COPY: Record<string, string> = {
   FEATURE_VENDOR_UNCONNECTED: "该服务商尚未接入。",
   FEATURE_MODEL_NOT_APPROVED: "该模型不在获准列表中，已阻止这次操作。",
   FEATURE_BUDGET_BLOCKED: "今日写作调用次数已用完，已阻止测试和启用。",
+  FEATURE_IMAGE_RUNNING: "正在试生成，请查询原结果，勿重复提交。",
+  FEATURE_IMAGE_REVIEW_REQUIRED: "上次测试费用待核实，请先核对 FF API 调用记录。",
   FEATURE_TEST_REQUIRED: "只能启用刚刚测试通过的这一份草稿。",
   FEATURE_IMAGE_PRICE_CHANGED: "报价已变化，请刷新报价后重新确认。",
   FEATURE_TEST_STALE: "草稿已经变化，请重新测试。这次没有启用。",
@@ -51,12 +53,14 @@ export function featureErrorCopy(error: unknown): string {
  */
 export function createFeatureConfigClient(fetchImpl?: FetchLike) {
   const send = withSession(fetchImpl ?? globalThis.fetch.bind(globalThis));
-  async function request<T>(path: string, method: string, body?: unknown): Promise<T> {
+  async function request<T>(path: string, method: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     let response: Response;
     try {
       response = await send(`/api/v1/admin${path}`, {
         method, cache: "no-store",
-        headers: { Accept: "application/json", ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+        ...(signal && { signal }),
+        headers: { Accept: "application/json", ...(path === "/features/storyboard/test" && { Prefer: "respond-async" }),
+          ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
     } catch { throw new FeatureApiError(0, "NETWORK_ERROR"); }
@@ -78,6 +82,7 @@ export function createFeatureConfigClient(fetchImpl?: FetchLike) {
       skillSettingsViewSchema.parse(await request<unknown>(`/skills/${id}`, "PUT", { enabled, expectedRevision })),
     skillRuns: async () => skillRunSchema.array().parse((await request<{ runs: unknown }>("/skills/runs", "GET")).runs),
     view: () => request<FeatureConfigView>("/features", "GET"),
+    imageProgress: (signal: AbortSignal) => request<FeatureConfigView>("/features", "GET", undefined, signal),
     saveFrameSettings: (body: FrameSettingsSave) => request<FeatureConfigView>("/features/storyboard/settings", "PUT", body),
     saveDraft: (feature: FeatureKey, body: FeatureDraftSave) => request<FeatureConfigView>(`/features/${feature}/draft`, "PUT", body),
     testDraft: (feature: FeatureKey, body: FeatureTestRequest) => request<FeatureMutationResult>(`/features/${feature}/test`, "POST", body),

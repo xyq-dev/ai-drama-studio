@@ -12,7 +12,7 @@ import { BailianTtsRow } from "./bailian-tts-admin";
 import { BoardIcon } from "./board-navigation";
 import {
   aboveFrameCap, ChannelMark, FF_NAMES, imageBinding, ModelDialog, ModelProbeDialog, NO_QUOTE,
-  StateBadge, SyncedAt, catalogFailure, imageQuote, perImage, type ProbeSelection,
+  StateBadge, SyncedAt, catalogFailure, imageQuote, needsImageReview, perImage, type ProbeSelection,
 } from "./model-console-controls";
 import s from "./model-console.module.css";
 
@@ -50,7 +50,8 @@ function fromUrl(): ImageChoice | undefined {
 }
 
 function imageDefault(card: ReturnType<typeof imageBinding>): ImageChoice {
-  const changed = card?.slots.find((item) => item.draftStatus === "passed" && item.testToken && !item.isLive);
+  const changed = card?.slots.find(item => item.draftStatus === "testing" || needsImageReview(item))
+    ?? card?.slots.find((item) => item.draftStatus === "passed" && item.testToken && !item.isLive);
   const slot = changed ?? card?.slots.find(item => item.vendor === card.live?.vendor)
     ?? card?.slots.find(item => item.vendor === "ff-api-image");
   return { vendor: slot?.vendor ?? "ff-api-image", model: changed?.model ?? card?.live?.model ?? slot?.model ?? "" };
@@ -136,7 +137,8 @@ export function FeatureBindings({ writing, pending, onEdit, platformAdmin, view,
     : over ? "当前报价超过单张费用上限。" : image?.probeBlockReason;
   const allowActivation = !settings || settings.mode === "live";
   const canEnable = !!(verified && !active && quote && !block && allowActivation && !image?.enableBlockReason);
-  const status = !image?.vendorKeyConfigured ? "缺密钥" : syncing ? "同步中" : failure ? failure : quoteInvalid ? "待刷新"
+  const running = image?.draftStatus === "testing" && !!image.imageDraftId;
+  const status = running ? "测试中" : needsImageReview(image) ? "待核实" : !image?.vendorKeyConfigured ? "缺密钥" : syncing ? "同步中" : failure ? failure : quoteInvalid ? "待刷新"
     : settings?.mode === "off" ? "功能未启用" : over ? "超过上限"
     : !image.models.length ? image.ffStatus === "listed" ? "模型不可用" : "待同步" : !current.model ? "待选择"
     : !option ? "模型不可用" : !quote ? "未获取报价" : block ? "功能未启用" : settings?.mode === "test" ? "仅试生成"
@@ -280,11 +282,11 @@ export function FeatureBindings({ writing, pending, onEdit, platformAdmin, view,
               {!image.vendorKeyConfigured || failure === "密钥无效"
                 ? <a className={s.flat} href={"/admin/ai-models?channel=" + image.vendor}>
                   {image.vendorKeyConfigured ? "更换密钥" : "配置密钥"}</a>
-                : <button type="button" className={s.small} disabled={!quote || !!block || busy || !!probe}
+                : <button type="button" className={s.small} disabled={(!running && (!quote || !!block)) || busy || !!probe}
                   onClick={() => {
                     setSettingsSaved(false);
-                    setProbe({ vendor: image.vendor, model: current.model, image: true, view });
-                  }}>试生成</button>}
+                    setProbe({ vendor: image.vendor, model: running ? image.model! : current.model, image: true, view });
+                  }}>{running ? "查看进度" : "试生成"}</button>}
               {platformAdmin && settings && <button type="button" className={s.flat} disabled={busy || syncing}
                 onClick={() => { setSettingsSaved(false); setSettingsOpen(true); }}>生图设置</button>}
             </div>

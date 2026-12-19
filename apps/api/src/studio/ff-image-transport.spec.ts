@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { crc32, deflateSync } from "node:zlib";
 import type { RealMediaHttpResponse, RealMediaHttpTransport } from "@ai-drama/providers";
 import { describe, expect, it, vi } from "vitest";
-import { generateFfImage } from "./ff-image-transport";
+import { FfImageError, generateFfImage } from "./ff-image-transport";
 
 function png(width = 1024, height = 1536) {
   function chunk(name: string, data: Buffer) {
@@ -31,6 +31,11 @@ const reply = (data: unknown = [output], status = 200) => ({
   bytes: Buffer.from(JSON.stringify({ created: 1_770_000_000, data })),
 });
 const unknown = { code: "FRAME_PROVIDER_UNKNOWN" };
+const requestId = "8cdaaa35-318b-5056-939d-12c707d923ef";
+const failure = (status: number, code: string, id = requestId): RealMediaHttpResponse => ({
+  status, headers: { "x-request-id": id },
+  bytes: Buffer.from(JSON.stringify({ error: { code, message: "private upstream text " + input.apiKey } })),
+});
 
 describe("FF API image transport", () => {
   it("authorizes just before dispatch, sends the exact FF single-image profile and keeps its receipt", async () => {
@@ -75,6 +80,88 @@ describe("FF API image transport", () => {
       code: "FRAME_PROVIDER_REJECTED", message: expect.not.stringContaining(input.apiKey),
     });
     expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [504, "image_upstream_timeout", "timeout"],
+    [502, "image_upstream_failed", "invalid_image"],
+    [503, "image_upstream_unavailable", "unavailable"],
+    [503, "rmb_billing_paused", "balance"],
+    [409, "catalog_version_conflict", "unavailable"],
+    [402, "rmb_insufficient_balance", "balance"],
+    [403, "rmb_wallet_required", "balance"],
+    [401, "invalid_client_key", "permission"],
+    [404, "image_model_unavailable", "unavailable"],
+    [429, "concurrency_exceeded", "rate_limit"],
+    [422, "validation_failed", "input"],
+  ] as const)("recognizes FF refusal %i %s without propagating private details", async (status, code, reason) => {
+    const transport = vi.fn<RealMediaHttpTransport>().mockResolvedValue(failure(status, code));
+    const error = await generateFfImage({ ...input, transport }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(FfImageError);
+    expect(error).toMatchObject({ code: "FRAME_PROVIDER_REJECTED", reason, requestId });
+    expect(String(error)).not.toContain("private upstream");
+    expect(String(error) + JSON.stringify(error)).not.toContain(input.apiKey);
+    if (status === 502 || status === 504) expect(String(error)).toContain("未扣费");
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it("recognizes the platform readiness error before any request ID exists", async () => {
+    const transport = vi.fn<RealMediaHttpTransport>().mockResolvedValue({ ...failure(503, "ff_platform_not_ready"), headers: {} });
+    await expect(generateFfImage({ ...input, transport })).rejects.toMatchObject({
+      code: "FRAME_PROVIDER_REJECTED", reason: "unavailable", requestId: undefined,
+    });
+  });
+
+  it("does not infer a released hold from an invalid response, a proxy or a different FF error", async () => {
+    const genuine = failure(504, "image_upstream_timeout");
+    const responses = [
+      failure(502, "image_upstream_timeout"), failure(504, "image_upstream_failed"),
+      failure(500, "internal"), failure(503, "upstream_timeout"), failure(409, "state_conflict"),
+      { ...genuine, bytes: Buffer.from("<html>Gateway Timeout</html>") },
+      { ...genuine, bytes: Buffer.from(JSON.stringify({ error: { code: "image_upstream_timeout",
+        request_id: "9cdaaa35-318b-5056-939d-12c707d923ef" } })) },
+      { ...genuine, bytes: Buffer.from('{"error":{"code":"image_upstream_timeout"},"data":[]}') },
+      { ...genuine, bytes: Buffer.from('{"error":{"code":"image_upstream_timeout"}}' + " ".repeat(20_000)) },
+    ];
+    const transport = vi.fn<RealMediaHttpTransport>();
+    for (const response of responses) {
+      transport.mockResolvedValueOnce(response);
+      await expect(generateFfImage({ ...input, transport })).rejects.toMatchObject({
+        ...unknown, reason: "unconfirmed", requestId, message: expect.not.stringContaining("未扣费"),
+      });
+    }
+    expect(transport).toHaveBeenCalledTimes(responses.length);
+  });
+
+  it("never exposes an unsafe, conflicting or secret-bearing failure receipt", async () => {
+    const genuine = failure(502, "image_upstream_failed");
+    const transport = vi.fn<RealMediaHttpTransport>();
+    const invalidHeaders: Record<string, string>[] = [
+      {}, { "X-Oneapi-Request-Id": requestId }, { "X-Request-ID": "ff-image-receipt-1" },
+      { "X-Request-ID": "00000000-0000-0000-0000-000000000000" }, { "x-request-id": requestId + "\r\n" },
+      { "X-Request-ID": input.apiKey }, { "X-Request-ID": requestId, "x-request-id": requestId },
+    ];
+    for (const headers of invalidHeaders) {
+      transport.mockResolvedValueOnce({ ...genuine, headers });
+      await expect(generateFfImage({ ...input, transport })).rejects.toMatchObject({
+        ...unknown, reason: "unconfirmed", requestId: undefined,
+      });
+    }
+    transport.mockResolvedValueOnce(genuine);
+    await expect(generateFfImage({ ...input, apiKey: requestId.slice(0, 8).toUpperCase(), transport }))
+      .rejects.toMatchObject({ ...unknown, requestId: undefined });
+  });
+
+  it("distinguishes a duplicate, a local timeout and a broken 200 response without retry", async () => {
+    const transport = vi.fn<RealMediaHttpTransport>().mockResolvedValueOnce(failure(409, "image_request_exists"))
+      .mockRejectedValueOnce(new DOMException(input.apiKey, "TimeoutError"))
+      .mockResolvedValueOnce({ ...reply([]), headers: { "X-Request-ID": requestId } });
+    await expect(generateFfImage({ ...input, transport })).rejects.toMatchObject({ ...unknown, reason: "duplicate", requestId });
+    await expect(generateFfImage({ ...input, transport })).rejects.toMatchObject({
+      ...unknown, reason: "network", message: expect.stringContaining("本地等待超时"), requestId: undefined,
+    });
+    await expect(generateFfImage({ ...input, transport })).rejects.toMatchObject({ ...unknown, reason: "bad_response", requestId });
+    expect(transport).toHaveBeenCalledTimes(3);
   });
 
   it("keeps duplicates, redirects, timeouts and lost responses uncertain and never follows, retries or leaks", async () => {

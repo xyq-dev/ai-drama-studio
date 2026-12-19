@@ -7,6 +7,7 @@ import { PersistenceError, runWithStoreCreatorAccess, withFilmTransaction, type 
 import { fixtureAutoBible, fixtureAutoEpisode } from "@ai-drama/providers/title-writing-fixtures";
 import { CastingService } from "../src/studio/casting.service";
 import { FrameBoardService } from "../src/studio/frame-board.service";
+import { FfImageError } from "../src/studio/ff-image-transport";
 import type { FrameProvider } from "../src/studio/frame-provider";
 import { PostgresMembershipStore } from "../src/membership/membership-store";
 
@@ -38,6 +39,7 @@ export async function verifyFrameBoard(pool: DatabasePool) {
   const objects = new Map<string, Uint8Array>();
   const casting = new CastingService(pool, workspaceId), membership = new PostgresMembershipStore(pool);
   let calls = 0, quotes = 0, modelVersion = "v1", ff = false;
+  const releasedId = randomUUID(), lostId = randomUUID();
   let failure: "rejected" | "unknown" | "source" | "disabled" | null = null;
   const provider: FrameProvider = {
     async quote(_kind, references) { quotes++; return { price: ff ? "1.5" : references ? "0.30" : "0.20", model: "offline", version: modelVersion,
@@ -52,8 +54,8 @@ export async function verifyFrameBoard(pool: DatabasePool) {
       calls++;
       expect(references[0]?.bytes).toEqual(primary);
       expect(references[0]?.label).toBe("陈默");
-      if (failure === "rejected") throw new PersistenceError("FRAME_PROVIDER_REJECTED", "rejected");
-      if (failure === "unknown") throw new PersistenceError("FRAME_PROVIDER_UNKNOWN", "unknown");
+      if (failure === "rejected") throw new FfImageError("timeout", releasedId);
+      if (failure === "unknown") throw new FfImageError("bad_response", lostId);
       return { bytes: picture, mimeType: "image/png" };
     },
     async vision(_prompt, frame, _key, _version, authorize) {
@@ -151,7 +153,9 @@ export async function verifyFrameBoard(pool: DatabasePool) {
     const retry = { ...one, version: revoked.version };
     const failed = await service.generate(scope, { ...retry, confirmed: true, quoteHash: (await service.quote(scope, retry)).hash }, randomUUID());
     expect(failed.pending).toEqual([]);
-    expect(failed.issues).toEqual([{ targetId: shot, message: "rejected" }]);
+    expect(failed.issues).toEqual([{ targetId: shot, message: expect.stringContaining("未扣费") }]);
+    expect((await pool.query("SELECT status FROM frame_call WHERE provider_request_id=$1", [releasedId])).rows)
+      .toEqual([{ status: "rejected" }]);
     expect((await membership.balances(workspaceId, owner)).image).toBe(5);
     failure = "source";
     const obsolete = { ...batch, version: failed.version, targetIds: board.shots.slice(3, 5).map(x => x.id) };
@@ -164,6 +168,8 @@ export async function verifyFrameBoard(pool: DatabasePool) {
     const lost = { ...one, version: (await service.read(scope)).version };
     const frozen = await service.generate(scope, { ...lost, confirmed: true, quoteHash: (await service.quote(scope, lost)).hash }, randomUUID());
     expect(frozen.pending).toEqual([shot]);
+    expect((await pool.query("SELECT status FROM frame_call WHERE provider_request_id=$1", [lostId])).rows)
+      .toEqual([{ status: "unknown" }]);
     expect((await membership.balances(workspaceId, owner)).image).toBe(4);
     await expect(service.quote(scope, { ...one, version: frozen.version })).rejects.toMatchObject({ code: "IDEMPOTENCY_IN_PROGRESS" });
     await casting.revoke(projectId, { grantId });

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { PersistenceError } from "@ai-drama/database";
 import type { ApiEnv } from "../config/env";
 import { ffImageProbeBlockReason, materializeFfFrame } from "../studio/frame-provider";
-import { generateFfImage } from "../studio/ff-image-transport";
+import { FfImageError, generateFfImage } from "../studio/ff-image-transport";
 import { networkRefusingFeatureProbe, type FeatureProbe, type FeatureProbeInput, type FeatureProbeResult } from "./feature-config.service";
 
 const titleReply = z.object({ title: z.string().trim().max(40).regex(/\p{Script=Han}/u) }).strict();
@@ -64,13 +64,26 @@ async function probeImage(input: FeatureProbeInput, context: ImageProbeContext):
       apiKey: input.apiKey, model: input.model, prompt: "竖幅构图，窗边书桌上的一封信，清晨柔光，无人物，无文字。",
       idempotencyKey: input.vendorRequestId, transport: context.imageTransport,
     });
-    // Decode and crop using the creator path. Do not persist or return any upstream bytes.
-    await materializeFfFrame(result.bytes, context.env.FILM_MEDIA_WORK_DIR);
-    return {
-      ok: true, message: "试生成成功，已校验图片尺寸和内容格式。", usage: { status: "present", amount: 1, unit: "image" },
+    const providerRequestId = z.string().uuid().safeParse(result.requestId).data;
+    const receipt = {
+      providerRequestId, usage: { status: "present", amount: 1, unit: "image" },
       cost: { status: "estimated", amount: input.imagePriceCny, currency: "CNY", rule: "按 FF API 最新报价估算一张" },
-    };
+    } as const;
+    try {
+      // A successful FF response can already be billed even if local decoding fails.
+      await materializeFfFrame(result.bytes, context.env.FILM_MEDIA_WORK_DIR);
+    } catch {
+      return { ...receipt, ok: false, outcome: "unknown", message: new FfImageError("processing").message };
+    }
+    return { ...receipt, ok: true, message: "试生成成功，已校验图片尺寸和内容格式。" };
   } catch (error) {
+    if (error instanceof FfImageError) {
+      const released = error.reason === "invalid_image" || error.reason === "timeout";
+      return { ok: false, outcome: error.code === "FRAME_PROVIDER_REJECTED" ? "failed" : "unknown",
+        providerRequestId: error.requestId, message: error.message,
+        ...(released && { cost: { status: "present", amount: "0", currency: "CNY", source: "FF API 确认未扣费" } }),
+      };
+    }
     if (error instanceof PersistenceError && error.code === "FRAME_PROVIDER_REJECTED") {
       return { ok: false, outcome: "failed", message: "FF API 拒绝请求，请核对图片模型权限、密钥和余额。" };
     }

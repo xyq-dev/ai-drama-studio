@@ -8,6 +8,7 @@ import { assertComfyUiSourceImage, filmFrameMatchesAspectRatio, filmMaterialize,
 import type { MembershipStore } from "../membership/membership-store";
 import type { AutoCreationService } from "./auto-creation.service";
 import type { CastingService } from "./casting.service";
+import { FfImageError } from "./ff-image-transport";
 import type { FrameProvider, FrameReference } from "./frame-provider";
 import { addAsset, addSchema, adoptSchema, changed, editBoard, editSchema, initialBoard, invalid, parse, planSchema, submitSchema, targetOf } from "./frame-board";
 import { FrameStore, type ActorBinding, type FrameContext, type FrameObjects, type FrameScope } from "./frame-board.store";
@@ -381,11 +382,12 @@ export class FrameBoardService {
       const rejected = !returned && error instanceof PersistenceError && error.code === "FRAME_PROVIDER_REJECTED";
       const unknown = returned || (submitted && !rejected);
       const status = unknown ? "unknown" : rejected ? "rejected" : "unsent";
-      const message = unknown ? "分镜回执或存储结果尚未核实，请勿重复生成。" :
+      const failure = error instanceof FfImageError ? error : undefined;
+      const message = failure ? failure.message : unknown ? "分镜回执或存储结果尚未核实，请勿重复生成。" :
         error instanceof PersistenceError ? error.message : "未发送，请检查素材和权限后重试。";
       await this.store.mutate(ctx, null, status, { id, targetId, message }, async (db, current) => {
-        const updated = await db.query(`UPDATE frame_call SET status=$3,message=$4,updated_at=now() WHERE id=$1 AND board_id=$2
-          AND status IN ('reserved','submitted') RETURNING id`, [id, ctx.id, status, message]);
+        const updated = await db.query(`UPDATE frame_call SET status=$3,message=$4,provider_request_id=$5,updated_at=now() WHERE id=$1 AND board_id=$2
+          AND status IN ('reserved','submitted') RETURNING id`, [id, ctx.id, status, message, failure?.requestId ?? null]);
         if (!updated.rows.length) return false;
         if (!unknown) current.pending = current.pending.filter(item => item !== targetId);
         current.issues.push({ targetId, message });
