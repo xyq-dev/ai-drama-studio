@@ -17,7 +17,7 @@ const entry = `import React from 'react';import{createRoot}from'react-dom/client
 const navigationStub = resolve(import.meta.dirname, "admin-drawer-navigation-stub.mjs");
 const evidence = { kind: "chromium-admin-shell-drawer-overlap", externalRequests: 0, checks: [], errors: [] };
 
-const NAV_LINKS = ["AI 大模型", "作品管理", "生成任务", "调用记录", "用户与权限", "会员管理"];
+const NAV_LINKS = ["AI 大模型", "作品管理", "肖像授权", "生成任务", "调用记录", "用户与权限", "会员管理"];
 const MORE_LINKS = ["素材库", "操作日志", "对象存储"];
 
 function intersects(a, b) {
@@ -129,6 +129,9 @@ try {
     const more = nav.getByRole("button", { name: "更多管理" });
     assert.equal(await more.getAttribute("aria-expanded"), "false");
     assert.deepEqual(await nav.getByRole("link").allTextContents(), NAV_LINKS);
+    const castingLink = nav.getByRole("link", { name: "肖像授权", exact: true });
+    assert.equal(await castingLink.getAttribute("href"), "/admin/casting");
+    assert.equal(intersects(accountBox, await box(castingLink)), false, `${label}: account block intersects 肖像授权`);
     await more.click();
     assert.equal(await more.getAttribute("aria-expanded"), "true");
     for (const name of [...NAV_LINKS, ...MORE_LINKS]) {
