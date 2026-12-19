@@ -29,7 +29,8 @@ function channelParam(available: Channel[]): Channel {
   return available.find((id) => id === param) ?? "ff-api-image";
 }
 
-export function ChannelConsole({ client, deepseek, onManage, speech, direct }: {
+export function ChannelConsole({ client, deepseek, onManage, speech, direct, platformAdmin }: {
+  platformAdmin: boolean;
   client: Client;
   deepseek: ReturnType<typeof useChannelView<AdminVendorView>>;
   onManage: () => void;
@@ -166,7 +167,7 @@ export function ChannelConsole({ client, deepseek, onManage, speech, direct }: {
           </div>
         </section>
       ) : (
-        <GatewayPanel key={selected} client={client} channel={selected} connection={gateway}
+        <GatewayPanel key={selected} client={client} platformAdmin={platformAdmin} channel={selected} connection={gateway}
           editing={editing === selected} setEditing={open => setEditing(open ? selected : undefined)}
           bindings={bindings} />
       )}
@@ -200,7 +201,8 @@ function ChannelBanner({ id, action, subtitle, children }: {
   );
 }
 
-function GatewayPanel({ client, channel, connection, bindings, editing, setEditing }: {
+function GatewayPanel({ client, channel, connection, bindings, editing, setEditing, platformAdmin }: {
+  platformAdmin: boolean;
   client: Client; channel: Gateway;
   connection: ReturnType<typeof useChannelView<FfApiConnectionView>>;
   bindings: ReturnType<typeof useChannelView<ProbeSelection["view"]>>;
@@ -331,7 +333,7 @@ function GatewayPanel({ client, channel, connection, bindings, editing, setEditi
         }}
         reload={() => { setEditing(false); setError(""); reload(); }} />}
       {probe && <ModelProbeDialog choice={probe} onView={bindings.setView} onQuoteInvalid={() => setQuoteInvalid(true)}
-        onClose={() => setProbe(undefined)} fromCatalog />}
+        onClose={() => setProbe(undefined)} platformAdmin={platformAdmin} fromCatalog />}
     </section>
   );
 }

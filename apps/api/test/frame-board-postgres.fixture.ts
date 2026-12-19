@@ -38,7 +38,7 @@ export async function verifyFrameBoard(pool: DatabasePool) {
   const objects = new Map<string, Uint8Array>();
   const casting = new CastingService(pool, workspaceId), membership = new PostgresMembershipStore(pool);
   let calls = 0, quotes = 0, modelVersion = "v1", ff = false;
-  let failure: "rejected" | "unknown" | "source" | null = null;
+  let failure: "rejected" | "unknown" | "source" | "disabled" | null = null;
   const provider: FrameProvider = {
     async quote(_kind, references) { quotes++; return { price: ff ? "1.5" : references ? "0.30" : "0.20", model: "offline", version: modelVersion,
       provider: ff ? "ff-api" : "dashscope-media" }; },
@@ -46,7 +46,9 @@ export async function verifyFrameBoard(pool: DatabasePool) {
       if (failure === "source") {
         await withFilmTransaction(pool, db => db.query("UPDATE auto_creation_run SET updated_at=updated_at + interval '1 second' WHERE id=$1", [runId]));
       }
-      await authorize();
+      await authorize(failure === "disabled" ? async () => {
+        throw new PersistenceError("FRAME_PRICE_CHANGED", "disabled before dispatch");
+      } : undefined);
       calls++;
       expect(references[0]?.bytes).toEqual(primary);
       expect(references[0]?.label).toBe("陈默");
@@ -138,8 +140,15 @@ export async function verifyFrameBoard(pool: DatabasePool) {
     const more = await service.generate(scope, { ...batch, confirmed: true, quoteHash: (await service.quote(scope, batch)).hash }, randomUUID());
     expect(more.shots.map(s => s.images.length)).toEqual([2,1,1,0,0,0]);
     expect((await membership.balances(workspaceId, owner)).image).toBe(5);
+    failure = "disabled";
+    const held = { ...one, version: more.version };
+    const revoked = await service.generate(scope, { ...held, confirmed: true, quoteHash: (await service.quote(scope, held)).hash }, randomUUID());
+    expect(revoked.pending).toEqual([]);
+    expect(revoked.issues).toEqual([{ targetId: shot, message: "disabled before dispatch" }]);
+    expect((await membership.balances(workspaceId, owner)).image).toBe(5);
+    expect(calls).toBe(3);
     failure = "rejected";
-    const retry = { ...one, version: more.version };
+    const retry = { ...one, version: revoked.version };
     const failed = await service.generate(scope, { ...retry, confirmed: true, quoteHash: (await service.quote(scope, retry)).hash }, randomUUID());
     expect(failed.pending).toEqual([]);
     expect(failed.issues).toEqual([{ targetId: shot, message: "rejected" }]);

@@ -343,7 +343,7 @@ export class FrameBoardService {
       const { operation, refs, prompt } = await this.prepare(ctx, board, plan, targetId, true, (kind, count) =>
         task.quote.provider === "ff-api" && kind === "image" ? task.quote : this.deps.provider.quote(kind, count));
       if (inputHash !== operation.inputHash) changed();
-      const authorize = async () => {
+      const authorize = async (recheck?: () => Promise<void>) => {
         await this.member(ctx, kind, 0);
         await withFilmTransaction(this.deps.pool, async db => {
           const latest = await this.store.read(ctx, true);
@@ -351,6 +351,9 @@ export class FrameBoardService {
           const result = await db.query(`UPDATE frame_call SET status='submitted',updated_at=now()
             WHERE id=$1 AND board_id=$2 AND status='reserved' RETURNING id`, [id, ctx.id]);
           if (!result.rows.length) changed();
+          // Row locks can wait longer than a settings change. Recheck the local vault only,
+          // before committing submitted, so a revoked policy releases the hold as unsent.
+          await recheck?.();
         });
         submitted = true;
       };

@@ -219,7 +219,27 @@ export interface FeatureCardView {
   canRollback?: boolean;
 }
 
+/** Independent FF API text-to-image only. Neither secrets nor global media flags are client fields. */
+export const frameSettingsModeSchema = z.enum(["off", "test", "live"]);
+export const frameCapSchema = realMediaAmountSchema.refine(value => /[1-9]/.test(value));
+export const frameSettingsSaveSchema = z.object({
+  expectedRevision: revision,
+  mode: frameSettingsModeSchema,
+  maxSingleCny: frameCapSchema.nullable(),
+  confirmCost: z.boolean(),
+}).strict().refine(input => input.mode === "off" || (input.maxSingleCny !== null && input.confirmCost));
+export type FrameSettingsSave = z.infer<typeof frameSettingsSaveSchema>;
+export interface FrameSettingsView {
+  mode: FrameSettingsSave["mode"];
+  maxSingleCny: string | null;
+  source: "environment" | "admin";
+  version: number;
+  production: boolean;
+  receiptReady: boolean;
+}
+
 export interface FeatureConfigView {
+  frameSettings?: FrameSettingsView;
   revision: number;
   features: FeatureCardView[];
   validation: "local_only";

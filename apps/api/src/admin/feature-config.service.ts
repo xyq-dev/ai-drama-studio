@@ -1,3 +1,4 @@
+import { ffImageProbeBlockReason, frameSettingsView, type FrameAccess } from "../studio/frame-provider";
 import { FfApiConnectionService } from "./ff-api-connection";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
@@ -22,6 +23,8 @@ import {
   sumPresentUsage,
   usageRecordMatches,
   USAGE_FOOTNOTE,
+  frameSettingsSaveSchema,
+  type FrameSettingsSave,
   type FeatureCardView,
   type FeatureConfigView,
   type FeatureDraftSave,
@@ -43,6 +46,7 @@ import {
 import {
   FeatureConfigVault,
   type FeatureSlotRecord,
+  type FrameSettingsRecord,
   type FeatureVaultDocument,
 } from "./feature-config-vault";
 import {
@@ -63,9 +67,13 @@ export interface FeatureServerBinding {
   credentialRef: string;
   /** Server only. Never copy this onto a view, log, trace, or usage row. */
   secret: string;
+  /** Server-only policy from the same vault snapshot as the FF credential. */
+  frameSettings?: FrameSettingsRecord;
 }
 
 export interface FeatureProbeInput {
+  /** Resolve immediately before a paid trial. Never supplied by the browser. */
+  checkFrameSettings?: () => Promise<FrameSettingsRecord | undefined>;
   imagePriceCny?: string;
   feature: FeatureKey;
   vendor: string;
@@ -77,6 +85,7 @@ export interface FeatureProbeInput {
 
 export interface FeatureProbeResult {
   ok: boolean;
+  staleBeforeDispatch?: boolean;
   outcome?: FeatureProbeOutcome;
   message?: string;
   usage?: UsageAmount;
@@ -101,6 +110,7 @@ export interface LegacyFeatureSource {
 }
 
 export interface FeaturePolicy {
+  frameContext?: FrameAccess;
   ffApiWritingStorageReady?: () => Promise<boolean>;
   probeBlockReason?: (feature: FeatureKey, vendor: string, model?: string, imagePriceCny?: string) => string | null;
   readSkillRuns?: () => Promise<SkillRunView[]>;
@@ -234,6 +244,31 @@ export class FeatureConfigService {
   async view(): Promise<FeatureConfigView> {
     const doc = await this.vault.read();
     return this.toView(doc);
+  }
+
+  async setFrameSettings(body: FrameSettingsSave): Promise<FeatureConfigView> {
+    const context = this.policy.frameContext;
+    if (!context?.siteLoginValid) throw new FeatureConfigError(403, "FRAME_SETTINGS_FORBIDDEN", "请先启用站点登录。");
+    const parsed = frameSettingsSaveSchema.safeParse(body);
+    if (!parsed.success) throw new FeatureConfigError(400, "ADMIN_CONFIG_INVALID", "请核对生图权限和每张费用上限。");
+    const { mode, maxSingleCny, expectedRevision } = parsed.data;
+    const next = await this.vault.update(doc => {
+      doc.frameSettings = {
+        mode, maxSingleCny, version: doc.revision + 1, production: context.env.NODE_ENV === "production",
+        receiptKey: doc.frameSettings?.receiptKey ?? randomBytes(32).toString("base64"),
+      };
+    }, expectedRevision);
+    return this.toView(next);
+  }
+
+  private blockReason(doc: FeatureVaultDocument, feature: FeatureKey, vendor: string, model?: string,
+    imagePriceCny?: string, activation = false) {
+    if (feature === "storyboard" && doc.frameSettings) {
+      if (!this.policy.frameContext || !isFfImageChannel(vendor)) return "当前环境未接通分镜生图。";
+      return ffImageProbeBlockReason(this.policy.frameContext, model ? { imagePriceCny } : undefined,
+        doc.frameSettings, activation);
+    }
+    return this.policy.probeBlockReason?.(feature, vendor, model, imagePriceCny) ?? null;
   }
 
   async saveDraft(feature: FeatureKey, body: FeatureDraftSave): Promise<FeatureConfigView> {
@@ -382,6 +417,7 @@ export class FeatureConfigService {
       // model/key, but never its price: the frame provider obtains a new quote before every use.
       const blocked = !secret || live.modelUnavailable || secret !== await this.vendorSecret(feature, live.vendor, doc);
       return {
+        ...(doc.frameSettings && { frameSettings: doc.frameSettings }),
         source: "enabled", feature, vendor: live.vendor, model: live.model, configVersion: live.versionId,
         credentialRef: live.credentialRef, secret: blocked ? "" : secret, ...(blocked ? { modelUnavailable: true } : {}),
       };
@@ -574,7 +610,7 @@ export class FeatureConfigService {
     const imagePriceCny = feature === "storyboard"
       ? await this.verifyImagePrice(body.vendor, slot.model, secret, before, body)
       : undefined;
-    const blocked = this.policy.probeBlockReason?.(feature, body.vendor, slot.model, imagePriceCny);
+    const blocked = this.blockReason(before, feature, body.vendor, slot.model, imagePriceCny);
     if (blocked) throw new FeatureConfigError(feature === "storyboard" ? 409 : 503, "FEATURE_PROBE_REFUSED", blocked);
     const vendorRequestId = `probe_${randomUUID()}`;
     await this.vault.update((current) => {
@@ -587,7 +623,15 @@ export class FeatureConfigService {
     }, body.expectedRevision);
     const finger = this.fingerprint(feature, body.vendor, slot.model, slot.credentialRef);
     const result = await this.callProbe({
-      ...(imagePriceCny && { imagePriceCny }),
+      ...(imagePriceCny && { imagePriceCny, checkFrameSettings: async () => {
+        const current = await this.vault.read();
+        const pending = current.features.storyboard.slots[body.vendor];
+        if (pending?.testToken !== vendorRequestId || pending.draftStatus !== "testing"
+          || current.frameSettings?.version !== before.frameSettings?.version) {
+          throw new FeatureConfigError(409, "FEATURE_TEST_STALE", "生图设置已改变，未发送测试，请重新确认。");
+        }
+        return current.frameSettings;
+      } }),
       feature, vendor: body.vendor, model: slot.model, apiKey: secret, vendorRequestId, kind: "admin_test",
     }, secret);
     const message = publicMessage(result.message, secret, result.ok);
@@ -644,6 +688,8 @@ export class FeatureConfigService {
       if (error instanceof FeatureConfigError && error.code === "FEATURE_TEST_STALE") throw error;
       throw new FeatureConfigError(409, "FEATURE_TEST_STALE", "草稿在测试期间有变动，这次结果不能启用。");
     }
+    if (result.staleBeforeDispatch)
+      throw new FeatureConfigError(409, "FEATURE_PROBE_REFUSED", "生图设置已改变，未发送测试，请重新确认。");
     return { view, probe: { ok: result.ok, ...(result.outcome && { outcome: result.outcome }), message } };
   }
 
@@ -651,6 +697,8 @@ export class FeatureConfigService {
     try {
       return await this.probe(input);
     } catch (error) {
+      if (error instanceof FeatureConfigError && error.code === "FEATURE_TEST_STALE" && input.checkFrameSettings)
+        return { ok: false, outcome: "failed", staleBeforeDispatch: true, message: "生图设置已改变，未发送测试。" };
       if (error instanceof FeatureConfigError) {
         return { ok: false, message: publicMessage(error.message, secret, false), usage: { status: "unknown" }, cost: { status: "unknown" } };
       }
@@ -909,7 +957,7 @@ export class FeatureConfigService {
       const price = revalidate
         ? await this.verifyImagePrice(vendor, model, secret, doc)
         : this.imageOptions(vendor, doc).find((option) => option.id === model)?.imagePriceCny;
-      const blocked = this.policy.probeBlockReason?.(feature, vendor, model, price);
+      const blocked = this.blockReason(doc, feature, vendor, model, price, true);
       if (blocked || !price) throw new FeatureConfigError(409, "FEATURE_PROBE_REFUSED", blocked ?? IMAGE_PRICE_MISSING);
     }
     if (feature === "writing" && vendor === "ff-api" && !await this.policy.ffApiWritingStorageReady?.()) {
@@ -920,7 +968,8 @@ export class FeatureConfigService {
   private async toView(doc: FeatureVaultDocument): Promise<FeatureConfigView> {
     const legacy = this.legacy ? (await this.legacy.live()).writing : null;
     const features = [await this.card("writing", doc, legacy), await this.card("storyboard", doc, null)];
-    return { revision: doc.revision, validation: "local_only", features };
+    return { revision: doc.revision, validation: "local_only", features,
+      ...(this.policy.frameContext && { frameSettings: frameSettingsView(this.policy.frameContext, doc.frameSettings) }) };
   }
 
   private async card(feature: FeatureKey, doc: FeatureVaultDocument, legacy: LegacyFeatureHint | null): Promise<FeatureCardView> {
@@ -958,7 +1007,7 @@ export class FeatureConfigService {
         slot.ffSyncedAt = connection?.syncedAt ?? null;
         slot.ffMessage = connection?.message ?? null;
       }
-      slot.probeBlockReason = this.policy.probeBlockReason?.(feature, capability.vendor) ?? null;
+      slot.probeBlockReason = this.blockReason(doc, feature, capability.vendor);
       const key = saved.credentialRef ? doc.credentials[saved.credentialRef] : null;
       const pinned = feature === "storyboard" && record.live?.vendor === capability.vendor
         ? doc.credentials[record.live.credentialRef] : undefined;

@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -271,6 +271,102 @@ describe("FF API storyboard binding", () => {
     }
   }, 30000);
 
+  it.skipIf(noCodec)("manages an isolated FF policy without process switches, survives restart and revokes old estimates", async () => {
+    const env = loadApiEnv(defaults);
+    const { transport, binding } = ffHarness();
+    const directory = vi.fn<typeof fetch>(async () => Response.json({ object: "list", data: [{
+      id: ffModel, api_type: "image", billing_unit: "image", quality: "max", size: "1024x1536",
+      endpoint: "/v1/images/generations", output_format: "png",
+      pricing: { currency: "CNY", unit: "image", unit_price: "1.5", version: 4 },
+    }] }));
+    const dir = await mkdtemp(join(tmpdir(), "ff-settings-"));
+    try {
+      const options = { path: join(dir, "config.enc"), masterKey: randomBytes(32) };
+      const context = { env, siteLoginValid: true, imageTransport: transport };
+      const probe = featureWritingProbe(directory, context);
+      let beforeSend: (() => Promise<void>) | undefined;
+      const open = async () => FeatureConfigService.open({
+        vault: await FeatureConfigVault.open(options), usage: new FeatureUsageStore(join(dir, "usage.json")),
+        directoryFetch: directory, probe: async input => { await beforeSend?.(); return probe(input); },
+        policy: { frameContext: context, probeBlockReason: (f, v, m, p) => featureProbeBlockReason(f, v, context, m, p) },
+      });
+      const admin = await open();
+      const provider = new StudioFrameProvider({ env, workspaceId, siteLoginValid: true, featureConfig: admin, transport });
+      const initial = await admin.view();
+      expect(initial.frameSettings).toMatchObject({ mode: "off", source: "environment", production: true, receiptReady: false });
+      const save = (mode: "test" | "live" | "off", maxSingleCny: string | null, expectedRevision: number) =>
+        admin.setFrameSettings({ mode, maxSingleCny, expectedRevision, confirmCost: mode !== "off" });
+      const view = await save("test", "1.50", initial.revision);
+      expect(view.frameSettings).toMatchObject({ mode: "test", maxSingleCny: "1.50", source: "admin", production: true, receiptReady: true });
+      expect((await (await open()).view()).frameSettings).toEqual(view.frameSettings);
+      expect(directory).not.toHaveBeenCalled();
+      expect(transport).not.toHaveBeenCalled();
+      const vault = await FeatureConfigVault.open(options);
+      const key = (await vault.read()).frameSettings!.receiptKey;
+      expect(Buffer.from(key, "base64")).toHaveLength(32);
+      expect(JSON.stringify(view)).not.toContain(key);
+      expect((await readFile(options.path, "utf8"))).not.toContain(key);
+      await expect(save("live", "2", initial.revision)).rejects.toMatchObject({ code: "ADMIN_CONFIG_CONFLICT" });
+      const input = { secretAction: "replace" as const, expectedRevision: 0, apiKey: binding.secret };
+      await admin.ffApiImage.check(input);
+      await admin.ffApiImage.save({ ...input, requireCheck: true });
+      const vendor = "ff-api-image";
+      const draft = await admin.saveDraft("storyboard", {
+        vendor, expectedRevision: (await admin.view()).revision, model: ffModel, secretAction: "bind_vendor",
+      });
+      transport.mockResolvedValue({ ...reply({ created: 1, data: [{ b64_json: png(1024, 1536).toString("base64") }] }),
+        headers: { "x-request-id": "fixture-managed" } });
+      beforeSend = async () => { await save("off", null, (await admin.view()).revision); };
+      await expect(admin.testDraft("storyboard", { vendor, expectedRevision: draft.revision, confirmCost: true,
+        imagePriceCny: "1.5", imagePriceVersion: 4 })).rejects.toMatchObject({ code: "FEATURE_PROBE_REFUSED" });
+      expect(transport).not.toHaveBeenCalled();
+      beforeSend = undefined;
+      const resumed = await save("test", "1.50", (await admin.view()).revision);
+      const tested = await admin.testDraft("storyboard", { vendor, expectedRevision: resumed.revision, confirmCost: true,
+        imagePriceCny: "1.5", imagePriceVersion: 4 });
+      expect(tested.probe?.ok).toBe(true);
+      const testToken = tested.view.features.find(f => f.feature === "storyboard")!.slots.find(s => s.vendor === vendor)!.testToken!;
+      await expect(admin.enable("storyboard", { vendor, expectedRevision: tested.view.revision, testToken }))
+        .rejects.toMatchObject({ code: "FEATURE_PROBE_REFUSED" });
+      const live = await save("live", "1.5", tested.view.revision);
+      expect(await admin.readBinding("storyboard")).toBeNull();
+      const enabled = await admin.enable("storyboard", { vendor, expectedRevision: live.revision, testToken });
+      const first = await provider.quote("image", 0);
+      expect(first.price).toBe("1.50000000");
+      expect(JSON.stringify(enabled)).not.toContain(key);
+      expect(JSON.stringify(first)).not.toContain(key);
+      await expect(provider.quote("vision", 1)).rejects.toMatchObject({ code: "FRAME_GENERATION_DISABLED" });
+      await expect(provider.quote("image", 1)).rejects.toMatchObject({ code: "FRAME_REFERENCE_LIMIT" });
+      const limited = await save("live", "1.49999999", enabled.revision);
+      await expect(provider.quote("image", 0)).rejects.toMatchObject({ code: "FRAME_PRICE_EXCEEDED" });
+      const paused = await save("off", null, limited.revision);
+      await expect(provider.quote("image", 0)).rejects.toMatchObject({ code: "FRAME_GENERATION_DISABLED" });
+      const restricted = await save("test", "1.50", paused.revision);
+      await expect(provider.quote("image", 0)).rejects.toMatchObject({ code: "FRAME_GENERATION_DISABLED" });
+      const restored = await save("live", "1.5", restricted.revision);
+      const authorize = vi.fn(async () => {});
+      await expect(provider.image("天空", [], "old", first.version, authorize)).rejects.toMatchObject({ code: "FRAME_PRICE_CHANGED" });
+      expect(authorize).not.toHaveBeenCalled();
+      expect(transport).toHaveBeenCalledOnce();
+      const current = await provider.quote("image", 0);
+      expect(current.version).not.toBe(first.version);
+      await provider.image("天空", [], "new", current.version, authorize);
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect(authorize).toHaveBeenCalledOnce();
+      expect(env.FRAME_GENERATION_ENABLED).toBe(false);
+      expect(env.FILM_AUTO_VIDEO_ENABLED).toBe(false);
+      expect(env.FRAME_MEDIA_ENV).toBeUndefined();
+      expect((await vault.read()).frameSettings?.receiptKey).toBe(key);
+      await vault.update(doc => { doc.frameSettings!.production = false; }, restored.revision);
+      expect((await admin.view()).frameSettings?.mode).toBe("off");
+      await expect(provider.quote("image", 0)).rejects.toMatchObject({ code: "FRAME_GENERATION_DISABLED" });
+      await expect(new StudioFrameProvider({ ...context, env, siteLoginValid: false, workspaceId, featureConfig: admin })
+        .quote("image", 0)).rejects.toMatchObject({ code: "FRAME_GENERATION_DISABLED" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30000);
+
   it("ignores legacy prices and refuses stale, missing or invalid quotes without spending", async () => {
     const { provider, transport, currentImageQuote, binding } = ffHarness({ FRAME_FF_IMAGE_PRICES_CNY: '{"legacy":"0.01"}' });
     const quote = await provider.quote("image", 0);
@@ -332,6 +428,16 @@ describe("FF API storyboard binding", () => {
     binding.configVersion = "image-v1";
     tariff.unitPrice = "0.18";
     await expect(provider.image("街景", [], "one", quote.version, approved)).rejects.toMatchObject({ code: "FRAME_PRICE_CHANGED" });
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the binding after the board waits for its final transaction locks", async () => {
+    const { provider, binding, transport, readBinding } = ffHarness();
+    const { version } = await provider.quote("image", 0);
+    await expect(provider.image("街景", [], "one", version, async recheck => {
+      readBinding.mockResolvedValue({ ...binding, configVersion: "changed" });
+      await recheck!();
+    })).rejects.toMatchObject({ code: "FRAME_PRICE_CHANGED" });
     expect(transport).not.toHaveBeenCalled();
   });
 

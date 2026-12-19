@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
-  FF_API_AUTH_ERROR, ffApiPricingSchema, type FeatureConfigView, type FeatureSlotView,
+  FF_API_AUTH_ERROR, ffApiPricingSchema, realMediaAmountSchema, type FeatureConfigView, type FeatureSlotView,
   type FfApiConnectionView, type FfApiModelOption,
 } from "@ai-drama/contracts";
 import type { Gateway } from "../lib/admin-models-client";
@@ -29,6 +29,16 @@ export function imageQuote(option?: FfApiModelOption) {
 export function perImage(amount: string) {
   const [whole, fraction = ""] = amount.split(".");
   return "¥" + whole + "." + fraction.replace(/0+$/, "").padEnd(2, "0") + "/张";
+}
+
+// Convert the two validated decimal strings to 10⁻⁸ CNY units, with no binary rounding.
+export function aboveFrameCap(price?: string, cap?: string | null) {
+  if (!price || !cap || !realMediaAmountSchema.safeParse(cap).success || !realMediaAmountSchema.safeParse(price).success) return false;
+  const units = (value: string) => {
+    const [whole, fraction = ""] = value.split(".");
+    return BigInt(whole + fraction.padEnd(8, "0"));
+  };
+  return units(price) > units(cap);
 }
 
 export function TokenRates({ model }: { model: FfApiModelOption }) {
@@ -67,7 +77,7 @@ export function ModelDialog({ title, children, onClose, busy = false, footer }: 
     const anchor = document.activeElement;
     const overflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    (panel.current?.querySelector("input") ?? panel.current)?.focus();
+    (panel.current?.querySelector<HTMLInputElement>("input:checked") ?? panel.current?.querySelector("input") ?? panel.current)?.focus();
     return () => {
       document.body.style.overflow = overflow;
       if (anchor instanceof HTMLElement && anchor.isConnected) anchor.focus();
@@ -105,7 +115,8 @@ export type ProbeSelection = {
   view: FeatureConfigView;
 };
 
-export function ModelProbeDialog({ choice, onView, onClose, fromCatalog, onQuoteInvalid }: {
+export function ModelProbeDialog({ choice, onView, onClose, fromCatalog, onQuoteInvalid, platformAdmin }: {
+  platformAdmin?: boolean;
   choice: ProbeSelection;
   onView: (view: FeatureConfigView) => void;
   onClose: () => void;
@@ -118,9 +129,13 @@ export function ModelProbeDialog({ choice, onView, onClose, fromCatalog, onQuote
   const slot = card?.slots.find((slot) => slot.vendor === vendor && slot.connected);
   const option = slot?.models.find((entry) => entry.id === model);
   const quote = image ? imageQuote(option) : undefined;
+  const over = aboveFrameCap(quote?.unit_price, view.frameSettings?.maxSingleCny);
   const block = !slot?.vendorKeyConfigured || !option
     ? "渠道或模型已变化，请重新读取配置。"
-    : image && !quote ? NO_QUOTE : !image && slot.vendorKeyChanged ? null : slot.probeBlockReason;
+    : image && !quote ? NO_QUOTE : !image && slot.vendorKeyChanged ? null
+    : image && view.frameSettings?.mode === "off" ? "独立分镜生图已关闭。"
+    : over ? "当前报价超过单张费用上限。" : slot.probeBlockReason;
+  const showSettings = image && platformAdmin && view.frameSettings && fromCatalog && block && quote;
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string }>();
   const pending = useRef(false);
@@ -156,7 +171,9 @@ export function ModelProbeDialog({ choice, onView, onClose, fromCatalog, onQuote
       const ok = !!(receipt.probe?.ok && passed?.draftStatus === "passed" && passed.testToken && !passed.vendorKeyChanged);
       setResult({
         ok,
-        text: ok ? "测试已通过。确认启用后，新任务才会使用这个模型。"
+        text: ok ? image && receipt.view.frameSettings?.mode === "test"
+          ? "测试已通过。请先在生图设置中开放给创作者，再启用模型。"
+          : "测试已通过。确认启用后，新任务才会使用这个模型。"
           : receipt.probe?.outcome === "failed" ? "测试未通过，请核对模型权限、余额和渠道配置。" : uncertain,
       });
     } catch (error) {
@@ -177,11 +194,12 @@ export function ModelProbeDialog({ choice, onView, onClose, fromCatalog, onQuote
     <ModelDialog title={image ? "测试分镜生图" : "测试编剧"} busy={busy} onClose={onClose} footer={<>
       <button type="button" className={s.normal} disabled={busy} onClick={onClose}>{result ? "关闭" : "取消"}</button>
       {result?.ok && fromCatalog && <a className={s.primary} href={modelLink(vendor, model, image)}>用于{image ? "分镜生图" : "编剧"}</a>}
-      {!result && <button type="button" className={s.primary} disabled={!!block || busy} onClick={() => void test()}>
+      {showSettings && <a className={s.primary} href={modelLink(vendor, model, true) + "&settings=frame"}>去生图设置</a>}
+      {!showSettings && !result && <button type="button" className={s.primary} disabled={!!block || busy} onClick={() => void test()}>
         {busy ? "正在测试…" : "确认测试"}
       </button>}
     </>}>
-      <div className={s.summary}><ChannelMark id={vendor} /><div><b>{model}</b><small>{FF_NAMES[vendor]}</small></div></div>
+      <div className={s.summary}><ChannelMark id={vendor} /><div><b>{model}</b><small>{FF_NAMES[vendor]}{block && quote && " · " + perImage(quote.unit_price)}</small></div></div>
       {result ? <p role={result.ok ? "status" : "alert"}>{result.text}</p> : block ? <p role="alert">{block}</p> : <>
         <p>{image ? "使用内置示例生成一张分镜图。" : card?.probeScale}</p>
         <p className={s.charge}>确认会更新本渠道的{image ? "生图" : "编剧"}草稿并调用一次模型，

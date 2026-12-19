@@ -81,10 +81,14 @@ async function probeImage(input: FeatureProbeInput, context: ImageProbeContext):
 export function featureWritingProbe(fetchImpl: typeof fetch | undefined, context?: ImageProbeContext): FeatureProbe {
   const refusedProbe = networkRefusingFeatureProbe();
   return async (input) => {
-    if (!fetchImpl || featureProbeBlockReason(input.feature, input.vendor, context, input.model, input.imagePriceCny)) return refusedProbe(input);
+    if (!fetchImpl) return refusedProbe(input);
     if (input.feature === "storyboard") {
-      return context && input.kind === "admin_test" ? probeImage(input, context) : refusedProbe(input);
+      if (!context || input.kind !== "admin_test" || !isFfImageChannel(input.vendor)) return refusedProbe(input);
+      const settings = await input.checkFrameSettings?.();
+      if (ffImageProbeBlockReason(context, { imagePriceCny: input.imagePriceCny }, settings)) return refusedProbe(input);
+      return probeImage(input, context);
     }
+    if (featureProbeBlockReason(input.feature, input.vendor, context, input.model, input.imagePriceCny)) return refusedProbe(input);
     if (input.vendor === "ff-api" && input.kind === "admin_test") return probeWritingTitle(input, fetchImpl);
     if (input.vendor === "deepseek") return probeDeepseekWriting({ apiKey: input.apiKey, model: input.model, fetchImpl });
     return refusedProbe(input);

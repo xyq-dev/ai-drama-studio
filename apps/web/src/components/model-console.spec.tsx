@@ -36,11 +36,11 @@ function settings(): FeatureConfigView {
 }
 
 type Write = { path: string; method: string; body: Record<string, unknown> };
-function fixture(view: FeatureConfigView, write: (current: Write) => Response) {
+function fixture(view: FeatureConfigView, write: (current: Write) => Response, isSuperAdmin = false) {
   const calls: Write[] = [];
   vi.stubGlobal("fetch", vi.fn(async (path: string, init: RequestInit = {}) => {
     const method = init.method ?? "GET";
-    if (path.endsWith("/auth/session")) return Response.json({ enabled: true, authenticated: true, role: "operator" });
+    if (path.endsWith("/auth/session")) return Response.json({ enabled: true, authenticated: true, role: "operator", isSuperAdmin });
     if (method === "GET" && path.endsWith("/features")) return Response.json(view);
     if (method === "GET" && path.includes("/models/ff-api")) return Response.json({
       baseUrl: FF_API_BASE_URL, revision: 3, keyConfigured: false, models: [], status: "not_synced",
@@ -267,4 +267,134 @@ it("renders effective token rates without applying the off-peak discount again",
     rates: { input: "1", output: "4", cache_read: "0.0005", cache_write: "2.5" },
   } }} />);
   expect(screen.getByText(/输入 ¥1，输出 ¥4，缓存读 ¥0.0005，缓存写 ¥2.5/)).toBeTruthy();
+});
+
+function configured(mode: "off" | "test" | "live") {
+  const view = settings();
+  view.frameSettings = {
+    mode, source: "admin", maxSingleCny: mode === "off" ? null : "0.20",
+    version: 3, production: true, receiptReady: mode !== "off",
+  };
+  return view;
+}
+
+it("only exposes frame settings to the platform administrator, including on a bookmarked URL", async () => {
+  const view = configured("off");
+  window.history.replaceState(null, "", "/admin/features?feature=storyboard&vendor=ff-api-image&settings=frame");
+  const calls = fixture(view, () => Response.json({}));
+  render(<FeatureConfig />);
+  await screen.findByText("功能未启用");
+  expect(screen.queryByRole("button", { name: "生图设置" })).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(calls).toHaveLength(0);
+});
+
+it("opens the exact blocked channel and model, saves a confirmed cap, and never starts the probe", async () => {
+  const view = configured("off");
+  const { unmount } = render(<ModelProbeDialog choice={{ view, vendor: "ff-api", model, image: true }}
+    onView={vi.fn()} onClose={vi.fn()} fromCatalog platformAdmin />);
+  expect(screen.queryByRole("button", { name: "确认测试" })).toBeNull();
+  const link = screen.getByRole("link", { name: "去生图设置" }).getAttribute("href");
+  expect(link).toBe("/admin/features?feature=storyboard&vendor=ff-api&model=image%2Fgateway-v1&settings=frame");
+  unmount();
+  window.history.replaceState(null, "", link);
+  const next = configured("test");
+  next.revision++;
+  const calls = fixture(view, () => Response.json(next), true);
+  render(<FeatureConfig />);
+  const modal = within(await screen.findByRole("dialog", { name: "分镜生图设置" }));
+  expect(modal.getByText(model)).toBeTruthy();
+  expect(modal.getByText("¥0.18/张")).toBeTruthy();
+  fireEvent.click(modal.getByRole("radio", { name: "仅管理员试生成" }));
+  const limit = modal.getByLabelText("单张费用上限（元）") as HTMLInputElement;
+  const save = modal.getByRole("button", { name: "保存设置" }) as HTMLButtonElement;
+  const consent = modal.getByRole("checkbox") as HTMLInputElement;
+  expect(limit.value).toBe("0.18");
+  expect(save.disabled).toBe(true);
+  for (const value of ["0", "01", "-0.01", "1e3", "1.000000001", "999999999", ""]) {
+    fireEvent.change(limit, { target: { value } });
+    fireEvent.click(consent);
+    expect(save.disabled).toBe(true);
+    expect(modal.getByRole("alert")).toBeTruthy();
+  }
+  fireEvent.change(limit, { target: { value: "0.20" } });
+  expect(consent.checked).toBe(false);
+  fireEvent.click(consent);
+  fireEvent.click(modal.getByRole("radio", { name: "开放给创作者" }));
+  expect(save.disabled).toBe(true);
+  fireEvent.click(modal.getByRole("radio", { name: "仅管理员试生成" }));
+  fireEvent.click(consent);
+  fireEvent.click(save);
+  fireEvent.click(save);
+  await screen.findByText("仅试生成");
+  expect((screen.getByLabelText("分镜生图渠道") as HTMLSelectElement).value).toBe("ff-api");
+  expect(window.location.search).toBe("?feature=storyboard&vendor=ff-api&model=image%2Fgateway-v1");
+  expect(calls).toEqual([{ method: "PUT", path: "/api/v1/admin/features/storyboard/settings",
+    body: { expectedRevision: 5, mode: "test", maxSingleCny: "0.20", confirmCost: true } }]);
+  expect((screen.getByRole("button", { name: "试生成" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("lets an admin disable the service without a channel, price or model; test mode cannot activate or roll back", async () => {
+  const view = configured("test");
+  const card = view.features[1]!;
+  card.canRollback = true;
+  const slot = card.slots[0]!;
+  slot.vendorKeyConfigured = false;
+  slot.models = [];
+  slot.model = null;
+  const next = configured("off");
+  next.revision++;
+  const calls = fixture(view, () => Response.json(next), true);
+  render(<FeatureConfig />);
+  await screen.findByText("缺密钥");
+  expect(screen.queryByRole("button", { name: "回退生图配置" })).toBeNull();
+  expect((screen.getByRole("button", { name: "保存并启用" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "生图设置" }));
+  const modal = within(screen.getByRole("dialog"));
+  fireEvent.click(modal.getByRole("radio", { name: "关闭生图" }));
+  expect(modal.queryByRole("checkbox")).toBeNull();
+  fireEvent.click(modal.getByRole("button", { name: "保存设置" }));
+  await screen.findByText(/生图设置已保存/);
+  expect(calls.map(c => c.body)).toEqual([{ mode: "off", maxSingleCny: "0.20", confirmCost: false, expectedRevision: 5 }]);
+});
+
+it("blocks an over-cap price to the last decimal both on the feature row and in the catalog", async () => {
+  const view = configured("live");
+  view.frameSettings!.maxSingleCny = "99999999.99999998";
+  const option = view.features[1]!.slots[0]!.models[0]!;
+  option.imagePriceCny = "99999999.99999999";
+  option.pricing = { currency: "CNY", unit: "image", unit_price: option.imagePriceCny, version: 3 };
+  const calls = fixture(view, () => Response.json({}), true);
+  const { unmount } = render(<FeatureConfig />);
+  await screen.findByText("超过上限");
+  expect((screen.getByRole("button", { name: "试生成" }) as HTMLButtonElement).disabled).toBe(true);
+  unmount();
+  render(<ModelProbeDialog choice={{ view, vendor: "ff-api-image", model, image: true }}
+    onView={vi.fn()} onClose={vi.fn()} fromCatalog platformAdmin />);
+  expect(screen.getByRole("alert").textContent).toContain("超过单张费用上限");
+  expect(screen.queryByRole("button", { name: "确认测试" })).toBeNull();
+  expect(calls).toHaveLength(0);
+});
+
+it("on a revision conflict retains inputs, hides private errors and reloads without resubmitting", async () => {
+  const view = configured("live");
+  const calls = fixture(view, () => {
+    view.revision++;
+    view.frameSettings!.mode = "off";
+    return Response.json({ error: { code: "ADMIN_CONFIG_CONFLICT", message: key } }, { status: 409 });
+  }, true);
+  render(<FeatureConfig />);
+  fireEvent.click(await screen.findByRole("button", { name: "生图设置" }));
+  const modal = within(screen.getByRole("dialog"));
+  const input = modal.getByRole("textbox") as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "0.17" } });
+  expect(modal.getByText(/报价高于上限/)).toBeTruthy();
+  fireEvent.click(modal.getByRole("checkbox"));
+  fireEvent.click(modal.getByRole("button", { name: "保存设置" }));
+  await modal.findByRole("alert");
+  expect(input.value).toBe("0.17");
+  expect(document.body.innerHTML).not.toContain(key);
+  fireEvent.click(modal.getByRole("button", { name: "重新读取" }));
+  await screen.findByText("功能未启用");
+  expect(calls).toHaveLength(1);
 });
