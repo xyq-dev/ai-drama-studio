@@ -76,7 +76,8 @@ it("previews locally and uploads private photos separately from evidence only af
     name: "演员 01", photoIds: ["pic"], portraitProofId: "evidence", photoProofId: "evidence",
     expiresOn: "2099-12-31", explicitConsent: true, uses: ["image", "video"],
   });
-  expect(revoke).toHaveBeenCalledWith("blob:test");
+  // The success message may render before React flushes passive effect cleanup.
+  await waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:test"));
 });
 
 it("does not read private applications as a creator", async () => {

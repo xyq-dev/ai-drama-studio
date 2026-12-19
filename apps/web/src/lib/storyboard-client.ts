@@ -80,4 +80,3 @@ export function storyboardClient(project: string, run: string, episode: number) 
 }
 
 export type StoryboardClient = ReturnType<typeof storyboardClient>;
-
