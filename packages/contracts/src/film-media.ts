@@ -33,6 +33,47 @@ export const filmShotPlanSchema = z.object({
 export type FilmShotPlan = z.infer<typeof filmShotPlanSchema>;
 export type FilmShot = FilmShotPlan["shots"][number];
 
+export const FILM_EDIT_IMPORT_MAX_BYTES = 7 * 1024 * 1024;
+const gain = z.number().int().min(0).max(200);
+const delay = z.number().int().min(0).max(90_000);
+export const filmEditShotSchema = z.object({
+  shotId: id, voiceGain: gain, musicGain: gain, sfxGain: gain,
+  music: z.enum(["auto", "night", "day", "import"]),
+  sfx: z.enum(["auto", "rain", "traffic", "wind", "water", "room", "steps", "brake", "knock", "import"]),
+  ducking: z.boolean(), subtitle: z.enum(["none", "white", "yellow"]),
+  transition: z.enum(["cut", "fade", "dissolve"]), pushIn: z.boolean(),
+  voiceDelayMs: delay, musicDelayMs: delay, sfxDelayMs: delay, sfxEndMs: delay,
+  subtitleOffsetMs: z.number().int().min(-90_000).max(90_000),
+}).strict().refine(edit => edit.sfxEndMs === 0 || edit.sfxEndMs > edit.sfxDelayMs, {
+  path: ["sfxEndMs"], message: "音效结束时间须晚于开始时间。",
+});
+export type FilmEditShot = z.infer<typeof filmEditShotSchema>;
+
+// Strict standard base64, including zero padding bits. Avoid decoding large payloads in the browser.
+function pcm16(maxSeconds: number) {
+  const maxBytes = maxSeconds * 16_000 * 2;
+  return z.string().max(Math.ceil(maxBytes / 3) * 4).refine(value => {
+    const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+    const bytes = value.length / 4 * 3 - pad;
+    if (value.length % 4 || bytes % 2 || bytes < 3200 || bytes > maxBytes) return false;
+    const encoded = value.slice(0, value.length - pad);
+    if (/[^A-Za-z0-9+/]/.test(encoded)) return false;
+    return pad === 0 || (pad === 1 ? /[AEIMQUYcgkosw048]$/ : /[AQgw]$/).test(encoded);
+  }, "请提供符合时长限制的 16 kHz 单声道 PCM 音频。");
+}
+export const filmEditPreviewSchema = z.object({
+  runVersion: z.number().int().positive(), episodeNo: z.number().int().min(1).max(60), deliveryId: uuid,
+  aspectRatio: z.enum(["9:16", "16:9", "1:1"]), shots: z.array(filmEditShotSchema).min(1).max(500),
+  audio: z.object({ rightsConfirmed: z.literal(true), music: pcm16(120).optional(), sfx: pcm16(30).optional() }).strict().optional(),
+}).strict().superRefine(({ shots, audio }, context) => {
+  if (new Set(shots.map(s => s.shotId)).size !== shots.length)
+    context.addIssue({ code: "custom", path: ["shots"], message: "镜头不能重复。" });
+  if (audio && !audio.music && !audio.sfx || (["music", "sfx"] as const).some(key =>
+    shots.some(shot => shot[key] === "import") !== !!audio?.[key]))
+    context.addIssue({ code: "custom", path: ["audio"], message: "仅可提交当前剪辑使用的已授权音频。" });
+});
+export type FilmEditPreview = z.infer<typeof filmEditPreviewSchema>;
+
 export const filmVideoPromptSchema = z.object({
   shotId: id, frameArtifactId: uuid, frameSha256: sha, scriptArtifactId: uuid,
   planningArtifactId: uuid, actingArtifactId: uuid, templateVersion: z.literal("generic.image-to-video.v1"),

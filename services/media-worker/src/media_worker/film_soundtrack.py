@@ -8,7 +8,7 @@ from array import array
 from fractions import Fraction
 from pathlib import Path
 
-from media_worker.compose_cli import ComposeFailure, _run_tool
+from media_worker.compose_cli import ComposeFailure, _file, _run_tool
 
 RATE = 16_000
 BAR = 3 * RATE
@@ -43,12 +43,16 @@ def verify_spoken_line(wav: Path, line_ms: Fraction) -> None:
     raise ComposeFailure("FILM_SPEECH_SILENT", False)
 
 
-def write_score(path: Path, shots: list[dict]) -> None:
-    """Synthesize a short looping felt-piano/pad cue once. Segment cuts never restart the tune."""
+def choose_music(shots: list[dict]) -> str:
     hints = [shot.get("soundHint", "") for shot in shots]
     if not all(isinstance(hint, str) for hint in hints):
         raise ComposeFailure("FILM_SOUNDTRACK_INVALID", False)
     night = any(word in hint.lower() for hint in hints for word in ("雨", "夜", "暗", "悬疑", "悲", "night", "rain"))
+    return "night" if night else "day"
+
+
+def write_score(path: Path, music: str) -> None:
+    """Synthesize a short looping felt-piano/pad cue once. Segment cuts never restart the tune."""
     pcm = array("f", [0.0]) * PERIOD
 
     def note(start: int, midi: int, gain: float, pad: bool) -> None:
@@ -66,7 +70,7 @@ def write_score(path: Path, shots: list[dict]) -> None:
                 sample = math.sin(phase) + 0.2 * math.sin(phase * 2.003)
             pcm[(start + i) % PERIOD] += gain * envelope * sample
 
-    for bar, (bass, fifth, lead, answer) in enumerate(NIGHT if night else DAY):
+    for bar, (bass, fifth, lead, answer) in enumerate(NIGHT if music == "night" else DAY):
         first = bar * BAR
         note(first, bass, 570, True)
         note(first, fifth, 330, True)
@@ -80,37 +84,132 @@ def write_score(path: Path, shots: list[dict]) -> None:
             dest.writeframesraw(loop)
 
 
-def ambience(hint: str) -> str:
-    # Only these fixed profiles enter the filter graph. Scene text is never interpreted by FFmpeg.
-    profiles = (
-        (("雨", "rain"), "pink:amplitude=0.17,highpass=f=460,lowpass=f=8100"),
-        (("车", "街", "路口", "traffic"), "brown:amplitude=0.12,highpass=f=50,lowpass=f=220"),
-        (("海", "河", "水", "浪", "water"), "pink:amplitude=0.13,highpass=f=160,lowpass=f=2300,tremolo=f=0.3:d=0.5"),
-        (("风", "林", "山", "wind"), "pink:amplitude=0.11,highpass=f=80,lowpass=f=640,tremolo=f=0.5:d=0.45"),
-    )
-    for words, profile in profiles:
-        if any(word in hint.lower() for word in words):
-            return profile
-    return "pink:amplitude=0.045,highpass=f=120,lowpass=f=1200"
+AMBIENCE = {
+    "rain": "pink:amplitude=0.17,highpass=f=460,lowpass=f=8100",
+    "traffic": "brown:amplitude=0.12,highpass=f=50,lowpass=f=220",
+    "water": "pink:amplitude=0.13,highpass=f=160,lowpass=f=2300,tremolo=f=0.3:d=0.5",
+    "wind": "pink:amplitude=0.11,highpass=f=80,lowpass=f=640,tremolo=f=0.5:d=0.45",
+    "room": "pink:amplitude=0.045,highpass=f=120,lowpass=f=1200",
+}
+ACTIONS = {"steps": ("脚步", "走路", "footstep", "steps"), "brake": ("刹车", "急停", "brake"), "knock": ("敲门", "叩门", "knock")}
+SCENES = {"rain": ("雨", "rain"), "traffic": ("车", "街", "路口", "traffic"),
+          "water": ("海", "河", "水", "浪", "water"), "wind": ("风", "林", "山", "wind")}
 
 
-def add_soundtrack(inputs: list[str], score: Path, index: int, shots: list[dict], start_ms: int, clip_ms: int,
-                   spoken_ms: Fraction) -> list[str]:
-    """Mix under [dry]. Lines are contiguous from shot start and their actual lengths drive the release."""
+def choose_sfx(shot: dict) -> str:
+    hint = shot.get("soundHint", "").lower()
+    profiles = ACTIONS | SCENES if "edit" in shot else SCENES
+    return next((key for key, words in profiles.items() if any(word in hint for word in words)), "room")
+
+
+def effect_source(effect: str, seconds: float, seed: int) -> str:
+    """All sound profiles are local. Scene text is never interpreted by FFmpeg."""
+    noise = f"anoisesrc=r=48000:d={seconds:.6f}:seed={seed}:color="
+    if effect == "steps":
+        # A low thump and short, softer scuff twice a second.
+        return (noise + "pink:amplitude=0.45,highpass=f=65,lowpass=f=1100,"
+                "aeval='val(0)*(exp(-20*mod(t,0.5))+0.3*exp(-34*mod(t+0.41,0.5)))'")
+    if effect == "knock":
+        wave = "0.12*exp(-40*mod(t,0.21))*(sin(2*PI*210*t)+0.5*sin(2*PI*470*t))"
+        return f"aevalsrc='{wave}':s=48000:d={min(seconds, 0.62):.6f}"
+    if effect == "brake":
+        wave = "0.065*exp(-3*t)*(sin(2*PI*(1700*t-740*t*t))+0.5*sin(2*PI*(2200*t-900*t*t)))"
+        return f"aevalsrc='{wave}':s=48000:d={min(seconds, 0.85):.6f}"
+    return noise + AMBIENCE[effect]
+
+
+def imported_pcm(inputs: list[str], root: Path, *, music: bool) -> tuple[int, int]:
+    """Only server-staged, bounded raw PCM. Explicit demuxing excludes playlists and URLs."""
+    try:
+        source = _file(root, "import-music.pcm" if music else "import-sfx.pcm")
+        size = source.stat().st_size
+    except (ComposeFailure, OSError) as error:
+        raise ComposeFailure("FILM_EDIT_AUDIO_INVALID", False) from error
+    if size % 2 or not RATE // 10 <= size // 2 <= RATE * (120 if music else 30):
+        raise ComposeFailure("FILM_EDIT_AUDIO_INVALID", False)
+    number = inputs.count("-i")
+    inputs.extend(["-protocol_whitelist", "file", "-f", "s16le", "-ar", str(RATE), "-ac", "1", "-i", str(source)])
+    return number, size // 2
+
+
+def music_source(inputs: list[str], root: Path, scores: dict[str, Path], music: str, at_ms: int, length_ms: int) -> str:
+    # Seek against episode time, including the local delay. Consecutive shots share the same loop phase.
+    if music == "import":
+        number, samples = imported_pcm(inputs, root, music=True)
+        offset = at_ms * RATE // 1000 % samples
+        end = offset + length_ms * RATE // 1000
+        return f"[{number}:a]aloop=loop=-1:size={samples},atrim=start_sample={offset}:end_sample={end},"
+    if music not in scores:
+        path = root / ("film-score.wav" if not scores else "film-score-alt.wav")
+        write_score(path, music)
+        scores[music] = path
+    number = inputs.count("-i")
+    inputs.extend(["-ss", f"{at_ms / 1000 % (PERIOD / RATE):.6f}", "-t", f"{length_ms / 1000:.6f}",
+                   "-protocol_whitelist", "file", "-i", str(scores[music])])
+    return f"[{number}:a]"
+
+
+def ducking_gain(shots: list[dict], index: int, duration: float, spoken_ms: Fraction) -> str:
+    edit = shots[index].get("edit", {})
+    if not edit.get("ducking", True):
+        return "1"
+    gain = "1"
+    if spoken_ms and edit.get("voiceGain", 100):
+        # Lower the bed just before speech, then release over 400 ms after the final WAV.
+        gain = f"0.18+0.82*clip((t-{float(spoken_ms / 1000):.6f})/0.4,0,1)"
+        if edit.get("voiceDelayMs"):
+            gain = f"max({gain},0.18+0.82*clip(({edit['voiceDelayMs'] / 1000:.6f}-t)/0.12,0,1))"
+    if index + 1 < len(shots) and shots[index + 1].get("speech"):
+        following = shots[index + 1].get("edit", {})
+        start = duration + following.get("voiceDelayMs", 0) / 1000
+        if following.get("voiceGain", 100) and following.get("ducking", True):
+            gain = f"min({gain},0.18+0.82*clip(({start:.6f}-t)/0.12,0,1))"
+    return gain
+
+
+def add_soundtrack(inputs: list[str], root: Path, scores: dict[str, Path], default_music: str, index: int,
+                   shots: list[dict], start_ms: int, clip_ms: int, spoken_ms: Fraction) -> list[str]:
+    """Place two independently timed tracks under the complete [dry] dialogue."""
+    shot = shots[index]
+    edit = shot.get("edit", {})
     duration = clip_ms / 1000
-    music_index = 1 + len(shots[index].get("speech", []))
-    inputs.extend(["-ss", f"{start_ms / 1000 % (PERIOD / RATE):.6f}", "-t", f"{duration:.6f}",
-                   "-protocol_whitelist", "file", "-i", str(score)])
-    profile = ambience(shots[index].get("soundHint", ""))
+    music = edit.get("music", "auto")
+    if music == "auto":
+        music = choose_music([shot]) if "edit" in shot else default_music
+    delay = edit.get("musicDelayMs", 0)
+    score = music_source(inputs, root, scores, music, start_ms + delay, clip_ms - delay)
+    score += "aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS"
+    if delay:
+        score += f",adelay={delay}|{delay}"
+    if edit.get("musicGain", 100) != 100:
+        score += f",volume={edit['musicGain'] / 100:.2f}"
+
+    effect = edit.get("sfx", "auto")
+    if effect == "auto":
+        effect = choose_sfx(shot)
+    delay = edit.get("sfxDelayMs", 0)
+    length = ((edit.get("sfxEndMs") or clip_ms) - delay) / 1000
+    if effect == "import":
+        number, samples = imported_pcm(inputs, root, music=False)
+        length = min(length, samples / RATE)
+        sound = f"[{number}:a]atrim=duration={length:.6f},asetpts=PTS-STARTPTS,aresample=48000"
+    else:
+        sound = effect_source(effect, length, 731 + index)
+    sound += ",aformat=channel_layouts=stereo"
+    if effect == "import" or edit.get("sfxEndMs"):
+        fade = min(0.04, length / 3)
+        sound += f",afade=t=out:st={length - fade:.6f}:d={fade:.6f}"
+    if delay:
+        sound += f",adelay={delay}|{delay}"
+    if edit.get("sfxGain", 100) != 100:
+        sound += f",volume={edit['sfxGain'] / 100:.2f}"
+
     fade_in = min(0.25 if index == 0 else 0.012, duration / 3)
     fade_out = min(0.55 if index + 1 == len(shots) else 0.012, duration / 3)
-    # Avoid pumping between words. Bring the cue back up over 400 ms after the last line.
-    gain = f"0.18+0.82*clip((t-{float(spoken_ms / 1000):.6f})/0.4,0,1)" if spoken_ms else "1"
-    if index + 1 < len(shots) and shots[index + 1].get("speech"):
-        gain = f"min({gain},0.18+0.82*clip(({duration:.6f}-t)/0.12,0,1))"
+    gain = ducking_gain(shots, index, duration, spoken_ms)
     return [
-        f"[{music_index}:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[score]",
-        f"anoisesrc=r=48000:d={duration:.6f}:seed={731 + index}:color={profile},aformat=channel_layouts=stereo[room]",
+        score + "[score]",
+        sound + "[room]",
         f"[score][room]amix=inputs=2:normalize=0,volume='{gain}':eval=frame,"
         f"afade=t=in:d={fade_in:.6f},afade=t=out:st={duration - fade_out:.6f}:d={fade_out:.6f}[bed]",
         "[dry][bed]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.94:level=0:latency=1[a]",

@@ -5,6 +5,7 @@ import type { FilmArtifact, FilmMediaShotView, FilmMediaView, FilmProductionRun 
 import type { FilmPendingRequest, FilmProductionClient } from "../lib/film-production-client";
 import { checkedSource, clock, episodeCuts, episodeDelivery, lineTakes, padded, workbenchSources } from "../lib/film-auto-workbench";
 import { BoardIcon } from "./board-navigation";
+import { FilmEditWorkbench } from "./film-edit-workbench";
 import { FilmAutoShell, FilmIcon } from "./film-auto-shell";
 import { WorkbenchDialog, WorkbenchEditor, type EditMode } from "./film-auto-workbench-edit";
 import { DeliveryDialog, ShotPlayer } from "./film-auto-workbench-player";
@@ -60,6 +61,7 @@ function PromptPanel({ item, edit, editable, busy, canGenerate, regenerate }: {
 }
 
 export function FilmAutoWorkbench({ run, title, feedback, media, client, submit, busy, canGenerate, onRefresh }: WorkbenchProps) {
+  const [cutting, setCutting] = useState(false);
   const [selection, setSelection] = useState<Selection>();
   const [panel, setPanel] = useState<Panel>("配音");
   const [dialog, setDialog] = useState<Dialog>(null);
@@ -162,6 +164,18 @@ export function FilmAutoWorkbench({ run, title, feedback, media, client, submit,
   const scenePicker = <select aria-label="场次" value={shot?.sceneId} onChange={e => choose(items.find(i => i.shot.sceneId === e.target.value))}>
     {scenes.map((id, n) => <option key={id} value={id}>第 {n + 1} 场 · {script?.content.scenes.find(s => s.sceneId === id)?.heading.replace(/^场\s*\d+\s*/, "") ?? id}</option>)}
   </select>;
+  const available = !!cut && !!delivery && delivery.quality.status === "PASS" && run.state === "PREVIEW_READY" && !locked;
+  const enterEditing = () => { stop(); setCutting(true); };
+  if (cutting && cut && delivery && available) return <FilmEditWorkbench key={run.id + ":" + run.rowVersion + ":" + delivery.artifactId}
+    run={run} delivery={delivery} title={episodeTitle} sources={sources} cuts={cuts} initialMs={cut.startMs} refresh={onRefresh}
+    leave={(target, id) => {
+      choose(items.find(i => i.shot.shotId === id)); setCutting(false);
+      if (target === "剧本" && script) open("script");
+      else if (target === "角色") open("characters");
+      else if (target === "版本记录") open("history");
+      else if (target === "成片") open("preview");
+      else setPanel(target === "分镜" ? "提示词" : target === "剧本" ? "剧本" : "配音");
+    }} />;
   const header = <header className={styles.header}>
     <a className={styles.mobile} href="/studio" aria-label="返回我的作品"><BoardIcon name="left" /></a>
     <a className={styles.brand} href="/create" aria-label="红果创作"><span><FilmIcon name="play" size={20} /></span><b>红果创作</b></a>
@@ -171,8 +185,10 @@ export function FilmAutoWorkbench({ run, title, feedback, media, client, submit,
       <button type="button" disabled={!script} onClick={() => open("script")}>剧本</button>
       <button type="button" onClick={() => open("characters")}>角色</button>
       <button type="button" onClick={() => { setPanel("配音"); inspector.current?.querySelector<HTMLElement>("select:enabled, button:enabled")?.focus(); }}>配音</button>
+      <button type="button" disabled={!available} title={available ? "智能剪辑" : "请先完成本集并通过质量检查"} onClick={enterEditing}>剪辑</button>
       <button type="button" disabled={!delivery} onClick={() => open("preview")}>成片</button>
     </nav>
+    <button type="button" className={styles.mobile} disabled={!available} onClick={enterEditing}>剪辑</button>
     <button type="button" className={styles.outline} aria-label="预览本集" disabled={!delivery} onClick={() => open("preview")}><FilmIcon name="play" />预览<span>本集</span></button>
     <button type="button" className={styles.primary} aria-label="导出" disabled={!delivery} onClick={() => open("export")}><BoardIcon name="download" size={18} /><span>导出</span></button>
   </header>;

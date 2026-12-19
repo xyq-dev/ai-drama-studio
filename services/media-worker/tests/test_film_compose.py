@@ -8,7 +8,7 @@ from fractions import Fraction
 from pathlib import Path
 from unittest.mock import patch
 
-from media_worker import film_compose
+from media_worker import film_compose, film_soundtrack
 from media_worker.compose_cli import ComposeFailure
 
 
@@ -394,6 +394,154 @@ class FilmSoundtrackTests(unittest.TestCase):
                         self.assertGreater(low, ducked * 10)
                         self.assertGreater(voice, high * 20)
                         self.assertGreater(voice, 1_000_000)
+
+
+class FilmEditTests(unittest.TestCase):
+    ffmpeg = staticmethod(FilmSoundtrackTests.ffmpeg)
+
+    def test_invalid_controls_fail_before_media_access(self) -> None:
+        bad_inputs = [None, [], {"voiceGain": True}, {"sfxGain": -1}, {"musicGain": 201}, {"ducking": 0},
+                      {"pushIn": 1}, {"sfx": "pink,volume=20"}, {"music": "elsewhere.wav"}, {"subtitle": "red"},
+                      {"transition": "zoom"}, {"voiceDelayMs": 2.5}, {"path": "input.mp4"}]
+        bad_timing = [{"voiceDelayMs": 1000}, {"sfxDelayMs": -1}, {"musicDelayMs": 1000}, {"sfxEndMs": 1001},
+                      {"sfxDelayMs": 200, "sfxEndMs": 200}, {"subtitleOffsetMs": -1000}]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for controls in bad_inputs + bad_timing + [{}]:
+                shot = {"startMs": 0, "endMs": 1000, "edit": controls}
+                plan = {"audioPolicy": "replace-dialogue", "autoSoundtrack": controls != {}, "aspectRatio": "1:1", "shots": [shot]}
+                (root / "plan.json").write_text(json.dumps(plan), "utf-8")
+                with self.subTest(edit=controls), self.assertRaises(ComposeFailure) as caught:
+                    film_compose.render(root, root / "out.mp4")
+                self.assertEqual(caught.exception.code, "FILM_EDIT_TIMING_INVALID" if controls in bad_timing else "FILM_EDIT_INVALID")
+
+    def test_imported_pcm_must_be_local_bounded_and_sample_aligned(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for music, limit in [(True, 120), (False, 30)]:
+                path = root / ("import-music.pcm" if music else "import-sfx.pcm")
+                for size in (None, 3198, 3201, 32000 * limit + 2):
+                    if size:
+                        with path.open("wb") as pcm:
+                            pcm.truncate(size)
+                    with self.subTest(music=music, size=size), self.assertRaises(ComposeFailure) as failure:
+                        film_soundtrack.imported_pcm([], root, music=music)
+                    self.assertEqual(failure.exception.code, "FILM_EDIT_AUDIO_INVALID")
+                path.unlink()
+                path.symlink_to(root / "other.pcm")
+                (root / "other.pcm").write_bytes(bytes(3200))
+                with self.assertRaises(ComposeFailure):
+                    film_soundtrack.imported_pcm([], root, music=music)
+
+    def test_automatic_selection_preserves_original_unedited_ambience(self) -> None:
+        self.assertEqual(film_soundtrack.choose_sfx({"soundHint": "雨中急刹车"}), "rain")
+        for hint, choice in [("脚步声", "steps"), ("雨中急刹车", "brake"), ("敲门", "knock"),
+                             ("风声", "wind"), ("车流", "traffic"), ("波浪", "water"), ("", "room")]:
+            self.assertEqual(film_soundtrack.choose_sfx({"soundHint": hint, "edit": {}}), choice)
+        self.assertEqual(film_soundtrack.choose_music([{"soundHint": "白天"}]), "day")
+        self.assertEqual(film_soundtrack.choose_music([{"soundHint": "白天"}, {"soundHint": "夜"}]), "night")
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required")
+    def test_action_effects_decode_to_audible_samples(self) -> None:
+        for effect in ("knock", "brake", "steps"):
+            with self.subTest(effect=effect):
+                source = film_soundtrack.effect_source(effect, 0.5, 17)
+                pcm = self.ffmpeg("-f", "lavfi", "-i", source, "-f", "s16le", "-")
+                self.assertEqual(len(pcm), 48000)
+                self.assertNotEqual(pcm, bytes(len(pcm)))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required")
+    def test_ducking_follows_delayed_speech_and_respects_muting(self) -> None:
+        from array import array
+        for enabled, voice_gain in ((True, 100), (False, 100), (True, 0)):
+            shot = {"edit": {"voiceDelayMs": 600, "ducking": enabled, "voiceGain": voice_gain}}
+            gain = film_soundtrack.ducking_gain([shot], 0, 2, Fraction(1200))
+            pcm = array("h", self.ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:duration=2:sample_rate=48000",
+                                          "-af", f"volume='{gain}':eval=frame", "-f", "s16le", "-"))
+            before, during, after = [max(pcm[i * 48:(i + 100) * 48]) for i in (200, 800, 1700)]
+            self.assertAlmostEqual(before / after, 1, delta=0.01)
+            self.assertAlmostEqual(during / before, 0.18 if enabled and voice_gain else 1, delta=0.01)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are required")
+    def test_edits_reject_overrunning_actual_speech_and_captions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.ffmpeg("-f", "lavfi", "-i", "color=c=blue:s=90x160:r=25:d=1", "-c:v", "libx264", "-threads", "1", str(root / "v.mp4"))
+            self.ffmpeg("-f", "lavfi", "-i", "sine=sample_rate=48000:duration=0.500375", "-c:a", "pcm_s16le", str(root / "a.wav"))
+            for edit, code in [({"voiceDelayMs": 500, "voiceGain": 0, "subtitle": "none"}, "FILM_DIALOGUE_TOO_LONG"),
+                               ({"voiceDelayMs": 300, "subtitleOffsetMs": 200}, "FILM_EDIT_TIMING_INVALID"),
+                               ({"voiceDelayMs": 200, "subtitleOffsetMs": -201}, "FILM_EDIT_TIMING_INVALID")]:
+                shot = {"videoFile": "v.mp4", "startMs": 0, "endMs": 1000, "edit": edit,
+                        "speech": [{"lineId": "a", "file": "a.wav", "text": "A", "durationMs": 500}]}
+                plan = {"autoSoundtrack": True, "audioPolicy": "replace-dialogue", "aspectRatio": "9:16", "shots": [shot]}
+                (root / "plan.json").write_text(json.dumps(plan), "utf-8")
+                with self.subTest(edit=edit), self.assertRaises(ComposeFailure) as caught:
+                    film_compose.render(root, root / "out.mp4")
+                self.assertEqual(caught.exception.code, code)
+                self.assertFalse((root / "render-000.mov").exists())
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are required")
+    def test_real_edit_preserves_picture_and_dialogue_with_delayed_raw_tracks(self) -> None:
+        from array import array
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for color in ("red", "blue"):
+                self.ffmpeg("-f", "lavfi", "-i", f"color=c={color}:s=320x180:r=25:d=1.6,drawbox=w=6:h=ih:c=white:t=fill",
+                            "-c:v", "libx264", "-threads", "1", str(root / f"{color}.mp4"))
+            self.ffmpeg("-f", "lavfi", "-i", "sine=frequency=2500:sample_rate=48000:duration=0.5", "-c:a", "pcm_s16le", str(root / "a.wav"))
+            # Alternating 200 ms sound / 200 ms quiet provides an observable loop phase at the cut.
+            self.ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000:duration=0.2,apad=whole_dur=0.4",
+                        "-f", "s16le", str(root / "import-music.pcm"))
+            self.ffmpeg("-f", "lavfi", "-i", "sine=frequency=3000:sample_rate=16000:duration=0.4",
+                        "-f", "s16le", str(root / "import-sfx.pcm"))
+            controls = [
+                {"transition": "fade", "pushIn": True, "voiceDelayMs": 300, "subtitle": "yellow", "subtitleOffsetMs": -100,
+                 "musicGain": 0, "sfxGain": 0},
+                {"transition": "dissolve", "voiceGain": 50, "subtitle": "none", "musicGain": 0, "sfxGain": 0},
+                {"musicDelayMs": 250, "sfxDelayMs": 650, "sfxEndMs": 740, "ducking": False},
+                {"sfxDelayMs": 600, "sfxGain": 50},
+            ]
+            shots = [{"videoFile": "red.mp4" if i == 0 else "blue.mp4", "startMs": 0, "endMs": 1400 if i == 2 else 1600,
+                      "edit": {"music": "import", "sfx": "import", **edit},
+                      "speech": [{"lineId": f"line-{i}", "text": "Test", "file": "a.wav", "durationMs": 500}] if i < 2 else []}
+                     for i, edit in enumerate(controls)]
+            shots[1]["speech"].extend({**shots[1]["speech"][0], "lineId": key} for key in ("b", "c"))
+            plan = {"autoSoundtrack": True, "audioPolicy": "replace-dialogue", "aspectRatio": "16:9", "shots": shots}
+            (root / "plan.json").write_text(json.dumps(plan), "utf-8")
+            output = root / "out.mp4"
+            result = film_compose.render(root, output)
+            self.assertEqual((result["width"], result["height"]), (1280, 720))
+            self.assertLess(abs(result["durationMs"] - 6200), 40)
+            self.assertEqual(result["quality"]["status"], "PASS", result["quality"])
+            self.assertEqual(result["subtitles"], [{"startMs": 200, "endMs": 700, "text": "Test", "lineId": "line-0"}])
+            self.assertIn(r"{\1c&H00D9FF&}Test", (root / "subtitles.ass").read_text("utf-8"))
+            self.assertEqual((root / "subtitles.vtt").read_text("utf-8").count("-->"), 1)
+            self.assertFalse((root / "film-score.wav").exists())
+
+            pcm = array("h", self.ffmpeg("-i", str(output), "-vn", "-ac", "1", "-ar", "48000", "-f", "s16le", "-"))
+
+            def power(at_ms: int) -> float:
+                block = pcm[at_ms * 48:(at_ms + 40) * 48]
+                return sum(v * v for v in block) / len(block)
+
+            self.assertGreater(power(350), 1_000_000)
+            self.assertAlmostEqual(power(350) / power(1700), 4, delta=0.5)
+            for quiet in (180, 850, 3130, 3250, 3500, 3800, 3950, 4650, 5850):
+                self.assertLess(power(quiet), 10000, f"unexpected audio at {quiet}ms")
+            for signal in (3650, 3900, 4050, 4850, 5250):
+                self.assertGreater(power(signal), 100000, f"missing audio at {signal}ms")
+
+            def pixel(time: str, x: int = 620) -> tuple[int, int, int]:
+                values = self.ffmpeg("-ss", time, "-i", str(output), "-frames:v", "1", "-vf", f"crop=8:8:{x}:320,scale=1:1",
+                                     "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+                return tuple(values)
+
+            self.assertLess(max(pixel("0")), 20)  # Fade starts black.
+            self.assertGreater(min(pixel("0.28", 0)), 190)  # White edge leaves the picture as it pushes in.
+            self.assertLess(pixel("1.52", 0)[1], 45)
+            red, _, blue = pixel("1.76")
+            self.assertGreater(min(red, blue), 75)  # A real blend spans the boundary.
+            self.assertGreater(pixel("2.08")[2], 200)
 
 
 if __name__ == "__main__":
