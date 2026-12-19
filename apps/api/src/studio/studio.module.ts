@@ -40,6 +40,8 @@ import { SITE_AUTH, type SiteAuthState } from "../auth/site-auth";
 import { operationJournal } from "../admin/operation-log-store";
 import { FILM_PRODUCTION_SERVICE, FilmProductionController } from "./film-production.controller";
 import { FILM_MEDIA_SERVICE, FilmMediaController } from "./film-media.controller";
+import { CASTING_SERVICE, CastingController } from "./casting.controller";
+import { FRAME_BOARD_SERVICE, FrameBoardController } from "./frame-board.controller";
 
 @Module({})
 export class StudioModule {
@@ -53,9 +55,11 @@ export class StudioModule {
         VimaxPlanningController, RealMediaController, SpeechController, VoiceComposeController,
         ProjectLibraryController, StorageSettingsController, ScriptWorkbenchController, ProductionStateReadonlyController,
         ShortSequelController, ShortSequelAiController, AssetUploadController, AdminDirectoryController,
-        FilmProductionController, FilmMediaController,
+        FilmProductionController, FilmMediaController, CastingController, FrameBoardController,
       ],
       providers: [
+        { provide: CASTING_SERVICE, inject: [STUDIO_RUNTIME], useFactory: (runtime: StudioRuntime) => runtime.casting },
+        { provide: FRAME_BOARD_SERVICE, inject: [STUDIO_RUNTIME], useFactory: (runtime: StudioRuntime) => runtime.frameBoard },
         { provide: FILM_PRODUCTION_SERVICE, inject: [STUDIO_RUNTIME], useFactory: (runtime: StudioRuntime) => runtime.filmProduction },
         { provide: FILM_MEDIA_SERVICE, inject: [STUDIO_RUNTIME], useFactory: (runtime: StudioRuntime) => runtime.filmMedia },
         { provide: PRODUCTION_STATE_READONLY_SERVICE, useFactory: () => new ProductionStateReadonlyService(env.PRODUCTION_STATE_ROOT) },

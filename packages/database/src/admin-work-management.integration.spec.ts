@@ -68,7 +68,7 @@ describe("admin management of works in private PostgreSQL schema", () => {
     expect(await admin.listAdminWorkLogs(ws)).toEqual([]);
     await expect(trash(ws,id,1)).rejects.toMatchObject({code:"WORKBENCH_UNAVAILABLE"});
     await pool.query(await readFile(draftPath,"utf8"));
-    expect((await runMigrations(pool)).applied).toEqual([ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive"]);
+    expect((await runMigrations(pool)).applied).toEqual([ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board"]);
     expect((await runMigrations(pool)).applied).toEqual([]);
     expect(await readRoles()).toEqual(priorRoles.map(role => role.code === "super_admin"
       ? { ...role, permissions: [...role.permissions, "manage_works"] } : role));

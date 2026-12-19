@@ -71,6 +71,7 @@ it("keeps one AI 大模型 entry for model settings and features in the admin na
   ).toEqual([
     ["/admin/features", "AI 大模型"],
     ["/admin/works", "作品管理"],
+    ["/admin/casting", "肖像授权"],
     ["/admin/jobs", "生成任务"],
     ["/admin/usage", "调用记录"],
     ["/admin/users", "用户与权限"],

@@ -9,7 +9,7 @@ import {
   PostgresSeriesWritingStore,
   PostgresTitleWritingStore,
   PostgresWritingCandidateStore,
-  PostgresFilmProductionStore, PersistenceError, storeActorId,
+  PostgresFilmProductionStore, PersistenceError, storeActorId, storeOwnerAccountFilter,
   RuntimeStore,
   ShortSequelStore,
   TextChainService,
@@ -71,6 +71,10 @@ import { AssetUploadService } from "./asset-upload.service";
 import { FilmProductionService } from "./film-production.service";
 import { assertFilmRunProfile, filmProfileVersions } from "./film-media-grants";
 import { FilmMediaService } from "./film-media.service";
+import { CastingService } from "./casting.service";
+import { FrameBoardService } from "./frame-board.service";
+import { StudioFrameProvider } from "./frame-provider";
+import { portraitAccess } from "./portrait-access";
 import { PostgresFilmMediaStore } from "./film-media-store";
 import { FilmAutoSpeech } from "./film-auto-speech";
 import { FilmAutoVideo } from "./film-auto-video";
@@ -127,6 +131,8 @@ export class StudioRuntime implements OnModuleDestroy {
     readonly filmProduction: FilmProductionService | null = null,
     readonly filmMedia: FilmMediaService | null = null,
     readonly bailianTtsAdmin: BailianTtsAdminService | null = null,
+    readonly casting: CastingService | null = null,
+    readonly frameBoard: FrameBoardService | null = null,
   ) {
     this.service = service;
     this.store = store;
@@ -493,6 +499,12 @@ export class StudioRuntime implements OnModuleDestroy {
       enabled: realComposeAllowed && env.M4_LOCAL_COMPOSE_ENABLED && Boolean(composeObjectDir), jobs,
       store: new PostgresVoiceComposeStore(pool, jobs), speech: speechStore });
     const filmWorkDir = env.FILM_MEDIA_WORK_DIR ?? "/tmp/ai-drama-film-media";
+    const casting = new CastingService(pool, workspaceId);
+    const frameBoard = new FrameBoardService({
+      pool, workspaceId, auto: autoCreation, casting, membership, objects: objectStore, workDir: filmWorkDir,
+      provider: new StudioFrameProvider({ env, workspaceId, siteLoginValid, featureConfig }),
+    });
+    const portraits = portraitAccess(casting, frameBoard);
     const filmEnv = env.FILM_AUTO_MEDIA_ENV;
     const amount = env.FILM_AUTO_BUDGET_CNY;
     const filmEnabled = Boolean(siteLoginValid && realComposeAllowed && env.FILM_PRODUCTION_ENABLED && env.FILM_AUTO_VIDEO_ENABLED
@@ -513,6 +525,9 @@ export class StudioRuntime implements OnModuleDestroy {
       const account = creatorAccountIdFromActor(run.actorId);
       if ((!account && run.actorId !== "server-owner") || (account && account !== run.ownerAccountId))
         throw new PersistenceError("FILM_ACTOR_INVALID", "请使用作品所属账号重试。");
+      if (kind === "image" || kind === "vision" || kind === "video") {
+        await portraits.checkAutomatic(run.projectId, run.ownerAccountId);
+      }
       const feature = kind === "text" || kind === "vision" ? "writing" : kind === "tts" ? "voice" : kind;
       if (!account) return;
       const hold = await membership.reserve(workspaceId, { accountId: account, feature, projectId: run.projectId,
@@ -543,9 +558,13 @@ export class StudioRuntime implements OnModuleDestroy {
       settleOperation: (runId, outcome) => membership.noteRun({ runId, outcome }),
       preflightMembership: async () => { await requireWritingForNewProject(workspaceId, storeActorId(), undefined, membership); },
       limits: { maxActiveRuns: env.FILM_PRODUCTION_MAX_ACTIVE_RUNS ?? 1, maxCallsPerDay: env.FILM_PRODUCTION_MAX_CALLS_PER_DAY ?? 200 },
-      authorizeStart: async (_projectId, _input, context) => { await requireWritingForNewProject(workspaceId, context.actorId, undefined, membership); } });
+      authorizeStart: async (projectId, _input, context) => {
+        await store.getProject(workspaceId, projectId);
+        await portraits.checkAutomatic(projectId, storeOwnerAccountFilter());
+        await requireWritingForNewProject(workspaceId, context.actorId, undefined, membership);
+      } });
     const filmMedia = new FilmMediaService({ core: filmProduction, workspaceId, store: new PostgresFilmMediaStore(pool), objects: objectStore,
-      workDir: filmWorkDir, uploadedAsset: async (projectId, assetId) => {
+      checkPortraitUsage: portraits.check, workDir: filmWorkDir, uploadedAsset: async (projectId, assetId) => {
         // A completed upload in the same owned project is the authority, never an arbitrary object key from the client.
         const result = await pool.query(
           `SELECT a.object_key,a.checksum_sha256,a.byte_size::text,a.mime_type FROM asset a
@@ -569,12 +588,13 @@ export class StudioRuntime implements OnModuleDestroy {
         }),
         new CharacterReferenceStore(pool),
         env.M3_CHARACTER_REFERENCE_GATE, realComposeAllowed && localComposeEnabled, !nonProduction,
-        featureConfig ? () => featureConfig.skillEnabled("qc-skill") : undefined), store, titleWriting,
+        featureConfig ? () => featureConfig.skillEnabled("qc-skill") : undefined,
+        projectId => portraits.check(projectId, storeOwnerAccountFilter(), "commercial")), store, titleWriting,
       adminModels, admin?.enabled ?? false, scriptBreakdown, writingCandidates, autoCreation, seriesWriting,
       new VimaxPreviewService({ workspaceId, nodeEnv: env.NODE_ENV, allowProduction: vimaxProductionAllowed, source: new VimaxPreviewSourceStore(pool) }),
       new VimaxCandidateService({ workspaceId, nodeEnv: env.NODE_ENV, allowProduction: vimaxProductionAllowed, store: new VimaxCandidateStore(pool, textChain) }),
       vimaxPlanning, realMedia, speech, voiceCompose, () => objectStore.destroy(), storageSettings,
-      shortSequelAi, assetUpload, featureConfig, filmProduction, filmMedia, bailianTtsAdmin);
+      shortSequelAi, assetUpload, featureConfig, filmProduction, filmMedia, bailianTtsAdmin, casting, frameBoard);
   }
 
   async onModuleDestroy(): Promise<void> {
