@@ -360,6 +360,7 @@
   border-bottom: 1px solid var(--admin-line, #dce2ea);
 }
 .modelTabs a {
+  gap: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -372,7 +373,7 @@
 }
 .modelTabs a:hover,
 .modelTabs a[aria-current="page"] {
-  color: #3349bb;
+  color: #374fe2;
 }
 .modelTabs a[aria-current="page"] {
   border-color: #465fff;

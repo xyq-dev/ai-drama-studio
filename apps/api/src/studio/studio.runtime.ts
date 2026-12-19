@@ -235,7 +235,7 @@ export class StudioRuntime implements OnModuleDestroy {
         featureConfig = await FeatureConfigService.open({
           vault: await FeatureConfigVault.open({ path: featureVaultPath(admin.path), masterKey: admin.masterKey }),
           usage: new FeatureUsageStore(featureUsagePath(admin.path)),
-          probe: featureWritingProbe(globalThis.fetch),
+          probe: featureWritingProbe(globalThis.fetch, { env, siteLoginValid }),
           directoryFetch: globalThis.fetch,
           homeWorkspaceId: workspaceId,
           legacy: {
@@ -249,7 +249,8 @@ export class StudioRuntime implements OnModuleDestroy {
           policy: {
             readSkillRuns: () => readSkillRuns(pool, workspaceId),
             ffApiWritingStorageReady: () => titleStore.ffApiStorageReady(),
-            probeBlockReason: featureProbeBlockReason,
+            ffImagePricesCny: env.FRAME_FF_IMAGE_PRICES_CNY ?? {},
+            probeBlockReason: (feature, vendor, model) => featureProbeBlockReason(feature, vendor, { env, siteLoginValid }, model),
           },
         });
       } catch (error) {

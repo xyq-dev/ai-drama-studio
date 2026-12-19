@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { FF_API_WRITING_ADAPTER, FF_API_WRITING_PROVIDER_KEY, ffApiModelIdSchema } from "./ff-api";
-import { WRITING_MODEL_CHANNELS, writingModelOptions } from "./writing-model-catalog";
+import { FF_API_IMAGE_CHANNEL, isFfImageChannel, type FfApiModelOption, FF_API_WRITING_ADAPTER, FF_API_WRITING_PROVIDER_KEY, ffApiModelIdSchema } from "./ff-api";
+import { isActiveModelChannel, WRITING_MODEL_CHANNELS, writingModelOptions } from "./writing-model-catalog";
 import {
   BAILIAN_AI_SDK_ADAPTER,
   DEEPSEEK_AI_SDK_ADAPTER,
@@ -14,6 +14,7 @@ import {
  * Connected means an adapter exists in this repo:
  * - writing × ff-api: the explicitly synced directory for the saved FF API key.
  * - writing × bailian: the approved Beijing writing catalog through the AI SDK adapter (bailian.ai-sdk.v1). The retired qwen provider key is not reused.
+ * - storyboard × ff-api-image or ff-api: only the explicit image capability in that key’s directory.
  * - storyboard × google: no image adapter.
  * - voice × openai: no speech adapter (reachable so the unconnected state is explicit).
  * Official voice stays MiniMax speech-2.8-hd. Bailian qwen3-tts-flash is only used when an operator enables it.
@@ -22,8 +23,12 @@ import {
 export const FEATURE_KEYS = ["writing", "storyboard", "voice"] as const;
 export type FeatureKey = (typeof FEATURE_KEYS)[number];
 
-export const FEATURE_VENDOR_KEYS = ["bailian", "openai", "deepseek", "google", "minimax", FF_API_WRITING_PROVIDER_KEY] as const;
+export const FEATURE_VENDOR_KEYS = ["bailian", "openai", "deepseek", "google", "minimax", FF_API_WRITING_PROVIDER_KEY, FF_API_IMAGE_CHANNEL] as const;
 export type FeatureVendor = (typeof FEATURE_VENDOR_KEYS)[number];
+
+export function isActiveFeatureChannel(feature: FeatureKey, vendor: unknown): vendor is FeatureVendor {
+  return feature === "writing" ? isActiveModelChannel(vendor) : feature === "storyboard" && isFfImageChannel(vendor);
+}
 
 export const FEATURE_LABELS: Record<FeatureKey, string> = {
   writing: "剧本编写",
@@ -37,13 +42,11 @@ export const FEATURE_VENDOR_LABELS: Record<FeatureVendor, string> = {
   deepseek: "DeepSeek",
   google: "Google",
   minimax: "MiniMax",
+  [FF_API_IMAGE_CHANNEL]: "FF API · 图片",
   [FF_API_WRITING_PROVIDER_KEY]: WRITING_MODEL_CHANNELS[FF_API_WRITING_PROVIDER_KEY].label,
 };
 
-export interface FeatureModelOption {
-  id: string;
-  label: string;
-}
+export type FeatureModelOption = FfApiModelOption;
 
 export interface FeatureVendorCapability {
   vendor: FeatureVendor;
@@ -61,6 +64,8 @@ export const FEATURE_CAPABILITIES: Record<FeatureKey, readonly FeatureVendorCapa
     { vendor: FF_API_WRITING_PROVIDER_KEY, connected: true, gap: null, models: WRITING_MODEL_CHANNELS[FF_API_WRITING_PROVIDER_KEY].models },
   ],
   storyboard: [
+    { vendor: FF_API_IMAGE_CHANNEL, connected: true, gap: null, models: [] },
+    { vendor: FF_API_WRITING_PROVIDER_KEY, connected: true, gap: null, models: [] },
     { vendor: "bailian", connected: true, gap: null, models: [{ id: "qwen-image-3.0", label: "Qwen Image" }] },
     { vendor: "openai", connected: true, gap: null, models: [{ id: "gpt-image-2.5-sunburst", label: "GPT Image Sunburst" }] },
     {
@@ -97,7 +102,7 @@ export function featureCapability(feature: FeatureKey, vendor: string): FeatureV
 }
 
 export function featureModelLabel(model: string, vendor?: string): string {
-  if (vendor === FF_API_WRITING_PROVIDER_KEY) return model;
+  if (isFfImageChannel(vendor)) return model;
   for (const feature of FEATURE_KEYS) {
     for (const slot of [...FEATURE_CAPABILITIES[feature], ...EXTRA_UNCONNECTED[feature]]) {
       const found = slot.models.find((item) => item.id === model);
@@ -121,10 +126,10 @@ export const featureDraftSaveSchema = z.object({
   secretAction: z.enum(["keep", "replace", "clear", "bind_vendor"]),
   apiKey: z.string().min(8).max(512).regex(/^\S+$/u).optional(),
 }).strict().superRefine((value, ctx) => {
-  if (value.vendor !== FF_API_WRITING_PROVIDER_KEY && value.model.includes("/")) {
+  if (!isFfImageChannel(value.vendor) && value.model.includes("/")) {
     ctx.addIssue({ code: "custom", path: ["model"], message: "模型 ID 无效" });
   }
-  if (value.vendor === FF_API_WRITING_PROVIDER_KEY && value.secretAction === "replace") {
+  if (isFfImageChannel(value.vendor) && value.secretAction === "replace") {
     ctx.addIssue({ code: "custom", path: ["apiKey"], message: "请在渠道与密钥中保存 FF API 密钥" });
   }
   if ((value.secretAction === "replace") !== (value.apiKey !== undefined)) {
@@ -331,6 +336,8 @@ export interface FeatureChoiceInput {
   model: string;
   /** FF API requires its synced directory. Direct channels also have a static catalog. */
   writingAllowlist?: readonly string[] | null;
+  /** Synced, capability-filtered image IDs for the selected credential. Never use the text allowlist here. */
+  imageAllowlist?: readonly string[];
   /** Remaining writing calls. Null skips the budget gate. Zero blocks a writing test or enable. */
   writingCallsRemaining?: number | null;
 }
@@ -344,9 +351,11 @@ export function featureChoiceBlock(input: FeatureChoiceInput): { ok: true } | { 
   if (!capability.connected) {
     return { ok: false, code: "FEATURE_VENDOR_UNCONNECTED", message: capability.gap ?? "该服务商尚未接入。" };
   }
-  const models = input.vendor === FF_API_WRITING_PROVIDER_KEY
-    ? writingModelOptions(input.vendor, FF_API_WRITING_PROVIDER_KEY, input.writingAllowlist)
-    : capability.models;
+  const models = input.feature === "storyboard" && isFfImageChannel(input.vendor)
+    ? (input.imageAllowlist ?? []).map((id) => ({ id }))
+    : input.vendor === FF_API_WRITING_PROVIDER_KEY
+      ? writingModelOptions(input.vendor, FF_API_WRITING_PROVIDER_KEY, input.writingAllowlist)
+      : capability.models;
   if (!models.some((item) => item.id === input.model)) {
     return { ok: false, code: "FEATURE_MODEL_NOT_APPROVED", message: "该模型不在获准列表中，已阻止这次操作。" };
   }

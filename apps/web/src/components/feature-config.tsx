@@ -10,7 +10,7 @@ import {
   type FeatureVendor,
 } from "@ai-drama/contracts";
 import { AutoCreationStatus } from "./auto-creation-status";
-import { BailianTtsRow } from "./bailian-tts-admin";
+import { FeatureBindings } from "./feature-bindings";
 import { AiModelsHeader } from "./ai-models-header";
 import { AdminFrame, AdminGateView, useOperatorGate } from "./admin-access";
 import { SAVED_SECRET_MASK } from "../lib/ai-model-vendors";
@@ -264,16 +264,16 @@ export function FeatureConfig() {
     replaceSelection(priorVendor.current);
   }
 
-  function beginConfigure() {
+  function beginConfigure(selected?: { vendor: FeatureVendor; model: string }) {
     if (!card) return;
     selectionVersion.current++;
     priorVendor.current = vendor;
     const preferred = card.slots.find((entry) => entry.vendor === priorVendor.current);
     const current = card.slots.find((entry) => entry.vendor === card.live?.vendor);
-    const next = (preferred ?? pendingDraft(card) ?? current)?.vendor ?? null;
+    const next = selected?.vendor ?? (preferred ?? pendingDraft(card) ?? current)?.vendor ?? null;
     setVendor(next);
     setRebind(false);
-    setEditedModel(null);
+    setEditedModel(selected && selected.model !== card.slots.find((item) => item.vendor === next)?.model ? selected.model : null);
     setEditing(true);
     setError(null);
     replaceSelection(next);
@@ -551,11 +551,16 @@ export function FeatureConfig() {
   return (
     <AdminFrame>
       <AiModelsHeader current="features" />
+      <FeatureBindings
+        writing={card}
+        pending={pendingDraft(card)}
+        view={view}
+        platformAdmin={platformAdmin}
+        onView={acceptView}
+        onEdit={beginConfigure}
+        refresh={refresh}
+      />
       <AutoCreationStatus />
-      <FeatureBindings card={card} onEdit={beginConfigure}>
-        {platformAdmin && <BailianTtsRow surface="feature" />}
-        {platformAdmin && <a href="/admin/dubbing-director">AI 配音导演</a>}
-      </FeatureBindings>
       {dialogs}
       <AdminCreatorSkills client={client} onUpdated={refresh} />
     </AdminFrame>
@@ -565,77 +570,6 @@ export function FeatureConfig() {
 function channelLabel(vendor: string, label: string) {
   if (vendor === "deepseek") return "DeepSeek 官方直连";
   return label;
-}
-
-function channelSummary(card: FeatureCardView) {
-  if (card.live) return channelLabel(card.live.vendor, card.live.vendorLabel);
-  return "可选 " + card.slots.map(({ label }) => label).join(" / ");
-}
-
-function FeatureBindings({ card, onEdit, children }: { card: FeatureCardView; onEdit: () => void; children: ReactNode }) {
-  const live = card.live;
-  const pending = !!pendingDraft(card);
-  const status = live?.modelUnavailable
-    ? "当前列表不可用"
-    : live
-      ? "已启用"
-      : pending
-        ? "有草稿"
-        : "待配置";
-  return (
-    <section className={styles.bindings} aria-label="功能绑定">
-      <div role="table" aria-label="功能绑定">
-        <div className={styles.bindingColumns} role="row">
-          {["创作功能", "接入渠道", "生效模型", "配置状态", "操作"].map((name) => (
-            <span key={name} role="columnheader">
-              {name}
-            </span>
-          ))}
-        </div>
-        <div role="row" className={styles.bindingRow} data-feature={feature} aria-current="true">
-          <div role="rowheader" className={styles.purpose}>
-            <span className={styles.glyph} data-icon={feature} aria-hidden="true">
-              <Icon size={21} name="script-manual" />
-            </span>
-            <div>
-              <strong>编剧</strong>
-              <small>AI 一键创作</small>
-            </div>
-          </div>
-          <span className={styles.channel} role="cell">
-            {channelSummary(card)}
-          </span>
-          <span role="cell" className={styles.modelId} data-empty={!live} title={live?.modelLabel}>
-            {live?.model ?? "—"}
-          </span>
-          <span role="cell" className={styles.bindingStatus}>
-            <span
-              className={styles.status}
-              data-state={
-                live?.modelUnavailable
-                  ? "unavailable"
-                  : live
-                    ? "active"
-                    : pending
-                      ? "draft"
-                      : "idle"
-              }
-            >
-              {status}
-            </span>
-            {live && pending && <small>有草稿</small>}
-          </span>
-          <div role="cell" className={styles.configure}>
-            <button type="button" aria-label="配置编剧" onClick={onEdit}>
-              配置
-              <Icon name="chevron-right" size={13} />
-            </button>
-          </div>
-        </div>
-        {children}
-      </div>
-    </section>
-  );
 }
 
 function Editor({

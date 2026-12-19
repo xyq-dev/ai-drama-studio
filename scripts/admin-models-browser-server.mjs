@@ -41,6 +41,10 @@ const env = loadApiEnv({
   NODE_ENV: "test", DATABASE_URL: "postgresql://unused:unused@127.0.0.1:1/no_database",
   REDIS_URL: "redis://127.0.0.1:1", S3_ENDPOINT: "http://127.0.0.1:1", S3_REGION: "test", S3_BUCKET: "unused",
   S3_ACCESS_KEY_ID: "unused", S3_SECRET_ACCESS_KEY: "unused", APP_WORKSPACE_ID: "11111111-1111-4111-8111-111111111111",
+  FRAME_GENERATION_ENABLED: "true", REAL_MEDIA_ENABLED: "true",
+  REAL_MEDIA_RECEIPT_KEY: randomBytes(32).toString("base64"),
+  REAL_MEDIA_PRICE_VERSION: "fixture-cny", REAL_MEDIA_MAX_SINGLE_CNY: "1",
+  FRAME_FF_IMAGE_PRICES_CNY: JSON.stringify({ "gpt-image-2.5-sunburst": "0.18" }),
   MODEL_ADMIN_ENABLED: "true",
   MODEL_ADMIN_MASTER_KEY: randomBytes(32).toString("hex"), MODEL_ADMIN_CONFIG_PATH: join(directory, "models.enc"),
   SITE_AUTH_ENABLED: "true", SITE_AUTH_USERNAME: "admin", SITE_AUTH_PUBLIC_ORIGIN: "http://127.0.0.1:3820",
@@ -50,18 +54,20 @@ const bootstrap = adminBootstrap(env);
 const backend = await AdminModelsService.open(env, bootstrap, async () => true);
 const featureVault = await FeatureConfigVault.open({ path: featureVaultPath(bootstrap.path), masterKey: bootstrap.masterKey });
 const fixture = ffFixture();
+const frameGate = { env, siteLoginValid: true, imageTransport: fixture.imageTransport };
 const { featureWritingProbe, featureProbeBlockReason } = require(join(root, "apps/api/dist/admin/feature-writing-probe.js"));
 const featureConfig = await FeatureConfigService.open({
   vault: featureVault,
   directoryFetch: fixture.fetchMock,
-  probe: featureWritingProbe(fixture.fetchMock),
+  probe: featureWritingProbe(fixture.fetchMock, frameGate),
   legacy: {
     live: async () => ({ writing: null, storyboard: null, voice: null }),
     secret: async () => null,
     vendorSecret: async (feature, vendor) =>
       feature === "writing" && vendor === "deepseek" ? backend.vendorSecret(vendor) : null,
   },
-  policy: { ffApiWritingStorageReady: async () => true, probeBlockReason: featureProbeBlockReason },
+  policy: { ffApiWritingStorageReady: async () => true, ffImagePricesCny: env.FRAME_FF_IMAGE_PRICES_CNY,
+    probeBlockReason: (feature, vendor, model) => featureProbeBlockReason(feature, vendor, frameGate, model) },
   usage: new FeatureUsageStore(join(directory, "feature-usage.json")),
   homeWorkspaceId: env.APP_WORKSPACE_ID,
 });
@@ -100,6 +106,25 @@ Module({ imports: [AuthModule.register(env, siteAuth)], controllers: [BailianTts
 ] })(AcceptanceModule);
 const app = await NestFactory.create(AcceptanceModule, { logger: false });
 fixture.register(app);
+// The acceptance server is loopback-only. Consume the same activated vault as the real storyboard
+// provider, without a database, creator data or outbound transport. Never echo keys or image bytes.
+const { StudioFrameProvider } = require(join(root, "apps/api/dist/studio/frame-provider.js"));
+const frames = new StudioFrameProvider({
+  env, workspaceId: env.APP_WORKSPACE_ID, siteLoginValid: true, featureConfig, transport: fixture.imageTransport,
+});
+app.use("/__fixture/activated-frame", async (req, res) => {
+  if (req.method !== "POST" || req.headers["x-fixture-run"] !== password) return res.sendStatus(403);
+  try {
+    const q = await frames.quote("image", 0);
+    let authorized = false;
+    const image = await frames.image("一座安静的图书馆", [], randomBytes(16).toString("hex"),
+      q.version, async () => { authorized = true; });
+    res.json({ model: q.model, provider: q.provider, authorized, mime: image.mimeType,
+      width: image.bytes.readUInt32BE(16), height: image.bytes.readUInt32BE(20) });
+  } catch {
+    res.sendStatus(500);
+  }
+});
 app.use("/api/v1/admin", (_req, response, next) => { setAdminResponseHeaders(response); next(); });
 app.useBodyParser("json", { limit: "300kb" });
 app.setGlobalPrefix("api/v1");

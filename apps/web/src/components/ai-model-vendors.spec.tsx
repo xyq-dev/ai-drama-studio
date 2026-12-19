@@ -45,9 +45,10 @@ afterEach(() => {
   document.cookie = "ads_csrf=; Max-Age=0; Path=/";
 });
 
-it("lists FF API and DeepSeek only and never fetches retired credentials", async () => {
+it("lists the FF image and shared channels with DeepSeek and never fetches retired credentials", async () => {
   const fetch = install((url) => {
-    if (url.endsWith("ff-api"))
+    if (url.endsWith("/features")) return Response.json({ features: [], revision: 0 });
+    if (url.endsWith("ff-api") || url.endsWith("ff-api-image"))
       return Response.json({
         baseUrl: "https://api.playhubs.cn/v1",
         revision: 0,
@@ -66,14 +67,17 @@ it("lists FF API and DeepSeek only and never fetches retired credentials", async
   expect(tabs.getAllByRole("link")).toHaveLength(2);
   expect(tabs.getByRole("link", { name: "功能配置" }).getAttribute("href")).toBe("/admin/features");
   const list = within(screen.getByRole("region", { name: "渠道与密钥" }));
-  expect(list.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(
-    ["ff-api", "deepseek"].map((id) => "/admin/ai-models/" + id),
-  );
-  expect(fetch.mock.calls.map(([url, init]) => [url, init?.method ?? "GET"])).toEqual([
+  expect(list.getByRole("link", { name: "FF API 接入设置" }).getAttribute("href")).toBe("/admin/ai-models/ff-api");
+  expect(list.getByRole("link", { name: "DeepSeek" }).getAttribute("href")).toBe("/admin/ai-models/deepseek");
+  expect(list.getByText("图片模型 API Key")).toBeTruthy();
+  expect(list.getByRole("link", { name: /配置功能/ }).getAttribute("href")).toBe("/admin/features?feature=storyboard&vendor=ff-api-image");
+  expect(fetch.mock.calls.map(([url, init]) => [url, init?.method ?? "GET"]).sort()).toEqual([
     ["/api/v1/auth/session", "GET"],
     ["/api/v1/admin/models/ff-api", "GET"],
     ["/api/v1/admin/models/vendors/deepseek", "GET"],
-  ]);
+    ["/api/v1/admin/models/ff-api-image", "GET"],
+    ["/api/v1/admin/features", "GET"],
+  ].sort());
 });
 
 it.each(["openai", "anthropic", "bailian", "minimax", "google", "unknown"])(

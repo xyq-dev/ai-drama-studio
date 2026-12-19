@@ -1,5 +1,6 @@
 import { FF_API_BASE_URL, WRITING_MODEL_CHANNELS, ffApiModelIdSchema } from "@ai-drama/contracts";
 import type {
+  FfImageChannel,
   FfApiConnectionView,
   FfApiConnectionSave,
   AdminVendorCheck,
@@ -8,6 +9,8 @@ import type {
   AdminVendorView,
 } from "@ai-drama/contracts";
 import { withSession } from "./site-session";
+
+export type Gateway = FfImageChannel;
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -44,15 +47,16 @@ function deepseekView(view: AdminVendorView) {
   return view;
 }
 
-function ffView(view: FfApiConnectionView) {
+function ffView(view: FfApiConnectionView, checking = false) {
   checkRevision(view);
   if (
     view.baseUrl !== FF_API_BASE_URL ||
     !["listed", "not_synced", "failed", "unknown"].includes(view.status) ||
-    (!view.keyConfigured && view.status === "listed") ||
+    (!checking && !view.keyConfigured && view.status === "listed") ||
     !Array.isArray(view.models) ||
     !view.models.every(
-      (row) => row && typeof row.label === "string" && ffApiModelIdSchema.safeParse(row.id).success,
+      (row) => row && typeof row.label === "string" && ffApiModelIdSchema.safeParse(row.id).success
+        && (row.capability === undefined || row.capability === "image"),
     )
   ) {
     throw new AdminApiError(0, "INVALID_RESPONSE");
@@ -102,13 +106,16 @@ export function createAdminModelsClient(fetchImpl?: FetchLike) {
     return payload as T;
   }
   return {
-    ffApi: () => request<FfApiConnectionView>("/models/ff-api", "GET").then(ffView),
-    saveFfApi: (update: FfApiConnectionSave) =>
-      request<FfApiConnectionView>("/models/ff-api", "PUT", update).then(ffView),
-    syncFfApi: (expectedRevision: number) =>
-      request<FfApiConnectionView>("/models/ff-api/sync", "POST", { expectedRevision }).then(
-        ffView,
-      ),
+    ffApi: (channel: Gateway = "ff-api") =>
+      request<FfApiConnectionView>(`/models/${channel}`, "GET").then(ffView),
+    checkFfApi: (channel: Gateway, expectedRevision: number, apiKey: string) =>
+      request<FfApiConnectionView>(`/models/${channel}/check`, "POST", {
+        expectedRevision, secretAction: "replace", apiKey,
+      }).then((view) => ffView(view, true)),
+    saveFfApi: (update: FfApiConnectionSave, channel: Gateway = "ff-api") =>
+      request<FfApiConnectionView>(`/models/${channel}`, "PUT", update).then(ffView),
+    syncFfApi: (expectedRevision: number, channel: Gateway = "ff-api") =>
+      request<FfApiConnectionView>(`/models/${channel}/sync`, "POST", { expectedRevision }).then(ffView),
     deepseek: () => request<AdminVendorView>("/models/vendors/deepseek", "GET").then(deepseekView),
     saveDeepseek: (update: AdminVendorSave) =>
       request<AdminVendorView>("/models/vendors/deepseek", "PUT", update).then(deepseekView),

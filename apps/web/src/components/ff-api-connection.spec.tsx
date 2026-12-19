@@ -298,7 +298,7 @@ it("can save the DeepSeek channel credential from the list without a model or a 
   const row = within((await screen.findByRole("link", { name: "DeepSeek" })).closest("li")!);
   await row.findByText("待添加密钥");
   fireEvent.click(row.getByRole("button", { name: "添加密钥" }));
-  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(within(screen.getByRole("dialog")).queryByRole("combobox")).toBeNull();
   enter();
   fireEvent.click(button("保存密钥"));
   await row.findByText("密钥已保存");

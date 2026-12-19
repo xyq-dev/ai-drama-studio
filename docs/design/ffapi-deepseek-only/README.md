@@ -1,3 +1,5 @@
+> 本页保留 2026-12-16 编剧渠道调整记录。当前密钥入口、配音和分镜生图范围以[后台 AI 大模型](../admin-model-channels/README.md)为准。
+
 # 红果创作 · FF API 和 DeepSeek
 
 [百炼配音后台](../bailian-voice-admin/README.md)单独管理语音凭据和启停。下文的两项接入仅指编剧。

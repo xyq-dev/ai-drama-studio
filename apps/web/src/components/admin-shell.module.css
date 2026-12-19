@@ -601,3 +601,13 @@
   color: #fff;
   text-decoration: none;
 }
+
+@media (min-width: 1024px) {
+  .shell[data-models="true"] {
+    grid-template-columns: 222px minmax(0, 1fr);
+    --admin-canvas: #f6f8fc;
+    --admin-line: #e1e6f0;
+  }
+  .shell[data-models="true"] .sidebar { padding-inline: 16px; }
+  .shell[data-models="true"] .topbar { height: 70px; }
+}

@@ -237,7 +237,8 @@ export async function filmDownloadOutput(output: MediaProviderOutput, adapter: M
   });
 }
 
-export async function filmMaterialize(bytes: Uint8Array, kind: "IMAGE" | "AUDIO", tools: FilmMediaTools): Promise<{ bytes: Buffer; mimeType: "image/png" | "audio/wav"; width?: number; height?: number; durationMs?: number }> {
+export async function filmMaterialize(bytes: Uint8Array, kind: "IMAGE" | "AUDIO", tools: FilmMediaTools,
+  frameCrop?: "1024x1536-to-9:16"): Promise<{ bytes: Buffer; mimeType: "image/png" | "audio/wav"; width?: number; height?: number; durationMs?: number }> {
   if (bytes.byteLength < 1 || bytes.byteLength > FILM_IMAGE_MAX_BYTES) throw invalid();
   await mkdir(tools.workDir, { recursive: true }); const dir = await mkdtemp(join(tools.workDir, "film-generated-"));
   try {
@@ -246,7 +247,10 @@ export async function filmMaterialize(bytes: Uint8Array, kind: "IMAGE" | "AUDIO"
     const before = await filmProbe(input, tools), v = before.streams.filter(s => s.codec_type === "video"), a = before.streams.filter(s => s.codec_type === "audio");
     if (kind === "IMAGE" ? v.length !== 1 || a.length !== 0 || !["png", "mjpeg", "webp"].includes(v[0]!.codec_name) : a.length !== 1 || v.length !== 0) throw invalid();
     if (kind === "IMAGE" && (!v[0]!.width || !v[0]!.height || v[0]!.width > 8192 || v[0]!.height > 8192)) throw invalid();
+    // Fixed portrait crop for a generated 2:3 frame. Never accept an arbitrary filter expression.
+    if (frameCrop && (kind !== "IMAGE" || v[0]?.codec_name !== "png" || v[0].width !== 1024 || v[0].height !== 1536)) throw invalid();
     await execute(tools.ffmpegBin ?? "ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-xerror", "-threads", "2", "-protocol_whitelist", "file", "-i", input,
+      ...(frameCrop ? ["-vf", "crop=864:1536:80:0"] : []),
       ...(kind === "IMAGE" ? ["-frames:v", "1", "-c:v", "png"] : ["-vn", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le"]), output], { timeout: 120_000, maxBuffer: 1024 * 1024 });
     const hash = await filmHashFile(output, FILM_IMAGE_MAX_BYTES), after = await filmProbe(output, tools); await filmDecode(output, tools);
     const durationMs = Math.round(Number(after.format.duration) * 1000);

@@ -24,7 +24,7 @@ describe("feature config catalog", () => {
         { id: "qwen3.6-flash", label: "Qwen3.6-Flash" },
       ],
     });
-    expect(FEATURE_CAPABILITIES.storyboard.map((item) => item.vendor)).toEqual(["bailian", "openai", "google"]);
+    expect(FEATURE_CAPABILITIES.storyboard.map((item) => item.vendor)).toEqual(["ff-api-image", "ff-api", "bailian", "openai", "google"]);
     expect(FEATURE_CAPABILITIES.storyboard.find((item) => item.vendor === "openai")?.models.map((item) => item.id)).toEqual(["gpt-image-2.5-sunburst"]);
     expect(FEATURE_CAPABILITIES.voice.find((item) => item.vendor === "minimax")?.models.map((item) => item.id)).toEqual(["speech-2.8-hd"]);
     expect(officialVoiceRoute(null)).toBe("minimax");

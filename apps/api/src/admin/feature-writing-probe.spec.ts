@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import type { RealMediaHttpTransport } from "@ai-drama/providers";
+import { loadApiEnv } from "../config/env";
 import { featureWritingProbe, featureProbeBlockReason } from "./feature-writing-probe";
 
 const input = { feature: "writing", vendor: "ff-api", apiKey: "sk-test-fake-only", model: "qwen-plus", kind: "admin_test", vendorRequestId: "probe_mock" } as const;
@@ -50,5 +52,38 @@ describe("retired probes", () => {
         .rejects.toMatchObject({ code: "FEATURE_PROBE_REFUSED" });
     }
     expect(transport).not.toHaveBeenCalled();
+  });
+});
+
+describe("FF API image probe", () => {
+  it("never sends a changed quote or a production task and distinguishes refusals from uncertain charges", async () => {
+    const env = loadApiEnv({
+      NODE_ENV: "production", APP_WORKSPACE_ID: "11111111-1111-4111-8111-111111111111",
+      DATABASE_URL: "postgresql://localhost/test", REDIS_URL: "redis://localhost",
+      S3_ENDPOINT: "http://localhost", S3_REGION: "test", S3_BUCKET: "test",
+      S3_ACCESS_KEY_ID: "test", S3_SECRET_ACCESS_KEY: "test",
+      REAL_MEDIA_RECEIPT_KEY: Buffer.alloc(32, 5).toString("base64"),
+      FRAME_GENERATION_ENABLED: "true", FRAME_GENERATION_ALLOW_PRODUCTION: "true",
+      REAL_MEDIA_ENABLED: "true", REAL_MEDIA_ALLOW_PRODUCTION: "true",
+      REAL_MEDIA_PRICE_VERSION: "cny-v1", REAL_MEDIA_MAX_SINGLE_CNY: "1",
+      FRAME_FF_IMAGE_PRICES_CNY: JSON.stringify({ "fixture-image": "0.20" }),
+    });
+    const image = { ...input, model: "fixture-image", feature: "storyboard", vendor: "ff-api-image", imagePriceCny: "0.20" } as const;
+    const chatTransport = vi.fn<typeof fetch>();
+    const imageTransport = vi.fn<RealMediaHttpTransport>(async () => ({
+      status: 403, headers: {}, bytes: Buffer.from(input.apiKey),
+    }));
+    const probe = featureWritingProbe(chatTransport, { env, siteLoginValid: true, imageTransport });
+    await expect(probe({ ...image, kind: "production" })).rejects.toMatchObject({ code: "FEATURE_PROBE_REFUSED" });
+    expect(await probe({ ...image, imagePriceCny: "0.10" })).toMatchObject({ ok: false, outcome: "failed" });
+    expect(imageTransport).not.toHaveBeenCalled();
+    const refused = await probe(image);
+    expect(refused).toMatchObject({ ok: false, outcome: "failed" });
+    imageTransport.mockRejectedValueOnce(new Error(input.apiKey));
+    const unknown = await probe({ ...image, vendor: "ff-api" });
+    expect(unknown).toMatchObject({ ok: false, outcome: "unknown" });
+    expect(JSON.stringify([refused, unknown])).not.toContain(input.apiKey);
+    expect(imageTransport).toHaveBeenCalledTimes(2);
+    expect(chatTransport).not.toHaveBeenCalled();
   });
 });

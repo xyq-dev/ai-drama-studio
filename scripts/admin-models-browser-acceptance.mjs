@@ -1,6 +1,7 @@
 // Real Chrome -> production Next (page proxy) -> Nest site login + admin controller -> encrypted temporary file.
 // This isolated harness never connects to the application DB or a model provider.
 import { checkBailian } from "./admin-bailian-tts-browser.mjs";
+import { checkFfImages } from "./admin-models-image-browser.mjs";
 import { checkFfBindings } from "./admin-models-ff-browser.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -140,7 +141,8 @@ try {
     return { status: response.status, body: await response.json() };
   });
   assert.equal(features.status, 200);
-  assert.deepEqual(features.body.features.map(card => card.feature), ["writing"]);
+  assert.deepEqual(features.body.features.map(card => card.feature), ["writing", "storyboard"]);
+  assert.deepEqual(features.body.features[1].slots.map(slot => slot.vendor).sort(), ["ff-api", "ff-api-image"]);
   assert.deepEqual(features.body.features[0].slots.map(slot => slot.vendor).sort(), ["deepseek", "ff-api"]);
   const vendors = await context.request.get(origin + "/api/v1/admin/models/vendors");
   assert.deepEqual((await vendors.json()).map(item => item.vendor), ["deepseek"]);
@@ -155,6 +157,7 @@ try {
   assert.equal((await page.content()).includes(password), false);
   await checkFfBindings(page, output, evidence);
   await checkBailian(page, output, evidence);
+  await checkFfImages(page, output, evidence);
   await capture(page, "desktop-model-picker");
   await capture(page, "desktop-models-saved");
   await page.reload();
