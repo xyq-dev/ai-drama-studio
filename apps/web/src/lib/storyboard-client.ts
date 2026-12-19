@@ -18,6 +18,9 @@ export function checkFrameQuote(quote: FrameQuote, plan: FramePlan) {
     || new Set(quote.items.map(row => row.targetId)).size !== quote.count
     || quote.items.some(item => !plan.targetIds.includes(item.targetId) || !price.test(item.price)
       || units(item.price) <= 0n || !Number.isInteger(item.referenceCount) || item.referenceCount < 0)
+    || (quote.provider === "ff-api" && plan.mode !== "vision" && (
+      typeof quote.unitPrice !== "string" || !price.test(quote.unitPrice)
+      || quote.items.some(row => row.referenceCount !== 0 || units(row.price) !== units(quote.unitPrice))))
     || quote.items.reduce((total, item) => total + units(item.price), 0n) !== units(quote.amount))
     throw Error("报价或生成范围无法核对，未提交生成。");
   return quote;

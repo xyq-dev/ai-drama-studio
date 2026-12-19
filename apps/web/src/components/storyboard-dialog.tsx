@@ -66,10 +66,11 @@ function QuoteForm({ targets, controls: { board, assetInfo }, mode, quote, submi
     <div className={css.row}><span>{vision ? "分析对象" : "生成数量"}</span>{vision ? "本镜已采用的首帧" : ids.length + " 张"}</div>
     {!vision && "number" in first && <div className={css.row}><span>画幅</span>9:16</div>}
     {quote && <>
-      <div className={css.row}><span>预计费用及上限</span><strong>{yuan(quote.amount)}</strong></div>
+      {!vision && quote.provider === "ff-api" && <div className={css.row}><span>单张价格</span><strong>{yuan(quote.unitPrice)}/张</strong></div>}
+      <div className={css.row}><span>{!vision && quote.provider === "ff-api" ? "预计费用" : "预计费用及上限"}</span><strong>{yuan(quote.amount)}</strong></div>
       <p className={css.muted}>将把{vision ? "本镜文字和已采用首帧" : quote.provider === "ff-api" ? "画面描述" : "对应的画面描述及参考图"}发送到
         {quote.provider === "ff-api" ? " FF API" : "阿里云百炼（北京）"} · {quote.model}。</p>
-      {!vision && quote.provider === "ff-api" && <p className={css.muted}>仅使用文字生成。图片将从 1024×1536 居中裁切为 9:16，两侧各裁去 80 像素。</p>}
+      {!vision && quote.provider === "ff-api" && <p className={css.muted}>实际费用以 FF API 结算为准。仅使用文字生成，图片从 1024×1536 居中裁切为 9:16。</p>}
     </>}
     <p className={css.note}>{mode === "missing" ? "保留已有的 " + sameScene.filter(s => s.images.length).length + " 张分镜图。"
       : vision ? "将覆盖本镜原视频提示词，不生成视频。" : "新图保留为候选，不自动替换已采用的画面。"}</p>
@@ -199,7 +200,18 @@ export function StoryboardDialog(props: Request) {
   }
   function submit(plan: FramePlan) {
     if (!quote) void dispatch(() => api.quote(plan), "");
-    else void dispatch(() => api.generate(plan, quote), "已收到生成结果，请核对各项状态。", plan.mode === "single" ? plan.targetIds[0] : undefined, true);
+    else void dispatch(async () => {
+      try {
+        return await api.generate(plan, quote);
+      } catch (error) {
+        // This conflict is raised before reservation. Only fetch a new estimate, never retry generation.
+        if (!(error instanceof ApiError) || error.status !== 409 || error.code !== "FRAME_PRICE_CHANGED") throw error;
+        setQuote(undefined);
+        const updated = await api.quote(plan);
+        setError("模型、素材或报价已变化，尚未提交。请核对新报价后再次确认。");
+        return updated;
+      }
+    }, "已收到生成结果，请核对各项状态。", plan.mode === "single" ? plan.targetIds[0] : undefined, true);
   }
   let body: ReactNode;
   if (command.kind === "single" || command.kind === "missing" || command.kind === "vision") {

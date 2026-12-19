@@ -1,4 +1,4 @@
-import { FfApiConnectionService, ffImagePrice } from "./ff-api-connection";
+import { FfApiConnectionService } from "./ff-api-connection";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   CREATOR_SKILL_RELEASES,
@@ -6,8 +6,7 @@ import {
   type CreatorSkillId,
   type SkillRunView,
   isActiveModelChannel, isActiveFeatureChannel, isFfImageChannel,
-  WRITING_MODEL_CHANNELS,
-  writingModelOptions,
+  type FfImageChannel,
   FEATURE_CAPABILITIES,
   FEATURE_KEYS,
   FEATURE_LABELS,
@@ -102,9 +101,8 @@ export interface LegacyFeatureSource {
 }
 
 export interface FeaturePolicy {
-  ffImagePricesCny?: Readonly<Record<string, string>>;
   ffApiWritingStorageReady?: () => Promise<boolean>;
-  probeBlockReason?: (feature: FeatureKey, vendor: string, model?: string) => string | null;
+  probeBlockReason?: (feature: FeatureKey, vendor: string, model?: string, imagePriceCny?: string) => string | null;
   readSkillRuns?: () => Promise<SkillRunView[]>;
   writingAllowlist?: (vendor: string) => Promise<readonly string[] | null>;
   writingCallsRemaining?: () => Promise<number | null>;
@@ -141,6 +139,8 @@ function requireFeatureChannel(feature: FeatureKey, vendor: string): void {
 }
 
 const KEY_CHANGED = "渠道密钥已变更，请重新绑定并验证草稿。";
+const IMAGE_PRICE_MISSING = "未获取到有效的分镜报价，请刷新报价并检查模型权限。";
+const IMAGE_PRICE_CHANGED = "分镜报价已变更，请刷新报价并重新确认。";
 const WRITING_STORAGE_UNAVAILABLE = "编剧存储尚未就绪，请联系运维";
 
 function emptySlot(): FeatureSlotRecord {
@@ -153,7 +153,7 @@ function emptySlot(): FeatureSlotRecord {
 export class FeatureConfigService {
   readonly ffApi: FfApiConnectionService;
   readonly ffApiImage: FfApiConnectionService;
-  private readonly inflight = new Map<string, { revision: number; promise: Promise<FeatureMutationResult> }>();
+  private readonly inflight = new Map<string, { request: FeatureTestRequest; promise: Promise<FeatureMutationResult> }>();
   private readonly productionFlights = new Map<string, Promise<{ ok: boolean; message: string; configVersion: string; vendor: string; model: string; credentialRef: string }>>();
 
   constructor(
@@ -166,8 +166,8 @@ export class FeatureConfigService {
     private readonly homeWorkspaceId: string,
     directoryFetch?: typeof fetch,
   ) {
-    this.ffApi = new FfApiConnectionService(vault, directoryFetch, "ff-api", policy.ffImagePricesCny);
-    this.ffApiImage = new FfApiConnectionService(vault, directoryFetch, "ff-api-image", policy.ffImagePricesCny);
+    this.ffApi = new FfApiConnectionService(vault, directoryFetch, "ff-api");
+    this.ffApiImage = new FfApiConnectionService(vault, directoryFetch, "ff-api-image");
   }
 
   static async open(options: {
@@ -286,7 +286,8 @@ export class FeatureConfigService {
     const key = `${feature}:${body.vendor}`;
     const current = this.inflight.get(key);
     if (current) {
-      if (current.revision !== body.expectedRevision) {
+      if (current.request.expectedRevision !== body.expectedRevision
+        || current.request.imagePriceCny !== body.imagePriceCny || current.request.imagePriceVersion !== body.imagePriceVersion) {
         throw new FeatureConfigError(409, "FEATURE_TEST_STALE", "配置已更新，这次测试没有发出。请重新读取。");
       }
       return current.promise;
@@ -294,13 +295,14 @@ export class FeatureConfigService {
     const promise = this.runTest(feature, body).finally(() => {
       if (this.inflight.get(key)?.promise === promise) this.inflight.delete(key);
     });
-    this.inflight.set(key, { revision: body.expectedRevision, promise });
+    this.inflight.set(key, { request: body, promise });
     return promise;
   }
 
   async enable(feature: FeatureKey, body: FeatureEnableRequest): Promise<FeatureConfigView> {
     requireFeatureChannel(feature, body.vendor);
     const doc = await this.vault.read();
+    if (doc.revision !== body.expectedRevision) throw new FeatureConfigError(409, "ADMIN_CONFIG_CONFLICT", "配置已更新，请重新读取。");
     const slot = doc.features[feature].slots[body.vendor] ?? emptySlot();
     if (!slot.model || !slot.credentialRef || !slot.testedFingerprint || slot.testToken !== body.testToken || slot.draftStatus !== "passed") {
       throw new FeatureConfigError(409, "FEATURE_TEST_REQUIRED", "只能启用刚刚测试通过的这一份草稿。");
@@ -311,7 +313,7 @@ export class FeatureConfigService {
     await this.assertChoice(feature, body.vendor, slot.model, doc);
     await this.assertBoundKey(feature, body.vendor, slot, doc);
     const secret = doc.credentials[slot.credentialRef];
-    await this.assertCanActivate(feature, body.vendor, secret, slot.model);
+    await this.assertCanActivate(feature, body.vendor, secret, slot.model, doc, true);
     const next = await this.vault.update((current) => {
       const fresh = current.features[feature].slots[body.vendor];
       if (!fresh?.model || !fresh.credentialRef || !fresh.testedFingerprint || fresh.testToken !== body.testToken || fresh.draftStatus !== "passed" || fresh.model !== slot.model || fresh.credentialRef !== slot.credentialRef) {
@@ -355,10 +357,7 @@ export class FeatureConfigService {
     if (isFfImageChannel(previous.vendor) && before.credentials[previous.credentialRef] !== await this.vendorSecret(feature, previous.vendor, before)) {
       throw new FeatureConfigError(409, "FEATURE_VENDOR_KEY_CHANGED", KEY_CHANGED);
     }
-    if (feature === "storyboard" && previous.fingerprint !== this.fingerprint(feature, previous.vendor, previous.model, previous.credentialRef)) {
-      throw new FeatureConfigError(409, "FEATURE_TEST_STALE", "生图单价已变更，请重新测试。");
-    }
-    await this.assertCanActivate(feature, previous.vendor, before.credentials[previous.credentialRef], previous.model);
+    await this.assertCanActivate(feature, previous.vendor, before.credentials[previous.credentialRef], previous.model, before, true);
     const next = await this.vault.update((current) => {
       const record = current.features[feature];
       if (!record.previousLive || !isActiveFeatureChannel(feature, record.previousLive.vendor)) {
@@ -379,7 +378,9 @@ export class FeatureConfigService {
       // The legacy direct media slots remain retired. Only this explicit FF binding can reach the frame provider.
       if (!live || !isFfImageChannel(live.vendor)) return null;
       const secret = doc.credentials[live.credentialRef];
-      const blocked = !secret || live.modelUnavailable || live.fingerprint !== this.fingerprint(feature, live.vendor, live.model, live.credentialRef);
+      // Enabled legacy records held an obsolete manual-price fingerprint. Preserve the pinned
+      // model/key, but never its price: the frame provider obtains a new quote before every use.
+      const blocked = !secret || live.modelUnavailable || secret !== await this.vendorSecret(feature, live.vendor, doc);
       return {
         source: "enabled", feature, vendor: live.vendor, model: live.model, configVersion: live.versionId,
         credentialRef: live.credentialRef, secret: blocked ? "" : secret, ...(blocked ? { modelUnavailable: true } : {}),
@@ -567,13 +568,14 @@ export class FeatureConfigService {
     if (!slot.model || !slot.credentialRef) throw new FeatureConfigError(400, "FEATURE_DRAFT_INCOMPLETE", "请先保存草稿，再测试这一份配置。");
     await this.assertChoice(feature, body.vendor, slot.model, before);
     await this.assertBoundKey(feature, body.vendor, slot, before);
-    const blocked = this.policy.probeBlockReason?.(feature, body.vendor, slot.model);
-    if (blocked) throw new FeatureConfigError(503, "FEATURE_PROBE_REFUSED", blocked);
-    const imagePriceCny = feature === "storyboard" ? this.imagePrice(slot.model) : undefined;
-    if (feature === "storyboard" && !imagePriceCny) throw new FeatureConfigError(409, "FEATURE_PROBE_REFUSED", "请先配置所选模型的生图单价。");
     const secret = before.credentials[slot.credentialRef];
     if (!secret) throw new FeatureConfigError(409, "FEATURE_DRAFT_INCOMPLETE", "草稿密钥不可用，没有发起调用。");
     if (slot.draftStatus === "testing") throw new FeatureConfigError(409, "FEATURE_TEST_STALE", "已发起检测，请核对原检测结果。");
+    const imagePriceCny = feature === "storyboard"
+      ? await this.verifyImagePrice(body.vendor, slot.model, secret, before, body)
+      : undefined;
+    const blocked = this.policy.probeBlockReason?.(feature, body.vendor, slot.model, imagePriceCny);
+    if (blocked) throw new FeatureConfigError(feature === "storyboard" ? 409 : 503, "FEATURE_PROBE_REFUSED", blocked);
     const vendorRequestId = `probe_${randomUUID()}`;
     await this.vault.update((current) => {
       const fresh = this.slot(current, feature, body.vendor);
@@ -727,15 +729,32 @@ export class FeatureConfigService {
     }
   }
 
-  private imagePrice(model: string) {
-    return ffImagePrice(this.policy.ffImagePricesCny ?? {}, model);
+  currentImageQuote(vendor: FfImageChannel, apiKey: string, model: string) {
+    if (!isFfImageChannel(vendor)) return Promise.resolve(null);
+    return (vendor === "ff-api-image" ? this.ffApiImage : this.ffApi).currentImageQuote(apiKey, model);
+  }
+
+  private async verifyImagePrice(
+    vendor: string, model: string, secret: string, doc: FeatureVaultDocument, confirmation?: FeatureTestRequest,
+  ) {
+    if (!isFfImageChannel(vendor)) throw new FeatureConfigError(409, "FEATURE_PROBE_REFUSED", IMAGE_PRICE_MISSING);
+    const cached = this.imageOptions(vendor, doc).find((option) => option.id === model)?.pricing;
+    if (cached?.unit !== "image") throw new FeatureConfigError(409, "FEATURE_PROBE_REFUSED", IMAGE_PRICE_MISSING);
+    if (confirmation && (confirmation.imagePriceCny !== cached.unit_price || confirmation.imagePriceVersion !== cached.version)) {
+      throw new FeatureConfigError(409, "FEATURE_IMAGE_PRICE_CHANGED", IMAGE_PRICE_CHANGED);
+    }
+    const latest = await this.currentImageQuote(vendor, secret, model);
+    if (!latest) throw new FeatureConfigError(409, "FEATURE_PROBE_REFUSED", IMAGE_PRICE_MISSING);
+    if (latest.unitPrice !== cached.unit_price || latest.version !== cached.version) {
+      throw new FeatureConfigError(409, "FEATURE_IMAGE_PRICE_CHANGED", IMAGE_PRICE_CHANGED);
+    }
+    return latest.unitPrice;
   }
 
   private fingerprint(feature: FeatureKey, vendor: string, model: string, credentialRef: string) {
-    // A changed per-image quote must be explicitly retested before new jobs can be authorized.
-    const parts = [feature, vendor, model, credentialRef];
-    if (feature === "storyboard") parts.push(this.imagePrice(model) ?? "unpriced");
-    return createHash("sha256").update(parts.join("\n")).digest("hex");
+    // A successful probe verifies the credential's capability. Each paid operation
+    // independently confirms the exact price version, so a rate update needs no new paid probe.
+    return createHash("sha256").update([feature, vendor, model, credentialRef].join("\n")).digest("hex");
   }
 
   private imageOptions(vendor: string, doc: FeatureVaultDocument) {
@@ -881,12 +900,17 @@ export class FeatureConfigService {
     }
   }
 
-  private async assertCanActivate(feature: FeatureKey, vendor: string, secret: string | undefined, model: string): Promise<void> {
+  private async assertCanActivate(
+    feature: FeatureKey, vendor: string, secret: string | undefined, model: string, doc: FeatureVaultDocument, revalidate: boolean,
+  ): Promise<void> {
     requireFeatureChannel(feature, vendor);
     if (!secret) throw new FeatureConfigError(409, "FEATURE_DRAFT_INCOMPLETE", "草稿密钥不可用。");
     if (feature === "storyboard") {
-      const blocked = this.policy.probeBlockReason?.(feature, vendor, model);
-      if (blocked || !this.imagePrice(model)) throw new FeatureConfigError(409, "FEATURE_PROBE_REFUSED", blocked ?? "请先配置生图单价。");
+      const price = revalidate
+        ? await this.verifyImagePrice(vendor, model, secret, doc)
+        : this.imageOptions(vendor, doc).find((option) => option.id === model)?.imagePriceCny;
+      const blocked = this.policy.probeBlockReason?.(feature, vendor, model, price);
+      if (blocked || !price) throw new FeatureConfigError(409, "FEATURE_PROBE_REFUSED", blocked ?? IMAGE_PRICE_MISSING);
     }
     if (feature === "writing" && vendor === "ff-api" && !await this.policy.ffApiWritingStorageReady?.()) {
       throw new FeatureConfigError(503, "FEATURE_WRITING_STORAGE_UNAVAILABLE", WRITING_STORAGE_UNAVAILABLE);
@@ -913,20 +937,27 @@ export class FeatureConfigService {
       }
       : legacyView(!record.live && legacy?.vendor === "deepseek" ? legacy : null);
     if (live && record.live && feature === "storyboard" && (!doc.credentials[record.live.credentialRef]
-      || record.live.fingerprint !== this.fingerprint(feature, record.live.vendor, record.live.model, record.live.credentialRef))) {
+      || doc.credentials[record.live.credentialRef] !== await this.vendorSecret(feature, record.live.vendor, doc))) {
       live.modelUnavailable = true;
     }
     const channels = FEATURE_CAPABILITIES[feature].filter(({ vendor }) => isActiveFeatureChannel(feature, vendor));
     const slots = await Promise.all(channels.map(async (capability) => {
       const writingAllowlist = await this.writingAllowlist(feature, capability.vendor, doc);
       const models = feature === "storyboard" ? this.imageOptions(capability.vendor, doc) : capability.vendor === "ff-api"
-        ? writingModelOptions("ff-api", WRITING_MODEL_CHANNELS["ff-api"].id, writingAllowlist)
+        ? this.ffApi.textOptions(doc.ffApi)
         : capability.models.filter(({ id: model }) => featureChoiceBlock({
           feature, vendor: capability.vendor, model, writingAllowlist,
         }).ok);
       const shared = await this.vendorSecret(feature, capability.vendor, doc);
       const saved = record.slots[capability.vendor] ?? emptySlot();
       const slot = this.slotView({ ...capability, models }, saved, record.live ?? null, Boolean(shared));
+      if (isFfImageChannel(capability.vendor)) {
+        const connection = capability.vendor === "ff-api-image" ? doc.ffApiImage : doc.ffApi;
+        slot.ffRevision = connection?.revision ?? 0;
+        slot.ffStatus = connection?.status ?? "not_synced";
+        slot.ffSyncedAt = connection?.syncedAt ?? null;
+        slot.ffMessage = connection?.message ?? null;
+      }
       slot.probeBlockReason = this.policy.probeBlockReason?.(feature, capability.vendor) ?? null;
       const key = saved.credentialRef ? doc.credentials[saved.credentialRef] : null;
       const pinned = feature === "storyboard" && record.live?.vendor === capability.vendor
@@ -935,19 +966,20 @@ export class FeatureConfigService {
       slot.vendorKeyChanged = Boolean(shared && comparedKey && shared !== comparedKey);
       if (saved.boundVendor && key && shared !== key) {
         slot.draftStatus = "saved";
-        slot.probeBlockReason = KEY_CHANGED;
+        // The storyboard confirmation explicitly rebinds the current channel key.
+        if (feature !== "storyboard") slot.probeBlockReason = KEY_CHANGED;
         slot.testToken = slot.failureMessage = null;
       }
-      if (feature === "storyboard" && saved.model && saved.credentialRef && slot.draftStatus === "passed"
+      if (feature === "storyboard" && !slot.isLive && saved.model && saved.credentialRef && slot.draftStatus === "passed"
         && saved.testedFingerprint !== this.fingerprint(feature, capability.vendor, saved.model, saved.credentialRef)) {
         slot.draftStatus = "saved";
         slot.testToken = null;
         slot.isLive = false;
-        slot.failureMessage = "生图单价已变更，请重新测试。";
+        slot.failureMessage = "生图草稿已变更，请重新测试。";
       }
       if (slot.draftStatus === "passed" && !slot.isLive && saved.model) {
         try {
-          await this.assertCanActivate(feature, capability.vendor, key ?? undefined, saved.model);
+          await this.assertCanActivate(feature, capability.vendor, key ?? undefined, saved.model, doc, false);
         } catch (error) {
           if (!(error instanceof FeatureConfigError)) throw error;
           slot.enableBlockReason = error.message;

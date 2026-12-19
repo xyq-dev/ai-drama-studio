@@ -17,7 +17,7 @@ let HASH = "";
 
 function backend() {
   return {
-    ffApiImage: { view: vi.fn(() => ({})), check: vi.fn(() => ({ status: "listed" })), save: vi.fn(() => ({ keyConfigured: true })), sync: vi.fn(() => ({ status: "listed" })) },
+    ffApiImage: { view: vi.fn(() => ({})), check: vi.fn(() => ({ status: "listed" })), save: vi.fn(() => ({ keyConfigured: true })), sync: vi.fn(() => ({ status: "listed" })), ensureFresh: vi.fn(() => ({ status: "listed" })) },
     ffApi: { check: vi.fn(() => ({ status: "listed" })), view: vi.fn(() => ({})), save: vi.fn(() => ({ keyConfigured: true })), sync: vi.fn(() => ({ status: "listed" })) },
     skills: vi.fn(async () => ({ revision: 0, skills: [] })),
     setSkill: vi.fn(async () => ({ revision: 1, skills: [] })),
@@ -122,7 +122,7 @@ describe("feature config HTTP boundary", () => {
     expect(saved.status).toBe(200);
     expect(saved.headers.get("cache-control")).toContain("no-store");
     expect(JSON.stringify(await saved.json())).not.toContain(SECRET);
-    expect(store.ffApi.save).toHaveBeenCalledExactlyOnceWith(body);
+    expect(store.ffApi.save).toHaveBeenCalledExactlyOnceWith(body, false);
     expect(store.ffApi.sync).not.toHaveBeenCalled();
     auth.syncStaff("staff", { status: "active", permissions: ["probe_models"] });
     expect((await put(body)).status).toBe(403);
@@ -144,12 +144,18 @@ describe("feature config HTTP boundary", () => {
     const send = (url: string, body: object, method = "POST", h = headers) =>
       request(url, { method, headers: h, body: JSON.stringify(body) });
     const check = path + "/check";
+    const refresh = { expectedRevision: 0, ifStale: true };
+    expect((await send(path + "/sync", refresh)).status).toBe(403);
+    expect(store.ffApiImage.ensureFresh).not.toHaveBeenCalled();
     expect((await send(check, input)).status).toBe(403);
     auth.syncStaff("staff", { status: "active", permissions: ["probe_models"] });
     expect((await send(check, input)).status).toBe(403);
     expect((await send(path, input, "PUT")).status).toBe(403);
     expect((await send(path + "/sync", { expectedRevision: 0 })).status).toBe(200);
     expect(store.ffApiImage.sync).toHaveBeenCalledExactlyOnceWith(0);
+    expect((await send(path + "/sync", refresh, "POST", { ...headers, "x-csrf-token": "" })).status).toBe(403);
+    expect((await send(path + "/sync", refresh)).status).toBe(200);
+    expect(store.ffApiImage.ensureFresh).toHaveBeenCalledExactlyOnceWith(0);
     auth.syncStaff("staff", { status: "active", permissions: ["maintain_model_keys", "probe_models"] });
     expect((await send(check, input, "POST", { ...headers, "x-csrf-token": "" })).status).toBe(403);
     expect((await send(check, { ...input, baseUrl: ORIGIN })).status).toBe(400);
@@ -160,15 +166,22 @@ describe("feature config HTTP boundary", () => {
     expect(store.ffApiImage.check).toHaveBeenCalledExactlyOnceWith(input);
     expect(store.ffApiImage.save).not.toHaveBeenCalled();
     expect((await send(path, { ...input, requireCheck: true }, "PUT")).status).toBe(200);
-    expect(store.ffApiImage.save).toHaveBeenCalledOnce();
+    expect(store.ffApiImage.save).toHaveBeenCalledExactlyOnceWith({ ...input, requireCheck: true });
     expect(store.ffApi.check).not.toHaveBeenCalled();
     const body = { vendor: "ff-api-image", expectedRevision: 0 };
     const feature = "/admin/features/storyboard";
     expect((await send(feature + "/draft", { ...input, ...body, model: "demo" }, "PUT")).status).toBe(400);
     expect((await send(feature + "/draft", { ...body, model: "demo", secretAction: "bind_vendor" }, "PUT")).status).toBe(200);
     expect((await send(feature + "/test", body)).status).toBe(400);
-    expect((await send(feature + "/test", { ...body, confirmCost: true })).status).toBe(200);
-    expect(store.testDraft).toHaveBeenCalledExactlyOnceWith("storyboard", { ...body, confirmCost: true });
+    const confirmed = { ...body, confirmCost: true, imagePriceCny: "1.5", imagePriceVersion: 4 };
+    for (const invalid of [
+      { ...body, confirmCost: true }, { ...confirmed, imagePriceCny: "0.00" },
+      { ...confirmed, imagePriceVersion: -1 }, { ...confirmed, imagePriceVersion: undefined },
+      { ...confirmed, imagePriceCny: 1.5 },
+    ]) expect((await send(feature + "/test", invalid)).status).toBe(400);
+    expect((await send("/admin/features/writing/test", { ...confirmed, vendor: "ff-api" })).status).toBe(400);
+    expect((await send(feature + "/test", confirmed)).status).toBe(200);
+    expect(store.testDraft).toHaveBeenCalledExactlyOnceWith("storyboard", confirmed);
     expect((await send(feature + "/enable", { ...body, testToken: "tt_test_token_123456" })).status).toBe(403);
   });
 

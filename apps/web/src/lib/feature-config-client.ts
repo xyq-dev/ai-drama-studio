@@ -24,6 +24,7 @@ const CODE_COPY: Record<string, string> = {
   FEATURE_MODEL_NOT_APPROVED: "该模型不在获准列表中，已阻止这次操作。",
   FEATURE_BUDGET_BLOCKED: "今日写作调用次数已用完，已阻止测试和启用。",
   FEATURE_TEST_REQUIRED: "只能启用刚刚测试通过的这一份草稿。",
+  FEATURE_IMAGE_PRICE_CHANGED: "报价已变化，请刷新报价后重新确认。",
   FEATURE_TEST_STALE: "草稿已经变化，请重新测试。这次没有启用。",
   FEATURE_TEST_UNCONFIRMED: "还没有确认测试费用，没有发起调用。",
   FEATURE_DRAFT_INCOMPLETE: "请先保存草稿，再测试这一份配置。",

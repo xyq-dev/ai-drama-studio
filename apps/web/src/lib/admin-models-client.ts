@@ -1,4 +1,4 @@
-import { FF_API_BASE_URL, WRITING_MODEL_CHANNELS, ffApiModelIdSchema } from "@ai-drama/contracts";
+import { FF_API_BASE_URL, FF_API_CATALOG_TTL_MS, WRITING_MODEL_CHANNELS, ffApiModelIdSchema } from "@ai-drama/contracts";
 import type {
   FfImageChannel,
   FfApiConnectionView,
@@ -11,6 +11,12 @@ import type {
 import { withSession } from "./site-session";
 
 export type Gateway = FfImageChannel;
+
+export function needsCatalogRefresh(syncedAt: string | null | undefined, models: FfApiConnectionView["models"]) {
+  const age = Date.now() - Date.parse(syncedAt ?? "");
+  return !Number.isFinite(age) || age < 0 || age >= FF_API_CATALOG_TTL_MS
+    || (models.length > 0 && !models.some(row => row.pricing));
+}
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -114,8 +120,10 @@ export function createAdminModelsClient(fetchImpl?: FetchLike) {
       }).then((view) => ffView(view, true)),
     saveFfApi: (update: FfApiConnectionSave, channel: Gateway = "ff-api") =>
       request<FfApiConnectionView>(`/models/${channel}`, "PUT", update).then(ffView),
-    syncFfApi: (expectedRevision: number, channel: Gateway = "ff-api") =>
-      request<FfApiConnectionView>(`/models/${channel}/sync`, "POST", { expectedRevision }).then(ffView),
+    syncFfApi: (expectedRevision: number, channel: Gateway = "ff-api", ifStale = false) =>
+      request<FfApiConnectionView>(`/models/${channel}/sync`, "POST", {
+        expectedRevision, ...(ifStale && { ifStale: true }),
+      }).then(ffView),
     deepseek: () => request<AdminVendorView>("/models/vendors/deepseek", "GET").then(deepseekView),
     saveDeepseek: (update: AdminVendorSave) =>
       request<AdminVendorView>("/models/vendors/deepseek", "PUT", update).then(deepseekView),

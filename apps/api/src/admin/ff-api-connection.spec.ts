@@ -7,7 +7,7 @@ import { FeatureConfigVault } from "./feature-config-vault";
 import { FeatureUsageStore } from "./feature-usage-store";
 import { FeatureConfigService } from "./feature-config.service";
 import { featureWritingProbe } from "./feature-writing-probe";
-import { FF_API_WRITING_ADAPTER, type FeatureConfigView } from "@ai-drama/contracts";
+import { FF_API_CATALOG_TTL_MS, FF_API_WRITING_ADAPTER, type FeatureConfigView } from "@ai-drama/contracts";
 import { createFetchTransport, InMemoryTitleWritingStore, TitleWritingEngine, titleWritingProviderConfigs } from "@ai-drama/providers";
 import { fixtureConcept, fixtureEpisode, fixtureOutline, fixtureStepOf } from "@ai-drama/providers/title-writing-fixtures";
 import { TitleWritingService } from "../studio/title-writing.service";
@@ -35,8 +35,9 @@ async function setup(ready = true) {
   const path = join(dir, "feature-config.enc");
   const masterKey = randomBytes(32);
   const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (url) => String(url).endsWith("/models") ? list() : reply());
+  const openVault = () => FeatureConfigVault.open({ path, masterKey });
   const reopen = async () => FeatureConfigService.open({
-    vault: await FeatureConfigVault.open({ path, masterKey }), usage: new FeatureUsageStore(join(dir, "usage.json")),
+    vault: await openVault(), usage: new FeatureUsageStore(join(dir, "usage.json")),
     directoryFetch: fetchImpl, probe: featureWritingProbe(fetchImpl),
     policy: { ffApiWritingStorageReady: async () => ready },
   });
@@ -50,16 +51,119 @@ async function setup(ready = true) {
   const test = (view: FeatureConfigView) => service.testDraft("writing", { vendor, expectedRevision: view.revision, confirmCost: true });
   const enable = (view: FeatureConfigView, token = slot(view).testToken!) =>
     service.enable("writing", { vendor, expectedRevision: view.revision, testToken: token });
-  return { service, api, path, save, sync, draft, test, enable, fetchImpl, reopen };
+  return { service, api, path, save, sync, draft, test, enable, fetchImpl, reopen, openVault };
 }
-afterEach(async () => { vi.unstubAllGlobals(); await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
+afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
+
+describe("FF API pricing", () => {
+  const image = {
+    id: "test/portrait", api_type: "image", endpoint: "/v1/images/generations",
+    billing_unit: "image", size: "1024x1536", quality: "max", output_format: "png",
+  };
+  const pricing = { unit: "image", currency: "CNY", unit_price: "1.5", version: 4 };
+  const tokenPricing = {
+    unit: "million_tokens", currency: "CNY", version: 3, time_policy: "beijing_half_v1", time_band: "off_peak",
+    rates: { input: "0.0005", output: "5.0005", cache_read: "0", cache_write: "0.063" },
+  };
+  const priced = (price = pricing) => Response.json({ data: [{ ...image, pricing: price }] });
+
+  it("refreshes a recent pre-pricing record on first use and never falls back on sync failure", async () => {
+    const { api, openVault, fetchImpl } = await setup();
+    const vault = await openVault();
+    await vault.update((doc) => {
+      doc.ffApi = {
+        revision: 1, status: "listed", models: [], imageModels: [image.id], syncedAt: new Date().toISOString(), apiKey: KEY, message: null,
+      };
+    }, 0);
+    fetchImpl.mockImplementationOnce(async () => priced());
+    expect((await api.ensureFresh(1)).models[0]?.imagePriceCny).toBe("1.5");
+    fetchImpl.mockImplementationOnce(async () => Response.json({}, { status: 504 }));
+    expect(await api.sync(2)).toMatchObject({ status: "unknown", models: [], syncedAt: null });
+    expect((await vault.read()).ffApi?.pricing).toBeUndefined();
+    fetchImpl.mockImplementationOnce(async () => Response.json({ data: [
+      { ...image, pricing, size: "1024x1024" }, { ...image, pricing: { ...pricing, version: 7 } },
+    ] }));
+    expect((await api.sync(3)).models[0]?.pricing?.version).toBe(7);
+    fetchImpl.mockImplementationOnce(async () => Response.json({ data: [{ ...image, pricing }, { ...image, pricing }] }));
+    expect(await api.currentImageQuote(KEY, image.id)).toBeNull();
+  });
+
+  it("automatically syncs exact per-model prices, preserving effective token rates and stripping private details", async () => {
+    const { save, api, fetchImpl, reopen, service } = await setup();
+    fetchImpl.mockImplementationOnce(async () => Response.json({ data: [
+      { id: model, pricing: { ...tokenPricing, upstream_cost: NEXT } },
+      { ...image, pricing: { ...pricing, route: NEXT } },
+      { ...image, id: "no-price" },
+      { ...image, id: "alternate", pricing: { ...pricing, unit_price: "0.00000001", version: 9 } },
+      { ...image, id: "wrong-size", pricing, size: "1024x1024" }, { id: "missing-specs", pricing },
+    ] }));
+    const saved = await save();
+    expect(saved.syncedAt).toBeTruthy();
+    expect(saved.models).toMatchObject([
+      { id: model, pricing: tokenPricing, syncedAt: saved.syncedAt },
+      { id: image.id, pricing, imagePriceCny: "1.5", syncedAt: saved.syncedAt },
+      { id: "no-price", capability: "image" },
+      { id: "alternate", imagePriceCny: "0.00000001", pricing: { version: 9 } },
+    ]);
+    expect(saved.models[2]).not.toHaveProperty("imagePriceCny");
+    expect(JSON.stringify(saved)).not.toContain(NEXT);
+    expect(slot(await service.view()).models[0]?.pricing).toEqual(tokenPricing);
+    expect(await (await reopen()).ffApi.ensureFresh()).toEqual(saved);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await expect(api.ensureFresh(0)).rejects.toMatchObject({ status: 409 });
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse(saved.syncedAt!) + FF_API_CATALOG_TTL_MS);
+    fetchImpl.mockImplementationOnce(async () => priced({ ...pricing, unit_price: "0.003", version: 8 }));
+    expect((await api.ensureFresh(1)).models[0]).toMatchObject({ imagePriceCny: "0.003", pricing: { version: 8 } });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { currency: "USD" }, { unit: "token" }, { version: 0 }, { version: 2.5 }, { version: Number.MAX_SAFE_INTEGER + 1 },
+    { unit_price: 1.5 }, { unit_price: "0.00" }, { unit_price: "-1" }, { unit_price: "1e-3" }, { unit_price: "0.000000001" },
+  ])("drops invalid prices without charging or reusing a cached price (#%#)", async (override) => {
+    const { api, fetchImpl, save } = await setup();
+    fetchImpl.mockImplementationOnce(async () => priced());
+    await save();
+    fetchImpl.mockImplementation(async () => Response.json({ data: [{ ...image, pricing: { ...pricing, ...override } }] }));
+    expect(await api.currentImageQuote(KEY, image.id)).toBeNull();
+    expect((await api.sync(1)).models).toEqual([{ id: image.id, label: image.id, capability: "image" }]);
+    expect(fetchImpl.mock.calls.every(([, req]) => req?.method === "GET")).toBe(true);
+  });
+
+  it("never spends against the display cache, coalesces overlapping reads and discards a late price after rotation", async () => {
+    const { api, save, service, fetchImpl } = await setup();
+    fetchImpl.mockImplementation(async () => priced());
+    const saved = await save();
+    const quote = () => api.currentImageQuote(KEY, image.id);
+    fetchImpl.mockImplementationOnce(async () => priced({ ...pricing, version: 5 }));
+    expect(await Promise.all([quote(), quote()])).toEqual(Array(2).fill({ unitPrice: "1.5", version: 5 }));
+    expect(await api.view()).toEqual(saved);
+    expect(await service.ffApiImage.currentImageQuote(KEY, image.id)).toBeNull();
+    expect(await api.currentImageQuote(NEXT, image.id)).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    fetchImpl.mockImplementationOnce(async () => { throw new DOMException(KEY, "TimeoutError"); });
+    expect(await quote()).toBeNull();
+    const started = wait<void>(), finish = wait<Response>();
+    fetchImpl.mockImplementationOnce(() => { started.resolve(); return finish.promise; });
+    const result = quote();
+    await started.promise;
+    fetchImpl.mockImplementationOnce(async () => Response.json({}, { status: 401 }));
+    const changed = await save(NEXT, 1);
+    finish.resolve(priced());
+    expect(await result).toBeNull();
+    expect(await quote()).toBeNull();
+    expect(changed).toMatchObject({ status: "failed", models: [], syncedAt: null });
+    expect(await api.ensureFresh()).toEqual(changed);
+    expect(fetchImpl).toHaveBeenCalledTimes(5);
+  });
+});
 
 describe("FF API channel", () => {
-  it("saves once, explicitly syncs a masked directory, and restores the same catalog after restart", async () => {
-    const { service, api, path, save, draft, fetchImpl, reopen } = await setup();
+  it("saves without a GET for a key maintainer without probe rights, then syncs and restores after restart", async () => {
+    const { service, api, path, draft, fetchImpl, reopen } = await setup();
     expect(await api.view()).toMatchObject({ keyConfigured: false, status: "not_synced", revision: 0, models: [] });
     await expect(api.sync(0)).rejects.toMatchObject({ status: 400 });
-    const connection = await save();
+    const connection = await api.save({ secretAction: "replace", apiKey: KEY, expectedRevision: 0 }, false);
     expect(connection).toMatchObject({ status: "not_synced", revision: 1, keyConfigured: true });
     await expect(draft()).rejects.toMatchObject({ code: "FEATURE_MODEL_NOT_APPROVED" });
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -88,9 +192,8 @@ describe("FF API channel", () => {
   });
 
   it("pins the model and credential, refuses unconfirmed cost, and verifies only once before activation", async () => {
-    const { service, save, sync, draft, test, enable, fetchImpl } = await setup();
+    const { service, save, draft, test, enable, fetchImpl } = await setup();
     await save();
-    await sync();
     const saved = await draft();
     await expect(service.testDraft("writing", { vendor, expectedRevision: saved.revision, confirmCost: false as never }))
       .rejects.toMatchObject({ code: "FEATURE_TEST_UNCONFIRMED" });
@@ -110,19 +213,18 @@ describe("FF API channel", () => {
       feature: "writing", workspaceId: "test", taskId: "task", projectId: "project", episodeId: null,
       versionId: binding!.configVersion, credentialRef: binding!.credentialRef, vendor, model,
     });
-    await save(NEXT, 2);
+    await save(NEXT, 1);
     const replaced = await service.view();
-    expect(slot(replaced)).toMatchObject({ model, models: [], keyConfigured: false, testToken: null });
+    expect(slot(replaced)).toMatchObject({ model, models: [{ id: model }], keyConfigured: false, testToken: null });
     await expect(enable(replaced, slot(result.view).testToken!)).rejects.toMatchObject({ code: "FEATURE_TEST_REQUIRED" });
     expect(await service.readBinding("writing")).toEqual(binding);
     expect(await service.credentialForTask("writing", "test", "task")).toMatchObject({ apiKey: KEY, vendor, model });
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
   it("withholds activation when the database cannot store an FF writing run", async () => {
-    const { service, save, sync, draft, test, enable, fetchImpl } = await setup(false);
+    const { service, save, draft, test, enable, fetchImpl } = await setup(false);
     await save();
-    await sync();
     const { view } = await test(await draft());
     expect(slot(view)).toMatchObject({ draftStatus: "passed", enableBlockReason: "编剧存储尚未就绪，请联系运维" });
     await expect(enable(view)).rejects.toMatchObject({ status: 503, code: "FEATURE_WRITING_STORAGE_UNAVAILABLE" });
@@ -146,14 +248,14 @@ describe("FF API channel", () => {
     expect(result).toMatchObject({ status, models: [], syncedAt: null });
     expect(JSON.stringify(result)).not.toContain(KEY);
     expect(slot(await service.view()).models).toHaveLength(0);
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
   it("a late response cannot publish an old key’s catalog", async () => {
     const { save, api, fetchImpl } = await setup();
     const started = wait<void>(), finish = wait<Response>();
-    fetchImpl.mockImplementationOnce(() => { started.resolve(); return finish.promise; });
     await save();
+    fetchImpl.mockImplementationOnce(() => { started.resolve(); return finish.promise; });
     const request = api.sync(1);
     await started.promise;
     const changed = await save(NEXT, 1);
@@ -164,7 +266,7 @@ describe("FF API channel", () => {
 
   it("withdraws the receipt if the model disappears, preserving its exact ID", async () => {
     const { save, sync, draft, test, service, enable, fetchImpl } = await setup();
-    await save(); await sync();
+    await save();
     const { view } = await test(await draft());
     fetchImpl.mockImplementationOnce(async () => list([]));
     expect(await sync()).toMatchObject({ status: "listed", models: [] });
@@ -196,17 +298,20 @@ describe("FF API channel", () => {
     expect(await service.readBinding("writing")).toEqual(original);
   });
 
-  it.each([true, false])("rechecks a late probe after key rotation (%s) or unchanged sync", async (rotate) => {
+  it.each(["rotate", "unchanged", "timeout"])("rechecks a late probe after a directory update (%s)", async (change) => {
     const { save, api, sync, draft, test, fetchImpl, service } = await setup();
     await save(); await sync();
     const started = wait<void>(), finish = wait<Response>();
     fetchImpl.mockImplementationOnce(() => { started.resolve(); return finish.promise; });
     const running = test(await draft());
     await started.promise;
-    if (rotate) await api.save({ secretAction: "clear", expectedRevision: 2 });
-    else await sync();
+    if (change === "rotate") await api.save({ secretAction: "clear", expectedRevision: 2 });
+    else {
+      if (change === "timeout") fetchImpl.mockImplementationOnce(async () => Response.json({}, { status: 504 }));
+      await sync();
+    }
     finish.resolve(reply());
-    if (rotate) {
+    if (change === "rotate") {
       await expect(running).rejects.toMatchObject({ code: "FEATURE_TEST_STALE" });
       expect(slot(await service.view())).toMatchObject({ testToken: null, keyConfigured: false });
     } else {
@@ -221,8 +326,8 @@ describe("FF API channel", () => {
     [() => Response.json({ error: KEY }, { status: 401 }), "failed"],
     [() => Response.json({ error: KEY }, { status: 408 }), "unknown"],
   ] as const)("a bad or timed-out writing reply cannot activate (#%#)", async (reply, status) => {
-    const { save, sync, draft, test, fetchImpl } = await setup();
-    await save(); await sync();
+    const { save, draft, test, fetchImpl } = await setup();
+    await save();
     fetchImpl.mockImplementationOnce(async () => reply());
     const outcome = await test(await draft());
     expect(slot(outcome.view)).toMatchObject({ draftStatus: status, testToken: null });
@@ -240,7 +345,6 @@ it("writes one episode with the activated FF API model and keeps its key pinned 
   const config = await setup();
   const publish = async (apiKey: string) => {
     await config.save(apiKey, (await config.api.view()).revision);
-    await config.sync();
     await config.enable((await config.test(await config.draft())).view);
   };
   await publish(KEY);

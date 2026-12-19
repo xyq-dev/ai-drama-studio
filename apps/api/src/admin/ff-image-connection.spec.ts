@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,13 +35,14 @@ async function setup() {
   dirs.push(dir);
   await chmod(dir, 0o700);
   const path = join(dir, "feature-config.enc"), masterKey = randomBytes(32);
-  const prices: Record<string, string> = { [image.id]: "0.15000009" };
-  const fetchMock = vi.fn<typeof fetch>(async () => Response.json({ data: directory }));
+  const pricing = { currency: "CNY", unit: "image", unit_price: "1.5", version: 4 };
+  const fetchMock = vi.fn<typeof fetch>(async () => Response.json({
+    data: directory.map((row) => row.id === image.id ? { ...row, pricing } : row),
+  }));
   const probe = vi.fn<FeatureProbe>(async () => ({ ok: true }));
   const usage = new FeatureUsageStore(join(dir, "usage.json"));
   const reopen = async () => FeatureConfigService.open({
     vault: await FeatureConfigVault.open({ path, masterKey }), usage, directoryFetch: fetchMock, probe,
-    policy: { ffImagePricesCny: prices },
   });
   const service = await reopen();
   const saveImage = async (secret = imageKey, revision = 0) => {
@@ -52,11 +53,18 @@ async function setup() {
   const draft = async (vendor: FfImageChannel = privateChannel, model = image.id) => service.saveDraft("storyboard", {
     vendor, model, expectedRevision: (await service.view()).revision, secretAction: "bind_vendor",
   });
-  const test = (view: FeatureConfigView, vendor: FfImageChannel = privateChannel) =>
-    service.testDraft("storyboard", { vendor, expectedRevision: view.revision, confirmCost: true });
+  const test = (view: FeatureConfigView, vendor: FfImageChannel = privateChannel) => {
+    const saved = slot(view, vendor);
+    const quote = saved.models.find((entry) => entry.id === saved.model)?.pricing;
+    return service.testDraft("storyboard", {
+      vendor, expectedRevision: view.revision, confirmCost: true,
+      ...(quote?.unit === "image" && { imagePriceCny: quote.unit_price, imagePriceVersion: quote.version }),
+    });
+  };
   const enable = (view: FeatureConfigView, vendor: FfImageChannel = privateChannel) =>
     service.enable("storyboard", { vendor, expectedRevision: view.revision, testToken: slot(view, vendor).testToken! });
-  return { service, probe, fetchMock, usage, prices, path, saveImage, draft, test, enable, reopen };
+  return { service, probe, fetchMock, usage, pricing, path, saveImage, draft, test, enable, reopen,
+    vault: await FeatureConfigVault.open({ path, masterKey }) };
 }
 
 describe("FF API image feature configuration", () => {
@@ -66,7 +74,7 @@ describe("FF API image feature configuration", () => {
     await expect(channel.save(input())).rejects.toMatchObject({ status: 409 });
     const checked = await channel.check(input());
     expect(checked).toMatchObject({ status: "listed", models: [
-      { id: image.id, capability: "image", imagePriceCny: "0.15000009" }, { id: "no-price", capability: "image" },
+      { id: image.id, capability: "image", imagePriceCny: "1.5" }, { id: "no-price", capability: "image" },
     ] });
     expect(await channel.view()).toMatchObject({ keyConfigured: false, status: "not_synced" });
     await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
@@ -132,30 +140,95 @@ describe("FF API image feature configuration", () => {
     expect(output).not.toContain(imageKey);
   });
 
-  it("revokes a withdrawn same-key model and a changed price without touching other keys or resubmitting", async () => {
-    const { service, prices, fetchMock, probe, saveImage, draft, test, enable } = await setup();
+  it("refuses stale, changed or missing probe quotes before writing a test receipt or sending a paid request", async () => {
+    const { service, pricing, fetchMock, probe, saveImage, draft, test, usage } = await setup();
+    await saveImage();
+    const saved = await draft();
+    expect(slot(saved)).toMatchObject({ ffRevision: 1, ffStatus: "listed", ffSyncedAt: expect.any(String) });
+    const body = { vendor: privateChannel, expectedRevision: saved.revision, confirmCost: true as const };
+    for (const mismatch of [{}, { imagePriceCny: "0.2", imagePriceVersion: 4 }, { imagePriceCny: "1.5", imagePriceVersion: 3 }]) {
+      await expect(service.testDraft("storyboard", { ...body, ...mismatch })).rejects.toMatchObject({ code: "FEATURE_IMAGE_PRICE_CHANGED" });
+    }
+    pricing.version++;
+    await expect(test(saved)).rejects.toMatchObject({ code: "FEATURE_IMAGE_PRICE_CHANGED" });
+    pricing.version--;
+    pricing.unit_price = "2";
+    await expect(test(saved)).rejects.toMatchObject({ code: "FEATURE_IMAGE_PRICE_CHANGED" });
+    fetchMock.mockResolvedValueOnce(Response.json({ data: [image] }));
+    await expect(test(saved)).rejects.toMatchObject({ code: "FEATURE_PROBE_REFUSED" });
+    fetchMock.mockRejectedValueOnce(new Error("timeout"));
+    await expect(test(saved)).rejects.toMatchObject({ code: "FEATURE_PROBE_REFUSED" });
+    expect(await service.view()).toEqual(saved);
+    expect((await usage.read()).records).toHaveLength(0);
+    expect(probe).not.toHaveBeenCalled();
+    await service.ffApiImage.sync(1);
+    await test(await service.view());
+    expect(probe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ imagePriceCny: "2", model: image.id }));
+  });
+
+  it("revalidates before enable and keeps an enabled model through repricing without a new paid probe", async () => {
+    const { service, pricing, fetchMock, probe, saveImage, draft, test, enable } = await setup();
     await saveImage();
     const tested = await test(await draft());
-    prices[image.id] = "0.25";
-    await expect(enable(tested.view)).rejects.toMatchObject({ code: "FEATURE_TEST_STALE" });
-    expect(slot(await service.view()).testToken).toBeNull();
-    const fresh = await test(await draft());
-    await enable(fresh.view);
-    prices[image.id] = "0.30";
-    expect(await service.readBinding("storyboard")).toMatchObject({ secret: "", modelUnavailable: true });
-    prices[image.id] = "0.25";
+    pricing.unit_price = "0.25";
+    await expect(enable(tested.view)).rejects.toMatchObject({ code: "FEATURE_IMAGE_PRICE_CHANGED" });
+    expect(await service.readBinding("storyboard")).toBeNull();
+    await service.ffApiImage.sync(1);
+    await enable(await service.view());
+    pricing.version++;
+    pricing.unit_price = "0.3";
+    await service.ffApiImage.sync(2);
+    expect(slot(await service.view())).toMatchObject({ isLive: true, draftStatus: "passed" });
     const pinned = await service.readBinding("storyboard");
     expect(pinned).toMatchObject({ secret: imageKey });
     fetchMock.mockImplementationOnce(async () => Response.json({ data: [] }));
-    await service.ffApiImage.sync(1);
+    await service.ffApiImage.sync(3);
     expect(slot(await service.view()).testToken).toBeNull();
     expect(await service.readBinding("storyboard")).toMatchObject({ secret: "", modelUnavailable: true });
-    await service.ffApiImage.sync(2);
+    await service.ffApiImage.sync(4);
     expect(await service.readBinding("storyboard")).toEqual(pinned);
-    await saveImage(nextKey, 3);
-    expect(await service.readBinding("storyboard")).toEqual(pinned);
+    await saveImage(nextKey, 5);
+    expect(await service.readBinding("storyboard")).toMatchObject({ secret: "", modelUnavailable: true });
     expect(slot(await service.view())).toMatchObject({ keyConfigured: false, vendorKeyChanged: true, testToken: null });
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks the previous channel's current price before rollback without sending another paid probe", async () => {
+    const { service, pricing, probe, saveImage, draft, test, enable } = await setup();
+    await saveImage();
+    await enable((await test(await draft())).view);
+    await service.ffApi.save(input(sharedKey));
+    const active = await enable((await test(await draft(shared), shared)).view, shared);
+    pricing.version++;
+    await expect(service.rollback("storyboard", { expectedRevision: active.revision }))
+      .rejects.toMatchObject({ code: "FEATURE_IMAGE_PRICE_CHANGED" });
+    expect(await service.readBinding("storyboard")).toMatchObject({ vendor: shared, secret: sharedKey });
+    await service.ffApiImage.sync(1);
+    await service.rollback("storyboard", { expectedRevision: (await service.view()).revision });
+    expect(await service.readBinding("storyboard")).toMatchObject({ vendor: privateChannel, secret: imageKey });
     expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps an existing encrypted binding but discards the price implicit in its pre-sync fingerprint", async () => {
+    const { saveImage, draft, test, enable, reopen, vault, pricing, probe } = await setup();
+    await saveImage();
+    const active = await enable((await test(await draft())).view);
+    await vault.update(doc => {
+      const live = doc.features.storyboard.live!;
+      const old = createHash("sha256").update(["storyboard", live.vendor, live.model, live.credentialRef, "0.01"].join("\n")).digest("hex");
+      live.fingerprint = old;
+      doc.features.storyboard.slots[privateChannel]!.testedFingerprint = old;
+      delete doc.ffApiImage!.pricing;
+    }, active.revision);
+    const restored = await reopen();
+    expect(slot(await restored.view()).models[0]).not.toHaveProperty("imagePriceCny");
+    expect(await restored.readBinding("storyboard")).toMatchObject({ model: image.id, secret: imageKey });
+    expect(await restored.currentImageQuote(privateChannel, imageKey, image.id)).toEqual({
+      unitPrice: pricing.unit_price, version: pricing.version,
+    });
+    await restored.ffApiImage.ensureFresh(1);
+    expect(slot(await restored.view())).toMatchObject({ isLive: true, draftStatus: "passed", ffRevision: 2 });
+    expect(probe).toHaveBeenCalledOnce();
   });
 
   it("rejects a late image receipt when its key is rotated during a paid probe", async () => {

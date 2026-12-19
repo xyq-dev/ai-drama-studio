@@ -37,10 +37,10 @@ export async function verifyFrameBoard(pool: DatabasePool) {
   const primary = await make("blue"), proof = await make("white"), picture = await make("orange");
   const objects = new Map<string, Uint8Array>();
   const casting = new CastingService(pool, workspaceId), membership = new PostgresMembershipStore(pool);
-  let calls = 0, modelVersion = "v1", ff = false;
+  let calls = 0, quotes = 0, modelVersion = "v1", ff = false;
   let failure: "rejected" | "unknown" | "source" | null = null;
   const provider: FrameProvider = {
-    async quote(_kind, references) { return { price: references ? "0.30" : "0.20", model: "offline", version: modelVersion,
+    async quote(_kind, references) { quotes++; return { price: ff ? "1.5" : references ? "0.30" : "0.20", model: "offline", version: modelVersion,
       provider: ff ? "ff-api" : "dashscope-media" }; },
     async image(_prompt, references, _key, _version, authorize) {
       if (failure === "source") {
@@ -77,6 +77,20 @@ export async function verifyFrameBoard(pool: DatabasePool) {
       ] });
     await membership.grant(workspaceId, { accountId: owner, planId: plan.id,
       reason: "fixture", grantedBy: null, startsAt: new Date(Date.now() - 1000), endsAt: new Date(Date.now() + 300000) });
+    // A changed price version with the same amount must not reserve any membership credit.
+    ff = true;
+    const initialBatch = { ...one, mode: "missing", targetIds: board.shots.map(s => s.id) };
+    const initialQuote = await service.quote(scope, initialBatch);
+    expect(initialQuote).toMatchObject({ amount: "9.00000000", unitPrice: "1.5", count: 6 });
+    expect(quotes).toBe(1);
+    modelVersion = "v2";
+    await expect(service.generate(scope, { ...initialBatch, quoteHash: initialQuote.hash, confirmed: true }, randomUUID()))
+      .rejects.toMatchObject({ code: "FRAME_PRICE_CHANGED" });
+    expect(quotes).toBe(2);
+    expect(calls).toBe(0);
+    expect((await membership.balances(workspaceId, owner)).image).toBe(8);
+    ff = false;
+    modelVersion = "v1";
     const original = await service.quote(scope, one);
     const main = await casting.upload("photo", "image/png", primary), permit = await casting.upload("proof", "image/png", proof);
     const { grantId } = await casting.submit(projectId, { name: "Private actor", explicitConsent: true,

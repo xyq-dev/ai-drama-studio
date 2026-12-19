@@ -96,7 +96,8 @@ export class FeatureConfigController {
       if (action === "save") {
         const input = ffApiConnectionSaveSchema.safeParse(body);
         if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
-        const view = await connection.save(input.data);
+        const maySync = sessionAllowsStaffPermission({ ...session, required: "probe_models" });
+        const view = maySync ? await connection.save(input.data) : await connection.save(input.data, false);
         await noteOperation({ ...audit, action: input.data.secretAction === "replace" ? "保存渠道密钥" : "清除渠道密钥",
           result: "success" });
         return view;
@@ -109,7 +110,11 @@ export class FeatureConfigController {
       } else {
         const input = ffApiSyncSchema.safeParse(body);
         if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
-        result = await connection.sync(input.data.expectedRevision);
+        result = input.data.ifStale
+          ? await connection.ensureFresh(input.data.expectedRevision)
+          : await connection.sync(input.data.expectedRevision);
+        // A cache hit did not read the provider or change the catalog.
+        if (input.data.ifStale && result.revision === input.data.expectedRevision) return result;
       }
       await noteOperation({ ...audit, action: action === "check" ? "检测候选密钥" : "同步模型目录",
         result: result.status === "listed" ? "success" : "failed", detail: result.message ?? undefined });
@@ -205,7 +210,11 @@ export class FeatureConfigController {
       authorizeJsonWrite(auth, headers);
       const input = featureTestRequestSchema.safeParse(body);
       const key = this.feature(feature);
-      if (!input.success || !isActiveFeatureChannel(key, input.data.vendor)) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+      if (!input.success || !isActiveFeatureChannel(key, input.data.vendor)
+        || (key === "storyboard") !== (input.data.imagePriceCny !== undefined)
+        || (key === "storyboard") !== (input.data.imagePriceVersion !== undefined)) {
+        throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+      }
       const result = await backend.testDraft(key, input.data);
       await noteOperation({
         action: "测试功能配置",
