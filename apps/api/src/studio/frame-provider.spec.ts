@@ -253,7 +253,10 @@ describe("FF API storyboard binding", () => {
       expect(quote).toMatchObject({ provider: "ff-api", model: ffModel, price: "1.50000000" });
       const result = await provider.image("城市街景", [], "image-task", quote.version, approved);
       expect(result.bytes.readUInt32BE(16)).toBe(864);
-      for (const [call] of transport.mock.calls) expect(call.headers.Authorization).toBe("Bearer " + binding.secret);
+      for (const [call] of transport.mock.calls) {
+        expect(call.headers.Authorization).toBe("Bearer " + binding.secret);
+        expect(JSON.parse(call.body!)).toMatchObject({ expected_price_version: 4, max_unit_price_cny: "1.5" });
+      }
 
       pricing.version++;
       await expect(provider.image("街景", [], "stale", quote.version, approved)).rejects.toMatchObject({ code: "FRAME_PRICE_CHANGED" });
@@ -470,7 +473,8 @@ describe("FF API storyboard binding", () => {
     const sent = transport.mock.calls[0]![0];
     expect(sent.url).toBe(FF_API_BASE_URL + "/images/generations");
     expect(sent.headers.Authorization).toBe("Bearer " + binding.secret);
-    expect(JSON.parse(sent.body!)).toMatchObject({ model: ffModel, prompt: "街景", n: 1, size: "1024x1536" });
+    expect(JSON.parse(sent.body!)).toMatchObject({ model: ffModel, prompt: "街景", n: 1, size: "1024x1536",
+      expected_price_version: 4, max_unit_price_cny: "0.17000009" });
     expect(result.requestId).toBe("fixture-a1");
     expect(result.bytes.readUInt32BE(16)).toBe(864);
     expect(result.bytes.readUInt32BE(20)).toBe(1536);

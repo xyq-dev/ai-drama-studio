@@ -17,6 +17,7 @@ let HASH = "";
 
 function backend() {
   return {
+    imageReceipt: vi.fn(async () => ({ status: "unknown", billingStatus: "unknown" })),
     setFrameSettings: vi.fn(async () => ({ revision: 3, features: [] })),
     ffApiImage: { view: vi.fn(() => ({})), check: vi.fn(() => ({ status: "listed" })), save: vi.fn(() => ({ keyConfigured: true })), sync: vi.fn(() => ({ status: "listed" })), ensureFresh: vi.fn(() => ({ status: "listed" })) },
     ffApi: { check: vi.fn(() => ({ status: "listed" })), view: vi.fn(() => ({})), save: vi.fn(() => ({ keyConfigured: true })), sync: vi.fn(() => ({ status: "listed" })) },
@@ -132,6 +133,29 @@ describe("feature config HTTP boundary", () => {
     expect((await put(admin, { ...body, mode: "off", confirmCost: false, maxSingleCny: null })).status).toBe(200);
     expect(store.testDraft).not.toHaveBeenCalled();
     expect(store.enable).not.toHaveBeenCalled();
+  });
+
+  it("limits read-only image receipts to probe operators and accepts only the channel and draft identity", async () => {
+    const auth = await start({ staff: true });
+    const id = "a".repeat(32);
+    const path = "/admin/features/storyboard/receipt?vendor=ff-api-image&draftId=" + id;
+    expect((await request(path)).status).toBe(401);
+    expect((await request(path, { headers: { cookie: (await login("creator-a")).cookie } })).status).toBe(401);
+    const { cookie } = await login("staff");
+    const get = (url = path) => request(url, { headers: { cookie } });
+    auth.syncStaff("staff", { status: "active", permissions: ["view_usage", "maintain_model_keys"] });
+    expect((await get()).status).toBe(403);
+    auth.syncStaff("staff", { status: "active", permissions: ["probe_models"] });
+    for (const url of [path.slice(0, -1), path.replace("ff-api-image", "deepseek"), path + "&vendor=ff-api",
+      path + "&taskId=probe_custom", path + "&requestId=custom", path + "&apiKey=custom", path + "&model=custom"]) {
+      expect((await get(url)).status).toBe(400);
+    }
+    expect(store.imageReceipt).not.toHaveBeenCalled();
+    const response = await get();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(store.imageReceipt).toHaveBeenCalledExactlyOnceWith("ff-api-image", id);
+    expect(store.testDraft).not.toHaveBeenCalled();
   });
 
   it("protects FF API connection reads, credential changes, and directory requests separately", async () => {

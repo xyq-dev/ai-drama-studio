@@ -1,5 +1,6 @@
 import { ffImageProbeBlockReason, frameSettingsView, type FrameAccess } from "../studio/frame-provider";
 import { FfApiConnectionService } from "./ff-api-connection";
+import { readImageReceipt } from "./ff-image-receipt";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   CREATOR_SKILL_RELEASES,
@@ -8,6 +9,7 @@ import {
   type SkillRunView,
   isActiveModelChannel, isActiveFeatureChannel, isFfImageChannel,
   type FfImageChannel,
+  type ImageReceiptView,
   FEATURE_CAPABILITIES,
   FEATURE_KEYS,
   FEATURE_LABELS,
@@ -75,6 +77,7 @@ export interface FeatureProbeInput {
   /** Resolve immediately before a paid trial. Never supplied by the browser. */
   checkFrameSettings?: () => Promise<FrameSettingsRecord | undefined>;
   imagePriceCny?: string;
+  imagePriceVersion?: number;
   feature: FeatureKey;
   vendor: string;
   model: string;
@@ -137,6 +140,10 @@ function id(prefix: string): string {
   return `${prefix}_${randomBytes(12).toString("base64url")}`;
 }
 
+function imageDraftId(credentialRef: string): string {
+  return createHash("sha256").update("image-draft/" + credentialRef).digest("hex").slice(0, 32);
+}
+
 function publicMessage(message: string | undefined, secret: string, ok: boolean): string {
   const fallback = ok ? "测试通过。可以启用这一份草稿。" : "测试没有通过，草稿已保留，可以重试。";
   if (!message || message.includes(secret) || message.length > 200) return fallback;
@@ -182,7 +189,7 @@ export class FeatureConfigService {
     private readonly policy: FeaturePolicy,
     private readonly now: () => Date,
     private readonly homeWorkspaceId: string,
-    directoryFetch?: typeof fetch,
+    private readonly directoryFetch?: typeof fetch,
   ) {
     this.ffApi = new FfApiConnectionService(vault, directoryFetch, "ff-api");
     this.ffApiImage = new FfApiConnectionService(vault, directoryFetch, "ff-api-image");
@@ -218,6 +225,38 @@ export class FeatureConfigService {
   operatorUsageDetail(recordId: string): Promise<UsageRecordView> {
     if (!this.homeWorkspaceId) throw new FeatureConfigError(503, "ADMIN_NOT_CONFIGURED", "管理员配置尚未就绪。");
     return this.usageDetail(this.homeWorkspaceId, recordId);
+  }
+
+  async imageReceipt(vendor: FfImageChannel, draftId: string): Promise<ImageReceiptView> {
+    const unavailable = new FeatureConfigError(503, "FEATURE_IMAGE_RECEIPT_UNAVAILABLE",
+      "暂时无法核实 FF API 账单，请核对调用记录，勿重复提交。");
+    try {
+      if (!this.directoryFetch || !isFfImageChannel(vendor)) throw unavailable;
+      const doc = await this.vault.read();
+      const slot = doc.features.storyboard.slots[vendor];
+      if (!slot?.boundVendor || !slot.model || !slot.credentialRef || imageDraftId(slot.credentialRef) !== draftId
+        || ["blank", "saved"].includes(slot.draftStatus)
+        || (slot.draftStatus === "testing" && !this.abandoned(slot, vendor))) throw unavailable;
+      const key = doc.credentials[slot.credentialRef];
+      if (!key || key !== await this.vendorSecret("storyboard", vendor, doc)) throw unavailable;
+
+      // Older probes only stored the local task ID. Never guess between multiple matching records.
+      const { records } = await this.usage.read();
+      const matches = records.filter((item) => item.kind === "admin_test" && item.feature === "storyboard"
+        && item.vendor === vendor && item.model === slot.model && item.credentialRef === slot.credentialRef);
+      const row = matches[0];
+      if (!row || matches.length !== 1 || !row.finishedAt || row.workspaceId !== "admin-test" || row.actorId !== "operator"
+        || row.projectId !== null || row.episodeId !== null || row.configVersion !== null
+        || (slot.draftStatus === "testing" && row.taskId !== slot.testToken)
+        || records.some((item) => item !== row && item.taskId === row.taskId)
+        || (await this.vault.read()).revision !== doc.revision) throw unavailable;
+      const view = await readImageReceipt(row, key, this.directoryFetch);
+      if ((await this.vault.read()).revision !== doc.revision) throw unavailable;
+      return view;
+    } catch {
+      // No key, local task ID, raw upstream error or inference about billing crosses this boundary.
+      throw unavailable;
+    }
   }
 
   async skillEnabled(id: CreatorSkillId): Promise<boolean> {
@@ -653,7 +692,7 @@ export class FeatureConfigService {
     if (feature === "storyboard" && onStarted) onStarted(await this.toView(started));
     const finger = this.fingerprint(feature, body.vendor, slot.model, slot.credentialRef);
     let result = await this.callProbe({
-      ...(imagePriceCny && { imagePriceCny, checkFrameSettings: async () => {
+      ...(imagePriceCny && { imagePriceCny, imagePriceVersion: body.imagePriceVersion, checkFrameSettings: async () => {
         const current = await this.vault.read();
         const pending = current.features.storyboard.slots[body.vendor];
         if (pending?.testToken !== vendorRequestId || pending.draftStatus !== "testing"
@@ -1053,7 +1092,7 @@ export class FeatureConfigService {
       }
       if (feature === "storyboard" && saved.credentialRef) {
         // A fresh bind always gets a new random credential reference. Never expose that reference.
-        slot.imageDraftId = createHash("sha256").update("image-draft/" + saved.credentialRef).digest("hex").slice(0, 32);
+        slot.imageDraftId = imageDraftId(saved.credentialRef);
         if (saved.updatedAt && !["blank", "saved"].includes(saved.draftStatus)) slot.imageTestAt = saved.updatedAt;
         if (this.abandoned(saved, capability.vendor)) {
           slot.draftStatus = "unknown";

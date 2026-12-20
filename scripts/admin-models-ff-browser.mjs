@@ -15,6 +15,7 @@ export function ffFixture() {
   const calls = { catalog: 0, probes: 0, invalid: 0 };
   const fetchMock = async (input, init) => {
     const req = new Request(input, init);
+    if (req.url === "https://api.playhubs.cn/v1/images/receipt") return images.receipt(req);
     if (req.url === "https://api.playhubs.cn/v1/models" && req.method === "GET") {
       const imageOnly = images.directory(req);
       if (imageOnly) return imageOnly;

@@ -14,7 +14,7 @@ import { z } from "zod";
 import type { FeatureConfigService } from "../admin/feature-config.service";
 import type { FrameSettingsRecord } from "../admin/feature-config-vault";
 import type { ApiEnv } from "../config/env";
-import { FF_IMAGE_SIZE, FF_IMAGE_URL, FfImageError, generateFfImage } from "./ff-image-transport";
+import { FF_IMAGE_SIZE, FF_IMAGE_URL, FfImageError, generateFfImage, type FfImageQuote } from "./ff-image-transport";
 
 export type FrameReference = {
   mimeType: "image/jpeg" | "image/png";
@@ -43,7 +43,7 @@ interface Dependencies {
   featureConfig: Pick<FeatureConfigService, "readBinding" | "currentImageQuote"> | null;
   transport?: RealMediaHttpTransport;
 }
-type Selection = { quote: Quote; key: string; url: string; recheck?: () => Promise<void> };
+type Selection = { quote: Quote; key: string; url: string; recheck?: () => Promise<void>; imageQuote?: FfImageQuote };
 const abort = (code: string, message: string): never => { throw new PersistenceError(code, message); };
 const unavailable = () => abort("FRAME_PROVIDER_UNAVAILABLE", "请核对分镜模型、凭据、业务空间和价格配置。");
 const unknown = () => abort("FRAME_PROVIDER_UNKNOWN", "供应商结果尚未核实，请勿重复提交。");
@@ -172,6 +172,7 @@ export class StudioFrameProvider implements FrameProvider {
     if (!Number.isInteger(references) || references < 0 || references > 3 || (kind === "vision" && references !== 1))
       return abort("FRAME_REFERENCE_LIMIT", "生图最多使用 3 张参考图，看图须使用 1 张已采用的分镜图。");
     let recheck: Selection["recheck"];
+    let imageQuote: FfImageQuote | undefined;
     let provider: Quote["provider"] = "dashscope-media";
     let key: string, model: string, versionId: string, url: string, cost: bigint;
     const visual = env.FILM_VISION_MODELS?.split(",")[0]?.trim();
@@ -204,6 +205,7 @@ export class StudioFrameProvider implements FrameProvider {
       };
       await recheck();
       cost = ffImagePrice(current.unitPrice);
+      imageQuote = { unitPrice: current.unitPrice, version: current.version };
       versionId = [image.vendor, image.configVersion, image.credentialRef, FF_IMAGE_SIZE, current.version].join(":");
       url = FF_IMAGE_URL;
     } else if (kind === "vision" && visual?.startsWith("ff-api:")) {
@@ -243,7 +245,7 @@ export class StudioFrameProvider implements FrameProvider {
     const amount = String(cost / 100000000n) + "." + String(cost % 100000000n).padStart(8, "0");
     const version = createHmac("sha256", key).update(JSON.stringify(["frames-v1", workspaceId, provider, url, kind, model,
       references, amount, versionId, media.REAL_MEDIA_PRICE_VERSION, media.REAL_MEDIA_MAX_SINGLE_CNY])).digest("hex");
-    return { key, url, recheck, quote: { provider, model, price: amount, version } };
+    return { key, url, recheck, imageQuote, quote: { provider, model, price: amount, version } };
   }
 
   async quote(kind: Kind, references: number) {
@@ -305,7 +307,9 @@ export class StudioFrameProvider implements FrameProvider {
     const selection = await this.select("image", references.length);
     if (selection.quote.version !== expectedVersion) return abort("FRAME_PRICE_CHANGED", "分镜配置或价格已变更，未发送请求，请重新确认报价。");
     if (selection.quote.provider === "ff-api") {
+      if (!selection.imageQuote) return abort("FRAME_PRICE_REQUIRED", "请重新确认生图报价。");
       const image = await generateFfImage({
+        quote: selection.imageQuote,
         apiKey: selection.key, model: selection.quote.model, prompt, idempotencyKey: id, authorize: () => authorize(selection.recheck),
         transport: this.deps.transport,
       });

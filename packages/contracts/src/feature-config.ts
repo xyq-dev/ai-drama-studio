@@ -250,6 +250,29 @@ export interface FeatureConfigView {
   validation: "local_only";
 }
 
+export const imageReceiptQuerySchema = z.object({
+  vendor: z.enum([FF_API_WRITING_PROVIDER_KEY, FF_API_IMAGE_CHANNEL]),
+  draftId: z.string().regex(/^[0-9a-f]{32}$/u),
+}).strict();
+
+/** A receipt confirms settlement only. It never supplies an image or approves a draft. */
+export const imageReceiptViewSchema = z.object({
+  // Match the transport's versioned UUIDs. Nil and Max are not request identities.
+  requestId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu),
+  model: ffApiModelIdSchema,
+  status: z.enum(["processing", "succeeded", "failed", "unknown"]),
+  billingStatus: z.enum(["pending", "charged", "no_charge", "unknown"]),
+  chargedCny: z.string().regex(/^(0|[1-9]\d{0,9})(\.\d{1,9})?$/u).optional(),
+  failureHint: z.string().min(1).max(128).optional(),
+}).strict().refine((receipt) => {
+  const { status, billingStatus, chargedCny, failureHint } = receipt;
+  if (status === "failed") return billingStatus === "no_charge" && chargedCny === "0";
+  if (failureHint !== undefined) return false;
+  if (status === "succeeded") return billingStatus === "charged" && /[1-9]/u.test(chargedCny ?? "");
+  return chargedCny === undefined && billingStatus === (status === "processing" ? "pending" : "unknown");
+});
+export type ImageReceiptView = z.infer<typeof imageReceiptViewSchema>;
+
 export interface FeatureMutationResult {
   view: FeatureConfigView;
   probe?: { ok: boolean; outcome?: FeatureProbeOutcome; message: string };

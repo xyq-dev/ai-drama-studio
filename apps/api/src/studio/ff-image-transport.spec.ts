@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { crc32, deflateSync } from "node:zlib";
 import type { RealMediaHttpResponse, RealMediaHttpTransport } from "@ai-drama/providers";
 import { describe, expect, it, vi } from "vitest";
-import { FfImageError, generateFfImage } from "./ff-image-transport";
+import { FfImageError, generateFfImage, imageFailureHint } from "./ff-image-transport";
 
 function png(width = 1024, height = 1536) {
   function chunk(name: string, data: Buffer) {
@@ -24,6 +24,7 @@ function png(width = 1024, height = 1536) {
 const image = png();
 const input = {
   model: "ff/other-image", prompt: "书房窗边的一封信", apiKey: "synthetic-ff-media-key", idempotencyKey: "test-frame-1",
+  quote: { version: 4, unitPrice: "1.5" },
 };
 const output = { b64_json: image.toString("base64") };
 const reply = (data: unknown = [output], status = 200) => ({
@@ -53,12 +54,28 @@ describe("FF API image transport", () => {
         Authorization: "Bearer " + input.apiKey, "Content-Type": "application/json",
         "Idempotency-Key": createHash("sha256").update(input.idempotencyKey).digest("hex"),
       },
-      timeoutMs: 180_000, maxResponseBytes: 12 * 1024 * 1024,
+      timeoutMs: 210_000, maxResponseBytes: 12 * 1024 * 1024,
     });
     expect(JSON.parse(request.body!)).toEqual({
       model: input.model, prompt: input.prompt, size: "1024x1536", n: 1, quality: "max",
       response_format: "b64_json", output_format: "png",
+      expected_price_version: 4, max_unit_price_cny: "1.5",
     });
+  });
+
+  it("never submits a missing, zero, rounded or otherwise invalid quote", async () => {
+    const transport = vi.fn<RealMediaHttpTransport>();
+    const authorize = vi.fn(async () => {});
+    for (const version of [0, -3, 1.5, Number.MAX_SAFE_INTEGER + 1, NaN]) {
+      await expect(generateFfImage({ ...input, transport, authorize, quote: { ...input.quote, version } }))
+        .rejects.toMatchObject({ code: "FRAME_PRICE_REQUIRED" });
+    }
+    for (const unitPrice of ["", "0", "0.00", "1e1", "0.000000001", "-1", "1.2 "]) {
+      await expect(generateFfImage({ ...input, transport, authorize, quote: { ...input.quote, unitPrice } }))
+        .rejects.toMatchObject({ code: "FRAME_PRICE_REQUIRED" });
+    }
+    expect(authorize).not.toHaveBeenCalled();
+    expect(transport).not.toHaveBeenCalled();
   });
 
   it("neither dispatches nor claims a provider failure if validation or authorization fails", async () => {
@@ -88,6 +105,7 @@ describe("FF API image transport", () => {
     [503, "image_upstream_unavailable", "unavailable"],
     [503, "rmb_billing_paused", "balance"],
     [409, "catalog_version_conflict", "unavailable"],
+    [409, "image_price_changed", "price_changed"],
     [402, "rmb_insufficient_balance", "balance"],
     [403, "rmb_wallet_required", "balance"],
     [401, "invalid_client_key", "permission"],
@@ -103,6 +121,60 @@ describe("FF API image transport", () => {
     expect(String(error) + JSON.stringify(error)).not.toContain(input.apiKey);
     if (status === 502 || status === 504) expect(String(error)).toContain("未扣费");
     expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["image_upstream_http_400", 400, "拒绝生图参数"],
+    ["image_upstream_http_401", 401, "鉴权失败"],
+    ["image_upstream_http_403", 403, "鉴权失败"],
+    ["image_upstream_http_429", 429, "限流"],
+    ["image_upstream_http_503", 503, "HTTP 503"],
+    ["image_upstream_http_504", 504, "上游返回超时"],
+    ["image_upstream_connection", undefined, "无法连接"],
+    ["image_upstream_canceled", undefined, "已取消"],
+    ["image_upstream_redirect", undefined, "重定向"],
+    ["image_response_url", undefined, "图片链接"],
+    ["image_response_async", undefined, "异步任务"],
+    ["image_response_count", undefined, "数量"],
+    ["image_response_format", undefined, "Base64 PNG"],
+    ["image_response_animated", undefined, "动图"],
+    ["image_response_size", undefined, "1024×1536"],
+    ["image_response_oversize", undefined, "大小限制"],
+    ["image_response_error", undefined, "生图错误"],
+    ["image_upstream_timeout", undefined, "超时"],
+  ] as const)("reports safe FF details for %s without exposing upstream text", async (reason, upstream_status, hint) => {
+    const timeout = reason === "image_upstream_timeout";
+    const code = timeout ? "image_upstream_timeout" : "image_upstream_failed";
+    const response = { ...failure(timeout ? 504 : 502, code),
+      bytes: Buffer.from(JSON.stringify({ error: { code, reason, upstream_status, message: input.apiKey } })) };
+    const transport = vi.fn<RealMediaHttpTransport>().mockResolvedValue(response);
+    const error = await generateFfImage({ ...input, transport }).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "FRAME_PROVIDER_REJECTED", requestId });
+    expect(imageFailureHint(reason)).toContain(hint);
+    expect(imageFailureHint(reason)).not.toContain("扣费");
+    expect(String(error)).toContain(hint);
+    expect(String(error)).toContain("未扣费");
+    expect(String(error)).not.toContain(input.apiKey);
+    expect(transport).toHaveBeenCalledOnce();
+  });
+
+  it("refuses mismatched or untrusted diagnostics without claiming a free response", async () => {
+    const transport = vi.fn<RealMediaHttpTransport>();
+    expect(imageFailureHint("__proto__")).toBeUndefined();
+    for (const detail of [
+      { reason: input.apiKey }, { reason: "image_upstream_http_401" }, { upstream_status: 429 },
+      { reason: "image_upstream_http_401", upstream_status: 400 },
+      { reason: "image_upstream_http_200", upstream_status: 200 },
+      { reason: "image_response_size", upstream_status: 502 },
+      { reason: "image_upstream_timeout" }, { reason: "image_upstream_connection", raw: input.apiKey },
+    ]) {
+      const code = "image_upstream_failed";
+      transport.mockResolvedValueOnce({ ...failure(502, code), bytes: Buffer.from(JSON.stringify({ error: { code, ...detail } })) });
+      const error = await generateFfImage({ ...input, transport }).catch((e: unknown) => e);
+      expect(error).toMatchObject({ ...unknown, requestId });
+      expect(String(error)).not.toContain(input.apiKey);
+      expect(String(error)).not.toContain("未扣费");
+    }
   });
 
   it("recognizes the platform readiness error before any request ID exists", async () => {

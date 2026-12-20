@@ -74,12 +74,13 @@
 
 ### 试生成结果与断线恢复
 
-沿用原测试弹窗。测试进行中可关闭，重新打开可查看进度。仅在 FF API 明确返回未扣费的上游失败时提示未扣费。回执不明时提供「查询原结果」，只读取红果保存的测试状态。可用的请求号和北京时间方便核对。核实前拦截再次试生成，核实后仍需单独确认费用。[查看核对规则](../../FF_API_MODEL_SETTINGS.md#查询原测试结果)。
+沿用原测试弹窗。测试进行中可关闭，重新打开可查看进度。仅在 FF API 明确返回未扣费的上游失败时提示未扣费。回执不明时提供「查询原结果」，只读取红果保存的测试状态。另设「核对 FF API 扣费」，仅查询对应草稿的原单。已扣费显示实际金额，未扣费显示可核实的原因。处理中或证据不足时提醒不要重复提交。扣费结果不能代替验图或直接启用模型。可用的请求号和北京时间方便核对。核实前拦截再次试生成，核实后仍需单独确认费用。[查看核对规则](../../FF_API_MODEL_SETTINGS.md#查询原测试结果)。
 
 | 模拟场景 | 桌面 1440 × 1000 | 手机 390 × 844 |
 | --- | --- | --- |
 | 上游明确超时 | [![桌面回执](models-probe-timeout-desktop.png)](models-probe-timeout-desktop.png) | [![手机回执](models-probe-timeout-mobile.png)](models-probe-timeout-mobile.png) |
 | 网关 502 无法核实 | [![桌面查询](models-probe-unknown-desktop.png)](models-probe-unknown-desktop.png) | [![手机查询](models-probe-unknown-mobile.png)](models-probe-unknown-mobile.png) |
+| 核对原单，模拟上游限流且未扣费 | [![桌面核账](models-probe-receipt-desktop.png)](models-probe-receipt-desktop.png) | [![手机核账](models-probe-receipt-mobile.png)](models-probe-receipt-mobile.png) |
 
 浏览器验收还会模拟首次响应丢失，检查找回成功结果、关闭重开和只读查询时的生图请求次数。上图使用本地模拟数据，未调取生产记录。
 

@@ -41,6 +41,8 @@ export function imageFixture(sharedKey) {
   items[0].pricing = pricing;
   let dedicated = pricing;
   let nextFailure;
+  let gatewayKey;
+  const receiptId = randomUUID();
   const stats = { checks: 0, generated: 0, shared: 0, invalid: 0 };
   const seen = new Set();
   return {
@@ -54,11 +56,24 @@ export function imageFixture(sharedKey) {
       return Response.json({ object: "list", data: [{ id: "text.model", object: "model" },
         { ...items[0], pricing: dedicated }, items[1], { ...items[0], id: "unsupported-image", size: "512x512" }] });
     },
+    receipt(req) {
+      if (req.method !== "GET" || req.redirect !== "error" || req.cache !== "no-store"
+        || !gatewayKey || req.headers.get("idempotency-key") !== gatewayKey
+        || req.headers.get("authorization") !== "Bearer " + sharedKey) {
+        stats.invalid++;
+        return new Response(null, { status: 403 });
+      }
+      return Response.json({ request_id: receiptId, model, status: "failed", billing_status: "no_charge",
+        charged_cny: "0", error_code: "image_upstream_http_429" });
+    },
     async send(req) {
       const h = new Headers(req.headers), key = h.get("idempotency-key"), auth = h.get("authorization");
       const data = JSON.parse(req.body);
+      const expected = auth === "Bearer " + sharedKey ? pricing : dedicated;
       if (req.url !== "https://api.playhubs.cn" + endpoint || req.method !== "POST"
         || (auth !== "Bearer " + imageKey && auth !== "Bearer " + sharedKey) || !key || seen.has(key)
+        || req.timeoutMs !== 210_000 || !expected || data.expected_price_version !== expected.version
+        || data.max_unit_price_cny !== expected.unit_price
         || data.model !== model || !data.prompt || data.size !== "1024x1536" || data.n !== 1
         || data.quality !== "max" || data.output_format !== "png" || data.response_format !== "b64_json") {
         stats.invalid++;
@@ -73,6 +88,7 @@ export function imageFixture(sharedKey) {
         status: 504, headers: { "x-request-id": randomUUID(), "content-type": "application/json" },
         bytes: Buffer.from(JSON.stringify({ error: { code: "image_upstream_timeout", message: "fixture-only-message" } })),
       };
+      if (failure === "gateway") gatewayKey = key;
       if (failure === "gateway") return { status: 502, headers: {}, bytes: Buffer.from("Bad Gateway") };
       return { status: 200, headers: { "x-request-id": randomUUID() },
         bytes: Buffer.from(JSON.stringify({ created: 1, data: [{ b64_json: png().toString("base64") }] })) };
@@ -422,6 +438,14 @@ export async function checkFfImages(page, output, evidence) {
   const reread = page.waitForResponse(isRead);
   await lookup.click();
   assert.equal((await reread).status(),200);
+  const receipt = page.waitForResponse(r => r.url().startsWith(featuresUrl + "/storyboard/receipt?")
+    && r.request().method() === "GET");
+  await button("核对 FF API 扣费", dialog).click();
+  assert.equal((await receipt).status(),200);
+  await dialog.getByText(/FF API 确认未扣费/).waitFor();
+  assert.match(await dialog.innerText(), /FF API 请求号/);
+  assert.equal(await button("确认测试",dialog).count(), 0);
+  await shots("probe-receipt");
   await button("关闭",dialog).last().click();
   await button("试生成",storyboard).click();
   const confirm = button("确认测试",dialog);
@@ -439,7 +463,7 @@ export async function checkFfImages(page, output, evidence) {
   await openSettings();
   await saveAccess("off",null);
   evidence.checks.probeRecovery = { droppedAcknowledgement:true, nativeTimeout:true,
-    ambiguousGateway:true, readOnlyLookup:true, repeatConsent:true, realCalls:0 };
+    ambiguousGateway:true, readOnlyReceipt:true, readOnlyLookup:true, repeatConsent:true, realCalls:0 };
   evidence.checks.frameSettings = { noEnvironmentFlags:true, catalogShortcut:true, explicitConsent:true,
     survivesReload:true, trialOnly:true, separateActivation:true, capEnforced:true, offEnforced:true, realCalls:0 };
   evidence.checks.ffImages = { catalogFilter:true, invalidKey:true, priceRequired:true,

@@ -432,6 +432,36 @@ it("requires separate review for an uncertain image, never replays a POST on sta
   expect(screen.queryByRole("button", { name: "确认测试" })).toBeNull();
 });
 
+it.each([
+  ["succeeded", "charged", "1.5", "FF API 已扣费 ¥1.50"],
+  ["succeeded", "charged", "0.000000001", "FF API 已扣费 ¥0.000000001"],
+  ["failed", "no_charge", "0", "FF API 确认未扣费"],
+  ["processing", "pending", undefined, "FF API 仍在处理"],
+  ["unknown", "unknown", undefined, "FF API 扣费状态待核实"],
+  ["failed", "charged", "1", "暂时无法确认扣费"],
+])("checks the %s/%s receipt read-only without approving the draft", async (status, billingStatus, chargedCny, text) => {
+  const view = configured("test");
+  const draftId = "a".repeat(32);
+  Object.assign(view.features[1]!.slots[0]!, { draftStatus: "unknown", imageDraftId: draftId });
+  const fetchReceipt = vi.fn(async () => Response.json({
+    requestId: "11111111-1111-5111-8111-111111111111", model, status, billingStatus, chargedCny,
+  }));
+  vi.stubGlobal("fetch", fetchReceipt);
+  const publish = vi.fn();
+  render(<ModelProbeDialog choice={{ vendor: "ff-api-image", model, image: true, view }}
+    onView={publish} onClose={() => {}} fromCatalog />);
+  const check = screen.getByRole("button", { name: "核对 FF API 扣费" });
+  fireEvent.click(check);
+  fireEvent.click(check);
+  await screen.findByText(line => line.includes(text!));
+  expect(fetchReceipt).toHaveBeenCalledTimes(1);
+  expect(fetchReceipt).toHaveBeenCalledWith("/api/v1/admin/features/storyboard/receipt?vendor=ff-api-image&draftId=" + draftId,
+    expect.objectContaining({ method: "GET", cache: "no-store" }));
+  expect(publish).not.toHaveBeenCalled();
+  expect(screen.queryByRole("link")).toBeNull();
+  expect(screen.queryByRole("button", { name: "确认测试" })).toBeNull();
+});
+
 it("starts a new billable attempt only after explicit review, confirmation and a new draft", async () => {
   const view = configured("test");
   const slot = view.features[1]!.slots[0]!;

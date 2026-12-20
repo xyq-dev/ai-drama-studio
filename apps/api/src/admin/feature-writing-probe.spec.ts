@@ -67,7 +67,8 @@ describe("FF API image probe", () => {
       REAL_MEDIA_ENABLED: "true", REAL_MEDIA_ALLOW_PRODUCTION: "true",
       REAL_MEDIA_PRICE_VERSION: "cny-v1", REAL_MEDIA_MAX_SINGLE_CNY: "1",
     });
-    const image = { ...input, model: "fixture-image", feature: "storyboard", vendor: "ff-api-image", imagePriceCny: "0.20" } as const;
+    const image = { ...input, model: "gpt-image-2.6-flare", feature: "storyboard", vendor: "ff-api-image",
+      imagePriceCny: "0.20", imagePriceVersion: 4 } as const;
     const chatTransport = vi.fn<typeof fetch>();
     const imageTransport = vi.fn<RealMediaHttpTransport>(async () => ({
       status: 403, headers: {}, bytes: Buffer.from(input.apiKey),
@@ -77,14 +78,26 @@ describe("FF API image probe", () => {
     for (const imagePriceCny of [undefined, "0", "invalid", "1.01"]) {
       await expect(probe({ ...image, imagePriceCny })).rejects.toMatchObject({ code: "FEATURE_PROBE_REFUSED" });
     }
+    for (const imagePriceVersion of [undefined, 0, -1, 1.01, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(probe({ ...image, imagePriceVersion })).resolves.toMatchObject({ ok: false, outcome: "failed" });
+    }
     expect(imageTransport).not.toHaveBeenCalled();
     const refused = await probe(image);
     expect(refused).toMatchObject({ ok: false, outcome: "failed" });
+    expect(JSON.parse(imageTransport.mock.calls[0]![0].body!)).toMatchObject({
+      model: image.model, expected_price_version: 4, max_unit_price_cny: "0.20",
+    });
     imageTransport.mockRejectedValueOnce(new Error(input.apiKey));
     const unknown = await probe({ ...image, vendor: "ff-api" });
     expect(unknown).toMatchObject({ ok: false, outcome: "unknown" });
     expect(JSON.stringify([refused, unknown])).not.toContain(input.apiKey);
     const requestId = "8cdaaa35-318b-5056-939d-12c707d923ef";
+    imageTransport.mockResolvedValueOnce({ status: 409, headers: { "X-Request-Id": requestId },
+      bytes: Buffer.from(JSON.stringify({ error: { code: "image_price_changed" } })) });
+    const changed = await probe(image);
+    expect(changed).toMatchObject({ ok: false, outcome: "failed", message: expect.stringContaining("刷新报价"),
+      providerRequestId: requestId, cost: { status: "present", currency: "CNY", amount: "0" } });
+    expect(imageTransport).toHaveBeenCalledTimes(3);
     imageTransport.mockResolvedValueOnce({ status: 504, headers: { "X-Request-Id": requestId },
       bytes: Buffer.from(JSON.stringify({ error: { code: "image_upstream_timeout", message: input.apiKey } })) });
     const timeout = await probe(image);
@@ -95,7 +108,7 @@ describe("FF API image probe", () => {
     const gateway = await probe(image);
     expect(gateway).toMatchObject({ ok: false, outcome: "unknown", message: expect.stringContaining("可能已计费") });
     expect(gateway.cost).toBeUndefined();
-    expect(imageTransport).toHaveBeenCalledTimes(4);
+    expect(imageTransport).toHaveBeenCalledTimes(5);
     expect(chatTransport).not.toHaveBeenCalled();
   });
 });

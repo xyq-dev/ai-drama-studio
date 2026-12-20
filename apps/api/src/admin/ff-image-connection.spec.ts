@@ -67,6 +67,133 @@ async function setup() {
     vault: await FeatureConfigVault.open({ path, masterKey }) };
 }
 
+describe("read-only FF image receipts", () => {
+  const requestId = "8cdaaa35-318b-5056-939d-12c707d923ef";
+  const identity = { request_id: requestId, model: image.id };
+  const charged = { ...identity, status: "succeeded", billing_status: "charged", charged_cny: "1.5" };
+  const failed = { ...identity, status: "failed", billing_status: "no_charge", charged_cny: "0" };
+  const unavailable = { code: "FEATURE_IMAGE_RECEIPT_UNAVAILABLE", status: 503 };
+
+  it("reads a legacy probe after restart with the original key and task hash, without replaying or promoting it", async () => {
+    const { probe, usage, saveImage, draft, test, fetchMock, path, reopen } = await setup();
+    await saveImage();
+    probe.mockResolvedValueOnce({ ok: false, outcome: "unknown" });
+    const { view } = await test(await draft());
+    const id = slot(view).imageDraftId!;
+    const original = await usage.read();
+    const row = original.records[0]!;
+    expect(row.vendorRequestId).toBe(row.taskId);
+    const file = await readFile(path);
+    fetchMock.mockClear();
+    const service = await reopen();
+    expect(slot(await service.view())).toMatchObject({ imageDraftId: id, draftStatus: "unknown" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValueOnce(Response.json({ ...charged, request_id: "00000000-0000-0000-0000-000000000000" }));
+    await expect(service.imageReceipt(privateChannel, id)).rejects.toMatchObject(unavailable);
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValueOnce(Response.json(charged));
+    await expect(service.imageReceipt(privateChannel, id)).resolves.toEqual({
+      requestId, model: image.id, status: "succeeded", billingStatus: "charged", chargedCny: "1.5",
+    });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith("https://api.playhubs.cn/v1/images/receipt", {
+      method: "GET", redirect: "error", cache: "no-store", credentials: "omit", signal: expect.any(AbortSignal),
+      headers: { Accept: "application/json", Authorization: "Bearer " + imageKey,
+        "Idempotency-Key": createHash("sha256").update(row.taskId).digest("hex") },
+    });
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(await readFile(path)).toEqual(file);
+    expect(await usage.read()).toEqual(original);
+    expect(slot(await service.view())).toMatchObject({ draftStatus: "unknown", testToken: null });
+  });
+
+  it("queries the shared key only for its own draft and projects safe, consistent receipt fields", async () => {
+    const { service, probe, draft, test, fetchMock } = await setup();
+    await service.ffApi.save(input(sharedKey));
+    probe.mockResolvedValueOnce({ ok: false, outcome: "unknown", providerRequestId: requestId });
+    const id = slot((await test(await draft(shared), shared)).view, shared).imageDraftId!;
+    const query = () => service.imageReceipt(shared, id);
+    fetchMock.mockClear();
+    await expect(service.imageReceipt(privateChannel, id)).rejects.toMatchObject(unavailable);
+    expect(fetchMock).not.toHaveBeenCalled();
+    for (const [status, billing] of [["processing", "pending"], ["unknown", "unknown"]]) {
+      fetchMock.mockResolvedValueOnce(Response.json({ ...identity, status, billing_status: billing }));
+      await expect(query()).resolves.toEqual({ requestId, model: image.id, status, billingStatus: billing });
+    }
+    fetchMock.mockResolvedValueOnce(Response.json({ ...failed, error_code: "image_upstream_timeout" }));
+    await expect(query()).resolves.toEqual({ requestId, model: image.id, status: "failed",
+      billingStatus: "no_charge", chargedCny: "0", failureHint: expect.stringContaining("超时") });
+    fetchMock.mockResolvedValueOnce(Response.json({ ...failed, error_code: "untrusted_hint" }));
+    await expect(query()).resolves.toEqual({ requestId, model: image.id, status: "failed",
+      billingStatus: "no_charge", chargedCny: "0" });
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(init).toMatchObject({ method: "GET", headers: { Authorization: "Bearer " + sharedKey } });
+    }
+  });
+
+  it("never infers no charge from missing, mismatched, oversized, redirected or malformed replies", async () => {
+    const { service, probe, saveImage, draft, test, fetchMock } = await setup();
+    await saveImage();
+    probe.mockResolvedValueOnce({ ok: false, outcome: "unknown", providerRequestId: requestId });
+    const id = slot((await test(await draft())).view).imageDraftId!;
+    const query = () => service.imageReceipt(privateChannel, id);
+    const wrongOrigin = Response.json(failed);
+    Object.defineProperty(wrongOrigin, "url", { value: "https://other.test/v1/images/receipt" });
+    const large = " ".repeat(8193) + JSON.stringify(failed);
+    for (const response of [
+      wrongOrigin, Response.redirect("https://other.test"), Response.json(failed, { status: 404 }),
+      Response.json(failed, { headers: { "content-length": "8193" } }),
+      new Response(large, { headers: { "content-type": "application/json" } }), new Response(JSON.stringify(failed)),
+      Response.json({ ...failed, model: "other-image" }), Response.json({ ...failed, request_id: "not-an-id" }),
+      Response.json({ ...failed, request_id: "d6a620f4-6158-54c7-bd03-bfd52aa51eae" }),
+      Response.json({ ...failed, charged_cny: "0.1" }), Response.json({ ...failed, status: "unknown" }),
+      Response.json({ ...failed, error_code: imageKey }), Response.json({ ...failed, message: imageKey }),
+      Response.json({ ...charged, error_code: "image_upstream_timeout" }),
+      Response.json({ ...charged, charged_cny: "0" }), Response.json({ ...charged, charged_cny: "1e2" }),
+    ]) {
+      fetchMock.mockResolvedValueOnce(response);
+      await expect(query()).rejects.toMatchObject(unavailable);
+    }
+    fetchMock.mockRejectedValueOnce(new Error(imageKey));
+    await expect(query()).rejects.toMatchObject({ ...unavailable, message: expect.not.stringContaining(imageKey) });
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks lookups before dispatch on stale drafts, wrong keys and invalid or ambiguous usage", async () => {
+    const { service, usage, saveImage, test, draft, fetchMock } = await setup();
+    await saveImage();
+    const saved = await draft();
+    const id = slot(saved).imageDraftId!;
+    const query = () => service.imageReceipt(privateChannel, id);
+    fetchMock.mockClear();
+    await expect(query()).rejects.toMatchObject(unavailable);
+    await test(saved);
+    fetchMock.mockClear();
+    const [row] = (await usage.read()).records;
+    for (const patch of [{ kind: "production" as const }, { vendor: shared }, { model: "different" },
+      { credentialRef: "other" }, { taskId: "probe_untrusted" }, { workspaceId: "other" }, { finishedAt: null }]) {
+      await usage.update(doc => { doc.records = [{ ...row!, ...patch }]; });
+      await expect(query()).rejects.toMatchObject(unavailable);
+    }
+    await usage.update(doc => { doc.records = [row!, row!]; });
+    await expect(query()).rejects.toMatchObject(unavailable);
+    await usage.update(doc => { doc.records = []; });
+    await expect(query()).rejects.toMatchObject(unavailable);
+    await usage.update(doc => { doc.records = [row!]; });
+    await draft();
+    await expect(query()).rejects.toMatchObject(unavailable);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const latestId = slot((await test(await service.view())).view).imageDraftId!;
+    fetchMock.mockImplementationOnce(async () => {
+      await saveImage(nextKey, 1);
+      return Response.json(charged);
+    });
+    await expect(service.imageReceipt(privateChannel, latestId)).rejects.toMatchObject(unavailable);
+    fetchMock.mockClear();
+    await expect(service.imageReceipt(privateChannel, latestId)).rejects.toMatchObject(unavailable);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("FF API image feature configuration", () => {
   it("binds a read-only connection check to the exact key, revision and channel for at most five minutes", async () => {
     const { service, fetchMock, probe, path } = await setup();

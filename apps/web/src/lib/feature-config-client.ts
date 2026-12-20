@@ -1,7 +1,7 @@
-import { skillSettingsViewSchema, skillRunSchema, type CreatorSkillId } from "@ai-drama/contracts";
+import { imageReceiptViewSchema, skillSettingsViewSchema, skillRunSchema, type CreatorSkillId } from "@ai-drama/contracts";
 import type {
   FeatureConfigView, FrameSettingsSave, FeatureDraftSave, FeatureEnableRequest, FeatureKey, FeatureMutationResult, FeatureRollbackRequest, FeatureTestRequest,
-  UsageRecordView, UsageSummaryView,
+  FfImageChannel, UsageRecordView, UsageSummaryView,
 } from "@ai-drama/contracts";
 import { withSession } from "./site-session";
 
@@ -25,6 +25,7 @@ const CODE_COPY: Record<string, string> = {
   FEATURE_BUDGET_BLOCKED: "今日写作调用次数已用完，已阻止测试和启用。",
   FEATURE_IMAGE_RUNNING: "正在试生成，请查询原结果，勿重复提交。",
   FEATURE_IMAGE_REVIEW_REQUIRED: "上次测试费用待核实，请先核对 FF API 调用记录。",
+  FEATURE_IMAGE_RECEIPT_UNAVAILABLE: "暂时无法核实 FF API 账单，请核对调用记录，勿重复提交。",
   FEATURE_TEST_REQUIRED: "只能启用刚刚测试通过的这一份草稿。",
   FEATURE_IMAGE_PRICE_CHANGED: "报价已变化，请刷新报价后重新确认。",
   FEATURE_TEST_STALE: "草稿已经变化，请重新测试。这次没有启用。",
@@ -83,6 +84,13 @@ export function createFeatureConfigClient(fetchImpl?: FetchLike) {
     skillRuns: async () => skillRunSchema.array().parse((await request<{ runs: unknown }>("/skills/runs", "GET")).runs),
     view: () => request<FeatureConfigView>("/features", "GET"),
     imageProgress: (signal: AbortSignal) => request<FeatureConfigView>("/features", "GET", undefined, signal),
+    imageReceipt: async (vendor: FfImageChannel, draftId: string, signal?: AbortSignal) => {
+      const query = new URLSearchParams({ vendor, draftId });
+      const payload = await request<unknown>("/features/storyboard/receipt?" + query, "GET", undefined, signal);
+      const parsed = imageReceiptViewSchema.safeParse(payload);
+      if (!parsed.success) throw new FeatureApiError(503, "FEATURE_IMAGE_RECEIPT_UNAVAILABLE");
+      return parsed.data;
+    },
     saveFrameSettings: (body: FrameSettingsSave) => request<FeatureConfigView>("/features/storyboard/settings", "PUT", body),
     saveDraft: (feature: FeatureKey, body: FeatureDraftSave) => request<FeatureConfigView>(`/features/${feature}/draft`, "PUT", body),
     testDraft: (feature: FeatureKey, body: FeatureTestRequest) => request<FeatureMutationResult>(`/features/${feature}/test`, "POST", body),
