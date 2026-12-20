@@ -58,9 +58,11 @@ export function featureProbeBlockReason(feature: string, vendor: string, context
 
 async function probeImage(input: FeatureProbeInput, context: ImageProbeContext): Promise<FeatureProbeResult> {
   // testDraft has just compared the confirmed price and version to a fresh directory response.
-  if (!input.imagePriceCny) return { ok: false, outcome: "failed", message: "未获取生图报价，请刷新报价。" };
+  if (!input.imagePriceCny || !input.imagePriceVersion || !Number.isSafeInteger(input.imagePriceVersion) || input.imagePriceVersion < 1)
+    return { ok: false, outcome: "failed", message: "未获取有效生图报价，请刷新报价。" };
   try {
     const result = await generateFfImage({
+      quote: { unitPrice: input.imagePriceCny, version: input.imagePriceVersion },
       apiKey: input.apiKey, model: input.model, prompt: "竖幅构图，窗边书桌上的一封信，清晨柔光，无人物，无文字。",
       idempotencyKey: input.vendorRequestId, transport: context.imageTransport,
     });
@@ -78,7 +80,7 @@ async function probeImage(input: FeatureProbeInput, context: ImageProbeContext):
     return { ...receipt, ok: true, message: "试生成成功，已校验图片尺寸和内容格式。" };
   } catch (error) {
     if (error instanceof FfImageError) {
-      const released = error.reason === "invalid_image" || error.reason === "timeout";
+      const released = error.reason === "invalid_image" || error.reason === "timeout" || error.reason === "price_changed";
       return { ok: false, outcome: error.code === "FRAME_PROVIDER_REJECTED" ? "failed" : "unknown",
         providerRequestId: error.requestId, message: error.message,
         ...(released && { cost: { status: "present", amount: "0", currency: "CNY", source: "FF API 确认未扣费" } }),

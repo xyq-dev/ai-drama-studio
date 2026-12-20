@@ -8,6 +8,7 @@ import {
   FEATURE_VENDOR_LABELS,
   ffApiCheckSchema, ffApiConnectionSaveSchema, ffApiSyncSchema,
   frameSettingsSaveSchema,
+  imageReceiptQuerySchema,
   featureDraftSaveSchema,
   featureEnableRequestSchema,
   featureRollbackRequestSchema,
@@ -130,6 +131,19 @@ export class FeatureConfigController {
       const { auth, backend } = this.configured();
       this.requireOperator(headers, auth);
       return backend.view();
+    });
+  }
+
+  @Get("features/storyboard/receipt")
+  imageReceipt(
+    @Headers() headers: RequestHeaders, @Query() query: unknown, @Res({ passthrough: true }) response: AdminResponse,
+  ) {
+    return this.send(response, () => {
+      const { auth, backend } = this.configured();
+      this.requireOperator(headers, auth, "probe_models");
+      const parsed = imageReceiptQuerySchema.safeParse(query);
+      if (!parsed.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+      return backend.imageReceipt(parsed.data.vendor, parsed.data.draftId);
     });
   }
 

@@ -26,9 +26,13 @@ export function imageQuote(option?: FfApiModelOption) {
 }
 
 // Pad, never round: a ¥0.001 quote must not be displayed as ¥0.00.
-export function perImage(amount: string) {
+function yuan(amount: string) {
   const [whole, fraction = ""] = amount.split(".");
-  return "¥" + whole + "." + fraction.replace(/0+$/, "").padEnd(2, "0") + "/张";
+  return "¥" + whole + "." + fraction.replace(/0+$/, "").padEnd(2, "0");
+}
+
+export function perImage(amount: string) {
+  return yuan(amount) + "/张";
 }
 
 // Convert the two validated decimal strings to 10⁻⁸ CNY units, with no binary rounding.
@@ -115,7 +119,7 @@ export type ProbeSelection = {
   view: FeatureConfigView;
 };
 
-type ProbeNotice = { ok: boolean; text: string; query?: string; at?: string };
+type ProbeNotice = { ok: boolean; text: string; receipt?: boolean; query?: string; at?: string };
 
 export function needsImageReview(slot?: FeatureSlotView) {
   return !!slot && ["unknown", "timeout", "accepted"].includes(slot.draftStatus);
@@ -136,6 +140,7 @@ async function readImageResult(id: string, vendor: Gateway, model: string, signa
   const client = createFeatureConfigClient();
   const started = Date.now();
   let seen = false;
+  let failures = 0;
   const unread = { ok: false, query: id, text: "暂时无法确认原测试结果，请稍后查询。查询不会再次生图。" };
   for (let attempt = 0; attempt < 100 && Date.now() - started < 245_000; attempt++) {
     if (attempt) await new Promise<void>(resolve => {
@@ -152,8 +157,9 @@ async function readImageResult(id: string, vendor: Gateway, model: string, signa
     signal.addEventListener("abort", abort, { once: true });
     try {
       next = await client.imageProgress(request.signal);
+      failures = 0;
     } catch (cause) {
-      if (signal.aborted || attempt >= 3 || (cause instanceof FeatureApiError && [401, 403].includes(cause.status))) return unread;
+      if (signal.aborted || ++failures >= 4 || (cause instanceof FeatureApiError && [401, 403].includes(cause.status))) return unread;
       continue;
     } finally {
       clearTimeout(timer);
@@ -225,8 +231,41 @@ export function ModelProbeDialog({ choice, onView, onClose, fromCatalog, onQuote
   }, [lookup, vendor, model]);
   const pending = useRef(false);
   const uncertain = "测试结果未知，可能已计费。请先核对 FF API 调用记录，再决定是否重新测试。";
+  const receiptRequest = useRef<AbortController | null>(null);
+  const [checking, setChecking] = useState(false);
+  useEffect(() => () => receiptRequest.current?.abort(), []);
+  const billingId = image && !lookup && !slot?.vendorKeyChanged
+    ? result?.query ?? (!result && review && slot?.model === model ? slot.imageDraftId : undefined)
+    : undefined;
+  async function checkReceipt(id: string) {
+    if (pending.current || busy || receiptRequest.current) return;
+    const controller = new AbortController();
+    receiptRequest.current = controller;
+    setChecking(true);
+    setResult({ ok: false, receipt: true, text: "正在核对 FF API 扣费，不会再次生图。" });
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    try {
+      const receipt = await createFeatureConfigClient().imageReceipt(vendor, id, controller.signal);
+      if (receipt.model !== model || controller.signal.aborted) throw new Error("Receipt unavailable");
+      const { billingStatus, chargedCny, failureHint, requestId } = receipt;
+      const confirmed = billingStatus === "charged" || billingStatus === "no_charge";
+      const text = billingStatus === "charged" && chargedCny
+        ? "FF API 已扣费 " + yuan(chargedCny) + "。扣费回执不能恢复图片，请勿重复提交。"
+        : billingStatus === "no_charge" ? "FF API 确认未扣费。" + (failureHint || "本次测试未通过。")
+        : billingStatus === "pending" ? "FF API 仍在处理，请稍后核对，勿重复提交。"
+        : "FF API 扣费状态待核实，请核对调用记录，勿重复提交。";
+      // A billing receipt never proves that this client received a valid picture.
+      setResult({ ok: false, receipt: true, text: text + " 请求号 " + requestId, query: confirmed ? undefined : id });
+    } catch {
+      setResult({ ok: false, receipt: true, query: id, text: "暂时无法确认扣费，请核对 FF API 调用记录，勿重复提交。" });
+    } finally {
+      clearTimeout(timer);
+      receiptRequest.current = null;
+      setChecking(false);
+    }
+  }
   async function test() {
-    if (block || pending.current || !slot || result || lookup || (review && !reviewed)) return;
+    if (block || pending.current || receiptRequest.current || !slot || result || lookup || (review && !reviewed)) return;
     let draftId: string | undefined;
     pending.current = true;
     setBusy(true);
@@ -300,11 +339,11 @@ export function ModelProbeDialog({ choice, onView, onClose, fromCatalog, onQuote
     </>}>
       <div className={s.summary}><ChannelMark id={vendor} /><div><b>{model}</b><small>{FF_NAMES[vendor]}{block && quote && " · " + perImage(quote.unit_price)}</small></div></div>
       {lookup ? <p role="status">正在查询原测试结果。可关闭窗口，稍后查看进度，不会重复生图。</p> : result ? <>
-        <p role={result.ok ? "status" : "alert"}>{result.text.split(" 请求号 ")[0]}</p>
+        <p role={result.ok || result.receipt ? "status" : "alert"}>{result.text.split(" 请求号 ")[0]}</p>
         {result.text.includes(" 请求号 ") && <small className={s.probeId}>FF API 请求号
           <code>{result.text.split(" 请求号 ")[1]}</code></small>}
         {result.at && <small>结果更新时间（北京时间） {new Date(result.at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}</small>}
-        {result.query && <small>仅查询红果已保存的测试结果。实际扣费请以 FF API 调用记录为准。</small>}
+        {result.query && !result.receipt && <small>仅查询红果已保存的测试结果。核对扣费不会再次生图。</small>}
       </> : block ? <p role="alert">{block}</p> : <>
         <p>{image ? "使用内置示例生成一张分镜图。" : card?.probeScale}</p>
         <p className={s.charge}>确认会更新本渠道的{image ? "生图" : "编剧"}草稿并调用一次模型，
@@ -318,6 +357,8 @@ export function ModelProbeDialog({ choice, onView, onClose, fromCatalog, onQuote
             我已核对 FF API 调用记录，确认重新测试可能再次计费。</label>
         </> : !image && needsImageReview(slot) && <p role="alert">{uncertain}</p>}
       </>}
+      {billingId && <button type="button" className={s.normal} disabled={busy || checking}
+        onClick={() => void checkReceipt(billingId)}>核对 FF API 扣费</button>}
     </ModelDialog>
   );
 }
