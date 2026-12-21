@@ -1,7 +1,12 @@
+import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import type { AutoCreationRunView } from "@ai-drama/contracts";
+import { runWithStoreCreatorAccess, type DatabasePool } from "@ai-drama/database";
 import { fixtureAutoBible, fixtureAutoEpisode } from "@ai-drama/providers/title-writing-fixtures";
+import type { MembershipStore } from "../membership/membership-store";
 import { addAsset, addSchema, editBoard, editSchema, initialBoard, parse, planSchema, submitSchema } from "./frame-board";
+import { FrameBoardService } from "./frame-board.service";
 
 function writing(): AutoCreationRunView {
   return {
@@ -13,6 +18,69 @@ function writing(): AutoCreationRunView {
     ],
   } as unknown as AutoCreationRunView;
 }
+
+describe("storyboard image canvas at dispatch", () => {
+  // Keep the board snapshot in memory while exercising quote, reservation and the pre-send hash check.
+  async function generate(provider: "ff-api" | "dashscope-media", targetIds: string[], prompt?: string) {
+    const run = { ...writing(), projectId: randomUUID(), runId: randomUUID() };
+    const scope = { projectId: run.projectId, runId: run.runId, episodeNo: 1 };
+    let snapshot: string | undefined;
+    const db = {
+      release() {},
+      async query(sql: string, args: string[]) {
+        if (sql.startsWith("SELECT to_regclass")) return { rows: [{ boards: 1, calls: 1, images: 1, history: 1, version: "ads.frame-board.v1" }] };
+        if (sql.startsWith("SELECT request_hash")) return { rows: [] };
+        if (sql.startsWith("INSERT INTO frame_board(")) snapshot ??= args[6];
+        if (sql.startsWith("UPDATE frame_board SET")) snapshot = args[1];
+        if (sql.startsWith("SELECT snapshot")) return { rows: snapshot ? [{ snapshot: JSON.parse(snapshot) }] : [] };
+        return { rows: [{ revision: 1 }] };
+      },
+    };
+    const prompts: string[] = [], bytes = Buffer.from("mock image");
+    const service = new FrameBoardService({
+      pool: { connect: async () => db } as unknown as DatabasePool, workspaceId: randomUUID(),
+      auto: { get: async () => ({ status: 200, body: { run } }) },
+      casting: { resolve: async () => [], checkGrants: async () => {} }, membership: {} as MembershipStore,
+      objects: { put: async () => "created", get: async () => Readable.from([bytes]) },
+      provider: {
+        quote: async () => ({ provider, model: "mock", price: "1.50", version: "1" }),
+        async image(text, _refs, _id, _version, authorize) {
+          await authorize();
+          prompts.push(text);
+          return { bytes, mimeType: "image/png" };
+        },
+        async vision() { throw new Error("unexpected vision call"); },
+      },
+    });
+    return runWithStoreCreatorAccess({ kind: "scoped", ownerAccountId: randomUUID(), actorId: "server-owner" }, async () => {
+      const { version } = await service.read(scope);
+      const plan = { version, targetIds, mode: targetIds.length > 1 ? "missing" : "single", authorApproved: true, prompt };
+      const quote = await service.quote(scope, plan);
+      const board = await service.generate(scope, { ...plan, quoteHash: quote.hash, confirmed: true }, randomUUID());
+      expect(board.issues).toEqual([]);
+      expect(prompts).toHaveLength(targetIds.length);
+      return prompts;
+    });
+  }
+
+  it("uses the FF source canvas for a single override and all three missing shots", async () => {
+    const single = await generate("ff-api", ["s1-1"], "红伞特写");
+    const batch = await generate("ff-api", initialBoard(writing(), 1).shots.slice(0, 3).map(shot => shot.id));
+    expect(single[0]).toContain("红伞特写");
+    for (const text of batch) expect(text).toContain("水彩");
+    for (const text of [...single, ...batch]) {
+      expect(text).toMatch(/^2:3.*1024x1536.*主体居中.*左右/);
+      expect(text).not.toContain("9:16");
+    }
+  });
+
+  it("keeps the DashScope portrait instruction and leaves FF asset prompts alone", async () => {
+    const [shot] = await generate("dashscope-media", ["s1-1"]);
+    expect(shot).toMatch(/^9:16 竖屏。/);
+    const [asset] = await generate("ff-api", ["P1"]);
+    expect(asset).toMatch(/^道具静物参考图。/);
+  });
+});
 
 describe("frame board derived from an explicit automatic writing version", () => {
   it("links only on-screen characters and the scene's location, props and dialogue", () => {
