@@ -8,7 +8,7 @@ import { assertComfyUiSourceImage, filmFrameMatchesAspectRatio, filmMaterialize,
 import type { MembershipStore } from "../membership/membership-store";
 import type { AutoCreationService } from "./auto-creation.service";
 import type { CastingService } from "./casting.service";
-import { FfImageError } from "./ff-image-transport";
+import { FF_IMAGE_SIZE, FfImageError } from "./ff-image-transport";
 import type { FrameProvider, FrameReference } from "./frame-provider";
 import { addAsset, addSchema, adoptSchema, changed, editBoard, editSchema, initialBoard, invalid, parse, planSchema, submitSchema, targetOf } from "./frame-board";
 import { FrameStore, type ActorBinding, type FrameContext, type FrameObjects, type FrameScope } from "./frame-board.store";
@@ -45,6 +45,9 @@ function requireBindings(actual: ActorBinding[], expected: ActorBinding[]) {
 }
 function targetAssets(board: FrameBoard, target: Target) {
   return "kind" in target ? [target] : board.assets.filter(a => target.assetIds.includes(a.id));
+}
+function checkPromptLength(prompt: string) {
+  if (prompt.length > 2000) invalid("提示词和参考素材描述合计超过 2000 字，请精简后重试。");
 }
 
 /** Separate image workspace. No film worker starts here and no film artifact is silently replaced. */
@@ -230,12 +233,20 @@ export class FrameBoardService {
         }
       }
       const imagePrompt = plan.prompt ?? target.imagePrompt;
-      prompt = ["9:16 竖屏", target.framing, target.angle,
+      prompt = [target.framing, target.angle,
         ...(imagePrompt.includes(target.description) ? [] : [target.description]), imagePrompt,
         ...assets.map(asset => asset.name + "：" + asset.description)].join("。");
     }
-    if (prompt.length > 2000) invalid("提示词和参考素材描述合计超过 2000 字，请精简后重试。");
+    checkPromptLength(prompt);
     const quote = await quoteFor(kind, hashes.length);
+    if (kind === "image" && !("kind" in target)) {
+      // FF supplies the source canvas. materializeFfFrame crops it to the editor's 9:16 after validation.
+      const canvas = quote.provider === "ff-api"
+        ? `2:3 竖幅原图（${FF_IMAGE_SIZE} 像素），主体居中，左右预留裁切空间，人物和关键道具远离画面边缘`
+        : "9:16 竖屏";
+      prompt = canvas + "。" + prompt;
+      checkPromptLength(prompt);
+    }
     if (grants.size && quote.provider !== "dashscope-media") invalid("演员仅授权百炼北京处理，请联系管理员核对模型渠道。");
     const grantIds = Array.from(grants);
     const actorBindings = bindings(actors);
