@@ -414,20 +414,25 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
             [found.run_id, companion.stageKey]);
           if (ready.rowCount !== 1) return false;
         }
-        // Synced bible/outline first: a later failure rolls back the transaction before the revise stage is completed.
-        for (const companion of patch.companionStages) {
-          const companionUpdated = await client.query(
-            `UPDATE auto_creation_stage SET output_json = $3::jsonb, output_hash = $4, updated_at = $5
-              WHERE run_id = $1 AND stage_key = $2 AND state = 'completed'`,
-            [found.run_id, companion.stageKey, JSON.stringify(companion.output), companion.outputHash, nowIso]);
-          if (companionUpdated.rowCount !== 1) throw new Error("auto-creation companion stage update failed");
-        }
       }
       const updated = await client.query(
         `UPDATE auto_creation_call SET state = $3, error_code = $4, provider_request_id = $5, response_model = $6, usage_json = $7::jsonb, finished_at = $8
           WHERE id = $1 AND executor_id = $2 AND state = 'submitted'`,
         [callId, executorId, patch.state, patch.errorCode, patch.providerRequestId, patch.responseModel, JSON.stringify(patch.usage), nowIso]);
       if (updated.rowCount !== 1) return false;
+      if (patch.state === "completed" && patch.companionStages) {
+        // The submitted-call fence above must succeed before any companion writes. Keep the entire
+        // output and its post-revision dependency hashes in this transaction.
+        for (const companion of patch.companionStages) {
+          const companionUpdated = await client.query(
+            `UPDATE auto_creation_stage SET output_json = $3::jsonb, output_hash = $4, updated_at = $5,
+              depends_on_json = CASE WHEN stage_key = 'outline' AND $6::text IS NOT NULL
+                THEN jsonb_set(COALESCE(depends_on_json, '{}'::jsonb), '{bible}', to_jsonb($6::text)) ELSE depends_on_json END
+              WHERE run_id = $1 AND stage_key = $2 AND state = 'completed'`,
+            [found.run_id, companion.stageKey, JSON.stringify(companion.output), companion.outputHash, nowIso, patch.dependsOn?.bible ?? null]);
+          if (companionUpdated.rowCount !== 1) throw new Error("auto-creation companion stage update failed");
+        }
+      }
       const rejectionDiagnostic = isAutoResearchRankingRejection(String(found.stage_key), patch.state, patch.errorCode)
         ? readAutoResearchRejectionDiagnostic(patch.rejectionDiagnostic) : null;
       const recovery = readAutoStageRecovery(String(found.stage_key), patch.state, patch.output, patch.recovery);

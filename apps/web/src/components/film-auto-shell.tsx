@@ -22,6 +22,7 @@ const paths = {
   mic: "M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 10v2a7 7 0 0 0 14 0v-2M12 19v3",
   clap: "M3 11h18v10H3ZM3 11 2 6l17-4 1 5ZM7 5l4 4M13 4l4 4",
   shield: "M12 2q4 3 8 3v7q0 6-8 10-8-4-8-10V5q4 0 8-3ZM9 12l2 2 4-4",
+  check: "M4 12 9 17 20 6",
   done: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M8 12l3 3 5-6",
   pause: "M5 3h4v18H5ZM15 3h4v18h-4Z",
   loading: "M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M5 19l3-3m8-8 3-3",

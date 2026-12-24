@@ -26,7 +26,7 @@ import { encodeUserReviseDepends, planAutoUserRevise } from "@ai-drama/domain";
 import { AutoCreationEngine, InMemoryAutoCreationStore, autoRunView, autoScriptsOf, autoUncertainCallIds, hashAutoCreationInput, hashAutoResume, hashAutoUserRevise, newAutoRun, type AutoCreationEngineDeps } from "./auto-creation-engine";
 import {
   AUTO_FIXTURE_UNPLACED, autoFixtureBlock, autoFixtureTransport, fixtureAutoBible, fixtureAutoEpisode, fixtureAutoOutline, fixtureAutoResearchV1, fixtureAutoResearchV2,
-  fixtureAutoReview, type AutoFixtureExchange, type AutoFixturePlan,
+  fixtureAutoReview, fixtureAutoStoryProse, type AutoFixtureExchange, type AutoFixturePlan,
 } from "./auto-creation-fixtures";
 import { chatCompletionsAnswer, messagesAnswer } from "./title-writing-fixtures";
 
@@ -109,6 +109,77 @@ describe("FF API automatic creation", () => {
       expect(request).toMatchObject({ model, url: binding.url, authorization: "Bearer " + binding.apiKey });
     }
     expect(JSON.stringify(await store.getRunById(WS, run.id))).not.toContain(binding.apiKey);
+  });
+
+  it("repairs a verified motive with the single episode and reviews the synced story on the same FF binding", async () => {
+    const constraints = { genre: "悬疑", subgenre: "心理悬疑", pace: "紧凑", endingRequirement: "反转" };
+    const { engine, run, seen, view } = await setup({ providerKey, model, featureCredential: async () => binding,
+      constraints, callBudget: 8, plan: { review: { bibleIssueRounds: [1], highIssueRounds: [1], joinedBibleEvidenceRounds: [1] } } });
+    await engine.drive(run.id);
+    await engine.drive(run.id);
+    const result = await view();
+    expect(result).toMatchObject({ state: "completed", quality: "passed", callsUsed: 8, callCap: 8, revisionRoundsUsed: 1,
+      providerKey, model, constraints, storySave: "saved", currentEpisodes: { "episode:1": "revise:1:episode:1" } });
+    expect(seen.map(s => s.stage).slice(5)).toEqual(["review:1", "revise:1:episode:1", "review:2"]);
+    for (const item of seen) {
+      expect(item).toMatchObject({ model, url: binding.url });
+      expect(item.user).toContain("细分方向：心理悬疑");
+      expect(item.user).toContain("叙事节奏：紧凑");
+      expect(item.user).toContain("结局要求：反转");
+    }
+    expect(seen[4]!.user).toContain("公平线索");
+    expect(seen[5]!.user).toContain("开场前3秒");
+    expect(seen[6]!.user).toContain("自动一致性修订");
+    expect(seen[6]!.user).toContain("补充赵强的压力来源");
+    expect(seen[6]!.user).not.toContain("跨字段拼接");
+    expect(seen[7]!.user).toContain("争房产或拖延签字");
+    const stage = (key: string) => result.stages.find(s => s.stageKey === key)!;
+    expect(stage("research").output).toMatchObject({ serverRecord: { settings: { items: expect.arrayContaining([
+      { key: "subgenre", label: "细分方向", value: "心理悬疑" }, { key: "pace", label: "叙事节奏", value: "紧凑" },
+    ]) } } });
+    expect(stage("episode:1")).toMatchObject({ supersededBy: "revise:1:episode:1" });
+    expect(stage("revise:1:episode:1")).toMatchObject({ upstreamChanged: false, output: { changes: [
+      { issueId: "R1" }, { issueId: "R3" },
+    ] } });
+  });
+
+  it.each([
+    { revisionRounds: 0, callBudget: 6, code: "revision_rounds_exhausted" },
+    { revisionRounds: 2, callBudget: 6, code: "revision_budget_exhausted" },
+    { revisionRounds: 2, callBudget: 7, code: "revision_budget_exhausted" },
+  ])("will not start a partial or disabled consistency round: %o", async ({ code, ...settings }) => {
+    const { engine, run, seen, view } = await setup({ ...settings, plan: { review: { bibleIssueRounds: [1] } } });
+    await engine.drive(run.id);
+    expect(await view()).toMatchObject({ state: "completed", quality: "needs_work", errorCode: code, callsUsed: 6, revisionRoundsUsed: 0 });
+    expect(seen.at(-1)!.stage).toBe("review:1");
+  });
+
+  it("only rewrites the single episode for a verified outline conflict, then rechecks it", async () => {
+    const { engine, run, seen, view } = await setup({ override(stage) {
+      if (stage !== "review:1") return;
+      const review = fixtureAutoReview(1, { lowIssueRounds: [1] });
+      return { status: 200, body: messagesAnswer({ ...review, verdict: "revise", issues: [{ ...review.issues[1]!, evidence: "赵强否认", severity: "high" }] }) };
+    } });
+    await engine.drive(run.id);
+    expect(await view()).toMatchObject({ quality: "passed", callsUsed: 8, revisionRoundsUsed: 1 });
+    expect(seen[6]!.user).toContain("同步大纲与正文动机");
+    expect(seen[7]!.stage).toBe("review:2");
+  });
+
+  it("rejects an invented character without altering the last good episode, bible or outline", async () => {
+    const { engine, run, view } = await setup({ plan: { review: { bibleIssueRounds: [1] } }, override(stage) {
+      if (stage !== "revise:1:episode:1") return;
+      const outline = fixtureAutoOutline(1);
+      outline.storyProse = fixtureAutoStoryProse(false).map(line => "发生了新的矛盾。" + line);
+      return { status: 200, body: messagesAnswer({ ...fixtureAutoEpisode(1), outline,
+        changes: [{ issueId: "R3", change: "改写动机" }], bibleSync: { motivations: [{ characterId: "C8", motivation: "失约" }] } }) };
+    } });
+    await engine.drive(run.id);
+    const result = await view();
+    expect(result).toMatchObject({ state: "partial", callsUsed: 7, currentEpisodes: { "episode:1": "episode:1" } });
+    expect(result.stages.find(s => s.stageKey === "revise:1:episode:1")!.errorCode).toContain("bibleSync.motivations");
+    expect(result.stages.find(s => s.stageKey === "bible")!.output).toEqual(fixtureAutoBible());
+    expect(JSON.stringify(result.stages.find(s => s.stageKey === "outline")!.output)).not.toContain("发生了新的矛盾");
   });
 
   it.each(["marker", "adapter", "missing", "key", "model", "url", "storage"])(
@@ -1344,8 +1415,8 @@ describe("automatic creation engine", () => {
     expect(resumed.currentEpisodes["episode:1"]).toBe("revise:2:episode:1");
   });
 
-  it("a blocking setting-level issue is not answered with paid episode rounds: needs work, unrevisable", async () => {
-    const { run, engine, seen, view } = await setup({ plan: { review: { highIssueRounds: [1, 2, 3], bibleIssueRounds: [1] } } });
+  it.each([{ versions: FROZEN_V20 }, { episodeCount: 2 }])("keeps older or multi-episode settings frozen: %o", async options => {
+    const { run, engine, seen, view } = await setup({ ...options, plan: { review: { highIssueRounds: [1, 2, 3], bibleIssueRounds: [1] } } });
     await engine.drive(run.id);
     const result = await view();
     expect(result).toMatchObject({ state: "completed", quality: "needs_work", errorCode: "unrevisable_issues", revisionRoundsUsed: 0 });

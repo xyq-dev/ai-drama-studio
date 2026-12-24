@@ -25,6 +25,7 @@ const CONTEXT = (key: string) => ({ actorId: "server-owner", traceId: "t", idemp
 interface Setup {
   plan?: { episodeCount: number; targetEpisodeSeconds: number | null };
   creatorMembership?: MemoryMembershipStore;
+  siteOperator?: boolean;
   enabled?: boolean;
   env?: TitleWritingProviderEnv;
   defaultProvider?: TitleWritingProviderKey | null;
@@ -58,7 +59,7 @@ function setup(options: Setup = {}) {
     ...(options.fetchPages ? { fetchPages: options.fetchPages } : {}) });
   const pending: Array<() => Promise<void>> = [];
   const service = new AutoCreationService({
-    creatorMembership: options.creatorMembership,
+    creatorMembership: options.creatorMembership, siteOperator: options.siteOperator,
     workspaceId: WS, enabled: options.enabled ?? true, operatorToken: TOKEN, defaultProvider: options.defaultProvider ?? null, providers, store, engine,
     projects: {
       getProject: async (_workspaceId: string, projectId: string) => {
@@ -157,6 +158,34 @@ describe("FF API writing in home automatic creation", () => {
     featureCredential: async () => ({ apiKey: lock.apiKey, url, models: [lock.model] }),
   };
   const input = { providerKey: lock.providerKey, model: lock.model, idea: "悬疑短剧" };
+
+  it("uses one creator job for the initial story, automatic review and an idempotent manual change", async () => {
+    const member = await oneWritingUnit(WS);
+    const proof = { session: true, role: "creator" as const, token: undefined };
+    const { service, settle, run, seen } = setup({ ...options, siteOperator: true, creatorMembership: member.membership,
+      featureWritingCommit: async () => undefined, fixture: { review: { bibleIssueRounds: [1] } } });
+    const constraints = { genre: "悬疑", subgenre: "心理悬疑", pace: "快节奏", endingRequirement: "反转收尾" };
+    const started = await service.start(P1, { ...input, constraints }, proof, member.actor("creator-ff"));
+    expect(started.status).toBe(201);
+    const runId = (started.body as { run: AutoCreationRunView }).run.runId;
+    await settle();
+    expect(await run(runId)).toMatchObject({ quality: "passed", revisionRoundsUsed: 1, callsUsed: 8, constraints,
+      authorization: { proof: "site_session" }, budget: { revisionRounds: 2 } });
+    const ledger = await member.membership.ledger(WS, member.accountId);
+    const proposal = { instruction: "开场再紧凑一点", confirm: false };
+    const context = member.actor("creator-revise");
+    expect((await service.userRevise(P1, runId, proposal, undefined, context)).status).toBe(403);
+    expect((await service.userRevise(P1, runId, proposal, proof, context)).body).toMatchObject({ quote: { callsNeeded: 2 } });
+    expect(seen).toHaveLength(8);
+    for (let i = 0; i < 2; i++) {
+      expect((await service.userRevise(P1, runId, { ...proposal, confirm: true }, proof, context)).status).toBe(200);
+      await settle();
+    }
+    expect(seen).toHaveLength(10);
+    expect(seen.every(exchange => exchange.model === lock.model && exchange.url === url)).toBe(true);
+    expect(await run(runId)).toMatchObject({ quality: "passed", revisionRoundsUsed: 2, callsUsed: 10 });
+    expect(await member.membership.ledger(WS, member.accountId)).toEqual(ledger);
+  });
 
   it("advertises only the enabled model and pins its credential before any call, including across a switch", async () => {
     const commit = vi.fn(async () => undefined);

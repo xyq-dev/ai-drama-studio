@@ -59,6 +59,7 @@ import {
 } from "@ai-drama/contracts";
 import {
   autoContextFromStages,
+  automaticStoryRevision,
   autoPackageComplete,
   autoResearchModeOf,
   autoSelectableFindings,
@@ -251,10 +252,20 @@ export function autoResumeBlock(bundle: AutoRunBundle, options: { researchFetch:
   const next = stages.find((stage) => stage.state !== "completed");
   if (!next) return null;
   if (next.stageKey === "sources") return run.input.researchFetch && !options.researchFetch ? "research_fetch_unavailable" : null;
-  const context = autoContextFromStages(stages);
+  const context = pendingContext(stages, run.input, next);
   if (autoStageKind(next.stageKey) === "research" && (autoResearchModeOf(context.sources) === null || !context.referenceCatalog)) return "research_sources_missing";
   const prompt = buildAutoCreationPrompt(next.stageKey, run.input, context);
   return prompt.system.length + prompt.user.length > AUTO_CREATION_PROMPT_MAX_CHARS ? "prompt_too_large" : null;
+}
+
+/** Preflight and dispatch must agree on the exact revision contract, even after a lost executor. */
+function pendingContext(stages: readonly AutoStageRecord[], input: AutoCreationFrozenInput, next: AutoStageRecord) {
+  const context = autoContextFromStages(stages);
+  if (autoStageKind(next.stageKey) !== "revise") return context;
+  const prior = context.reviews.find((item) => autoStageRound(item.stageKey) === autoStageRound(next.stageKey));
+  const brief = readUserReviseBrief(next.dependsOn) ?? (prior ? automaticStoryRevision(input, prior.review) : null);
+  if (brief) context.userRevise = brief;
+  return context;
 }
 
 /** Run view, with the bounded research refusal excerpt available only to authenticated readers. */
@@ -495,9 +506,8 @@ export class AutoCreationEngine {
     if ((!bailian && !adapter) || !provider?.ok || !provider.models.includes(run.input.model)) {
       return this.finish(runId, "needs_attention", "provider_unconfigured");
     }
-    const context = autoContextFromStages(stages);
-    const userBrief = readUserReviseBrief(next.dependsOn);
-    if (userBrief) context.userRevise = userBrief;
+    const context = pendingContext(stages, run.input, next);
+    const userBrief = context.userRevise;
     // The research contract is chosen by the run's own saved snapshot, never by the current options: without a valid
     // one nothing is reserved or sent, and no mode is assumed.
     const researchMode = autoResearchModeOf(context.sources);
@@ -569,7 +579,9 @@ export class AutoCreationEngine {
           ]
           : undefined;
         patch = { state: "completed", errorCode: null, output: checked.output, outputHash: canonicalInputHash(checked.output),
-          dependsOn: autoStageDependencies(next.stageKey, stages),
+          // The revision and its synchronized story become current together. Only earlier drafts go stale.
+          dependsOn: { ...autoStageDependencies(next.stageKey, stages),
+            ...Object.fromEntries((companionStages ?? []).map((item) => [item.stageKey, item.outputHash])) },
           ...(checked.recovery ? { recovery: checked.recovery } : {}),
           ...(companionStages ? { companionStages } : {}),
           ...common };
@@ -604,10 +616,11 @@ export class AutoCreationEngine {
     const quality: Exclude<AutoCreationQuality, "pending"> = review.passed ? "passed" : "needs_work";
     let errorCode: string | null = null;
     if (!review.passed) {
-      const targets = revisionTargets(review, run.input.episodeCount);
+      const story = automaticStoryRevision(run.input, review);
+      const targets = story?.episodeTargets ?? revisionTargets(review, run.input.episodeCount);
       const roundsLeft = round <= run.input.revisionRounds && run.revisionRoundsUsed < round;
-      // A blocking setting or outline problem makes a pass impossible whatever the episodes say: no paid round for it.
-      if (blockingOutsideEpisodes(review)) {
+      // A story-frozen revision cannot fix a setting or outline problem, even if there are episode findings too.
+      if (!story && blockingOutsideEpisodes(review)) {
         errorCode = "unrevisable_issues";
       } else if (targets.length > 0 && roundsLeft) {
         // The whole round must fit the run's own budget before any of it is planned.
@@ -853,6 +866,9 @@ export class InMemoryAutoCreationStore implements AutoCreationStore {
       // a completed round with stale companions.
       for (const companion of patch.companionStages) {
         const target = this.stage(call.runId, companion.stageKey);
+        if (companion.stageKey === "outline" && patch.dependsOn?.bible) {
+          target.dependsOn = { ...target.dependsOn, bible: patch.dependsOn.bible };
+        }
         Object.assign(target, { output: structuredClone(companion.output), outputHash: companion.outputHash, updatedAt: nowIso });
       }
     }

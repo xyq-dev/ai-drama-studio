@@ -5,6 +5,7 @@ import {
 } from "@ai-drama/contracts";
 import { AutoCreationClient, autoOptionsUnavailable, normalizeAutoOptions, type AutoStartBody } from "./auto-creation-client";
 import { suggestTitle } from "./beginner-start";
+import { storyEndings, storyPaces, subgenresFor } from "./film-genres";
 import { FilmProductionClient } from "./film-production-client";
 import { isEntityId, tokenRequired } from "./title-writing-client";
 
@@ -26,13 +27,26 @@ export function writingSuffix(style: string) {
   return ` 画面比例9:16。${style.trim() ? ` 风格：${style.trim()}。` : ""}`;
 }
 
-export type FilmStartDraft = FilmProductionStart & { genre?: string };
+type Direction = { genre?: string; subgenre?: string; pace?: string; endingRequirement?: string };
+export type FilmStartDraft = FilmProductionStart & Direction;
 
 export function validGenre(value: unknown): value is string {
   return typeof value === "string" && value.length <= 20 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value);
 }
 
-function originalBrief(runKey: string, genre = "") {
+// Only restore visible options. A stale child selection must never follow a new parent.
+export function storyDirection({ genre, subgenre, pace, endingRequirement }: Direction): Direction {
+  const parent = validGenre(genre) ? genre.trim() : "";
+  return {
+    ...(parent ? { genre: parent } : {}),
+    ...(subgenre && subgenresFor(parent).includes(subgenre) ? { subgenre } : {}),
+    ...(pace && storyPaces.includes(pace) ? { pace } : {}),
+    ...(endingRequirement && storyEndings.includes(endingRequirement) ? { endingRequirement } : {}),
+  };
+}
+
+function originalBrief(runKey: string, genre = "", ending = "") {
+  if (ending) return `请${genre ? `以「${genre}」为题材` : "自主选择题材，"}原创中文短剧，自主选择人物和场景。用可拍摄的动作和对白推动情节。创意种子 ${runKey.slice(0, 8)} 仅用于区分选题，不写入正文。`;
   if (genre) return `请以「${genre}」为题材原创中文短剧，自主选择人物和场景。用可拍摄的动作和对白推动情节，结尾呼应开场。创意种子 ${runKey.slice(0, 8)} 仅用于区分选题，不写入正文。`;
   return `请自主选择题材、人物和场景，原创中文短剧。开场设置悬念，用可拍摄的动作和对白推动冲突，结尾有反转。创意种子 ${runKey.slice(0, 8)} 仅用于区分选题，不写入正文。`;
 }
@@ -45,12 +59,13 @@ export function activeWriter(options: AutoCreationOptionsView | null) {
 
 // The text service accepts call counts only. Never translate a monetary limit into
 // unpriced consent, submit the author's script as an idea, or authorize media.
-export function writingRequest(input: FilmProductionStart, options: AutoCreationOptionsView, runKey?: string, genre = ""): AutoStartBody {
+export function writingRequest(input: FilmProductionStart, options: AutoCreationOptionsView, runKey?: string, direction: Direction | string = {}): AutoStartBody {
+  const { genre = "", subgenre, pace, endingRequirement = "" } = storyDirection(typeof direction === "string" ? { genre: direction } : direction);
   const provider = activeWriter(options);
   if (!provider?.defaultModel) throw Error("编剧配置已变化，请刷新后重新确认。");
   const { episodeCount, episodeSeconds, aspectRatio, style } = input.settings;
   const { maxCalls, maximumAmount, allowUnpricedCalls, maxRevisionRounds } = input.policy;
-  const brief = input.idea.trim() || (runKey && isEntityId(runKey) ? originalBrief(runKey, genre) : "");
+  const brief = input.idea.trim() || (runKey && isEntityId(runKey) ? originalBrief(runKey, genre, endingRequirement) : "");
   if (input.entry !== "idea" || input.policy.autoVideo || !brief || maximumAmount !== undefined || !allowUnpricedCalls)
     throw Error("自动编剧仅支持按调用次数计费，请确认本次费用方式。");
   if (episodeCount < 1 || episodeCount > 6 || ![60, 90].includes(episodeSeconds) || aspectRatio !== "9:16")
@@ -63,22 +78,41 @@ export function writingRequest(input: FilmProductionStart, options: AutoCreation
   const request: AutoStartBody = {
     idea, episodeCount, episodeSeconds, revisionRounds, callBudget,
     providerKey: provider.providerKey, model: provider.defaultModel,
-    constraints: { genre, audience: "", maxCharacters: null, maxLocations: null, forbiddenThemes: [], endingRequirement: "" },
+    constraints: { genre, ...(subgenre ? { subgenre } : {}), ...(pace ? { pace } : {}),
+      audience: "", maxCharacters: null, maxLocations: null, forbiddenThemes: [], endingRequirement },
     materials: [], autoStoryboardAfterScripts: false, storyboardSource: "upload",
   };
   if (!autoCreationStartSchema.safeParse(request).success) throw Error("请检查编剧设置和可用模型。");
   return request;
 }
 
-export type NewFilmRequest = {
+export type NewFilmRequest = Direction & {
   projectKey: string; runKey: string; projectId: string | null;
-  genre?: string; input: FilmProductionStart; writing: AutoStartBody | null; creator: boolean;
+  input: FilmProductionStart; writing: AutoStartBody | null; creator: boolean;
 };
-// The separate video endpoint takes a brief, not writer constraints. Use the
-// same frozen genre for preflight and submission without changing the project premise.
-export function filmInputForRequest({ input, genre, runKey }: NewFilmRequest): FilmProductionStart {
-  if (!genre || input.entry !== "idea" || !input.policy.autoVideo) return input;
-  return { ...input, idea: input.idea ? `剧本类型：${genre}。\n${input.idea}` : originalBrief(runKey, genre) };
+// Preflight, launch and same-key replay must see the same brief, including for old journals.
+// Keep the author’s text intact in the project premise and do not annotate imported scripts.
+function videoDirectionPrefix(direction: Direction) {
+  const { genre, subgenre, pace, endingRequirement } = storyDirection(direction);
+  return [genre && `剧本类型：${genre}。`, subgenre && `细分题材：${subgenre}。`,
+    pace && `剧情节奏：${pace}。`, endingRequirement && `结局方式：${endingRequirement}。`].filter(Boolean).join("");
+}
+
+export function filmInputForRequest(request: NewFilmRequest): FilmProductionStart {
+  const { input, runKey, genre, endingRequirement } = request;
+  if (input.entry !== "idea" || !input.policy.autoVideo) return input;
+  const prefix = videoDirectionPrefix(request);
+  if (!prefix) return input;
+  if (!input.idea && !request.subgenre && !request.pace && !endingRequirement)
+    return { ...input, idea: originalBrief(runKey, genre) };
+  return { ...input, idea: `${prefix}\n${input.idea || originalBrief(runKey, genre, endingRequirement)}` };
+}
+
+function consistentDirection(value: NewFilmRequest) {
+  const fields = ["genre", "subgenre", "pace", "endingRequirement"] as const;
+  const clean = value.input.entry === "idea" ? storyDirection(value) : {};
+  return fields.every(key => value[key] === clean[key] &&
+    (!value.writing || (value.writing.constraints?.[key] ?? "") === (clean[key] ?? "")));
 }
 
 export const NEW_FILM_PENDING = "ads-workbench-draft:film:new:pending";
@@ -94,12 +128,13 @@ export function readNewFilmRequest(): NewFilmRequest | null {
   if (!isEntityId(value?.projectKey) || !isEntityId(value.runKey) || typeof value.creator !== "boolean" ||
       (value.projectId !== null && !isEntityId(value.projectId)) ||
       !filmProductionStartSchema.safeParse(input).success ||
-      (value.genre !== undefined && (!validGenre(value.genre) || value.genre !== value.genre.trim() || value.input.entry !== "idea")) ||
-      (blank && value.writing?.idea !== originalBrief(value.runKey, value.genre) + writingSuffix(value.input.settings.style)) ||
+      !consistentDirection(value) ||
+      (value.input.entry === "idea" ? value.input.authorScript !== undefined : !!value.input.idea) ||
+      (blank && value.writing?.idea !== originalBrief(value.runKey, value.genre, value.endingRequirement) + writingSuffix(value.input.settings.style)) ||
       (value.writing !== null && (!autoCreationStartSchema.safeParse(value.writing).success ||
-        (value.writing.constraints?.genre ?? "") !== (value.genre ?? "") ||
         value.writing.storyboardSource !== "upload" || value.writing.autoStoryboardAfterScripts ||
         !Number.isInteger(value.writing.callBudget) || value.writing.callBudget > value.input.policy.maxCalls ||
+        value.writing.revisionRounds > value.input.policy.maxRevisionRounds ||
         value.writing.episodeCount !== value.input.settings.episodeCount || value.writing.episodeSeconds !== value.input.settings.episodeSeconds ||
         value.input.entry !== "idea" || value.input.policy.autoVideo || !value.input.policy.allowUnpricedCalls || value.input.policy.maximumAmount !== undefined))) {
     throw Error("上次请求无法核实，请先在我的作品查看进度。");

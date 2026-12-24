@@ -27,6 +27,8 @@ export interface AutoStartBody {
   idea: string;
   constraints: {
     genre: string;
+    subgenre?: string;
+    pace?: string;
     audience: string;
     maxCharacters: number | null;
     maxLocations: number | null;

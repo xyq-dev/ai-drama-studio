@@ -6,7 +6,7 @@ import {
 } from "@ai-drama/contracts";
 import { AutoCreationClient, autoErrorText, autoHeadline, autoOptionsUnavailable, stageOf, type AutoCreationRunView } from "../lib/auto-creation-client";
 import { activeWriter, currentWriter, NEW_FILM_DRAFT, readNewFilmRequest, releaseRequest, retainRequest,
-  filmInputForRequest, submitNewFilm, validGenre, writingOnly, writingRequest, type FilmStartDraft, type NewFilmRequest } from "../lib/film-creation";
+  filmInputForRequest, storyDirection, submitNewFilm, validGenre, writingOnly, writingRequest, type FilmStartDraft, type NewFilmRequest } from "../lib/film-creation";
 import { FilmProductionClient, filmRequestDefinitivelyRejected } from "../lib/film-production-client";
 import { useAutoCreationOptions } from "../lib/use-auto-creation-options";
 import { useCreatorWritingAccess } from "../lib/creator-writing-access";
@@ -20,6 +20,8 @@ import { FilmAutoStart } from "./film-auto-start";
 import { CreatorShell } from "./creator-shell";
 import { emptyFilmStart } from "./film-production-start";
 import { FilmWritingPlan } from "./film-writing-plan";
+import { FilmWritingReview } from "./film-writing-review";
+import { filmWritingPlans } from "../lib/film-writing-plan";
 import { FilmWritingRecovery } from "./film-writing-recovery";
 import { AutoEpisodeList } from "./auto-episode-list";
 import styles from "./film-production.module.css";
@@ -64,6 +66,7 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
   const [busy, setBusy] = useState(false);
   const [missingReceipt, setMissingReceipt] = useState("");
   const [error, setError] = useState("");
+  const [draftSaved, setDraftSaved] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const locked = useRef(false);
   const alive = useRef(false);
@@ -77,20 +80,23 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
   useEffect(() => {
     alive.current = true;
     const controller = new AbortController();
-    const clear = () => { alive.current = false; setInput(emptyFilmStart()); setPending(null); };
+    const clear = () => { alive.current = false; setInput(emptyFilmStart()); setPending(null); setDraftSaved(false); };
     window.addEventListener(WORKBENCH_DRAFTS_CLEARED_EVENT, clear);
     try {
       const saved = readNewFilmRequest();
       const raw = sessionStorage.getItem(draftKey);
       const refusal = sessionStorage.getItem(draftKey + ":refusal");
       if (refusal) setError(refusal);
-      if (saved && (!existing || existing.id === saved.projectId)) { setInput({ ...saved.input, genre: saved.genre }); setPending(saved); }
+      if (saved && (!existing || existing.id === saved.projectId)) { setInput({ ...saved.input, ...storyDirection(saved) }); setPending(saved); }
       else if (raw) {
         const draft = JSON.parse(raw) as FilmStartDraft;
         if (draft && typeof draft.idea === "string" && ["idea", "script"].includes(draft.entry)
-          && filmSettingsSchema.safeParse(draft.settings).success && filmPolicySchema.safeParse(draft.policy).success)
-          setInput({ ...emptyFilmStart(), entry: draft.entry, genre: validGenre(draft.genre) ? draft.genre : "", idea: draft.idea, authorScript: typeof draft.authorScript === "string" ? draft.authorScript : undefined,
-            settings: filmSettingsSchema.parse(draft.settings), policy: filmPolicySchema.parse(draft.policy) });
+          && filmSettingsSchema.safeParse(draft.settings).success && filmPolicySchema.safeParse(draft.policy).success) {
+          setInput({ ...emptyFilmStart(), ...storyDirection(draft), entry: draft.entry, idea: draft.idea,
+            authorScript: typeof draft.authorScript === "string" ? draft.authorScript : undefined,
+            settings: filmSettingsSchema.parse(draft.settings), policy: { ...filmPolicySchema.parse(draft.policy), allowUnpricedCalls: false } });
+          setDraftSaved(true);
+        }
       }
     } catch { setError("无法核实本机草稿或待处理请求，请先到我的作品检查进度。"); }
     setHydrated(true);
@@ -101,9 +107,13 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
   }, [draftKey, initialOptions, existing]);
 
   function update(value: FilmStartDraft) {
-    setInput(value); setError("");
-    try { sessionStorage.removeItem(draftKey + ":refusal"); sessionStorage.setItem(draftKey, JSON.stringify(value)); }
-    catch { setError("无法暂存输入，请在离开前复制正文。"); }
+    const draft = { ...value, policy: { ...value.policy, allowUnpricedCalls: false } };
+    setInput(draft); setError("");
+    try {
+      sessionStorage.removeItem(draftKey + ":refusal");
+      sessionStorage.setItem(draftKey, JSON.stringify(draft));
+      setDraftSaved(true);
+    } catch { setDraftSaved(false); setError("无法暂存输入，请在离开前复制正文。"); }
   }
 
   function openResult(request: NewFilmRequest, url: string) {
@@ -147,17 +157,18 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
       const runKey = retry?.runKey ?? crypto.randomUUID();
       const genre = value.entry === "idea" ? input.genre?.trim() ?? "" : "";
       if (!retry && !validGenre(genre)) throw Error("请填写 20 字以内的剧本类型。");
+      const direction = value.entry === "idea" ? storyDirection(input) : {};
       const request = retry ?? {
-        ...(genre ? { genre } : {}),
+        ...direction,
         input: value, creator: value.policy.autoVideo === true || (!!provider && writing.options?.viewerIsCreator === true),
         projectKey: crypto.randomUUID(), runKey, projectId: existing?.id ?? null,
-        writing: !value.policy.autoVideo && onlyText && writing.options ? writingRequest(value, writing.options, runKey, genre) : null,
+        writing: !value.policy.autoVideo && onlyText && writing.options ? writingRequest(value, writing.options, runKey, direction) : null,
       };
       if (existing && request.projectId !== existing.id) throw Error("此请求属于其他作品，请返回原作品核实。");
       if (!retry && request.writing) {
         const fresh = await currentWriter(writer);
         const selected = activeWriter(fresh);
-        if (!selected || selected.providerKey !== request.writing.providerKey || selected.defaultModel !== request.writing.model ||
+        if (!selected || !fresh || request.writing.revisionRounds > fresh.revisionRounds.max || selected.providerKey !== request.writing.providerKey || selected.defaultModel !== request.writing.model ||
             request.creator !== (fresh?.viewerIsCreator === true)) throw Error("编剧配置有变化，请先核对我的作品和当前服务。");
         if (!await access.check()) return;
         if (existing && (existing.episodeCount !== value.settings.episodeCount || existing.targetEpisodeSeconds !== value.settings.episodeSeconds))
@@ -185,7 +196,7 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
         if (job.projectId && !existing) {
           const key = `ads-workbench-draft:film:start:${job.projectId}`;
           try {
-            sessionStorage.setItem(key, JSON.stringify({ ...job.input, genre: job.genre }));
+            sessionStorage.setItem(key, JSON.stringify({ ...job.input, ...storyDirection(job), policy: { ...job.input.policy, allowUnpricedCalls: false } }));
             sessionStorage.setItem(key + ":refusal", message(e));
             sessionStorage.removeItem(draftKey);
             window.location.assign(`/projects/${job.projectId}/film`);
@@ -225,7 +236,7 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
       {options.blockers.map(b => b.message).join(" ") || "当前服务未启用自动制作，请联系管理员检查配置。"}</p>}
   </>;
   return <FilmAutoStart key={`${hydrated}:${config?.configVersion ?? writerInfo?.name ?? "checking"}`}
-    input={input} config={config} options={options} writer={writerInfo} feedback={status}
+    input={input} draftSaved={draftSaved && !pending} config={config} options={options} writer={writerInfo} feedback={status}
     busy={busy} pending={!hydrated || !!pending} onChange={update} onStart={start} />;
 }
 
@@ -313,6 +324,20 @@ export function FilmWritingHistory({ projectId, title, writingId, options, initi
     catch (e) { setFailure(message(e)); }
     finally { setCanceling(false); }
   }
+  const next = canContinue && run ? (body: string, episode: number) => setHandoff({
+    script: body, episode, runId: run.runId, project: { id: projectId, title, episodeCount: 1, targetEpisodeSeconds: run.episodeSeconds },
+  }) : undefined;
+  // Only review this run's complete, current package. Never displace a saved author script.
+  if (script && loaded && run && !failure && !scripts.length) {
+    const plans = filmWritingPlans(run);
+    if (plans.length && plans.length === run.episodeCount) {
+      return <FilmWritingReview key={`${run.runId}:${run.updatedAt}`} title={title} run={run} plans={plans}
+        onFlow={() => setScript(false)} onContinue={next} refresh={result => {
+          setRun(result);
+          setVersion(v => v + 1);
+        }} />;
+    }
+  }
   return <Frame title={title} script={script} onView={setScript}>
     <header className={styles.heading}><h1>{script ? "剧本" : "自动创作"}</h1>
       {run?.packageStatus === "ready" ? <a className={styles.secondary} download href={writer.packageUrl(projectId, run.runId, "markdown")}>{scripts.length ? "下载自动生成的剧本包" : "下载剧本"}</a> : null}
@@ -333,9 +358,7 @@ export function FilmWritingHistory({ projectId, title, writingId, options, initi
       {script && <AutoEpisodeList run={run} saved={scripts} bible={stageOf(run, "bible")?.output as AutoBible | undefined}
         outline={stageOf(run, "outline")?.output as AutoOutline | undefined} />}
     </section>}
-    {run && <FilmWritingPlan key={run.runId} run={run} onContinue={canContinue ? (body, episode) => setHandoff({
-      script: body, episode, runId: run.runId, project: { id: projectId, title, episodeCount: 1, targetEpisodeSeconds: run.episodeSeconds },
-    }) : undefined} />}
+    {run && <FilmWritingPlan key={run.runId} run={run} onContinue={next} />}
     {script && !run && scripts.map(item => <section className={styles.card} key={item.episode}><h2>第 {item.episode} 集</h2><div className={styles.prose}>{item.text}</div></section>)}
   </Frame>;
 }

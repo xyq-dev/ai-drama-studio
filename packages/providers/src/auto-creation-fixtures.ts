@@ -48,7 +48,7 @@ export function autoFixtureStageOf(user: string): AutoFixtureStage {
   const revise = /任务：定向修改第 (\d) 集（第 (\d) 轮修改）/.exec(user);
   if (revise) return `revise:${revise[2]!}:episode:${revise[1]!}` as AutoFixtureStage;
   // User-initiated multi-artifact revise (phase 0): same stage key space, different task line.
-  const userRevise = /任务：用户发起的一致性改稿（[^）]+），修改第 (\d) 集（第 (\d) 轮）/.exec(user);
+  const userRevise = /任务：(?:用户发起的一致性改稿|自动一致性修订)（[^）]+），修改第 (\d) 集（第 (\d) 轮）/.exec(user);
   if (userRevise) return `revise:${userRevise[2]!}:episode:${userRevise[1]!}` as AutoFixtureStage;
   const episode = /任务：写第 (\d) 集剧本/.exec(user)?.[1];
   if (episode) return `episode:${episode}` as AutoFixtureStage;
@@ -368,7 +368,7 @@ export function fixtureAutoOutline(count: number): AutoOutline {
   };
 }
 
-function fixtureAutoStoryProse(soloCast: boolean): string[] {
+export function fixtureAutoStoryProse(soloCast: boolean): string[] {
   if (soloCast) return [
     "夜里最后一盏楼道灯熄灭时，骑手陈默才看到自己的工资少了一截。他把房东催款的消息按灭，提着空餐箱回到站点。办公室的人都走了，挂在墙上的考勤屏还亮着，明明是他跑过的那条路线，系统却留下一串整齐的空白。",
     "陈默把那叠被同事笑话的手写送餐单铺在桌上。每一笔都记着下单时刻和签收位置，有一页还压着屏幕里的订单号。他本想把纸塞回口袋等明天再说，却看到系统上的考勤争议即将关闭，便拍下两份记录，把不一致的地方一处处标了出来。",

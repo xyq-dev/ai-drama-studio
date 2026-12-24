@@ -6,9 +6,10 @@ import Home from "../app/page";
 import Create from "../app/create/page";
 import { AutoCreationClient, normalizeAutoOptions } from "../lib/auto-creation-client";
 import { FilmProductionClient } from "../lib/film-production-client";
-import { readNewFilmRequest, retainRequest, submitNewFilm, writingOnly, writingRequest } from "../lib/film-creation";
+import { NEW_FILM_DRAFT, NEW_FILM_PENDING, readNewFilmRequest, retainRequest, submitNewFilm, writingOnly, writingRequest } from "../lib/film-creation";
 import { FilmWritingHistory, NewFilm } from "./film-creation";
 import { FilmProductionWorkspace } from "./film-production-workspace";
+import { moreGenres, nextGenreIdea, quickGenres, subgenresFor } from "../lib/film-genres";
 import { emptyFilmStart } from "./film-production-start";
 import { filmFixtureOptions, FILM_TEST_PROJECT as projectId, FILM_TEST_RUN as runId } from "./film-production.test-fixtures";
 
@@ -127,7 +128,7 @@ it("keeps a reduced media budget after reload and prevents a silent switch to un
 
 it("restores a reduced writing call cap without storing spending consent or starting work", async () => {
   render(<NewFilm initialOptions={archive} />);
-  fireEvent.click(await screen.findByText(/调用设置/));
+  fireEvent.click(await screen.findByRole("button", { name: /调用设置/ }));
   fireEvent.change(screen.getByLabelText("最多调用（次）"), { target: { value: "8" } });
   cleanup();
   render(<NewFilm initialOptions={archive} />);
@@ -341,13 +342,13 @@ it("keeps inspiration local, preserves edits and restores custom genre from the 
   expect(input.value).toContain("车牌号");
   fireEvent.click(screen.getByText("情感"));
   expect(input.value).toContain("车牌号");
-  fireEvent.click(screen.getByText("给我灵感"));
+  fireEvent.click(screen.getByText("换个灵感"));
   expect(input.value).toContain("婚礼");
   fireEvent.change(input, { target: { value: "自己的故事" } });
   fireEvent.change(screen.getByLabelText("更多剧本类型"), { target: { value: "科幻" } });
   expect(input.value).toBe("自己的故事");
   fireEvent.change(screen.getByLabelText("更多剧本类型"), { target: { value: "custom" } });
-  fireEvent.click(screen.getByText("AI 自动生成"));
+  fireEvent.click(screen.getByText("生成第 1 集剧本"));
   expect(screen.getByRole("alert").textContent).toContain("请填写剧本类型");
   fireEvent.change(screen.getByLabelText("自定义剧本类型"), { target: { value: "民国探案" } });
   cleanup();
@@ -364,7 +365,7 @@ it("does not create a project if FF binding switches before submit", async () =>
   render(<Home />);
   await screen.findByText(/FF API · grok-4.7/);
   current = textOptions;
-  fireEvent.click(screen.getByText("AI 自动生成"));
+  fireEvent.click(screen.getByText("生成第 1 集剧本"));
   await screen.findByText(/编剧配置有变化/);
   expect(writes).toEqual([]);
 });
@@ -378,5 +379,153 @@ it.each(["AUTO_CREATION_STORAGE_UNAVAILABLE", "AUTO_CREATION_MODEL_UNAVAILABLE"]
   ready = true;
   fireEvent.click(screen.getByText("重新检查"));
   await screen.findByText(/FF API · grok-4.7/);
+  expect(writes).toEqual([]);
+});
+
+it("provides four refinements with rotating local examples for each of the twelve parent genres", () => {
+  const genres = [...quickGenres.slice(1), ...moreGenres];
+  expect(new Set(genres).size).toBe(12);
+  for (const genre of genres) {
+    const choices = subgenresFor(genre);
+    expect(new Set(choices).size).toBe(4);
+    for (const child of choices) {
+      const first = nextGenreIdea(genre, "", child);
+      const second = nextGenreIdea(genre, first, child);
+      expect(first.length).toBeGreaterThan(10);
+      expect(second).not.toBe(first);
+      expect(nextGenreIdea(genre, second, child)).toBe(first);
+    }
+  }
+  expect(subgenresFor("")).toEqual([]);
+  expect(subgenresFor("自定义题材")).toEqual([]);
+});
+
+it("resets stale subgenres without losing the author's edited idea or calling an API", async () => {
+  render(<NewFilm />);
+  await screen.findByRole("switch");
+  expect(screen.queryByText("草稿已保存")).toBeNull();
+  fireEvent.click(screen.getByText("悬疑"));
+  fireEvent.click(screen.getByText("心理悬疑"));
+  fireEvent.click(screen.getByText("给我灵感"));
+  expect(screen.getByText("草稿已保存")).toBeTruthy();
+  const idea = screen.getByLabelText("故事灵感") as HTMLTextAreaElement;
+  expect(idea.value).toContain("车牌号");
+  fireEvent.change(idea, { target: { value: "手动修改" } });
+  fireEvent.click(screen.getByText("情感"));
+  expect(screen.queryByText("心理悬疑")).toBeNull();
+  expect(JSON.parse(sessionStorage.getItem(NEW_FILM_DRAFT)!).subgenre).toBeUndefined();
+  fireEvent.click(screen.getByText("亲情和解"));
+  vi.stubGlobal("confirm", vi.fn(() => false));
+  fireEvent.click(screen.getByText("换个灵感"));
+  expect(idea.value).toBe("手动修改");
+  fireEvent.change(screen.getByLabelText("更多剧本类型"), { target: { value: "科幻" } });
+  expect(screen.getByText("星际探索").getAttribute("aria-pressed")).toBe("false");
+  fireEvent.change(screen.getByLabelText("更多剧本类型"), { target: { value: "custom" } });
+  expect(screen.queryByRole("group", { name: "科幻类型" })).toBeNull();
+  expect(writes).toEqual([]);
+});
+
+it("freezes direction, FF provider and default two-round review in the failed receipt, never the premise", async () => {
+  mountApi(false, null, () => ffOptions);
+  const lost = vi.spyOn(AutoCreationClient.prototype, "start").mockRejectedValue(new Error("断线"));
+  render(<Home />);
+  const toggle = await screen.findByRole("switch", { name: "自动修订和复审" });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(screen.getByText("悬疑"));
+  fireEvent.click(screen.getByText("犯罪推理"));
+  fireEvent.change(screen.getByLabelText("剧情节奏"), { target: { value: "快节奏" } });
+  fireEvent.change(screen.getByLabelText("结局方式"), { target: { value: "开放结局" } });
+  cleanup();
+  render(<Create />);
+  const submit = await screen.findByRole("button", { name: /生成第 1 集剧本.*最多 12 次/ });
+  expect(screen.getByText("犯罪推理").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByDisplayValue("快节奏")).toBeTruthy();
+  expect(screen.getByDisplayValue("开放结局")).toBeTruthy();
+  expect(writes).toEqual([]);
+  fireEvent.click(submit); fireEvent.click(submit);
+  await screen.findByText(/未收到完整回执/);
+  expect(lost).toHaveBeenCalledTimes(1);
+  const request = readNewFilmRequest()!;
+  expect(request.writing).toMatchObject({ providerKey: "ff-api", revisionRounds: 2, callBudget: 12,
+    constraints: { genre: "悬疑", subgenre: "犯罪推理", pace: "快节奏", endingRequirement: "开放结局" } });
+  expect(request.writing?.idea).not.toContain("结尾有反转");
+  expect(writes[0]!.body.premise).toBe("");
+  cleanup();
+  render(<Home />);
+  const check = await screen.findByText("查询上次请求");
+  expect(check).toBeTruthy();
+  expect((await screen.findByRole("switch")).hasAttribute("disabled")).toBe(true);
+  expect(readNewFilmRequest()).toEqual(request);
+  expect(lost).toHaveBeenCalledTimes(1);
+  sessionStorage.setItem(NEW_FILM_PENDING, JSON.stringify({ ...request, pace: "慢热铺垫" }));
+  expect(() => readNewFilmRequest()).toThrow("上次请求无法核实");
+});
+
+it("keeps low caps, explains limited review, and preserves a deliberate opt-out across reload", async () => {
+  vi.spyOn(window.location, "assign").mockImplementation(() => {});
+  render(<NewFilm />);
+  const toggle = await screen.findByRole("switch");
+  fireEvent.click(toggle);
+  expect(screen.getByRole("button", { name: /生成第 1 集剧本.*最多 8 次/ })).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(screen.getByRole("button", { name: /生成第 1 集剧本.*最多 12 次/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /调用设置/ }));
+  fireEvent.change(screen.getByLabelText("最多调用（次）"), { target: { value: "6" } });
+  expect(screen.getByText(/完整流程预计需 10 次/)).toBeTruthy();
+  fireEvent.click(toggle); fireEvent.click(toggle);
+  expect(screen.getByDisplayValue("6")).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(JSON.parse(sessionStorage.getItem(NEW_FILM_DRAFT)!).policy.allowUnpricedCalls).toBe(false);
+  cleanup();
+  render(<Home />);
+  expect((await screen.findByRole("switch")).getAttribute("aria-checked")).toBe("false");
+  expect(screen.queryByText(/完整流程预计需/)).toBeNull();
+  expect(writes).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: /生成第 1 集剧本.*最多 6 次/ }));
+  await waitFor(() => expect(writes[1]?.body).toMatchObject({ revisionRounds: 0, callBudget: 6 }));
+});
+
+it("does not revive hidden stale constraints or exceed zero rounds when the server disables automatic review", async () => {
+  mountApi(false, null, () => ({ ...ffOptions, revisionRounds: { max: 0 } }));
+  vi.spyOn(window.location, "assign").mockImplementation(() => {});
+  sessionStorage.setItem(NEW_FILM_DRAFT, JSON.stringify({ ...emptyFilmStart(), genre: "情感", subgenre: "犯罪推理",
+    pace: "旧选项", endingRequirement: "不存在的结局", authorScript: "隐藏的剧本" }));
+  render(<NewFilm />);
+  const toggle = await screen.findByRole("switch");
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(toggle.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: /生成第 1 集剧本.*最多 8 次/ }));
+  await waitFor(() => expect(writes).toHaveLength(2));
+  expect(writes[1]!.body).toMatchObject({ revisionRounds: 0, callBudget: 8, constraints: { genre: "情感", endingRequirement: "" } });
+  expect(writes[1]!.body.constraints).not.toHaveProperty("subgenre");
+  expect(writes[1]!.body.constraints).not.toHaveProperty("pace");
+  expect(JSON.stringify(writes)).not.toContain("隐藏的剧本");
+});
+
+it("rechecks the server revision limit before the first write", async () => {
+  let max = 2;
+  mountApi(false, null, () => ({ ...ffOptions, revisionRounds: { max } }));
+  render(<NewFilm />);
+  const button = await screen.findByRole("button", { name: /生成第 1 集剧本.*最多 12 次/ });
+  max = 1;
+  fireEvent.click(button);
+  await screen.findByText(/编剧配置有变化/);
+  expect(writes).toEqual([]);
+});
+
+it("keeps the visible limit when a typed value becomes valid after enabling review", async () => {
+  render(<NewFilm />);
+  const toggle = await screen.findByRole("switch");
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole("button", { name: /调用设置/ }));
+  fireEvent.change(screen.getByLabelText("最多调用（次）"), { target: { value: "9" } });
+  fireEvent.click(screen.getByRole("button", { name: /生成第 1 集剧本/ }));
+  expect(screen.getByRole("alert").textContent).toContain("6–8");
+  expect(writes).toEqual([]);
+  fireEvent.click(toggle);
+  expect(screen.queryByRole("alert")).toBeNull();
+  cleanup();
+  render(<NewFilm />);
+  expect(await screen.findByRole("button", { name: /生成第 1 集剧本.*最多 9 次/ })).toBeTruthy();
   expect(writes).toEqual([]);
 });
