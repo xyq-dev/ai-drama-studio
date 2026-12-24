@@ -26,7 +26,14 @@ export function writingSuffix(style: string) {
   return ` 画面比例9:16。${style.trim() ? ` 风格：${style.trim()}。` : ""}`;
 }
 
-function originalBrief(runKey: string) {
+export type FilmStartDraft = FilmProductionStart & { genre?: string };
+
+export function validGenre(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 20 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value);
+}
+
+function originalBrief(runKey: string, genre = "") {
+  if (genre) return `请以「${genre}」为题材原创中文短剧，自主选择人物和场景。用可拍摄的动作和对白推动情节，结尾呼应开场。创意种子 ${runKey.slice(0, 8)} 仅用于区分选题，不写入正文。`;
   return `请自主选择题材、人物和场景，原创中文短剧。开场设置悬念，用可拍摄的动作和对白推动冲突，结尾有反转。创意种子 ${runKey.slice(0, 8)} 仅用于区分选题，不写入正文。`;
 }
 
@@ -38,12 +45,12 @@ export function activeWriter(options: AutoCreationOptionsView | null) {
 
 // The text service accepts call counts only. Never translate a monetary limit into
 // unpriced consent, submit the author's script as an idea, or authorize media.
-export function writingRequest(input: FilmProductionStart, options: AutoCreationOptionsView, runKey?: string): AutoStartBody {
+export function writingRequest(input: FilmProductionStart, options: AutoCreationOptionsView, runKey?: string, genre = ""): AutoStartBody {
   const provider = activeWriter(options);
   if (!provider?.defaultModel) throw Error("编剧配置已变化，请刷新后重新确认。");
   const { episodeCount, episodeSeconds, aspectRatio, style } = input.settings;
   const { maxCalls, maximumAmount, allowUnpricedCalls, maxRevisionRounds } = input.policy;
-  const brief = input.idea.trim() || (runKey && isEntityId(runKey) ? originalBrief(runKey) : "");
+  const brief = input.idea.trim() || (runKey && isEntityId(runKey) ? originalBrief(runKey, genre) : "");
   if (input.entry !== "idea" || input.policy.autoVideo || !brief || maximumAmount !== undefined || !allowUnpricedCalls)
     throw Error("自动编剧仅支持按调用次数计费，请确认本次费用方式。");
   if (episodeCount < 1 || episodeCount > 6 || ![60, 90].includes(episodeSeconds) || aspectRatio !== "9:16")
@@ -56,7 +63,7 @@ export function writingRequest(input: FilmProductionStart, options: AutoCreation
   const request: AutoStartBody = {
     idea, episodeCount, episodeSeconds, revisionRounds, callBudget,
     providerKey: provider.providerKey, model: provider.defaultModel,
-    constraints: { genre: "", audience: "", maxCharacters: null, maxLocations: null, forbiddenThemes: [], endingRequirement: "" },
+    constraints: { genre, audience: "", maxCharacters: null, maxLocations: null, forbiddenThemes: [], endingRequirement: "" },
     materials: [], autoStoryboardAfterScripts: false, storyboardSource: "upload",
   };
   if (!autoCreationStartSchema.safeParse(request).success) throw Error("请检查编剧设置和可用模型。");
@@ -65,8 +72,15 @@ export function writingRequest(input: FilmProductionStart, options: AutoCreation
 
 export type NewFilmRequest = {
   projectKey: string; runKey: string; projectId: string | null;
-  input: FilmProductionStart; writing: AutoStartBody | null; creator: boolean;
+  genre?: string; input: FilmProductionStart; writing: AutoStartBody | null; creator: boolean;
 };
+// The separate video endpoint takes a brief, not writer constraints. Use the
+// same frozen genre for preflight and submission without changing the project premise.
+export function filmInputForRequest({ input, genre, runKey }: NewFilmRequest): FilmProductionStart {
+  if (!genre || input.entry !== "idea" || !input.policy.autoVideo) return input;
+  return { ...input, idea: input.idea ? `剧本类型：${genre}。\n${input.idea}` : originalBrief(runKey, genre) };
+}
+
 export const NEW_FILM_PENDING = "ads-workbench-draft:film:new:pending";
 export const NEW_FILM_DRAFT = "ads-workbench-draft:film:new:form";
 
@@ -80,8 +94,10 @@ export function readNewFilmRequest(): NewFilmRequest | null {
   if (!isEntityId(value?.projectKey) || !isEntityId(value.runKey) || typeof value.creator !== "boolean" ||
       (value.projectId !== null && !isEntityId(value.projectId)) ||
       !filmProductionStartSchema.safeParse(input).success ||
-      (blank && value.writing?.idea !== originalBrief(value.runKey) + writingSuffix(value.input.settings.style)) ||
+      (value.genre !== undefined && (!validGenre(value.genre) || value.genre !== value.genre.trim() || value.input.entry !== "idea")) ||
+      (blank && value.writing?.idea !== originalBrief(value.runKey, value.genre) + writingSuffix(value.input.settings.style)) ||
       (value.writing !== null && (!autoCreationStartSchema.safeParse(value.writing).success ||
+        (value.writing.constraints?.genre ?? "") !== (value.genre ?? "") ||
         value.writing.storyboardSource !== "upload" || value.writing.autoStoryboardAfterScripts ||
         !Number.isInteger(value.writing.callBudget) || value.writing.callBudget > value.input.policy.maxCalls ||
         value.writing.episodeCount !== value.input.settings.episodeCount || value.writing.episodeSeconds !== value.input.settings.episodeSeconds ||
@@ -127,7 +143,7 @@ export async function submitNewFilm(request: NewFilmRequest, film: FilmProductio
     const run = await writer.start(id, writing, { token: "", idempotencyKey: runKey });
     return `/projects/${id}/film?view=script&writing=${run.runId}`;
   }
-  const run = await film.submit({ ...film.startRequest(id, input), key: runKey });
+  const run = await film.submit({ ...film.startRequest(id, filmInputForRequest(request)), key: runKey });
   if (!isEntityId(run.id)) throw Error("未收到制作任务编号，请核实原请求。");
   return `/projects/${id}/film?run=${run.id}`;
 }

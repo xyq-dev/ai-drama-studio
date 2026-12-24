@@ -484,9 +484,8 @@ export class FeatureConfigService {
       };
     }
     if (live) {
-      // An explicit retired binding must block submission, even with a working legacy DeepSeek key.
-      // Keep the identity for the internal unavailable response but never release its secret.
-      if (!isActiveModelChannel(live.vendor)) {
+      // A retired channel or a missing FF credential must block submission even with a working legacy DeepSeek key.
+      if (!isActiveModelChannel(live.vendor) || (live.vendor === "ff-api" && !doc.credentials[live.credentialRef])) {
         return {
           source: "enabled", feature, vendor: live.vendor, model: live.model, modelUnavailable: true,
           configVersion: live.versionId, credentialRef: live.credentialRef, secret: "",

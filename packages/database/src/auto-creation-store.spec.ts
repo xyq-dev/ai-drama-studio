@@ -10,7 +10,43 @@ import {
 import type { PoolClient } from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { PostgresAutoCreationStore } from "./auto-creation-store";
+import { AUTO_CREATION_FF_API_MIGRATION, BAILIAN_WRITING_MIGRATION } from "./migrations";
 import { TextChainService } from "./text-chain";
+
+describe("automatic creation provider storage readiness", () => {
+  const legacy = "(provider_key = ANY (ARRAY['openai'::text, 'anthropic'::text, 'deepseek'::text, 'bailian'::text]))";
+  const current = "(provider_key = ANY (ARRAY['openai'::text, 'anthropic'::text, 'deepseek'::text, 'bailian'::text, 'ff-api'::text]))";
+  const rows = (ff: boolean, predicate: string) => [1, 2].map(conrelid => ({ conrelid, convalidated: true, bailian: true, ff, predicate }));
+
+  it("keeps DeepSeek and Bailian usable before and after upgrading, and requires both validated checks for FF API", async () => {
+    const query = vi.fn().mockResolvedValue({ rows: rows(false, legacy) });
+    const pool = { connect: async () => ({ query, release: () => undefined }) as unknown as PoolClient };
+    const store = new PostgresAutoCreationStore(pool, new TextChainService(pool));
+    vi.spyOn(store, "storageReady").mockResolvedValue(true);
+    expect(await store.providerStorageReady("deepseek")).toBe(true);
+    expect(query).not.toHaveBeenCalled();
+    expect(await store.providerStorageReady("bailian")).toBe(true);
+    expect(await store.providerStorageReady("ff-api")).toBe(false);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining("pg_constraint"), [BAILIAN_WRITING_MIGRATION, AUTO_CREATION_FF_API_MIGRATION]);
+
+    const valid = rows(true, current);
+    query.mockResolvedValue({ rows: valid });
+    expect(await store.providerStorageReady("ff-api")).toBe(true);
+    expect(await store.providerStorageReady("bailian")).toBe(true);
+    expect(await store.providerStorageReady("deepseek")).toBe(true);
+    for (const invalid of [
+      rows(false, current), rows(true, legacy), valid.map(row => ({ ...row, bailian: false })),
+      valid.slice(0, 1), [valid[0], valid[0]], [...valid, valid[0]],
+      [valid[0], { ...valid[1], convalidated: false }], [valid[0], { ...valid[1], predicate: legacy }],
+    ]) {
+      query.mockResolvedValue({ rows: invalid });
+      expect(await store.providerStorageReady("ff-api")).toBe(false);
+    }
+    query.mockRejectedValue(new Error("catalog query failed"));
+    expect(await store.providerStorageReady("ff-api")).toBe(false);
+    expect(await store.providerStorageReady("deepseek")).toBe(true);
+  });
+});
 
 describe("Postgres automatic creation recovery", () => {
   const research = { schema: AUTO_CREATION_RESEARCH_SCHEMA, serverRecord: {

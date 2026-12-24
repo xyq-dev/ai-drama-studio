@@ -3,6 +3,10 @@ import {
   AUTO_CREATION_CHECKS_VERSION,
   BAILIAN_AI_SDK_ADAPTER,
   BAILIAN_WRITING_PROVIDER_KEY,
+  FF_API_WRITING_ADAPTER,
+  FF_API_WRITING_PROVIDER_KEY,
+  ffApiKeySchema,
+  ffApiModelIdSchema,
   isBailianWritingKey,
   isBailianWritingModel,
   AUTO_CREATION_INPUT_SCHEMA,
@@ -76,6 +80,7 @@ import {
   TEXT_WRITING_MAX_OUTPUT_TOKENS,
   TEXT_WRITING_TIMEOUT_MS,
   WRITING_ADAPTERS,
+  ffApiWritingAdapter,
   providerConfigFor,
   sendWriting,
   type WritingAdapter,
@@ -188,8 +193,9 @@ export function newAutoRun(options: {
     providerKey: options.providerKey,
     model: options.model,
     ...(options.writingCredential === "feature" ? { writingCredential: "feature" as const } : {}),
-    ...(options.providerKey === BAILIAN_WRITING_PROVIDER_KEY
-      ? { providerAdapter: BAILIAN_AI_SDK_ADAPTER } : frozenProviderAdapter(options.providerKey)),
+    ...(options.providerKey === FF_API_WRITING_PROVIDER_KEY ? { providerAdapter: FF_API_WRITING_ADAPTER }
+      : options.providerKey === BAILIAN_WRITING_PROVIDER_KEY ? { providerAdapter: BAILIAN_AI_SDK_ADAPTER }
+      : frozenProviderAdapter(options.providerKey)),
     authorization: options.authorization,
   };
   const createdAt = options.now.toISOString();
@@ -462,12 +468,22 @@ export class AutoCreationEngine {
     if (isLegacyDeepseekRun(run.input)) return this.finish(runId, "needs_attention", "legacy_provider_run");
     // Never another provider or model: the run's own, frozen ones, or nothing.
     const listed = providerConfigFor(this.deps.providers, run.input.providerKey);
-    const adapter = listed ? (this.deps.adapters ?? WRITING_ADAPTERS)[listed.providerKey] : undefined;
+    const ffApi = run.input.providerKey === FF_API_WRITING_PROVIDER_KEY;
+    if (ffApi && (run.input.writingCredential !== "feature" || run.input.providerAdapter !== FF_API_WRITING_ADAPTER
+      || !await this.deps.store.providerStorageReady(FF_API_WRITING_PROVIDER_KEY))) {
+      return this.finish(runId, "needs_attention", "provider_unconfigured");
+    }
+    const adapter = ffApi ? ffApiWritingAdapter : listed ? (this.deps.adapters ?? WRITING_ADAPTERS)[listed.providerKey] : undefined;
     const bailian = run.input.providerKey === BAILIAN_WRITING_PROVIDER_KEY;
     const feature = adapter || bailian
       ? await this.deps.featureCredential?.({ id: run.id, providerKey: run.input.providerKey, model: run.input.model }) ?? null : null;
     const frozen = feature?.models.includes(run.input.model) && feature.apiKey ? feature : null;
     if (run.input.writingCredential === "feature" && !frozen) {
+      return this.finish(runId, "needs_attention", "provider_unconfigured");
+    }
+    // FF only accepts the frozen task credential, model and exact gateway URL. Refuse before reserving a call.
+    if (ffApi && (!frozen || frozen.url !== ffApiWritingAdapter.url || !ffApiKeySchema.safeParse(frozen.apiKey).success
+      || !ffApiModelIdSchema.safeParse(run.input.model).success || run.input.model.includes(frozen.apiKey))) {
       return this.finish(runId, "needs_attention", "provider_unconfigured");
     }
     if (bailian && (run.input.writingCredential !== "feature" || run.input.providerAdapter !== BAILIAN_AI_SDK_ADAPTER

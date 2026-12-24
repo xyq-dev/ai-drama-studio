@@ -27,7 +27,7 @@ import {
 import { AUTO_REFERENCE_CATALOG_BLOCK } from "@ai-drama/domain";
 import { AUTO_XIANXIA_STORY_PROSE, fixtureAutoXianxiaBible, fixtureAutoXianxiaDirections,
   fixtureAutoXianxiaEpisode, fixtureAutoXianxiaOutline } from "./auto-creation-xianxia-fixture";
-import { ANTHROPIC_MESSAGES_URL, DEEPSEEK_CHAT_COMPLETIONS_URL, type WritingTransport } from "./text-writing";
+import { ANTHROPIC_MESSAGES_URL, DEEPSEEK_CHAT_COMPLETIONS_URL, ffApiWritingAdapter, type WritingTransport } from "./text-writing";
 
 /**
  * Controllable model double for automatic creation (tests and stubbed acceptances only; the runtime never wires it).
@@ -745,8 +745,13 @@ export function autoFixtureAnswer(user: string, plan: AutoFixturePlan = {}): unk
   return fixtureAutoEpisode(episodeNo, { tooManyScenes: plan.longEpisodes?.includes(episodeNo) });
 }
 
-function wire(url: string, value: unknown): unknown {
+function wire(url: string, value: unknown, model: unknown): unknown {
   const textValue = JSON.stringify(value);
+  if (url === ffApiWritingAdapter.url) {
+    return { id: "ff_auto_fixture", object: "chat.completion", model,
+      choices: [{ index: 0, message: { role: "assistant", content: textValue } }],
+      usage: { prompt_tokens: 100, completion_tokens: 200, total_tokens: 300 } };
+  }
   if (url === DEEPSEEK_CHAT_COMPLETIONS_URL) {
     return { id: "ds_auto_fixture", object: "chat.completion", model: "fixture-model",
       choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: textValue } }],
@@ -801,7 +806,7 @@ export function autoFixtureTransport(options: {
         request.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
       });
     }
-    const answer = custom ?? { status: 200, body: wire(request.url, autoFixtureAnswer(user, options.plan)) };
+    const answer = custom ?? { status: 200, body: wire(request.url, autoFixtureAnswer(user, options.plan), body.model) };
     return {
       status: answer.status,
       headers: { get: (name: string) => name.toLowerCase() === "x-request-id" ? `auto-fixture-${stage}-${String(attempt)}` : null },

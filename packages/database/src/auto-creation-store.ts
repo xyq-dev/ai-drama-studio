@@ -29,7 +29,7 @@ import {
 } from "@ai-drama/contracts";
 import type { DatabasePool } from "./job-service";
 import { projectEpisodePlanIn } from "./episode-plan";
-import { AUTO_CREATION_MIGRATION, BAILIAN_WRITING_MIGRATION } from "./migrations";
+import { AUTO_CREATION_MIGRATION, BAILIAN_WRITING_MIGRATION, AUTO_CREATION_FF_API_MIGRATION } from "./migrations";
 import type { TextChainService } from "./text-chain";
 import { settleCreatorQuotaHold } from "./creator-quota-settle";
 import { recentWritingCalls, runningWritingRuns, writingCallLockKey } from "./writing-candidate-store";
@@ -188,21 +188,27 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
     }
   }
 
-  /** Original tables accept the process providers. Check the current constraints for each new Bailian send. */
+  /** Check both live constraints with the ledger in one snapshot. Never cache a feature provider's readiness. */
   async providerStorageReady(providerKey: AutoCreationProviderKey): Promise<boolean> {
-    if (providerKey !== "bailian") return this.storageReady();
+    if (providerKey !== "bailian" && providerKey !== "ff-api") return this.storageReady();
     if (!await this.storageReady()) return false;
     try {
-      const checks = await this.query(
-        `SELECT EXISTS (SELECT 1 FROM schema_migration WHERE name = $1)
-            AND count(*) = 2 AND count(DISTINCT c.conrelid) = 2
-            AND bool_and(c.convalidated AND pg_get_expr(c.conbin, c.conrelid) = $2) AS ready
+      const { rows } = await this.query(
+        `SELECT EXISTS (SELECT 1 FROM schema_migration WHERE name = $1) AS bailian,
+                EXISTS (SELECT 1 FROM schema_migration WHERE name = $2) AS ff,
+                c.conrelid, c.convalidated, pg_get_expr(c.conbin, c.conrelid) AS predicate
            FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
           WHERE c.conrelid IN (to_regclass('auto_creation_run'), to_regclass('auto_creation_call'))
             AND c.contype = 'c' AND a.attname = 'provider_key'`,
-        [BAILIAN_WRITING_MIGRATION, "(provider_key = ANY (ARRAY['openai'::text, 'anthropic'::text, 'deepseek'::text, 'bailian'::text]))"],
+        [BAILIAN_WRITING_MIGRATION, AUTO_CREATION_FF_API_MIGRATION],
       );
-      return checks.rows[0]?.ready === true;
+      const [first, second] = rows;
+      if (rows.length !== 2 || !first || !second || first.conrelid === second.conrelid
+        || first.bailian !== true || (providerKey === "ff-api" && first.ff !== true)) return false;
+      const expected = first.ff === true
+        ? "(provider_key = ANY (ARRAY['openai'::text, 'anthropic'::text, 'deepseek'::text, 'bailian'::text, 'ff-api'::text]))"
+        : "(provider_key = ANY (ARRAY['openai'::text, 'anthropic'::text, 'deepseek'::text, 'bailian'::text]))";
+      return rows.every(row => row.convalidated === true && row.predicate === expected);
     } catch {
       return false;
     }

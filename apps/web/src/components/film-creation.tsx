@@ -6,7 +6,7 @@ import {
 } from "@ai-drama/contracts";
 import { AutoCreationClient, autoErrorText, autoHeadline, autoOptionsUnavailable, stageOf, type AutoCreationRunView } from "../lib/auto-creation-client";
 import { activeWriter, currentWriter, NEW_FILM_DRAFT, readNewFilmRequest, releaseRequest, retainRequest,
-  submitNewFilm, writingOnly, writingRequest, type NewFilmRequest } from "../lib/film-creation";
+  filmInputForRequest, submitNewFilm, validGenre, writingOnly, writingRequest, type FilmStartDraft, type NewFilmRequest } from "../lib/film-creation";
 import { FilmProductionClient, filmRequestDefinitivelyRejected } from "../lib/film-production-client";
 import { useAutoCreationOptions } from "../lib/use-auto-creation-options";
 import { useCreatorWritingAccess } from "../lib/creator-writing-access";
@@ -50,7 +50,7 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
   const [options, setOptions] = useState(initialOptions ?? null);
   const [failure, setFailure] = useState("");
   const draftKey = handoff ? `ads-workbench-draft:film:continue:${handoff.runId}:${handoff.episode}` : existing ? `ads-workbench-draft:film:start:${existing.id}` : NEW_FILM_DRAFT;
-  const [input, setInput] = useState(() => {
+  const [input, setInput] = useState<FilmStartDraft>(() => {
     const defaults = emptyFilmStart();
     if (existing) {
       defaults.idea = existing.premise ?? "";
@@ -84,12 +84,12 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
       const raw = sessionStorage.getItem(draftKey);
       const refusal = sessionStorage.getItem(draftKey + ":refusal");
       if (refusal) setError(refusal);
-      if (saved && (!existing || existing.id === saved.projectId)) { setInput(saved.input); setPending(saved); }
+      if (saved && (!existing || existing.id === saved.projectId)) { setInput({ ...saved.input, genre: saved.genre }); setPending(saved); }
       else if (raw) {
-        const draft = JSON.parse(raw) as FilmProductionStart;
+        const draft = JSON.parse(raw) as FilmStartDraft;
         if (draft && typeof draft.idea === "string" && ["idea", "script"].includes(draft.entry)
           && filmSettingsSchema.safeParse(draft.settings).success && filmPolicySchema.safeParse(draft.policy).success)
-          setInput({ ...emptyFilmStart(), entry: draft.entry, idea: draft.idea, authorScript: typeof draft.authorScript === "string" ? draft.authorScript : undefined,
+          setInput({ ...emptyFilmStart(), entry: draft.entry, genre: validGenre(draft.genre) ? draft.genre : "", idea: draft.idea, authorScript: typeof draft.authorScript === "string" ? draft.authorScript : undefined,
             settings: filmSettingsSchema.parse(draft.settings), policy: filmPolicySchema.parse(draft.policy) });
       }
     } catch { setError("无法核实本机草稿或待处理请求，请先到我的作品检查进度。"); }
@@ -100,7 +100,7 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
     return () => { alive.current = false; controller.abort(); window.removeEventListener(WORKBENCH_DRAFTS_CLEARED_EVENT, clear); };
   }, [draftKey, initialOptions, existing]);
 
-  function update(value: FilmProductionStart) {
+  function update(value: FilmStartDraft) {
     setInput(value); setError("");
     try { sessionStorage.removeItem(draftKey + ":refusal"); sessionStorage.setItem(draftKey, JSON.stringify(value)); }
     catch { setError("无法暂存输入，请在离开前复制正文。"); }
@@ -145,10 +145,13 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
     try {
       if (!retry && readNewFilmRequest()) throw Error("还有待确认的请求，请刷新查看。");
       const runKey = retry?.runKey ?? crypto.randomUUID();
+      const genre = value.entry === "idea" ? input.genre?.trim() ?? "" : "";
+      if (!retry && !validGenre(genre)) throw Error("请填写 20 字以内的剧本类型。");
       const request = retry ?? {
+        ...(genre ? { genre } : {}),
         input: value, creator: value.policy.autoVideo === true || (!!provider && writing.options?.viewerIsCreator === true),
         projectKey: crypto.randomUUID(), runKey, projectId: existing?.id ?? null,
-        writing: !value.policy.autoVideo && onlyText && writing.options ? writingRequest(value, writing.options, runKey) : null,
+        writing: !value.policy.autoVideo && onlyText && writing.options ? writingRequest(value, writing.options, runKey, genre) : null,
       };
       if (existing && request.projectId !== existing.id) throw Error("此请求属于其他作品，请返回原作品核实。");
       if (!retry && request.writing) {
@@ -165,7 +168,7 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
       if (!retry && value.policy.autoVideo) {
         if (!options?.videoGenerationEnabled || !options.autoVideo || options.autoVideo.configVersion !== value.policy.autoConfigVersion)
           throw Error("自动成片配置有变化，请刷新后重新确认预算。");
-        await film.preflight(value);
+        await film.preflight(filmInputForRequest(request));
       }
       if (!alive.current) return;
       retainRequest(request);
@@ -182,7 +185,7 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
         if (job.projectId && !existing) {
           const key = `ads-workbench-draft:film:start:${job.projectId}`;
           try {
-            sessionStorage.setItem(key, JSON.stringify(job.input));
+            sessionStorage.setItem(key, JSON.stringify({ ...job.input, genre: job.genre }));
             sessionStorage.setItem(key + ":refusal", message(e));
             sessionStorage.removeItem(draftKey);
             window.location.assign(`/projects/${job.projectId}/film`);

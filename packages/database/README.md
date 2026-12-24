@@ -33,3 +33,15 @@ Key integrity rules in the migration:
 - ProviderEvent has an exact composite FK to the attempt/config/request tuple.
 - CostLedger has composite FKs that keep project/job/attempt lineage consistent.
 - Workspace-scoped parent/child relationships use composite foreign keys where needed.
+
+### FF API automatic creation
+
+FF API title writing and homepage automatic creation use separate tables. The latter
+requires `20261224000100_auto_creation_ff_api` after `20261216000100_bailian_writing`.
+Use an API version that accepts either provider list before applying the new migration.
+DeepSeek and Bailian remain usable on the earlier schema. The guarded
+`migrate --only 20261224000100_auto_creation_ff_api` checks its prerequisites,
+locks `auto_creation_run` and `auto_creation_call` with NOWAIT, and replaces only
+their validated provider checks in one transaction. Drain active writers first.
+No history, title-writing tables, or credentials are changed. After migration,
+use a compatible API for rollback as older builds expect the previous Bailian check.

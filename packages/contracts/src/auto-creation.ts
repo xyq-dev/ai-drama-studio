@@ -1,18 +1,18 @@
 import { z } from "zod";
+import { FF_API_WRITING_ADAPTER, FF_API_WRITING_PROVIDER_KEY, ffApiModelIdSchema } from "./ff-api";
 import type { AutoStoryboardImageProviderKey } from "./real-media";
 import type { TitleResumeRequest, WritingQuotaDenial } from "./title-writing-store";
 import {
   BAILIAN_AI_SDK_ADAPTER,
-  BAILIAN_WRITING_PROVIDER_KEY,
   DEEPSEEK_PROVIDER_ADAPTER,
   TITLE_WRITING_EPISODE_SECONDS_CHOICES,
   TITLE_WRITING_MAX_EPISODES,
   TITLE_WRITING_MIN_EPISODES,
-  TITLE_WRITING_STORED_PROVIDER_KEYS,
+  TITLE_WRITING_START_PROVIDER_KEYS,
   type TitleWritingCallState,
-  type TitleWritingProviderKey,
+  type TitleWritingChoice,
+  type TitleWritingDispatchProviderKey,
   type TitleWritingRunState,
-  type TitleWritingStoredProviderKey,
   type TitleWritingUsageView,
 } from "./title-writing";
 
@@ -284,9 +284,9 @@ export const autoCreationMaterialSchema = z.object({
 }).strict();
 export type AutoCreationMaterial = z.infer<typeof autoCreationMaterialSchema>;
 
-/** Bailian is only available through the explicitly enabled writing feature, never as a process default. */
-export type AutoCreationProviderKey = TitleWritingProviderKey | typeof BAILIAN_WRITING_PROVIDER_KEY;
-type AutoCreationStoredProviderKey = TitleWritingStoredProviderKey | typeof BAILIAN_WRITING_PROVIDER_KEY;
+/** FF API and Bailian require an enabled writing feature, never a process default. */
+export type AutoCreationProviderKey = TitleWritingChoice;
+type AutoCreationStoredProviderKey = TitleWritingDispatchProviderKey;
 
 const MODEL_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
@@ -318,9 +318,12 @@ export const autoCreationStartSchema = z.object({
   revisionRounds: z.number().int().min(0).max(AUTO_CREATION_MAX_REVISION_ROUNDS).default(AUTO_CREATION_MAX_REVISION_ROUNDS),
   /** The person's own call budget for this run; at least the normal calls and at most the hard cap. Default: hard cap. */
   callBudget: z.number().int().min(1).max(60).optional(),
-  providerKey: z.enum([...TITLE_WRITING_STORED_PROVIDER_KEYS, BAILIAN_WRITING_PROVIDER_KEY]).optional(),
-  model: z.string().regex(MODEL_ID).optional(),
+  providerKey: z.enum(TITLE_WRITING_START_PROVIDER_KEYS).optional(),
+  model: ffApiModelIdSchema.optional(),
 }).strict().superRefine((value, ctx) => {
+  if (value.providerKey !== FF_API_WRITING_PROVIDER_KEY && value.model && !MODEL_ID.test(value.model)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "模型 ID 无效", path: ["model"] });
+  }
   if (value.storyboardSource === "upload") {
     if (value.autoStoryboardAfterScripts) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Upload mode cannot auto-queue storyboard generation", path: ["autoStoryboardAfterScripts"] });
@@ -394,7 +397,7 @@ export interface AutoCreationFrozenInput {
    * Absent on older runs and on runs that used the process catalog.
    */
   writingCredential?: "feature";
-  providerAdapter?: typeof DEEPSEEK_PROVIDER_ADAPTER | typeof BAILIAN_AI_SDK_ADAPTER;
+  providerAdapter?: typeof DEEPSEEK_PROVIDER_ADAPTER | typeof BAILIAN_AI_SDK_ADAPTER | typeof FF_API_WRITING_ADAPTER;
   authorization: AutoCreationAuthorization;
 }
 

@@ -41,10 +41,12 @@ function statusFor(
   } else if (options.code === "AUTO_CREATION_FORBIDDEN" || options.operatorTokenRequired) {
     gaps.push("请核对服务端调用授权。");
   }
-  if (!options.storageReady) gaps.push("创作任务存储未就绪。");
+  const ffStorageGap = !options.storageReady && options.defaultProvider === "ff-api";
+  if (!options.storageReady) gaps.push(ffStorageGap ? "FF API 自动创作存储未就绪，请检查数据库迁移。" : "创作任务存储未就绪。");
   if (!options.episodePlanReady) gaps.push("集数和时长配置未就绪。");
-  if (!provider?.ready || !provider.defaultModel) {
-    gaps.push("首页自动创作仅支持 DeepSeek。请检查编剧配置。");
+  if (!ffStorageGap && (!provider?.ready || !provider.defaultModel ||
+      !Array.isArray(provider.models) || !provider.models.includes(provider.defaultModel))) {
+    gaps.push("请核对编剧渠道、密钥及已启用的模型。");
   }
   if (gaps.length)
     return {
@@ -61,7 +63,7 @@ function statusFor(
   };
 }
 
-/** The home page does not run the one-click writing binding. Read the same preflight the home page uses. */
+/** Read the home preflight rather than inferring readiness from the binding alone. */
 export function AutoCreationStatus() {
   const { options, loading, recheck } = useAutoCreationOptions();
   const missing = missingSettings(options);
