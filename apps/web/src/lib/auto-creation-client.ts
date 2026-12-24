@@ -27,6 +27,8 @@ export interface AutoStartBody {
   idea: string;
   constraints: {
     genre: string;
+    subgenre?: string;
+    pace?: string;
     audience: string;
     maxCharacters: number | null;
     maxLocations: number | null;
@@ -137,6 +139,7 @@ export class AutoCreationClient {
 
   /** Quote (confirm=false) or start (confirm=true) a user-initiated revise from the result page. */
   async userRevise(projectId: string, runId: string, options: {
+    episodeNumber?: number;
     findingIds: readonly string[];
     instruction: string;
     confirm: boolean;
@@ -159,6 +162,7 @@ export class AutoCreationClient {
       method: "POST",
       headers,
       body: JSON.stringify({
+        episodeNumber: options.episodeNumber,
         findingIds: options.findingIds,
         instruction: options.instruction,
         confirm: options.confirm,
@@ -490,6 +494,8 @@ export interface PendingAutoUserRevise {
   projectId: string;
   runId: string;
   key: string;
+  /** Absent for legacy requests. Never infer a target when replaying an existing key. */
+  episodeNumber?: number;
   findingIds: string[];
   instruction: string;
   confirmUncertainCallIds: string[];
@@ -507,6 +513,8 @@ export function readPendingUserRevise(projectId: string, runId: string): Pending
     const parsed = raw ? JSON.parse(raw) as Partial<PendingAutoUserRevise> : null;
     if (!parsed || parsed.version !== 1 || parsed.projectId !== projectId || parsed.runId !== runId
       || typeof parsed.key !== "string" || typeof parsed.instruction !== "string"
+      || (parsed.episodeNumber !== undefined && (!Number.isInteger(parsed.episodeNumber)
+        || parsed.episodeNumber < 1 || parsed.episodeNumber > TITLE_WRITING_MAX_EPISODES))
       || !Array.isArray(parsed.findingIds) || !parsed.findingIds.every((id) => typeof id === "string")
       || !Array.isArray(parsed.confirmUncertainCallIds)
       || !parsed.confirmUncertainCallIds.every((id) => typeof id === "string")) return null;

@@ -1,35 +1,12 @@
 // @vitest-environment happy-dom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { autoStageKind, filmProductionStartSchema, type AutoCreationRunView, type AutoCreationStageView } from "@ai-drama/contracts";
+import { filmProductionStartSchema } from "@ai-drama/contracts";
 import { formatAutoEpisode } from "@ai-drama/domain";
 import { fixtureAutoBible, fixtureAutoEpisode } from "@ai-drama/providers/title-writing-fixtures";
 import { filmWritingPlans } from "../lib/film-writing-plan";
-import { FILM_TEST_DATE, FILM_TEST_PROJECT, FILM_TEST_RUN } from "./film-production.test-fixtures";
+import { writingRun as run } from "./film-writing.test-fixtures";
 import { FilmWritingPlan } from "./film-writing-plan";
-
-function stage(stageKey: string, output: AutoCreationStageView["output"]): AutoCreationStageView {
-  return { stageKey, output, kind: autoStageKind(stageKey), state: "completed", attemptNo: 1, errorCode: null,
-    supersededBy: null, upstreamChanged: false, scriptSave: null, scriptRevisionId: null };
-}
-
-function run(): AutoCreationRunView {
-  return {
-    runId: FILM_TEST_RUN, projectId: FILM_TEST_PROJECT, inputVersion: "ads.auto-creation.input.v1", promptVersion: "ads.auto-creation.prompt.v1",
-    packageStatus: "ready", state: "completed", episodeCount: 2, episodeSeconds: 60, idea: "骑手讨薪 画面比例9:16。 风格：写实电影。",
-    constraints: { genre: "", audience: "", maxCharacters: null, maxLocations: null, forbiddenThemes: [], endingRequirement: "" },
-    providerKey: "deepseek", model: "deepseek-v4-pro", authorization: { mode: "auto", proof: "site_session", initiatedBy: "server-owner", executor: "auto-creation-engine" },
-    researchFetch: false, researchMode: "limited", errorCode: null, cancelRequested: false,
-    budget: { normalCalls: 7, worstCalls: 13, hardCap: 15, callBudget: 15, revisionRounds: 2, revisionsPerRound: 2, maxOutputTokensPerCall: 4096, maxPromptChars: 40000, billing: "unknown" },
-    callsUsed: 9, callCap: 15, revisionRoundsUsed: 1, quality: "passed", openIssues: [],
-    storySave: "saved", storyRevisionId: null, videoStatus: "not_started", calls: [], legacyProviderRun: false, resumeBlock: null,
-    createdAt: FILM_TEST_DATE, updatedAt: FILM_TEST_DATE,
-    currentEpisodes: { "episode:2": "episode:2", "episode:1": "revise:1:episode:1" },
-    stages: [stage("bible", fixtureAutoBible()), stage("episode:1", fixtureAutoEpisode(1, { tag: "旧稿" })),
-      stage("revise:1:episode:1", { ...fixtureAutoEpisode(1, { tag: "修改稿" }), changes: [{ issueId: "R1", change: "补全动作" }] }),
-      stage("episode:2", fixtureAutoEpisode(2))],
-  };
-}
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 

@@ -98,6 +98,12 @@ function Episode({ plan, run, onContinue }: Props & { plan: FilmWritingEpisode }
 export function FilmWritingPlan({ run, onContinue }: Props) {
   const plans = useMemo(() => filmWritingPlans(run), [run]);
   const [selected, setSelected] = useState(1);
+  return <FilmWritingPlanSection run={run} plans={plans} selected={selected} setSelected={setSelected} onContinue={onContinue} />;
+}
+
+export function FilmWritingPlanSection({ run, plans, selected, setSelected, onContinue }: Props & {
+  plans: FilmWritingEpisode[]; selected: number; setSelected: (episode: number) => void;
+}) {
   const plan = plans.find(item => item.episodeNo === selected) ?? plans[0];
   if (!plan) return null;
   return <section className={`${ui.card} ${styles.plan}`} aria-label="文本制作包">

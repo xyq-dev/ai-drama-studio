@@ -1,9 +1,9 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
-import { autoCreationHardCap, autoCreationNormalCalls, filmPolicySchema, filmProductionStartSchema, filmSettingsSchema, type FilmProductionOptions, type FilmProductionStart } from "@ai-drama/contracts";
+import { autoCreationHardCap, autoCreationNormalCalls, autoCreationWorstCalls, filmPolicySchema, filmProductionStartSchema, filmSettingsSchema, type FilmProductionOptions, type FilmProductionStart } from "@ai-drama/contracts";
 import { writingSuffix, type FilmStartDraft } from "../lib/film-creation";
-import { moreGenres, nextGenreIdea, quickGenres } from "../lib/film-genres";
+import { moreGenres, nextGenreIdea, quickGenres, storyEndings, storyPaces, subgenresFor } from "../lib/film-genres";
 import { FilmAutoShell, FILM_STEPS, FilmIcon } from "./film-auto-shell";
 import styles from "./film-auto.module.css";
 
@@ -34,9 +34,9 @@ export function FilmBudgetFields({ value, onChange, disabled }: { value: Draft; 
 
 type Writer = { name: string; maxRounds: number; blocked: boolean };
 
-export function FilmAutoStart({ input, config, options, writer, feedback, busy, pending, onChange, onStart }: {
+export function FilmAutoStart({ input, config, options, writer, feedback, busy, pending, draftSaved, onChange, onStart }: {
   input: FilmStartDraft; config?: Config; options: FilmProductionOptions | null; writer?: Writer;
-  feedback: ReactNode; busy: boolean; pending: boolean;
+  feedback: ReactNode; busy: boolean; pending: boolean; draftSaved: boolean;
   onChange: (input: FilmStartDraft) => void; onStart: (input: FilmProductionStart) => Promise<void>;
 }) {
   const [localError, setLocalError] = useState("");
@@ -45,9 +45,11 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
   const genre = input.genre ?? "";
   const [manual, setManual] = useState(false);
   const custom = manual || (!quickGenres.includes(genre) && !moreGenres.includes(genre));
+  const subgenres = custom ? [] : subgenresFor(genre);
   const [editing, setEditing] = useState(false);
   const episodes = input.settings.episodeCount;
-  const rounds = Math.min(input.policy.maxRevisionRounds, writer?.maxRounds ?? 0);
+  const availableRounds = Math.min(2, writer?.maxRounds ?? 0);
+  const rounds = Math.min(input.policy.maxRevisionRounds, availableRounds);
   const minCalls = autoCreationNormalCalls(episodes);
   const maxCalls = autoCreationHardCap(episodes, rounds);
   const [budget, setBudget] = useState<Draft>(() => writer
@@ -64,9 +66,16 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
     && options.storageReady && options.supportedAspectRatios.includes("9:16") && !options.blockers.length
     && options.entryModes.includes(script ? "script" : "idea");
   const pause = config?.pauseBefore;
-  const steps = writer ? ["剧本", "角色", "文字分镜", "提示词"] : null;
   const locked = busy || pending || importing;
-  const max = script ? 120000 : writer ? 300 - writingSuffix(input.settings.style).length : 5000;
+  const max = script ? 120000 : writer ? 300 - writingSuffix(input.settings.style || "写实电影").length : 5000;
+  const fullRevisionCalls = autoCreationWorstCalls(episodes, rounds);
+  const validCalls = /^\d+$/.test(budget.calls) && Number(budget.calls) >= minCalls && Number(budget.calls) <= maxCalls;
+  const writing = !!writer && !script;
+  const submitLabel = busy ? "正在确认…" : writing ? episodes > 1 ? `生成 ${episodes} 集剧本` : "生成第 1 集剧本" : "AI 自动生成";
+  const budgetSaved = writer ? validCalls : !config || (Number(budget.amount) > 0
+    && filmPolicySchema.shape.maximumAmount.safeParse(budget.amount).success && /^\d+$/.test(budget.calls)
+    && filmPolicySchema.shape.maxCalls.safeParse(Number(budget.calls)).success);
+  const consent = writing && !capped ? `同意仅按次数控制 · 最多 ${budget.calls || "—"} 次 · 费用未知，无金额上限` : "";
   const update = (patch: Partial<FilmStartDraft>) => {
     setLocalError("");
     onChange({ ...input, ...patch });
@@ -85,15 +94,25 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
     }
     update({ policy });
   }
+  function toggleRevision() {
+    const next = rounds ? 0 : availableRounds;
+    const ceiling = autoCreationHardCap(episodes, next);
+    const policy = { ...input.policy, maxRevisionRounds: next };
+    // Keep an explicit lower cap, including an edit that becomes valid on switching back on.
+    if (validCalls) setBudget({ ...budget, calls: String(Math.min(policy.maxCalls, ceiling)) });
+    else if (/^\d+$/.test(budget.calls) && Number(budget.calls) >= minCalls && Number(budget.calls) <= ceiling)
+      policy.maxCalls = Number(budget.calls);
+    update({ policy });
+  }
   function inspire() {
-    const next = nextGenreIdea(genre.trim(), text);
+    const next = nextGenreIdea(genre.trim(), text, input.subgenre);
     if (text.trim() && text !== suggested.current && !window.confirm("用示例灵感替换当前想法？")) return;
     suggested.current = next;
     update({ idea: next });
   }
   function chooseGenre(value: string) {
     setManual(value === "custom");
-    update({ genre: value === "custom" ? "" : value });
+    update({ genre: value === "custom" ? "" : value, subgenre: !custom && genre === value ? input.subgenre : undefined });
   }
   async function importText(file?: File) {
     if (!file || locked) return;
@@ -115,7 +134,8 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
     if (script && (!text.trim() || !rights)) { setLocalError("请提供完整剧本，并确认拥有使用权。"); return; }
     if (writer) {
       const calls = Number(budget.calls);
-      if (!/^\d+$/.test(budget.calls) || calls < minCalls || calls > maxCalls) {
+      if (!validCalls) {
+        setEditing(true);
         setLocalError(`请将编剧调用次数设为 ${minCalls}–${maxCalls} 之间的整数。`); return;
       }
       // Only the explicit, visibly priced-by-count button can authorize this request.
@@ -137,10 +157,13 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
     setLocalError("");
     await onStart(result.data);
   }
-  return <FilmAutoShell><main className={styles.page} data-testid="film-auto-start">
+  return <FilmAutoShell><main className={`${styles.page} ${styles.start}`} data-testid="film-auto-start">
     <section className={styles.panel}>
-      <h1>一键生成短剧 <FilmIcon name="sparkle" size={26} /></h1>
-      <p className={styles.intro}>{script ? "使用你的原稿制作单集短剧。" : "选好类型，灵感留空也能生成故事。"}</p>
+      <div className={styles.titleRow}>
+        <h1>一键生成短剧 <FilmIcon name="sparkle" size={26} /></h1>
+        {draftSaved && budgetSaved && <span title="保存在当前浏览器标签页"><FilmIcon name="check" />草稿已保存</span>}
+      </div>
+      {script && <p className={styles.intro}>使用你的原稿制作单集短剧。</p>}
       {!script && <div className={styles.genres} role="group" aria-label="剧本类型">
         <span>剧本类型</span>
         <div className={styles.genreChoices}>
@@ -154,7 +177,14 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
           </select>
         </div>
         {custom && <input aria-label="自定义剧本类型" placeholder="输入剧本类型，例如民国探案（最多 20 字）" value={genre}
-          disabled={locked} maxLength={20} onChange={e => update({ genre: e.target.value })} />}
+          disabled={locked} maxLength={20} onChange={e => update({ genre: e.target.value, subgenre: undefined })} />}
+        {subgenres.length > 0 && <>
+          <span>{genre}类型</span>
+          <div className={styles.subgenres} role="group" aria-label={genre + "类型"}>
+            {["", ...subgenres].map(value => <button key={value} type="button" disabled={locked}
+              aria-pressed={(input.subgenre ?? "") === value} onClick={() => update({ subgenre: value || undefined })}>{value || "AI 自选"}</button>)}
+          </div>
+        </>}
       </div>}
       <div className={styles.editor}>
         <textarea aria-label={script ? "剧本原稿" : "故事灵感"} disabled={locked} value={text}
@@ -167,14 +197,24 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
           {script ? <><input type="file" ref={fileInput} aria-label="选择剧本文件" hidden accept=".txt,.md" disabled={locked}
             onChange={e => { void importText(e.target.files?.[0]); e.target.value = ""; }} />
             <button type="button" disabled={locked} onClick={() => fileInput.current?.click()}>{importing ? "读取中…" : "选择文件"}</button></>
-            : <button type="button" disabled={locked || (custom && !genre.trim())} onClick={inspire}><FilmIcon name="bulb" />给我灵感</button>}
+            : <button type="button" disabled={locked || (custom && !genre.trim())} onClick={inspire}><FilmIcon name="bulb" />{text.trim() ? "换个灵感" : "给我灵感"}</button>}
           <span data-over={text.length > max}>{text.length} / {max}</span>
         </div>
       </div>
       {script && <label className={styles.rights}><input type="checkbox" checked={rights} disabled={locked}
         onChange={e => { setRights(e.target.checked); setLocalError(""); }} />我有权使用这份剧本制作短剧</label>}
+      {!script && <div className={styles.direction}>
+        <label>剧情节奏<select aria-label="剧情节奏" disabled={locked} value={input.pace ?? ""}
+          onChange={e => update({ pace: e.target.value || undefined })}>
+          <option value="">AI 自选</option>{storyPaces.map(value => <option key={value}>{value}</option>)}
+        </select></label>
+        <label>结局方式<select aria-label="结局方式" disabled={locked} value={input.endingRequirement ?? ""}
+          onChange={e => update({ endingRequirement: e.target.value || undefined })}>
+          <option value="">AI 自选</option>{storyEndings.map(value => <option key={value}>{value}</option>)}
+        </select></label>
+      </div>}
       <div className={styles.settings}>
-        <label><FilmIcon name="film" /><select disabled={locked} aria-label="单集时长" value={input.settings.episodeSeconds === 90 ? 90 : 60}
+        <label><FilmIcon name="clock" /><select disabled={locked} aria-label="单集时长" value={input.settings.episodeSeconds === 90 ? 90 : 60}
           onChange={e => update({ settings: { ...input.settings, episodeSeconds: Number(e.target.value) } })}>
           <option value={60}>单集 60 秒</option><option value={90}>单集 90 秒</option></select></label>
         <span><FilmIcon name="phone" />竖屏 9:16</span>
@@ -184,21 +224,35 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
           {input.settings.style && !["写实电影", "国风水墨", "清新动漫"].includes(input.settings.style) && <option>{input.settings.style}</option>}
         </select></label>
       </div>
-      <h2>{writer ? `本次生成 · ${episodes} 集文字稿` : "AI 自动完成"}</h2>
-      <ol className={styles.steps} data-text={!!writer}>{FILM_STEPS.map(([icon, name], i) =>
-        steps && !steps[i] ? null : <li key={icon} data-later={(pause === "tts" && i >= 4) || (pause === "video" && i >= 5)}>
-          <span className={styles.icon} data-kind={icon}><FilmIcon name={icon} size={26} /></span>{steps?.[i] ?? name}</li>)}</ol>
-      {pause && <p className={styles.scope}>{pause === "tts" ? "分镜图和提示词完成后暂停，等待配音配置。" : "完成配音后暂停，等待视频配置。"}已生成内容会保留。</p>}
-      {writer && <p className={styles.scope}>当前生成文字稿，生图、配音和视频暂不可用。</p>}
+      {writing && <section className={styles.review} aria-label="剧情检查">
+        <FilmIcon name="shield" size={24} />
+        <div><h2>剧情检查与自动修订</h2>
+          <p id="revision-summary">{rounds > 0 ? "先检查人物动机和时间线，按需修订复审，再拆" :
+            availableRounds ? "仅做首次检查，不自动修订或复审。仍生成" : "当前服务仅支持首次检查。仍生成"}<span>文字分镜</span>。</p>
+          {rounds > 0 && validCalls && Number(budget.calls) < fullRevisionCalls && <p className={styles.limited} role="status">
+            当前上限可能不足以完成 {rounds} 轮修订与复审。完整流程预计需 {fullRevisionCalls} 次，可在调用设置中调整。</p>}
+        </div>
+        <button type="button" role="switch" aria-checked={rounds > 0} aria-label="自动修订和复审" aria-describedby="revision-summary"
+          disabled={locked || !availableRounds} className={styles.toggle} onClick={toggleRevision} />
+      </section>}
+      {!writer && config && <>
+        <h2>AI 自动完成</h2>
+        <ol className={styles.steps}>{FILM_STEPS.map(([icon, name], i) =>
+          <li key={icon} data-later={(pause === "tts" && i >= 4) || (pause === "video" && i >= 5)}>
+            <span className={styles.icon} data-kind={icon}><FilmIcon name={icon} size={26} /></span>{name}</li>)}</ol>
+        {pause && <p className={styles.scope}>{pause === "tts" ? "分镜图和提示词完成后暂停，等待配音配置。" : "完成配音后暂停，等待视频配置。"}已生成内容会保留。</p>}
+      </>}
       <div className={styles.budget}>
-        <span><FilmIcon name="shield" />{writer ? writer.name : config
+        <span>{writer ? writer.name : config
           ? `最多 ¥${budget.amount || "—"} · ${budget.calls || "—"} 次，超额前暂停` : "暂未确认可用服务"}</span>
-        {(writer || config) && <button type="button" disabled={locked} aria-expanded={editing} onClick={() => setEditing(!editing)}>{editing ? "收起设置" : writer ? "调用设置" : "预算设置"} 〉</button>}
+        {(writer || config) && <button type="button" disabled={locked} aria-expanded={editing} onClick={() => setEditing(!editing)}
+          aria-label={writer && !editing ? `调用设置 · 调用上限 ${budget.calls || "—"} 次` : undefined}>
+          {editing ? "收起设置" : writer ? `调用上限 ${budget.calls || "—"} 次` : "预算设置"} 〉</button>}
       </div>
       {editing && writer && <div className={styles.budgetFields}><label>最多调用（次）
         <input disabled={locked} inputMode="numeric" maxLength={4} value={budget.calls}
           onChange={e => changeBudget({ ...budget, calls: e.target.value.trim() })} /></label>
-        <span>本次可设 {minCalls}–{maxCalls} 次，达到上限后暂停。</span></div>}
+        <span>本次仅生成文字稿。可设 {minCalls}–{maxCalls} 次，不会超出上限。{rounds > 0 && `最多修订并复审 ${rounds} 轮。`}</span></div>}
       {editing && !writer && <FilmBudgetFields value={budget} disabled={locked} onChange={changeBudget} />}
       {feedback}
       {localError && <p className={styles.error} role="alert">{localError}</p>}
@@ -209,11 +263,12 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
           update({ policy: { ...input.policy, maximumAmount: undefined, autoVideo: undefined, autoConfigVersion: undefined, allowUnpricedCalls: false } });
         }}>清除金额上限</button></p>}
       {!ready && !writer && !!config && <p className={styles.error} role="alert">{options?.blockers.map(b => b.message).join(" ") || "暂时无法自动制作，请刷新后再试。"}</p>}
-      <button type="button" className={styles.primary} disabled={locked || !ready} onClick={() => void start()}>
-        <span><FilmIcon name="sparkle" size={24} />{busy ? "正在确认…" : "AI 自动生成"}</span>
-        {writer && !capped && !script && <small>同意仅按次数控制 · 最多 {budget.calls || "—"} 次 · 费用未知，无金额上限</small>}
+      <button type="button" className={styles.primary} data-writer={writing} disabled={locked || !ready} onClick={() => void start()}
+        aria-label={writing ? `AI 自动生成 · ${submitLabel} ${consent}` : undefined}>
+        <span><FilmIcon name="sparkle" size={24} />{submitLabel}</span>
+        {consent && <small>{consent}</small>}
       </button>
-      <p className={styles.after}>{writer ? "文字稿自动保存，可查看、导出分镜与提示词" : config ? "完成后自动进入工作台，可逐镜修改" : "服务就绪后可开始生成"}</p>
+      {!writer && <p className={styles.after}>{config ? "完成后自动进入工作台，可逐镜修改" : "服务就绪后可开始生成"}</p>}
     </section>
     <Sample />
   </main></FilmAutoShell>;
@@ -223,15 +278,15 @@ function Sample() {
   const dialog = useRef<HTMLDialogElement>(null);
   const [second, setSecond] = useState(false);
   return <>
-    <button type="button" className={styles.sample} aria-label="查看雨停之前的示例分镜" onClick={() => { setSecond(false); dialog.current?.showModal(); }}>
-      <span className={styles.tag}><FilmIcon name="film" />示例分镜</span>
-      <span className={styles.posterTitle}>雨停之前</span>
-      <span className={styles.caption}>都市悬疑 / 分镜示例</span>
-      <span className={styles.sampleAction}><i><FilmIcon name="play" size={22} /></i><span>查看示例</span></span>
+    <button type="button" className={styles.sample} aria-label="查看雨夜来信的示例分镜" onClick={() => { setSecond(false); dialog.current?.showModal(); }}>
+      <span className={styles.tag}><FilmIcon name="film" />题材示例</span>
+      <span className={styles.posterTitle}>雨夜来信</span>
+      <span className={styles.caption}>心理悬疑 / 60 秒</span>
+      <span className={styles.sampleAction}><i><FilmIcon name="play" size={22} /></i><span>查看示例分镜</span></span>
     </button>
-    <dialog ref={dialog} className={styles.preview} aria-label="雨停之前示例分镜">
-      <img alt={second ? "雨中的女子回眸" : "雨夜车站，一人撑红伞"} src={second ? "/design/auto-film/poster.webp" : "/design/auto-film/station.webp"} />
-      <div><span>雨停之前 · {second ? "2" : "1"}/2</span>
+    <dialog ref={dialog} className={styles.preview} aria-label="雨夜来信示例分镜">
+      <img alt={second ? "苏念扳下车门内把手" : "雨夜，苏念手握来信站在车站"} src={second ? "/design/auto-film/rain-cabin.webp" : "/design/auto-film/rain-letter.webp"} />
+      <div><span>雨夜来信 · {second ? "2" : "1"}/2</span>
         <button type="button" onClick={() => setSecond(!second)}>{second ? "上一镜" : "下一镜"}</button>
         <button type="button" onClick={() => dialog.current?.close()}>关闭</button></div>
     </dialog>

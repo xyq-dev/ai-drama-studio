@@ -28,6 +28,8 @@ export interface AutoUserReviseBrief {
   episodeTargets: number[];
   /** When true, the first revise stage of the round also rewrites outline/story prose and pointed bible fields. */
   syncStory: boolean;
+  /** Server-only. Never accepted from the start/user-revise request. */
+  automatic?: true;
 }
 
 export interface AutoUserReviseQuote {
@@ -44,7 +46,7 @@ export interface AutoUserReviseQuote {
 
 export type AutoUserRevisePlanResult =
   | { ok: true; brief: AutoUserReviseBrief; quote: AutoUserReviseQuote }
-  | { ok: false; code: "empty" | "not_eligible" | "rounds_exhausted" | "budget_exhausted" | "unknown_finding" | "too_many_episodes" };
+  | { ok: false; code: "empty" | "not_eligible" | "rounds_exhausted" | "budget_exhausted" | "unknown_finding" | "invalid_episode" | "too_many_episodes" };
 
 const text = (min: number, max: number) => z.string().max(max)
   .refine((value) => value.trim().length >= min, "必填内容不能为空白");
@@ -56,9 +58,13 @@ export const autoUserBibleSyncSchema = z.object({
   obstacles: z.array(text(1, 120)).min(1).max(6).nullish(),
   keyChoices: z.array(z.object({ choice: text(1, 120), consequence: text(1, 120) }).strict()).min(1).max(6).nullish(),
 }).strict();
-export type AutoUserBibleSync = z.infer<typeof autoUserBibleSyncSchema>;
+const singleStorySyncSchema = autoUserBibleSyncSchema.extend({
+  causalChain: z.array(text(1, 150)).min(3).max(8).nullish(),
+  motivations: z.array(z.object({ characterId: z.string().regex(/^C[1-8]$/), motivation: text(1, 120) }).strict()).min(1).max(8).nullish(),
+});
+export type AutoUserBibleSync = z.infer<typeof singleStorySyncSchema>;
 
-export function autoUserRevisionSchema(episodeCount: number) {
+export function autoUserRevisionSchema(episodeCount: number, singleStory = false) {
   return autoEpisodeSchema(episodeCount).extend({
     changes: z.array(z.object({
       issueId: z.string().regex(/^(R[1-9]|R10|K[1-9][0-9]{0,3}|U[1-9])$/),
@@ -66,10 +72,10 @@ export function autoUserRevisionSchema(episodeCount: number) {
     }).strict()).min(1).max(10),
     outline: autoOutlineSchema(episodeCount).required({ storyProse: true }),
     // OpenAI strict: property is required; omit sync with null.
-    bibleSync: autoUserBibleSyncSchema.nullable(),
+    bibleSync: (singleStory ? singleStorySyncSchema : autoUserBibleSyncSchema).nullable(),
   }).strict();
 }
-export type AutoUserRevision = z.infer<ReturnType<typeof autoUserRevisionSchema>>;
+export type AutoUserRevision = z.infer<ReturnType<typeof autoUserRevisionSchema>> & { bibleSync: AutoUserBibleSync | null };
 
 /** Drop null / empty optional bibleSync so apply only sees real pointed fields. */
 export function normalizeUserBibleSync(sync: AutoUserBibleSync | null | undefined): AutoUserBibleSync | undefined {
@@ -79,6 +85,8 @@ export function normalizeUserBibleSync(sync: AutoUserBibleSync | null | undefine
   if (typeof sync.synopsis === "string") next.synopsis = sync.synopsis;
   if (Array.isArray(sync.obstacles)) next.obstacles = sync.obstacles;
   if (Array.isArray(sync.keyChoices)) next.keyChoices = sync.keyChoices;
+  if (Array.isArray(sync.causalChain)) next.causalChain = sync.causalChain;
+  if (Array.isArray(sync.motivations)) next.motivations = sync.motivations;
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
@@ -150,7 +158,7 @@ function findingById(review: AutoReviewOutput, id: string): { id: string; target
  */
 export function planAutoUserRevise(
   bundle: AutoRunBundle,
-  request: { findingIds: readonly string[]; instruction: string },
+  request: { findingIds: readonly string[]; instruction: string; episodeNumber?: number },
 ): AutoUserRevisePlanResult {
   const { run, stages } = bundle;
   const findingIds = [...new Set(request.findingIds.map((id) => id.trim()).filter(Boolean))];
@@ -169,9 +177,16 @@ export function planAutoUserRevise(
   }
 
   const episodeTargets = new Set<number>();
+  // Scoped review must never silently rewrite another episode, even for story-wide findings.
+  const target = request.episodeNumber;
+  if (target !== undefined) {
+    if (!Number.isInteger(target) || target < 1 || target > run.input.episodeCount) return { ok: false, code: "invalid_episode" };
+    episodeTargets.add(target);
+  }
   for (const id of findingIds) {
     const found = findingById(review, id)!;
     const episodeNo = /^episode:([1-6])$/.exec(found.target)?.[1];
+    if (episodeNo && target !== undefined && Number(episodeNo) !== target) return { ok: false, code: "invalid_episode" };
     if (episodeNo) episodeTargets.add(Number(episodeNo));
   }
   const cap = autoCreationRevisionsPerRound(run.input.episodeCount);
@@ -237,12 +252,16 @@ export function userReviseIssueBlock(
 export function applyBibleSync(bible: AutoBible, sync: AutoUserBibleSync | null | undefined): AutoBible {
   const pointed = normalizeUserBibleSync(sync);
   if (!pointed) return bible;
+  const motives = new Map(pointed.motivations?.map((entry) => [entry.characterId, entry.motivation]));
   return {
     ...bible,
+    ...(motives.size ? { characters: bible.characters.map((person) =>
+      ({ ...person, motivation: motives.get(person.id) ?? person.motivation })) } : {}),
     ...(pointed.logline !== undefined && pointed.logline !== null ? { logline: pointed.logline } : {}),
     ...(pointed.synopsis !== undefined && pointed.synopsis !== null ? { synopsis: pointed.synopsis } : {}),
     story: {
       ...bible.story,
+      ...(pointed.causalChain ? { causalChain: pointed.causalChain } : {}),
       ...(pointed.obstacles !== undefined && pointed.obstacles !== null ? { obstacles: pointed.obstacles } : {}),
       ...(pointed.keyChoices !== undefined && pointed.keyChoices !== null ? { keyChoices: pointed.keyChoices } : {}),
     },

@@ -61,16 +61,24 @@ export const AUTO_CREATION_PROMPT_V15 = "ads.auto-creation.prompt.v15" as const;
  * use the unfrozen consistency prompt. Story prose remains required as in v15.
  */
 export const AUTO_CREATION_PROMPT_V16 = "ads.auto-creation.prompt.v16" as const;
-export const AUTO_CREATION_PROMPT_VERSION = "ads.auto-creation.prompt.v17" as const;
+export const AUTO_CREATION_PROMPT_V17 = "ads.auto-creation.prompt.v17" as const;
+/** v18: genre direction, pace and evidence-backed single-episode story synchronization. */
+export const AUTO_CREATION_PROMPT_VERSION = "ads.auto-creation.prompt.v18" as const;
 /** Every prompt version a stored run may carry. Pre-v15 runs retain the v14 output contract when resumed. */
 export type AutoCreationPromptVersion = "ads.auto-creation.prompt.v1" | "ads.auto-creation.prompt.v2" | "ads.auto-creation.prompt.v3"
   | "ads.auto-creation.prompt.v4" | "ads.auto-creation.prompt.v5" | "ads.auto-creation.prompt.v6" | "ads.auto-creation.prompt.v7"
   | "ads.auto-creation.prompt.v8" | "ads.auto-creation.prompt.v9" | "ads.auto-creation.prompt.v10" | "ads.auto-creation.prompt.v11"
   | "ads.auto-creation.prompt.v12" | "ads.auto-creation.prompt.v13"
-  | typeof AUTO_CREATION_LEGACY_PROMPT_VERSION | typeof AUTO_CREATION_PROMPT_V15 | typeof AUTO_CREATION_PROMPT_V16 | typeof AUTO_CREATION_PROMPT_VERSION;
+  | typeof AUTO_CREATION_LEGACY_PROMPT_VERSION | typeof AUTO_CREATION_PROMPT_V15 | typeof AUTO_CREATION_PROMPT_V16
+  | typeof AUTO_CREATION_PROMPT_V17 | typeof AUTO_CREATION_PROMPT_VERSION;
+
+/** v17 introduced limited research without a compulsory hypothesis. Keep that contract on replay. */
+export function autoAllowsEmptyHypotheses(version: AutoCreationPromptVersion): boolean {
+  return version === AUTO_CREATION_PROMPT_V17 || version === AUTO_CREATION_PROMPT_VERSION;
+}
 
 export function autoCreationWritesStoryProse(promptVersion: AutoCreationPromptVersion): boolean {
-  return promptVersion === AUTO_CREATION_PROMPT_V15 || promptVersion === AUTO_CREATION_PROMPT_V16 || promptVersion === AUTO_CREATION_PROMPT_VERSION;
+  return promptVersion === AUTO_CREATION_PROMPT_V15 || promptVersion === AUTO_CREATION_PROMPT_V16 || autoAllowsEmptyHypotheses(promptVersion);
 }
 export const AUTO_CREATION_SELECTION_RULES = "ads.auto-creation.selection-rules.v1" as const;
 /**
@@ -265,6 +273,9 @@ function shortList(maxItems: number, maxChars: number) {
 /** The user's hard constraints. Every one outranks an AI recommendation; empty fields are left to the AI. */
 export const autoCreationConstraintsSchema = z.object({
   genre: z.string().trim().max(20).default(""),
+  // Omit unset controls, including for pre-v18 start receipt replays.
+  subgenre: z.string().trim().min(1).max(20).regex(/^[^\r\n]+$/u).optional(),
+  pace: z.string().trim().min(1).max(12).regex(/^[^\r\n]+$/u).optional(),
   audience: z.string().trim().max(40).default(""),
   /** Most characters on screen. */
   maxCharacters: z.number().int().min(1).max(8).nullable().default(null),
@@ -531,7 +542,7 @@ export type AutoResearchLimitedCatalogAnswer = z.infer<typeof autoResearchLimite
 const legacyLimitedCatalogAnswerSchema = autoResearchLimitedCatalogAnswerSchema.extend({ hypotheses: researchFields.hypotheses });
 
 export function autoLimitedResearchSchemaFor(version: AutoCreationPromptVersion) {
-  return version === AUTO_CREATION_PROMPT_VERSION ? autoResearchLimitedCatalogAnswerSchema : legacyLimitedCatalogAnswerSchema;
+  return autoAllowsEmptyHypotheses(version) ? autoResearchLimitedCatalogAnswerSchema : legacyLimitedCatalogAnswerSchema;
 }
 
 /** The model answers with the mode and version its run was frozen on. */
@@ -601,7 +612,7 @@ export function autoAssembleLimitedResearch(answer: AutoResearchLimitedAnswer): 
 
 /** One of the person's settings as the server restates it from the frozen input. Only settings that were set. */
 export interface AutoSettingRecord {
-  key: "episodes" | "seconds" | "genre" | "audience" | "maxCharacters" | "maxLocations" | "forbiddenThemes" | "endingRequirement";
+  key: "episodes" | "seconds" | "genre" | "subgenre" | "pace" | "audience" | "maxCharacters" | "maxLocations" | "forbiddenThemes" | "endingRequirement";
   label: string;
   value: string;
 }
@@ -1086,7 +1097,7 @@ export function autoCreationJsonSchema(kind: AutoCreationStageKind, episodeCount
       if (researchMode !== "limited" && researchMode !== "sourced") throw new Error("a research schema needs the run's saved research mode");
       if (!catalog) throw new Error("a research schema needs the run's reference catalog");
       const ids = catalog.entries.map((entry) => entry.referenceId);
-      const minHypotheses = researchMode === "limited" && researchVersion === AUTO_CREATION_PROMPT_VERSION ? 0 : 1;
+      const minHypotheses = researchMode === "limited" && autoAllowsEmptyHypotheses(researchVersion) ? 0 : 1;
       const hypotheses = arr(obj({ id: str(2), statement: str(200), howToVerify: str(150) }), minHypotheses, 8);
       const contentStructure = arr(obj({
         referenceId: ids.length > 0 ? { anyOf: [enumOf(ids), { type: "null" }] } : { type: "null" },
@@ -1175,16 +1186,17 @@ export function autoCreationJsonSchema(kind: AutoCreationStageKind, episodeCount
         resolution: str(300),
       });
       // OpenAI strict Structured Outputs: every property must be required; optional values use nullable anyOf.
-      const bibleSyncObject = {
-        type: "object", additionalProperties: false,
-        required: ["logline", "synopsis", "obstacles", "keyChoices"],
-        properties: {
-          logline: { anyOf: [str(120), { type: "null" }] },
-          synopsis: { anyOf: [str(600), { type: "null" }] },
-          obstacles: { anyOf: [strs(6, 120, 1), { type: "null" }] },
-          keyChoices: { anyOf: [arr(obj({ choice: str(120), consequence: str(120) }), 1, 6), { type: "null" }] },
-        },
-      } as const;
+      const singleStory = researchVersion === AUTO_CREATION_PROMPT_VERSION && episodeCount === 1;
+      const bibleSyncObject = obj({
+        logline: { anyOf: [str(120), { type: "null" }] },
+        synopsis: { anyOf: [str(600), { type: "null" }] },
+        obstacles: { anyOf: [strs(singleStory ? 4 : 6, 120, 1), { type: "null" }] },
+        keyChoices: { anyOf: [arr(obj({ choice: str(120), consequence: str(120) }), 1, singleStory ? 4 : 6), { type: "null" }] },
+        ...(singleStory ? {
+          causalChain: { anyOf: [strs(8, 150, 3), { type: "null" }] },
+          motivations: { anyOf: [arr(obj({ characterId: str(2), motivation: str(120) }), 1, 8), { type: "null" }] },
+        } : {}),
+      });
       const bibleSync = { anyOf: [bibleSyncObject, { type: "null" }] } as const;
       return { name: "auto_user_revision", schema: { ...episode, required: [...episode.required, "changes", "outline", "bibleSync"], properties: {
         ...episode.properties, changes, outline, bibleSync } } };
@@ -1729,6 +1741,7 @@ export const autoCreationResumeSchema = z.object({
  * confirm=true starts the round (requires Idempotency-Key). findingIds and/or instruction must be non-empty.
  */
 export const autoCreationUserReviseSchema = z.object({
+  episodeNumber: z.number().int().min(TITLE_WRITING_MIN_EPISODES).max(TITLE_WRITING_MAX_EPISODES).optional(),
   findingIds: z.array(z.string().trim().min(1).max(12)).max(20).default([]),
   instruction: z.string().trim().max(2_000).default(""),
   confirm: z.boolean().default(false),

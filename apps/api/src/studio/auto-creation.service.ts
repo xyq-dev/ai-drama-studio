@@ -531,6 +531,7 @@ export class AutoCreationService {
     if (!existing) return failure(404, "NOT_FOUND");
     const findingIds = [...new Set(parsed.data.findingIds.map((id) => id.trim()).filter(Boolean))];
     const instruction = parsed.data.instruction.trim();
+    const episodeNumber = parsed.data.episodeNumber;
     const confirmed = parsed.data.confirmUncertainCallIds;
 
     // Confirm: replay a matching resume identity before eligibility / remaining-rounds checks.
@@ -539,7 +540,7 @@ export class AutoCreationService {
         return failure(400, "VALIDATION_ERROR", { field: "Idempotency-Key" });
       }
       if (findingIds.length === 0 && instruction.length === 0) return failure(400, "AUTO_CREATION_USER_REVISE_EMPTY");
-      const requestHash = hashAutoUserRevise(runId, { findingIds, instruction, confirmUncertainCallIds: confirmed });
+      const requestHash = hashAutoUserRevise(runId, { findingIds, instruction, episodeNumber, confirmUncertainCallIds: confirmed });
       const peeked = await this.deps.store.peekResume(this.deps.workspaceId, runId, context.idempotencyKey);
       if (peeked) {
         if (peeked.requestHash !== requestHash) return failure(409, "IDEMPOTENCY_KEY_REUSED");
@@ -549,9 +550,10 @@ export class AutoCreationService {
       }
     }
 
-    const planned = planAutoUserRevise(existing, { findingIds: parsed.data.findingIds, instruction: parsed.data.instruction });
+    const planned = planAutoUserRevise(existing, { findingIds, instruction, episodeNumber });
     if (!planned.ok) {
       if (planned.code === "empty") return failure(400, "AUTO_CREATION_USER_REVISE_EMPTY");
+      if (planned.code === "invalid_episode") return failure(400, "VALIDATION_ERROR", { field: "episodeNumber" });
       if (planned.code === "unknown_finding") return failure(400, "AUTO_CREATION_USER_REVISE_UNKNOWN_FINDING");
       if (planned.code === "too_many_episodes") return failure(400, "AUTO_CREATION_USER_REVISE_TOO_MANY_EPISODES");
       if (planned.code === "rounds_exhausted") return failure(409, "AUTO_CREATION_ROUNDS_EXHAUSTED");
@@ -575,6 +577,7 @@ export class AutoCreationService {
     const prepared = await this.deps.store.prepareUserRevise(this.deps.workspaceId, projectId, runId, {
       resumeKey: context.idempotencyKey,
       requestHash: hashAutoUserRevise(runId, {
+        episodeNumber,
         findingIds: planned.brief.findingIds,
         instruction: planned.brief.instruction,
         confirmUncertainCallIds: confirmed,

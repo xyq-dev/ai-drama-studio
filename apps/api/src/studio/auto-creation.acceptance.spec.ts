@@ -767,7 +767,7 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
       };
       const safeWhy = "本项仅用于叙事设计，实际观众反馈待验证。";
       expect(json).toMatchObject({ status: { scriptPackage: "ready", humanReview: "not_confirmed", video: "not_started" },
-        run: { checksVersion: AUTO_CREATION_CHECKS_VERSION, promptVersion: "ads.auto-creation.prompt.v17" },
+        run: { checksVersion: AUTO_CREATION_CHECKS_VERSION, promptVersion: AUTO_CREATION_PROMPT_VERSION },
         recoveries: [{ stageKey: "research", kind: "research_planning" }, { stageKey: "revise:1:episode:1", kind: "asset_needs_compacted", sceneNos: [4] }],
         episodes: [{ version: "revise:1:episode:1" }], reviews: [{ stageKey: "review:1" }, { stageKey: "review:2" }] });
       expect(json.research.analysis.contentStructure[2]!.application.why).toBe(safeWhy);
@@ -891,6 +891,35 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
       .toEqual(fixtureAutoResearchV1());
     expect((await q<{ review_status: string }>("SELECT review_status FROM story_revision WHERE project_id = $1", [id]))).toEqual([{ review_status: "DRAFT" }]);
     evidence.v1ResearchResume = { runId, calls: run.callsUsed, resent: seen.slice(sent).map((item) => item.stage) };
+  });
+
+  it("saves an automatic single-story repair atomically and replays the same receipt after restart", async () => {
+    const { svc, settle } = service();
+    const id = await project(1);
+    const before = seen.length;
+    const body = { idea: "末班车", constraints: { genre: "悬疑", subgenre: "心理悬疑", pace: "紧凑", endingRequirement: "反转" } };
+    plan = { review: { bibleIssueRounds: [1] } };
+    try {
+      const start = await svc.start(id, body, TOKEN, ctx("story-sync"));
+      expect(start.status).toBe(201);
+      await settle();
+      const reload = service();
+      const runId = runOf(start.body).runId;
+      const result = runOf((await reload.svc.get(id, runId)).body);
+      expect(result).toMatchObject({ state: "completed", quality: "passed", storySave: "saved", callsUsed: 8,
+        revisionRoundsUsed: 1, constraints: body.constraints, currentEpisodes: { "episode:1": "revise:1:episode:1" } });
+      for (const key of ["bible", "outline", "revise:1:episode:1", "review:2"]) {
+        expect(result.stages.find(stage => stage.stageKey === key)).toMatchObject({ state: "completed", upstreamChanged: false });
+      }
+      expect(seen.at(-1)!.user).toContain("争房产或拖延签字");
+      expect(runOf((await reload.svc.start(id, body, TOKEN, ctx("story-sync"))).body).runId).toBe(runId);
+      const changed = { ...body, constraints: { ...body.constraints, pace: "舒缓" } };
+      expect((await reload.svc.start(id, changed, TOKEN, ctx("story-sync"))).status).toBe(409);
+      await reload.settle();
+      expect(seen.length - before).toBe(8);
+    } finally {
+      plan = {};
+    }
   });
 
   it("three episodes with a verified issue: one targeted revision and a second review; six episodes: the maximum completes", async () => {

@@ -116,6 +116,21 @@ describe("auto-creation user revise planning", () => {
     expect(planAutoUserRevise(bundle({ callsUsed: 11, callCap: 12 }), { findingIds: ["R1"], instruction: "" })).toMatchObject({ code: "budget_exhausted" });
   });
 
+  it("scopes custom and outline edits to the displayed episode while preserving unscoped requests", () => {
+    const big = bundle();
+    big.run.input.episodeCount = 6;
+    const custom = { findingIds: [], instruction: "把车票提前露出" };
+    expect(planAutoUserRevise(big, custom)).toMatchObject({ ok: true, quote: { episodeTargets: [1, 2, 3] } });
+    for (const findingIds of [[], ["R2"]]) {
+      expect(planAutoUserRevise(big, { ...custom, findingIds, episodeNumber: 4 })).toMatchObject({
+        ok: true, brief: { episodeTargets: [4] }, quote: { episodeTargets: [4], callsNeeded: 2 },
+      });
+    }
+    expect(planAutoUserRevise(big, { ...custom, findingIds: ["R1"], episodeNumber: 4 }))
+      .toMatchObject({ ok: false, code: "invalid_episode" });
+    expect(planAutoUserRevise(bundle(), { ...custom, episodeNumber: 2 })).toMatchObject({ ok: false, code: "invalid_episode" });
+  });
+
   it("refuses when selected findings cover more episodes than one revise round allows", () => {
     const many = review({
       issues: [

@@ -338,7 +338,9 @@ describe("review evidence is a quote of one field", () => {
     expect(real.seen.map((item) => item.stage)).toContain("revise:1:episode:1");
     const realBible = await setup({ episodeCount: 1, plan: { review: { bibleIssueRounds: [1] } } });
     await realBible.engine.drive(realBible.run.id);
-    expect(await realBible.view()).toMatchObject({ quality: "needs_work", errorCode: "unrevisable_issues" });
+    expect(await realBible.view()).toMatchObject({ quality: "passed", revisionRoundsUsed: 1, callsUsed: 8 });
+    expect(realBible.seen.at(-2)?.user).toContain("自动一致性修订");
+    expect(realBible.seen.at(-1)?.stage).toBe("review:2");
   });
 });
 

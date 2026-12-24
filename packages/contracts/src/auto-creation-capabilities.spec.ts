@@ -136,7 +136,9 @@ describe("user-revise OpenAI-strict JSON schema", () => {
     const object = bibleSync.anyOf?.find((item) => item.type === "object");
     expect(object).toBeDefined();
     if (!object) return;
-    expect([...(object.required ?? [])].sort()).toEqual(["keyChoices", "logline", "obstacles", "synopsis"]);
+    expect([...(object.required ?? [])].sort()).toEqual(["causalChain", "keyChoices", "logline", "motivations", "obstacles", "synopsis"]);
+    const previous = autoCreationJsonSchema("revise", 1, null, null, undefined, true, true, "ads.auto-creation.prompt.v17");
+    expect(JSON.stringify(previous.schema)).not.toContain("motivations");
     expect(object.additionalProperties).toBe(false);
   });
 });

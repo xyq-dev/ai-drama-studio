@@ -7,6 +7,7 @@ import { fixtureAutoBible, fixtureAutoEpisode, fixtureAutoOutline } from "@ai-dr
 import { AutoCreationStatus } from "./auto-creation-status";
 import { AutoCreationStart } from "./auto-creation-start";
 import { AutoCreationRun } from "./auto-creation-run";
+import { savePendingUserRevise } from "../lib/auto-creation-client";
 import { useAutoRunEntry } from "./auto-run-entry";
 
 const P1 = "22222222-2222-4222-8222-222222222222";
@@ -1655,6 +1656,25 @@ describe("AI 自动创作 run page", () => {
     expect((place as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(place);
     await waitFor(() => expect(bodies).toEqual([{ acceptStoryChanged: true }]));
+  });
+
+  it("replays a pending single-episode request from the film workbench without dropping its episode number", async () => {
+    const ready = run({ episodeCount: 4, state: "completed", quality: "passed", errorCode: null });
+    savePendingUserRevise({ version: 1, projectId: P1, runId: RUN, key: "pending-episode-4", episodeNumber: 4,
+      findingIds: [], instruction: "保留结尾", confirmUncertainCallIds: [] });
+    const posts: Array<{ key: string | null; body: unknown }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+      if (input.endsWith("/user-revise")) {
+        posts.push({ key: new Headers(init?.headers).get("Idempotency-Key"), body: JSON.parse(String(init?.body)) });
+      }
+      return input.includes("/projects/") ? json({ run: ready }) : json(options());
+    }));
+    render(<AutoCreationRun projectId={P1} />);
+    expect((await screen.findByTestId("auto-user-revise-pending")).textContent).toContain("第 4 集");
+    expect(posts).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "重试上次改稿请求" }));
+    await waitFor(() => expect(posts).toEqual([{ key: "pending-episode-4",
+      body: { episodeNumber: 4, instruction: "保留结尾", findingIds: [], confirm: true, confirmUncertainCallIds: [] } }]));
   });
 
   it("result page quotes user revise cost before confirm and starts only after confirm", async () => {

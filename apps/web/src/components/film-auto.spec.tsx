@@ -62,9 +62,14 @@ it("excludes hidden ideas when importing a script and requires permission to use
   api(false);
   render(<NewFilm initialOptions={options} />);
   fireEvent.click(await screen.findByText("悬疑"));
+  fireEvent.click(screen.getByText("心理悬疑"));
+  fireEvent.change(screen.getByLabelText("剧情节奏"), { target: { value: "快节奏" } });
+  fireEvent.change(screen.getByLabelText("结局方式"), { target: { value: "反转收尾" } });
   fireEvent.click(screen.getByText("给我灵感"));
   fireEvent.click(screen.getByText("导入剧本"));
   expect(screen.queryByRole("group", { name: "剧本类型" })).toBeNull();
+  expect(screen.queryByLabelText("剧情节奏")).toBeNull();
+  expect(screen.queryByLabelText("结局方式")).toBeNull();
   fireEvent.change(screen.getByLabelText("剧本原稿"), { target: { value: "第一场 雨夜。\n林晚转身。" } });
   fireEvent.change(screen.getByLabelText("单集时长"), { target: { value: "90" } });
   fireEvent.click(screen.getByText("AI 自动生成"));
@@ -161,11 +166,14 @@ it("keeps screenplay recovery and frame repair available after the revision limi
 it.each(["", "修好一部旧手机"])("keeps the genre identical in preflight, video launch and same-key recovery %s", async idea => {
   render(<NewFilm initialOptions={options} />);
   fireEvent.click(await screen.findByText("悬疑"));
+  fireEvent.click(screen.getByText("心理悬疑"));
+  fireEvent.change(screen.getByLabelText("剧情节奏"), { target: { value: "慢热铺垫" } });
+  fireEvent.change(screen.getByLabelText("结局方式"), { target: { value: "反转收尾" } });
   fireEvent.change(screen.getByLabelText("故事灵感"), { target: { value: idea } });
   fireEvent.click(screen.getByText("AI 自动生成"));
   await screen.findByText(/未收到完整回执/);
   expect(writes[0]!.body).toEqual(writes[2]!.body);
-  expect(writes[0]!.body.idea).toContain("悬疑");
+  expect(writes[0]!.body.idea).toContain("剧本类型：悬疑。细分题材：心理悬疑。剧情节奏：慢热铺垫。结局方式：反转收尾。");
   expect(writes[0]!.body.idea).toContain(idea);
   expect(writes[1]!.body.premise).toBe(idea);
   expect(readNewFilmRequest()?.genre).toBe("悬疑");
