@@ -129,6 +129,7 @@ export function hashAutoResume(runId: string, confirmed: readonly string[]): str
 
 /** Identity of a confirmed user-initiated revise: findings, instruction and any uncertain-call acknowledgements. */
 export function hashAutoUserRevise(runId: string, request: {
+  episodeNumber?: number;
   findingIds: readonly string[];
   instruction: string;
   confirmUncertainCallIds: readonly string[];
@@ -136,6 +137,7 @@ export function hashAutoUserRevise(runId: string, request: {
   return canonicalInputHash({
     runId,
     kind: "auto-creation-user-revise",
+    ...(request.episodeNumber === undefined ? {} : { episodeNumber: request.episodeNumber }),
     findingIds: [...request.findingIds].sort(),
     instruction: request.instruction.trim(),
     confirmUncertainCallIds: [...request.confirmUncertainCallIds].sort(),

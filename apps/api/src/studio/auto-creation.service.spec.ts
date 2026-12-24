@@ -785,6 +785,29 @@ describe("automatic creation API", () => {
     expect(seen.slice(before)).toHaveLength(2);
   });
 
+  it("quotes and revises only the displayed fourth episode and binds retries to it", async () => {
+    const { service, settle, run, seen } = setup({ plan: { episodeCount: 6, targetEpisodeSeconds: 60 } });
+    const started = await service.start(P1, { revisionRounds: 2 }, TOKEN, CONTEXT("scope-start"));
+    const runId = (started.body as { run: AutoCreationRunView }).run.runId;
+    await settle();
+    const before = seen.length;
+    const edit = { episodeNumber: 4, instruction: "把车票提前露出" };
+    const quote = await service.userRevise(P1, runId, edit, TOKEN, CONTEXT());
+    expect(quote.body).toMatchObject({ quote: { callsNeeded: 2, episodeTargets: [4] } });
+    for (const episodeNumber of [0, 1.5, 7]) {
+      expect((await service.userRevise(P1, runId, { ...edit, episodeNumber }, TOKEN, CONTEXT())).status).toBe(400);
+    }
+    expect(seen).toHaveLength(before);
+    const confirm = (episodeNumber: number) => service.userRevise(P1, runId, { ...edit, episodeNumber, confirm: true }, TOKEN, CONTEXT("scope-confirm"));
+    expect((await confirm(4)).status).toBe(200);
+    await settle();
+    expect((await run(runId)).state).toBe("completed");
+    expect((await confirm(4)).status).toBe(200);
+    expect(errorCode((await confirm(5)).body)).toBe("IDEMPOTENCY_KEY_REUSED");
+    await settle();
+    expect(seen.slice(before).map((item) => item.stage)).toEqual(["revise:1:episode:4", "review:2"]);
+  });
+
   it("refuses findings that cover more episodes than one revise round allows", async () => {
     const { service, settle, run, store } = setup({
       plan: { episodeCount: 6, targetEpisodeSeconds: 60 },

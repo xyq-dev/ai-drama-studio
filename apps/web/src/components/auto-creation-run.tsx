@@ -421,6 +421,7 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
             {pendingUserRevise ? (
               <p className={styles.warning} data-testid="auto-user-revise-pending">
                 上一次改稿请求没有收到确认
+                {pendingUserRevise.episodeNumber && `（第 ${pendingUserRevise.episodeNumber} 集）`}
                 {pendingUserRevise.confirmUncertainCallIds.length > 0
                   ? `（确认重发的调用：${pendingUserRevise.confirmUncertainCallIds.join("、")}）` : ""}。
                 重试会原样发送同一个请求（同一个请求标识与同一组意见/说明），不会换成新的计费请求；收到结果后才能发起新的改稿。
@@ -485,6 +486,7 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
                   void act(async () => {
                     try {
                       const next = await client.userRevise(projectId, identity.runId, {
+                        episodeNumber: identity.episodeNumber,
                         findingIds: identity.findingIds,
                         instruction: identity.instruction,
                         confirm: true,

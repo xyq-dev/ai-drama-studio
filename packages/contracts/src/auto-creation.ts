@@ -1741,6 +1741,7 @@ export const autoCreationResumeSchema = z.object({
  * confirm=true starts the round (requires Idempotency-Key). findingIds and/or instruction must be non-empty.
  */
 export const autoCreationUserReviseSchema = z.object({
+  episodeNumber: z.number().int().min(TITLE_WRITING_MIN_EPISODES).max(TITLE_WRITING_MAX_EPISODES).optional(),
   findingIds: z.array(z.string().trim().min(1).max(12)).max(20).default([]),
   instruction: z.string().trim().max(2_000).default(""),
   confirm: z.boolean().default(false),

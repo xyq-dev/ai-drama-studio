@@ -2,8 +2,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AUTO_CREATION_CHECKS_VERSION, type AutoCreationRunView, type AutoReviewOutput } from "@ai-drama/contracts";
-import { fixtureAutoReview } from "@ai-drama/providers/title-writing-fixtures";
-import { AutoCreationClient, readPendingUserRevise } from "../lib/auto-creation-client";
+import { fixtureAutoEpisode, fixtureAutoReview } from "@ai-drama/providers/title-writing-fixtures";
+import { AutoCreationClient, readPendingUserRevise, savePendingUserRevise } from "../lib/auto-creation-client";
+import * as creation from "../lib/auto-creation-client";
 import { FilmWritingHistory } from "./film-creation";
 import { writingRun, writingStage } from "./film-writing.test-fixtures";
 
@@ -71,7 +72,7 @@ it("quotes only linked, selected findings and revokes consent on edit before sta
   fireEvent.click(screen.getByRole("checkbox", { name: /同步修改台词/ }));
   fireEvent.click(button("采用修改并复审"));
   const check = await screen.findByRole("checkbox", { name: /我确认消耗/ });
-  expect(client.mock.calls[0]?.[2]).toEqual({ findingIds: ["R1", "R2"], instruction: "", confirm: false, token: "" });
+  expect(client.mock.calls[0]?.[2]).toEqual({ episodeNumber: 1, findingIds: ["R1", "R2"], instruction: "", confirm: false, token: "" });
   expect((button("确认改稿并复审") as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(check);
   fireEvent.click(button("写意见"));
@@ -83,7 +84,7 @@ it("quotes only linked, selected findings and revokes consent on edit before sta
   await screen.findByText("停止编剧");
   expect(read).toHaveBeenCalledTimes(2);
   expect(client).toHaveBeenCalledTimes(3);
-  expect(client.mock.calls[2]?.[2]).toMatchObject({ findingIds: ["R1", "R2"], instruction: "保留开场动作",
+  expect(client.mock.calls[2]?.[2]).toMatchObject({ episodeNumber: 1, findingIds: ["R1", "R2"], instruction: "保留开场动作",
     confirm: true, idempotencyKey: expect.any(String), confirmUncertainCallIds: [] });
   expect(readPendingUserRevise(run.projectId, run.runId)).toBeNull();
 });
@@ -157,8 +158,84 @@ it("blocks a confirmed request if its identity cannot be retained locally", asyn
   await open(run);
   fireEvent.click(button("采用修改并复审"));
   fireEvent.click(await screen.findByRole("checkbox", { name: /我确认消耗/ }));
-  vi.spyOn(window.sessionStorage, "setItem").mockImplementation(() => { throw Error("storage blocked"); });
+  vi.spyOn(creation, "savePendingUserRevise").mockReturnValue(false);
   fireEvent.click(button("确认改稿并复审"));
   await screen.findByText(/无法保存请求标识/);
   expect(client).toHaveBeenCalledTimes(1);
+});
+
+it("targets episode 4 on the wire, drops the old quote on switching, and replays only the same confirmed episode after reload", async () => {
+  const run = reviewed();
+  run.episodeCount = 4;
+  for (const no of [3, 4]) {
+    const key = `episode:${no}`;
+    run.currentEpisodes[key] = key;
+    run.stages.push(writingStage(key, fixtureAutoEpisode(no)));
+  }
+  run.stages.push(writingStage("review:3", {
+    ...fixtureAutoReview(3), checksVersion: AUTO_CREATION_CHECKS_VERSION, deterministic: [], issues: [], passed: true, reviewed: {},
+  }));
+  run.quality = "passed";
+  run.selectableFindings = [];
+  vi.spyOn(AutoCreationClient.prototype, "get").mockResolvedValue(run);
+  const posts: Array<{ body: unknown; key: string | null }> = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+    const body = JSON.parse(String(init?.body)) as { episodeNumber: number; confirm: boolean };
+    posts.push({ body, key: new Headers(init?.headers).get("Idempotency-Key") });
+    if (!body.confirm) return Response.json({ run, quote: { ...quote, episodeTargets: [body.episodeNumber] } });
+    if (posts.length === 3) throw Error("lost receipt");
+    return Response.json({ run });
+  });
+  const page = await open(run);
+  fireEvent.change(screen.getByLabelText("修改说明"), { target: { value: "只改开场" } });
+  fireEvent.click(button("按意见修改并复审"));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /我确认消耗/ }));
+  fireEvent.change(screen.getByLabelText("制作包选集"), { target: { value: "4" } });
+  expect((screen.getByLabelText("审稿选集") as HTMLSelectElement).value).toBe("4");
+  expect((screen.getByLabelText("修改说明") as HTMLTextAreaElement).value).toBe("");
+  expect(screen.queryByText("确认改稿并复审")).toBeNull();
+  fireEvent.change(screen.getByLabelText("修改说明"), { target: { value: "丰富结尾" } });
+  fireEvent.click(button("按意见修改并复审"));
+  await screen.findByText(/修改第 4 集并复审/);
+  expect(posts[1]?.body).toMatchObject({ episodeNumber: 4, findingIds: [], instruction: "丰富结尾", confirm: false });
+  expect((button("确认改稿并复审") as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: /我确认消耗/ }));
+  fireEvent.click(button("确认改稿并复审"));
+  await screen.findByText(/尚未收到改稿回执/);
+  expect(posts[2]?.body).toMatchObject({ episodeNumber: 4, findingIds: [], instruction: "丰富结尾", confirm: true });
+  expect(posts[2]?.key).toBeTruthy();
+  expect(readPendingUserRevise(run.projectId, run.runId)?.episodeNumber).toBe(4);
+  page.unmount();
+  await open(run);
+  expect((screen.getByLabelText("审稿选集") as HTMLSelectElement).value).toBe("4");
+  expect(posts).toHaveLength(3);
+  fireEvent.click(button("重试上次改稿请求"));
+  await waitFor(() => expect(posts).toHaveLength(4));
+  expect(posts[3]).toEqual(posts[2]);
+});
+
+it("pins a global suggestion to the selected episode and refuses a quote for another episode", async () => {
+  const run = reviewed();
+  vi.spyOn(AutoCreationClient.prototype, "get").mockResolvedValue(run);
+  const client = vi.spyOn(AutoCreationClient.prototype, "userRevise").mockResolvedValue({ run, quote });
+  await open(run);
+  fireEvent.change(screen.getByLabelText("审稿选集"), { target: { value: "2" } });
+  fireEvent.click(button("采用修改并复审"));
+  await screen.findByText(/报价集数与当前选择不一致/);
+  expect(client.mock.calls[0]?.[2]).toMatchObject({ episodeNumber: 2, findingIds: ["R1"], confirm: false });
+  expect(screen.queryByText("确认改稿并复审")).toBeNull();
+});
+
+it("never injects a selected episode into the previous editor's unscoped pending request", async () => {
+  const run = reviewed();
+  vi.spyOn(AutoCreationClient.prototype, "get").mockResolvedValue(run);
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ run }));
+  savePendingUserRevise({ version: 1, projectId: run.projectId, runId: run.runId, key: "old-key",
+    instruction: "旧请求", findingIds: ["R1"], confirmUncertainCallIds: [] });
+  await open(run);
+  fireEvent.click(button("重试上次改稿请求"));
+  await waitFor(() => expect(readPendingUserRevise(run.projectId, run.runId)).toBeNull());
+  expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+    instruction: "旧请求", findingIds: ["R1"], confirmUncertainCallIds: [], confirm: true,
+  });
 });

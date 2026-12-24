@@ -46,7 +46,7 @@ export interface AutoUserReviseQuote {
 
 export type AutoUserRevisePlanResult =
   | { ok: true; brief: AutoUserReviseBrief; quote: AutoUserReviseQuote }
-  | { ok: false; code: "empty" | "not_eligible" | "rounds_exhausted" | "budget_exhausted" | "unknown_finding" | "too_many_episodes" };
+  | { ok: false; code: "empty" | "not_eligible" | "rounds_exhausted" | "budget_exhausted" | "unknown_finding" | "invalid_episode" | "too_many_episodes" };
 
 const text = (min: number, max: number) => z.string().max(max)
   .refine((value) => value.trim().length >= min, "必填内容不能为空白");
@@ -158,7 +158,7 @@ function findingById(review: AutoReviewOutput, id: string): { id: string; target
  */
 export function planAutoUserRevise(
   bundle: AutoRunBundle,
-  request: { findingIds: readonly string[]; instruction: string },
+  request: { findingIds: readonly string[]; instruction: string; episodeNumber?: number },
 ): AutoUserRevisePlanResult {
   const { run, stages } = bundle;
   const findingIds = [...new Set(request.findingIds.map((id) => id.trim()).filter(Boolean))];
@@ -177,9 +177,16 @@ export function planAutoUserRevise(
   }
 
   const episodeTargets = new Set<number>();
+  // Scoped review must never silently rewrite another episode, even for story-wide findings.
+  const target = request.episodeNumber;
+  if (target !== undefined) {
+    if (!Number.isInteger(target) || target < 1 || target > run.input.episodeCount) return { ok: false, code: "invalid_episode" };
+    episodeTargets.add(target);
+  }
   for (const id of findingIds) {
     const found = findingById(review, id)!;
     const episodeNo = /^episode:([1-6])$/.exec(found.target)?.[1];
+    if (episodeNo && target !== undefined && Number(episodeNo) !== target) return { ok: false, code: "invalid_episode" };
     if (episodeNo) episodeTargets.add(Number(episodeNo));
   }
   const cap = autoCreationRevisionsPerRound(run.input.episodeCount);

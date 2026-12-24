@@ -53,7 +53,8 @@ type Props = {
 };
 
 export function FilmWritingReview({ run, title, plans, onFlow, onContinue, refresh }: Props) {
-  const [episode, setEpisode] = useState(plans[0]!.episodeNo);
+  const revision = useFilmRevision(run, refresh);
+  const [episode, setEpisode] = useState(() => plans.find(item => item.episodeNo === revision.pendingEpisode)?.episodeNo ?? plans[0]!.episodeNo);
   const [sceneNo, setSceneNo] = useState<number>();
   const [selected, setSelected] = useState("");
   const [kept, setKept] = useState(false);
@@ -61,7 +62,6 @@ export function FilmWritingReview({ run, title, plans, onFlow, onContinue, refre
   const [instruction, setInstruction] = useState("");
   const [editing, setEditing] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const revision = useFilmRevision(run, refresh);
   const plan = plans.find(item => item.episodeNo === episode) ?? plans[0]!;
   const bible = stageOf(run, "bible")!.output as AutoBible;
   const { scenes, findings, review, changes, reviewRound } = writingReview(run, plan);
@@ -101,7 +101,7 @@ export function FilmWritingReview({ run, title, plans, onFlow, onContinue, refre
   function preview() {
     const findingIds = apply ? [current.id] : [];
     if (includeLine && related) findingIds.push(related.id);
-    void revision.preview({ findingIds, instruction: custom });
+    void revision.preview({ episodeNumber: plan.episodeNo, findingIds, instruction: custom });
   }
 
   return <CreatorShell navigationMode="top" workbenchHeader={<ReviewHeader run={run} title={title} onFlow={onFlow}

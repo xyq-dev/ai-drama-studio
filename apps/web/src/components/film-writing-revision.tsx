@@ -12,7 +12,7 @@ import css from "./film-writing-review.module.css";
 
 const client = new AutoCreationClient();
 type Quote = NonNullable<Awaited<ReturnType<AutoCreationClient["userRevise"]>>["quote"]>;
-type Proposal = { findingIds: string[]; instruction: string };
+type Proposal = { episodeNumber: number; findingIds: string[]; instruction: string };
 
 // Reuse the exact submitted identity across refreshes and both editors. Nothing replays on mount.
 export function useFilmRevision(run: AutoCreationRunView, refresh: (run: AutoCreationRunView) => void) {
@@ -52,6 +52,8 @@ export function useFilmRevision(run: AutoCreationRunView, refresh: (run: AutoCre
           quote.roundsRemainingAfter !== run.budget.revisionRounds - run.revisionRoundsUsed - 1 ||
           quote.callsRemainingAfter !== run.callCap - run.callsUsed - quote.callsNeeded) {
         setError("未能确认调用次数，尚未改稿。");
+      } else if (quote.episodeTargets.length !== 1 || quote.episodeTargets[0] !== proposal.episodeNumber) {
+        setError("报价集数与当前选择不一致，尚未改稿。请刷新后重试。");
       } else setQuoted({ quote, proposal });
     } catch (e) {
       setError(e instanceof ApiError ? e.detail : "未能获取调用次数，请稍后重试。");
@@ -76,6 +78,7 @@ export function useFilmRevision(run: AutoCreationRunView, refresh: (run: AutoCre
     setPending(request);
     try {
       const { run: result } = await client.userRevise(projectId, runId, {
+        episodeNumber: request.episodeNumber,
         findingIds: request.findingIds, instruction: request.instruction, confirmUncertainCallIds: request.confirmUncertainCallIds,
         confirm: true, idempotencyKey: request.key, token: "",
       });
@@ -98,6 +101,7 @@ export function useFilmRevision(run: AutoCreationRunView, refresh: (run: AutoCre
   const receipt = <>
     {pending && <div className={css.note}>
       <p>上次改稿待核实。重试沿用已确认的内容、调用和请求标识。</p>
+      {pending.episodeNumber && <p>修改第 {pending.episodeNumber} 集</p>}
       {pending.findingIds.length > 0 && <p>意见编号 {pending.findingIds.join("、")}</p>}
       {pending.instruction && <p>{pending.instruction}</p>}
       <button type="button" className={css.primary} onClick={() => void confirm()} disabled={busy || !active}>
@@ -117,5 +121,5 @@ export function useFilmRevision(run: AutoCreationRunView, refresh: (run: AutoCre
     </div>}
     {error && <p className={css.error} role="alert">{error}</p>}
   </>;
-  return { allowed, locked: !!pending || busy, busy, receipt, checking: !!quote || !!pending, preview, reset };
+  return { allowed, locked: !!pending || busy, pendingEpisode: pending?.episodeNumber, busy, receipt, checking: !!quote || !!pending, preview, reset };
 }
