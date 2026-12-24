@@ -254,7 +254,7 @@ jobs:
 
       - name: Run the deploy migration command on a new database, then again
         # The real deploy command (pnpm --filter @ai-drama/database migrate) on a second database of this job's container.
-        # It must apply all twenty-six migrations once and nothing the second time; the four title writing tables, the script
+        # It must apply all twenty-seven migrations once and nothing the second time; the four title writing tables, the script
         # breakdown scene table and the online candidate table must exist, and both provider CHECKs must allow anthropic.
         run: |
           name="ads_title_acceptance_deploy_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
@@ -262,7 +262,7 @@ jobs:
           psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${name}"
           first="$(DATABASE_URL="${url}" pnpm --silent --filter @ai-drama/database migrate)"
           echo "first run: ${first}"
-          printf '%s\n' "${first}" | grep -Eq "(^|[^0-9])Applied 26 migration\(s\)\.$"
+          printf '%s\n' "${first}" | grep -Eq "(^|[^0-9])Applied 27 migration\(s\)\.$"
           second="$(DATABASE_URL="${url}" pnpm --silent --filter @ai-drama/database migrate)"
           echo "second run: ${second}"
           printf '%s\n' "${second}" | grep -Eq "(^|[^0-9])Applied 0 migration\(s\)\.$"
@@ -274,6 +274,8 @@ jobs:
           test "${anthropic}" = "2"
           bailian="$(psql -h 127.0.0.1 -U postgres -d "${name}" -v ON_ERROR_STOP=1 -At -c "SELECT count(DISTINCT conrelid) FROM pg_constraint WHERE conrelid IN ('title_writing_run'::regclass, 'title_writing_call'::regclass, 'auto_creation_run'::regclass, 'auto_creation_call'::regclass) AND contype = 'c' AND convalidated AND pg_get_constraintdef(oid) LIKE '%provider_key%bailian%'")"
           test "${bailian}" = "4"
+          ff_auto="$(psql -h 127.0.0.1 -U postgres -d "${name}" -v ON_ERROR_STOP=1 -At -c "SELECT count(DISTINCT conrelid) FROM pg_constraint WHERE conrelid IN ('auto_creation_run'::regclass, 'auto_creation_call'::regclass) AND contype = 'c' AND convalidated AND pg_get_constraintdef(oid) LIKE '%provider_key%ff-api%'")"
+          test "${ff_auto}" = "2"
           candidates="$(psql -h 127.0.0.1 -U postgres -d "${name}" -v ON_ERROR_STOP=1 -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'writing_candidate_request'")"
           test "${candidates}" = "1"
           deepseek="$(psql -h 127.0.0.1 -U postgres -d "${name}" -v ON_ERROR_STOP=1 -At -c "SELECT count(*) FROM pg_constraint WHERE conname = 'writing_candidate_request_provider_key_check' AND pg_get_constraintdef(oid) LIKE '%deepseek%'")"
