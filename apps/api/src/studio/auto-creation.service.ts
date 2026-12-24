@@ -4,6 +4,10 @@ import {
   AUTO_CREATION_DEFAULT_SECONDS,
   AUTO_CREATION_MAX_REVISION_ROUNDS,
   AUTO_CREATION_PROMPT_MAX_CHARS,
+  FF_API_BASE_URL,
+  FF_API_WRITING_ADAPTER,
+  ffApiKeySchema,
+  ffApiModelIdSchema,
   TITLE_WRITING_EPISODE_SECONDS_CHOICES,
   TITLE_WRITING_MAX_EPISODES,
   TITLE_WRITING_MIN_EPISODES,
@@ -105,6 +109,14 @@ export interface AutoCreationResult {
   download?: { contentType: string; fileName: string; text: string };
 }
 
+type WritingLock = Awaited<ReturnType<NonNullable<AutoCreationDependencies["featureWritingLock"]>>>;
+const FF_STORAGE_GAP = "FF API 自动创作的存储尚未就绪，请联系管理员检查数据库迁移。";
+
+function validFfModel(apiKey: string | undefined, model: string): boolean {
+  return Boolean(apiKey && ffApiKeySchema.safeParse(apiKey).success && ffApiModelIdSchema.safeParse(model).success
+    && !model.includes(apiKey));
+}
+
 const MESSAGES: Record<string, string> = {
   AUTO_CREATION_DISABLED: "AI 自动创作没有开启。原有的 AI 一键创作和手动创作不受影响。",
   AUTO_CREATION_FORBIDDEN: "没有调用权限（需要管理员登录，或在未启用站点登录时提供正确的操作者令牌），没有启动任何调用。",
@@ -174,18 +186,32 @@ export class AutoCreationService {
     setImmediate(() => { void work().catch(() => undefined); });
   }
 
+  /** FF API has no process default. It can only run through a complete, enabled writing binding. */
+  private usableFfLock(locked: WritingLock): boolean {
+    return Boolean(locked?.providerKey === "ff-api" && locked.providerAdapter === FF_API_WRITING_ADAPTER
+      && locked.configVersion && locked.credentialRef && !locked.modelUnavailable && validFfModel(locked.apiKey, locked.model)
+      && this.deps.featureWritingCommit && this.deps.featureCredential);
+  }
+
   async options(viewerIsCreator = false, { includeDisabledReasons = false } = {}): Promise<AutoCreationResult> {
     const locked = await this.deps.featureWritingLock?.() ?? null;
-    const storageReady = await this.deps.store.storageReady();
-    const providers: AutoCreationOptionsView["providers"] = offeredWritingProviders(this.deps.providers).map((providerKey) => {
+    const lockedKey = locked?.providerKey === "deepseek" || locked?.providerKey === "ff-api" ? locked.providerKey : null;
+    const storageReady = await this.deps.store.storageReady()
+      && (lockedKey !== "ff-api" || await this.deps.store.providerStorageReady("ff-api"));
+    const lockBlocks = lockedKey === "ff-api" ? !this.usableFfLock(locked)
+      : locked !== null && (locked.modelUnavailable || !locked.apiKey || lockedKey === null);
+    const providers: AutoCreationOptionsView["providers"] = locked?.providerKey === "ff-api" ? [{
+      providerKey: locked.providerKey, label: storedTitleWritingProviderLabel(locked.providerKey),
+      ready: storageReady && !lockBlocks, models: lockBlocks ? [] : [locked.model], defaultModel: lockBlocks ? null : locked.model,
+      missing: !storageReady ? [FF_STORAGE_GAP] : lockBlocks ? ["当前启用的 FF API 编剧模型不可用"] : [],
+    }] : offeredWritingProviders(this.deps.providers).map((providerKey) => {
       const config = this.deps.providers[providerKey];
       return {
         providerKey, label: WRITING_ADAPTERS[providerKey].label, ready: config.ok, models: config.models,
         defaultModel: config.models[0] ?? null, missing: config.ok ? [] : config.missing,
       };
     });
-    const lockedKey = locked?.providerKey === "deepseek" ? locked.providerKey : null;
-    if (locked && lockedKey) {
+    if (locked && lockedKey === "deepseek") {
       const slot = providers.find((item) => item.providerKey === lockedKey);
       if (slot) {
         if (!slot.models.includes(locked.model)) slot.models = [locked.model, ...slot.models];
@@ -208,7 +234,6 @@ export class AutoCreationService {
     }
     const firstReady = lockedKey && providers.some((item) => item.providerKey === lockedKey && item.ready) ? lockedKey
       : TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => providers.find((item) => item.providerKey === key)?.ready) ?? null;
-    const lockBlocks = locked !== null && (locked.modelUnavailable || !locked.apiKey || lockedKey === null);
     const code = !this.deps.enabled ? "AUTO_CREATION_DISABLED"
       : !operatorConfigured(this.deps) ? "AUTO_CREATION_FORBIDDEN"
         : !storageReady ? "AUTO_CREATION_STORAGE_UNAVAILABLE"
@@ -281,9 +306,13 @@ export class AutoCreationService {
   /** A feature run resumes only on its frozen credential. A process run still has to be on the process allowlist. */
   private async runProviderReady(input: AutoCreationFrozenInput, runId: string): Promise<boolean> {
     if (isLegacyDeepseekRun(input) || retiredChannel(this.deps.providers, input.providerKey)) return false;
+    if (input.providerKey === "ff-api" && (input.writingCredential !== "feature" || input.providerAdapter !== FF_API_WRITING_ADAPTER
+      || !await this.deps.store.providerStorageReady("ff-api"))) return false;
     if (input.writingCredential === "feature") {
       const feature = await this.deps.featureCredential?.({ id: runId, providerKey: input.providerKey, model: input.model }) ?? null;
-      return Boolean(feature?.apiKey && feature.models.includes(input.model));
+      if (!feature?.apiKey || !feature.models.includes(input.model)) return false;
+      return input.providerKey !== "ff-api"
+        || (feature.url === FF_API_BASE_URL + "/chat/completions" && validFfModel(feature.apiKey, input.model));
     }
     const provider = providerConfigFor(this.deps.providers, input.providerKey);
     return provider !== null && provider.ok && provider.models.includes(input.model);
@@ -323,16 +352,19 @@ export class AutoCreationService {
       (body && typeof body === "object" && "storyboardSource" in body && body.storyboardSource === "model"))) {
       return failure(409, "AUTO_CREATION_MODEL_UNAVAILABLE", { message: "模型生图已暂停，请刷新后使用上传分镜图。" });
     }
+    if (!previous && (request.providerKey === "ff-api" || locked?.providerKey === "ff-api") && !this.usableFfLock(locked)) {
+      return failure(409, "AUTO_CREATION_MODEL_UNAVAILABLE");
+    }
     if (!previous && locked && (locked.modelUnavailable || !locked.apiKey)) {
       return failure(409, "AUTO_CREATION_MODEL_UNAVAILABLE", { message: "当前启用的编剧模型不可用，没有改用其他模型，也没有发出调用。" });
     }
-    if (!previous && locked && !isActiveTitleWritingProvider(locked.providerKey)) {
+    if (!previous && locked && locked.providerKey !== "ff-api" && !isActiveTitleWritingProvider(locked.providerKey)) {
       return failure(503, "AUTO_CREATION_PROVIDER_UNCONFIGURED", { providerKey: locked.providerKey, message: "已启用的编剧渠道还不能用于自动创作，没有改用其他模型。" });
     }
     if (!previous && locked && ((request.providerKey && request.providerKey !== locked.providerKey) || (request.model && request.model !== locked.model))) {
       return failure(409, "AUTO_CREATION_MODEL_UNAVAILABLE", { message: "编剧配置已更新，请刷新后确认模型。没有改用其他模型。" });
     }
-    const providerKey = !previous && locked && isActiveTitleWritingProvider(locked.providerKey)
+    const providerKey = !previous && locked && (locked.providerKey === "ff-api" || isActiveTitleWritingProvider(locked.providerKey))
       ? locked.providerKey
       : request.providerKey ?? replayed?.providerKey ?? this.deps.defaultProvider
         ?? TITLE_WRITING_PROVIDER_PREFERENCE.find((key) => this.deps.providers[key].ok) ?? offeredWritingProviders(this.deps.providers)[0]!;
@@ -361,12 +393,12 @@ export class AutoCreationService {
         } else if (!model) {
           return failure(400, "AUTO_CREATION_MODEL_UNAVAILABLE", { providerKey, message: "当前启用的编剧模型不可用，没有改用其他模型，也没有发出调用。" });
         }
-      } else {
+      } else if (providerKey !== "ff-api") {
         return failure(409, "AUTO_CREATION_PROVIDER_RETIRED", { providerKey, label: storedTitleWritingProviderLabel(providerKey) });
       }
       if (!await this.deps.store.providerStorageReady(providerKey)) {
         return failure(503, "AUTO_CREATION_STORAGE_UNAVAILABLE", {
-          providerKey, missing: [PROVIDER_MIGRATION_GAP],
+          providerKey, ...(providerKey === "ff-api" ? { message: FF_STORAGE_GAP, missing: [FF_STORAGE_GAP] } : { missing: [PROVIDER_MIGRATION_GAP] }),
         });
       }
     }

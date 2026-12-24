@@ -49,7 +49,9 @@ interface Setup {
   callBudget?: number;
   plan?: AutoFixturePlan;
   providers?: Record<TitleWritingProviderKey, WritingProviderConfig>;
-  providerKey?: TitleWritingProviderKey;
+  providerKey?: AutoCreationFrozenInput["providerKey"];
+  model?: string;
+  featureCredential?: AutoCreationEngineDeps["featureCredential"];
   versions?: Pick<AutoCreationFrozenInput, "promptVersion" | "checksVersion">;
   maxCallsPerDay?: number;
   onMembershipSignal?: AutoCreationEngineDeps["onMembershipSignal"];
@@ -70,7 +72,8 @@ async function setup(options: Setup = {}) {
     idea: options.idea ?? "", constraints: autoCreationConstraintsSchema.parse(options.constraints ?? {}), materials: [], referenceUrls: [],
     researchFetch: false, episodeCount, episodeSeconds: 60, revisionRounds: rounds,
     autoStoryboardAfterScripts: options.autoStoryboardAfterScripts,
-    callBudget: options.callBudget ?? autoCreationHardCap(episodeCount, rounds), providerKey: options.providerKey ?? "anthropic", model: "m-1",
+    callBudget: options.callBudget ?? autoCreationHardCap(episodeCount, rounds), providerKey: options.providerKey ?? "anthropic", model: options.model ?? "m-1",
+    ...(options.featureCredential ? { writingCredential: "feature" as const } : {}),
     versions: options.versions,
     authorization: { mode: "auto", proof: "site_session", initiatedBy: "server-owner", executor: "auto-creation-engine" }, now: clock(),
   });
@@ -81,12 +84,72 @@ async function setup(options: Setup = {}) {
   const seen: AutoFixtureExchange[] = [];
   const engine = new AutoCreationEngine({
     workspaceId: WS, store, providers: options.providers ?? providers(), maxCallsPerDay: options.maxCallsPerDay ?? 100, clock,
+    featureCredential: options.featureCredential,
     onMembershipSignal: options.onMembershipSignal,
     transport: autoFixtureTransport({ plan: options.plan, seen, override: options.override }), leaseMs: options.leaseMs ?? 240_000,
   });
   const view = async () => autoRunView((await store.getRunById(WS, run.id))!);
   return { store, run, engine, seen, view, advance, clock };
 }
+
+describe("FF API automatic creation", () => {
+  const providerKey = "ff-api" as const;
+  const model = "vendor/writer-v1";
+  const binding = { apiKey: "synthetic-ff-secret", models: [model], url: "https://api.playhubs.cn/v1/chat/completions" };
+
+  it("sends every stage to the frozen FF model without storing the key in the run", async () => {
+    const featureCredential = vi.fn(async () => binding);
+    const { engine, run, store, view, seen } = await setup({ providerKey, model, featureCredential });
+    expect(run.input).toMatchObject({ providerAdapter: "ff-api.chat-completions.v1", writingCredential: "feature" });
+    await engine.drive(run.id);
+    expect(await view()).toMatchObject({ state: "completed", storySave: "saved", providerKey, model, callsUsed: 6 });
+    expect(featureCredential).toHaveBeenCalledWith({ id: run.id, providerKey, model });
+    expect(seen).toHaveLength(6);
+    for (const request of seen) {
+      expect(request).toMatchObject({ model, url: binding.url, authorization: "Bearer " + binding.apiKey });
+    }
+    expect(JSON.stringify(await store.getRunById(WS, run.id))).not.toContain(binding.apiKey);
+  });
+
+  it.each(["marker", "adapter", "missing", "key", "model", "url", "storage"])(
+    "blocks an invalid FF binding (%s) before reserving calls without using the default provider", async reason => {
+      const featureCredential = async () => reason === "missing" ? null : {
+        ...binding,
+        ...(reason === "key" ? { apiKey: "bad" } : {}),
+        ...(reason === "model" ? { models: ["other"] } : {}),
+        ...(reason === "url" ? { url: "https://other.invalid/v1/chat/completions" } : {}),
+      };
+      const { engine, run, store, view, seen } = await setup({ providerKey, model, featureCredential });
+      const stored = store.runs.find(item => item.id === run.id)!;
+      if (reason === "marker") delete stored.input.writingCredential;
+      if (reason === "adapter") delete stored.input.providerAdapter;
+      if (reason === "storage") vi.spyOn(store, "providerStorageReady").mockResolvedValue(false);
+      await engine.drive(run.id);
+      expect(await view()).toMatchObject({ state: "needs_attention", errorCode: "provider_unconfigured", callsUsed: 0 });
+      expect(seen).toHaveLength(0);
+    },
+  );
+
+  it("does not switch providers if a credential becomes unavailable after the first call", async () => {
+    const featureCredential = vi.fn<NonNullable<Setup["featureCredential"]>>().mockResolvedValueOnce(binding).mockResolvedValue(null);
+    const { engine, run, view, seen } = await setup({ providerKey, model, featureCredential });
+    await engine.drive(run.id);
+    expect(await view()).toMatchObject({ errorCode: "provider_unconfigured", callsUsed: 1 });
+    expect(seen).toHaveLength(1);
+  });
+
+  it("rejects an FF answer from a different model without resending", async () => {
+    const { engine, run, view, seen } = await setup({
+      providerKey, model, featureCredential: async () => binding,
+      override: () => ({ status: 200, body: {
+        object: "chat.completion", model: "other", choices: [{ message: { role: "assistant", content: "{}" } }],
+      } }),
+    });
+    await engine.drive(run.id);
+    expect(seen).toHaveLength(1);
+    expect((await view()).calls[0]).toMatchObject({ state: "rejected" });
+  });
+});
 
 describe("automatic creation engine", () => {
   it.each([false, true])("keeps storyboard preference %s out of the writing run and preserves old request identity", async (preference) => {

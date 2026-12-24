@@ -2,7 +2,7 @@ import { studioWritingProviders } from "./writing-channels";
 import { describe, expect, it, vi } from "vitest";
 import { oneWritingUnit, verifyRefundedWritingResume } from "../../test/writing-resume-membership";
 import type { MemoryMembershipStore } from "../membership/membership-store";
-import { AUTO_CREATION_CHECKS_VERSION, AUTO_CREATION_PROMPT_VERSION, autoCreationHardCap, autoCreationNormalCalls, type AutoCreationOptionsView, type AutoCreationRunView, type TitleWritingProviderKey } from "@ai-drama/contracts";
+import { FF_API_BASE_URL, FF_API_WRITING_ADAPTER, AUTO_CREATION_CHECKS_VERSION, AUTO_CREATION_PROMPT_VERSION, autoCreationHardCap, autoCreationNormalCalls, type AutoCreationOptionsView, type AutoCreationRunView, type TitleWritingProviderKey } from "@ai-drama/contracts";
 import { PersistenceError } from "@ai-drama/database";
 import type { FetchedPage } from "@ai-drama/domain";
 import { AutoCreationEngine, InMemoryAutoCreationStore, hashAutoCreationInput, titleWritingProviderConfigs, type TitleWritingProviderEnv } from "@ai-drama/providers";
@@ -142,6 +142,102 @@ describe("studio channel policy", () => {
     expect(next.seen).toHaveLength(0);
     expect(next.store.calls).toHaveLength(0);
     expect(next.store.runs).toHaveLength(1);
+  });
+});
+
+describe("FF API writing in home automatic creation", () => {
+  const lock = {
+    providerKey: "ff-api" as const, providerAdapter: FF_API_WRITING_ADAPTER, model: "team/Writer-v2:pro",
+    apiKey: "fixture-ff-local-token", credentialRef: "ff-credential-ref", configVersion: "ff-version-1",
+  } as const;
+  const url = FF_API_BASE_URL + "/chat/completions";
+  const options: Setup = {
+    env: { DEEPSEEK_API_KEY: "fake-deepseek-api-local-fixture" }, defaultProvider: "deepseek", studioChannels: true,
+    featureWritingLock: async () => lock,
+    featureCredential: async () => ({ apiKey: lock.apiKey, url, models: [lock.model] }),
+  };
+  const input = { providerKey: lock.providerKey, model: lock.model, idea: "悬疑短剧" };
+
+  it("advertises only the enabled model and pins its credential before any call, including across a switch", async () => {
+    const commit = vi.fn(async () => undefined);
+    const { service, store, settle, seen } = setup({ ...options, env: {}, featureWritingCommit: commit });
+    const view = (await service.options()).body;
+    expect(view).toMatchObject({
+      code: "AUTO_CREATION_READY", defaultProvider: "ff-api", storageReady: true,
+      providers: [{ providerKey: "ff-api", label: "FF API", ready: true, models: [lock.model], defaultModel: lock.model, missing: [] }],
+    });
+    const context = CONTEXT("ff-home");
+    const started = await service.start(P1, input, TOKEN, context);
+    expect(started.status).toBe(201);
+    expect(commit).toHaveBeenCalledExactlyOnceWith({
+      runId: store.runs[0]!.id, projectId: P1, providerKey: "ff-api", model: lock.model,
+      configVersion: lock.configVersion, credentialRef: lock.credentialRef,
+    });
+    expect(store.runs[0]!.input).toMatchObject({
+      providerKey: "ff-api", model: lock.model, providerAdapter: FF_API_WRITING_ADAPTER, writingCredential: "feature",
+    });
+    expect(seen).toHaveLength(0);
+    await settle();
+    expect(store.runs[0]!.state).toBe("completed");
+    expect(seen.length).toBeGreaterThan(0);
+    for (const exchange of seen) expect(exchange).toMatchObject({ model: lock.model, url, authorization: "Bearer " + lock.apiKey });
+    for (const secret of [lock.apiKey, lock.credentialRef, lock.configVersion]) {
+      expect(JSON.stringify([view, started.body, store.runs, store.calls])).not.toContain(secret);
+    }
+    const replay = setup({ ...options, store, featureWritingLock: async () => null });
+    expect((await replay.service.start(P1, input, TOKEN, context)).status).toBe(200);
+    expect(replay.pending).toHaveLength(0);
+    expect(store.runs).toHaveLength(1);
+  });
+
+  it.each([
+    { modelUnavailable: true }, { apiKey: "invalid" }, { providerAdapter: undefined }, { credentialRef: "" },
+    { model: "bad id" }, { model: lock.apiKey },
+  ])("refuses an invalid FF binding without leaking secrets or using process DeepSeek (%#)", async (change) => {
+    const { service, store, pending } = setup({ ...options, featureWritingLock: async () => ({ ...lock, ...change }) });
+    const view = (await service.options()).body;
+    expect(view).toMatchObject({ code: "AUTO_CREATION_MODEL_UNAVAILABLE", providers: [{ providerKey: "ff-api", ready: false, models: [] }] });
+    expect(JSON.stringify(view)).not.toContain(lock.apiKey);
+    expect(errorCode((await service.start(P1, {}, TOKEN, CONTEXT("invalid"))).body)).toBe("AUTO_CREATION_MODEL_UNAVAILABLE");
+    expect(store.runs).toHaveLength(0);
+    expect(pending).toHaveLength(0);
+  });
+
+  it("rejects a stale choice and never accepts caller-supplied FF credentials or an unbound FF selection", async () => {
+    const { service, store } = setup(options);
+    for (const choice of [{ providerKey: "deepseek" }, { ...input, model: "team/Other" }]) {
+      expect(errorCode((await service.start(P1, choice, TOKEN, CONTEXT("stale"))).body)).toBe("AUTO_CREATION_MODEL_UNAVAILABLE");
+    }
+    expect((await service.start(P1, { ...input, apiKey: "caller-token" }, TOKEN, CONTEXT("unsafe"))).status).toBe(400);
+    const unbound = setup({ ...options, store, featureWritingLock: async () => null });
+    expect(errorCode((await unbound.service.start(P1, input, TOKEN, CONTEXT("unbound"))).body)).toBe("AUTO_CREATION_MODEL_UNAVAILABLE");
+    expect(store.runs).toHaveLength(0);
+  });
+
+  it("refuses before creation when the FF provider constraints have not been migrated", async () => {
+    const { service, store, pending } = setup(options);
+    vi.spyOn(store, "providerStorageReady").mockResolvedValue(false);
+    expect((await service.options()).body).toMatchObject({
+      code: "AUTO_CREATION_STORAGE_UNAVAILABLE", storageReady: false, providers: [{ providerKey: "ff-api", ready: false }],
+    });
+    const response = await service.start(P1, {}, TOKEN, CONTEXT("no-migration"));
+    expect(response.status).toBe(503);
+    expect(response.body).toMatchObject({ error: { code: "AUTO_CREATION_STORAGE_UNAVAILABLE", message: expect.stringContaining("FF API") } });
+    expect(store.runs).toHaveLength(0);
+    expect(pending).toHaveLength(0);
+  });
+
+  it("uses the FF lock by default and blocks dispatch and resume when the frozen endpoint is wrong", async () => {
+    const { service, store, settle, seen } = setup({
+      ...options, featureCredential: async () => ({ apiKey: lock.apiKey, models: [lock.model], url: "https://invalid.example" }),
+    });
+    expect((await service.start(P1, {}, TOKEN, CONTEXT("bad-credential"))).status).toBe(201);
+    await settle();
+    const run = store.runs[0]!;
+    expect(run).toMatchObject({ state: "needs_attention", input: { providerKey: "ff-api", model: lock.model } });
+    expect(errorCode((await service.resume(P1, run.id, {}, TOKEN, CONTEXT("retry"))).body)).toBe("AUTO_CREATION_PROVIDER_UNCONFIGURED");
+    expect(store.calls).toHaveLength(0);
+    expect(seen).toHaveLength(0);
   });
 });
 

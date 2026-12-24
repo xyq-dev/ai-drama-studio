@@ -73,7 +73,7 @@ FF 上游预算 165 秒，红果向 FF 单次调用最多 210 秒，Web 单张�
 | 入口 | 本次行为 |
 | --- | --- |
 | 从剧名启动的「AI 一键创作」 | 使用已启用的编剧渠道，任务记录 FF API 和原始模型 ID |
-| 首页自动创作 | 仅 DeepSeek，绑定 FF API 时提示当前入口不可用，不自动改用其他渠道 |
+| 首页自动创作 | 跟随后台已启用的 FF API 或 DeepSeek 编剧模型。FF API 需完成 `20261224000100_auto_creation_ff_api` [迁移](../packages/database/README.md#ff-api-automatic-creation)。未就绪时停止，不切换渠道 |
 | 系列编剧、候选剧本、拆解 | 保留各自原有的 DeepSeek 支持 |
 | 配音工作台 | 独立使用[百炼后台配置](design/bailian-voice-admin/README.md)，不使用编剧渠道和密钥 |
 | 独立分镜 | 已启用 FF API 图片或通用渠道时可按文字生成单张竖版候选，保留手动上传与采用 |

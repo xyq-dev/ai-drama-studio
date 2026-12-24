@@ -558,7 +558,7 @@ export function FeatureConfig() {
           >
             <h2>确认启用</h2>
             <p>
-              启用后，新的「AI 一键创作」任务使用 {slot.label} ·{" "}
+              启用后，新的「AI 一键创作」任务和首页自动编剧使用 {slot.label} ·{" "}
               {slot.models.find((item) => item.id === model)?.label ?? model}
               。已提交的任务继续使用原配置。
             </p>
@@ -587,7 +587,7 @@ export function FeatureConfig() {
         onEdit={beginConfigure}
         refresh={refresh}
       />
-      <AutoCreationStatus />
+      <AutoCreationStatus key={card.live?.version ?? "unbound"} />
       {dialogs}
       <AdminCreatorSkills client={client} onUpdated={refresh} />
     </AdminFrame>

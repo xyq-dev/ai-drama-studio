@@ -206,9 +206,10 @@ export function autoOptionsUnavailable(options: AutoCreationOptionsView | null):
   }
   if (options.code === "AUTO_CREATION_DISABLED") return "自动创作暂未开启，请联系管理员。";
   if (options.code === "AUTO_CREATION_FORBIDDEN") return "自动创作尚未获得调用授权，请联系管理员。";
-  if (options.code === "AUTO_CREATION_STORAGE_UNAVAILABLE") return "自动创作存储暂不可用，请联系管理员。";
+  if (options.code === "AUTO_CREATION_STORAGE_UNAVAILABLE") return options.defaultProvider === "ff-api"
+    ? "FF API 自动创作存储未就绪，请联系管理员检查数据库迁移。未发起调用。" : "自动创作存储暂不可用，请联系管理员。";
   if (options.code === "AUTO_CREATION_PROVIDER_UNCONFIGURED") return "自动创作尚无可用的编剧模型，请联系管理员。";
-  if (options.code === "AUTO_CREATION_MODEL_UNAVAILABLE") return "首页自动创作仅支持 DeepSeek。请联系管理员检查编剧配置。系统没有改用其他模型，也没有发出调用。";
+  if (options.code === "AUTO_CREATION_MODEL_UNAVAILABLE") return "当前编剧模型不可用，请联系管理员检查渠道、密钥和已启用的模型。没有改用其他模型，也没有发出调用。";
   return "AI 自动创作暂不可用。";
 }
 

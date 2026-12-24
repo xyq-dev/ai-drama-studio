@@ -83,12 +83,13 @@ const { AutoCreationService } = require(join(root, "apps/api/dist/studio/auto-cr
 const { AUTO_CREATION_SERVICE } = require(join(root, "apps/api/dist/studio/tokens.js"));
 const { writingFeatureBinding } = require(join(root, "apps/api/dist/studio/feature-writing-binding.js"));
 const { managedProviderConfigs } = require(join(root, "apps/api/dist/admin/admin-models.service.js"));
+const binding = writingFeatureBinding(featureConfig, env.APP_WORKSPACE_ID);
 const auto = new AutoCreationService({
   workspaceId: env.APP_WORKSPACE_ID, engine: { workspaceId: env.APP_WORKSPACE_ID },
   enabled: true, siteOperator: true, maxCallsPerDay: 12, maxActiveRuns: 1, research: { fetchEnabled: false },
-  projects: { episodePlanReady: async () => true }, store: { storageReady: async () => true },
+  projects: { episodePlanReady: async () => true }, store: { storageReady: async () => true, providerStorageReady: async key => key === "ff-api" },
   providers: managedProviderConfigs(backend.runtimeSettings()),
-  ...writingFeatureBinding(featureConfig, env.APP_WORKSPACE_ID).service,
+  ...binding.service, ...binding.engine,
 });
 const { BailianTtsVault } = require(join(root, "apps/api/dist/admin/bailian-tts-vault.js"));
 const { BailianTtsAdminService } = require(join(root, "apps/api/dist/admin/bailian-tts-admin.service.js"));

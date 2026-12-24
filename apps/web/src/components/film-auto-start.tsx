@@ -2,8 +2,8 @@
 
 import { useRef, useState, type ReactNode } from "react";
 import { autoCreationHardCap, autoCreationNormalCalls, filmPolicySchema, filmProductionStartSchema, filmSettingsSchema, type FilmProductionOptions, type FilmProductionStart } from "@ai-drama/contracts";
-import { writingSuffix } from "../lib/film-creation";
-import { IDEA_TEMPLATES } from "../lib/beginner-start";
+import { writingSuffix, type FilmStartDraft } from "../lib/film-creation";
+import { moreGenres, nextGenreIdea, quickGenres } from "../lib/film-genres";
 import { FilmAutoShell, FILM_STEPS, FilmIcon } from "./film-auto-shell";
 import styles from "./film-auto.module.css";
 
@@ -35,13 +35,16 @@ export function FilmBudgetFields({ value, onChange, disabled }: { value: Draft; 
 type Writer = { name: string; maxRounds: number; blocked: boolean };
 
 export function FilmAutoStart({ input, config, options, writer, feedback, busy, pending, onChange, onStart }: {
-  input: FilmProductionStart; config?: Config; options: FilmProductionOptions | null; writer?: Writer;
+  input: FilmStartDraft; config?: Config; options: FilmProductionOptions | null; writer?: Writer;
   feedback: ReactNode; busy: boolean; pending: boolean;
-  onChange: (input: FilmProductionStart) => void; onStart: (input: FilmProductionStart) => Promise<void>;
+  onChange: (input: FilmStartDraft) => void; onStart: (input: FilmProductionStart) => Promise<void>;
 }) {
   const [localError, setLocalError] = useState("");
   const [importing, setImporting] = useState(false);
   const [rights, setRights] = useState(false);
+  const genre = input.genre ?? "";
+  const [manual, setManual] = useState(false);
+  const custom = manual || (!quickGenres.includes(genre) && !moreGenres.includes(genre));
   const [editing, setEditing] = useState(false);
   const episodes = input.settings.episodeCount;
   const rounds = Math.min(input.policy.maxRevisionRounds, writer?.maxRounds ?? 0);
@@ -52,6 +55,7 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
     : input.policy.maximumAmount !== undefined
       ? { amount: input.policy.currency === "CNY" ? input.policy.maximumAmount : "", calls: String(input.policy.maxCalls) }
       : { amount: config?.maximumAmount ?? "", calls: String(config?.maxCalls ?? "") });
+  const suggested = useRef("");
   const fileInput = useRef<HTMLInputElement>(null);
   const script = input.entry === "script";
   const text = script ? input.authorScript ?? "" : input.idea;
@@ -63,7 +67,7 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
   const steps = writer ? ["剧本", "角色", "文字分镜", "提示词"] : null;
   const locked = busy || pending || importing;
   const max = script ? 120000 : writer ? 300 - writingSuffix(input.settings.style).length : 5000;
-  const update = (patch: Partial<FilmProductionStart>) => {
+  const update = (patch: Partial<FilmStartDraft>) => {
     setLocalError("");
     onChange({ ...input, ...patch });
   };
@@ -82,9 +86,14 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
     update({ policy });
   }
   function inspire() {
-    const index = IDEA_TEMPLATES.findIndex(item => item.idea === text);
-    if (text.trim() && index < 0 && !window.confirm("用示例灵感替换当前想法？")) return;
-    update({ idea: IDEA_TEMPLATES[(index + 1) % IDEA_TEMPLATES.length]!.idea });
+    const next = nextGenreIdea(genre.trim(), text);
+    if (text.trim() && text !== suggested.current && !window.confirm("用示例灵感替换当前想法？")) return;
+    suggested.current = next;
+    update({ idea: next });
+  }
+  function chooseGenre(value: string) {
+    setManual(value === "custom");
+    update({ genre: value === "custom" ? "" : value });
   }
   async function importText(file?: File) {
     if (!file || locked) return;
@@ -101,6 +110,7 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
   }
   async function start() {
     if (locked || !ready) return;
+    if (!script && custom && !genre.trim()) { setLocalError("请填写剧本类型，或选择「AI 自选」。"); return; }
     if (text.length > max) { setLocalError("正文超过字数限制，请缩短后再生成。"); return; }
     if (script && (!text.trim() || !rights)) { setLocalError("请提供完整剧本，并确认拥有使用权。"); return; }
     if (writer) {
@@ -130,10 +140,25 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
   return <FilmAutoShell><main className={styles.page} data-testid="film-auto-start">
     <section className={styles.panel}>
       <h1>一键生成短剧 <FilmIcon name="sparkle" size={26} /></h1>
-      <p className={styles.intro}>{script ? "使用你的原稿制作单集短剧。" : "不填也能直接生成，AI 会为你原创故事。"}</p>
+      <p className={styles.intro}>{script ? "使用你的原稿制作单集短剧。" : "选好类型，灵感留空也能生成故事。"}</p>
+      {!script && <div className={styles.genres} role="group" aria-label="剧本类型">
+        <span>剧本类型</span>
+        <div className={styles.genreChoices}>
+          {quickGenres.map(value => <button key={value} type="button" aria-pressed={!custom && genre === value}
+            disabled={locked} onClick={() => chooseGenre(value)}>{value || "AI 自选"}</button>)}
+          <select aria-label="更多剧本类型" disabled={locked} data-selected={custom || moreGenres.includes(genre)}
+            value={custom ? "custom" : moreGenres.includes(genre) ? genre : ""} onChange={e => chooseGenre(e.target.value)}>
+            <option value="" disabled>更多</option>
+            {moreGenres.map(value => <option key={value} value={value}>{value}</option>)}
+            <option value="custom">自定义</option>
+          </select>
+        </div>
+        {custom && <input aria-label="自定义剧本类型" placeholder="输入剧本类型，例如民国探案（最多 20 字）" value={genre}
+          disabled={locked} maxLength={20} onChange={e => update({ genre: e.target.value })} />}
+      </div>}
       <div className={styles.editor}>
         <textarea aria-label={script ? "剧本原稿" : "故事灵感"} disabled={locked} value={text}
-          placeholder={script ? "粘贴完整剧本，或选择文本文件…" : writer ? "故事灵感（选填），留空由 AI 自主创作…" : "写一句故事灵感，或导入已有剧本…"}
+          placeholder={script ? "粘贴完整剧本，或选择文本文件…" : genre.trim() ? `写下故事灵感，留空由 AI 创作「${genre.trim()}」短剧…` : writer ? "故事灵感（选填），留空由 AI 自主创作…" : "写一句故事灵感，或导入已有剧本…"}
           onChange={e => { if (script) setRights(false); update(script ? { authorScript: e.target.value } : { idea: e.target.value }); }} />
         <div className={styles.tools}>
           {(script || (config && options?.entryModes.includes("script"))) && <button type="button" disabled={locked}
@@ -142,7 +167,7 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
           {script ? <><input type="file" ref={fileInput} aria-label="选择剧本文件" hidden accept=".txt,.md" disabled={locked}
             onChange={e => { void importText(e.target.files?.[0]); e.target.value = ""; }} />
             <button type="button" disabled={locked} onClick={() => fileInput.current?.click()}>{importing ? "读取中…" : "选择文件"}</button></>
-            : <button type="button" disabled={locked} onClick={inspire}><FilmIcon name="bulb" />给我灵感</button>}
+            : <button type="button" disabled={locked || (custom && !genre.trim())} onClick={inspire}><FilmIcon name="bulb" />给我灵感</button>}
           <span data-over={text.length > max}>{text.length} / {max}</span>
         </div>
       </div>
@@ -164,7 +189,7 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
         steps && !steps[i] ? null : <li key={icon} data-later={(pause === "tts" && i >= 4) || (pause === "video" && i >= 5)}>
           <span className={styles.icon} data-kind={icon}><FilmIcon name={icon} size={26} /></span>{steps?.[i] ?? name}</li>)}</ol>
       {pause && <p className={styles.scope}>{pause === "tts" ? "分镜图和提示词完成后暂停，等待配音配置。" : "完成配音后暂停，等待视频配置。"}已生成内容会保留。</p>}
-      {writer && <p className={styles.scope}>生图、配音与视频暂不可用。配置就绪后，可从剧本继续制作。</p>}
+      {writer && <p className={styles.scope}>当前生成文字稿，生图、配音和视频暂不可用。</p>}
       <div className={styles.budget}>
         <span><FilmIcon name="shield" />{writer ? writer.name : config
           ? `最多 ¥${budget.amount || "—"} · ${budget.calls || "—"} 次，超额前暂停` : "暂未确认可用服务"}</span>

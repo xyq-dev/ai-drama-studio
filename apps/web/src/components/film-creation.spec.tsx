@@ -19,14 +19,16 @@ const textOptions = { enabled: true, storageReady: true, code: "AUTO_CREATION_RE
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 const session = { enabled: true, authenticated: true, username: "体验" };
 const writes: { path: string; key: string | null; body: Record<string, unknown> }[] = [];
-function mountApi(creator = false, denial: string | null = null) {
+const ffOptions = { ...textOptions, defaultProvider: "ff-api",
+  providers: [{ providerKey: "ff-api", label: "FF API", ready: true, models: ["grok-4.7"], defaultModel: "grok-4.7" }] };
+function mountApi(creator = false, denial: string | null = null, options: () => object = () => textOptions) {
   vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
     if (init?.method === "POST") {
       writes.push({ path, key: new Headers(init.headers).get("Idempotency-Key"), body: JSON.parse(String(init.body)) });
       return path.endsWith("/projects") ? json({ id: projectId }, 201) : json({ run: { runId, projectId } }, 202);
     }
     if (path.endsWith("/film-runs/options")) return json(archive);
-    if (path.endsWith("/auto-runs/options")) return json({ ...textOptions, viewerIsCreator: creator });
+    if (path.endsWith("/auto-runs/options")) return json({ ...options(), viewerIsCreator: creator });
     if (path.includes("/membership")) return json({ denial });
     return json(session);
   }));
@@ -307,4 +309,74 @@ it("recovers polling after a transient progress error and stops on completion", 
     await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
     expect(reads).toBe(3);
   } finally { vi.useRealTimers(); }
+});
+
+it.each([["悬疑", ""], ["情感", "十年后，老同学重逢。"]])("uses the locked FF writer for %s, including a blank idea", async (genre, idea) => {
+  mountApi(true, null, () => ffOptions);
+  const navigate = vi.spyOn(window.location, "assign").mockImplementation(() => {});
+  render(<Home />);
+  await screen.findByText(/FF API · grok-4.7/);
+  const start = await screen.findByRole("button", { name: /AI 自动生成.*同意仅按次数控制/ });
+  await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+  fireEvent.change(screen.getByLabelText("故事灵感"), { target: { value: idea } });
+  fireEvent.click(screen.getByRole("button", { name: genre }));
+  expect(writes).toEqual([]);
+  fireEvent.click(start); fireEvent.click(start);
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith(`/projects/${projectId}/film?view=script&writing=${runId}`));
+  expect(writes).toHaveLength(2);
+  expect(writes[0]!.body.premise).toBe(idea);
+  expect(writes[1]!.body).toMatchObject({ providerKey: "ff-api", model: "grok-4.7", callBudget: 12,
+    constraints: { genre }, autoStoryboardAfterScripts: false, storyboardSource: "upload" });
+  expect(writes[1]!.body.idea).toContain(idea || "「悬疑」");
+  expect(writes[1]!.body.idea).not.toContain("自主选择题材");
+  expect(readNewFilmRequest()).toBeNull();
+});
+
+it("keeps inspiration local, preserves edits and restores custom genre from the draft", async () => {
+  render(<NewFilm />);
+  await screen.findByText(/DeepSeek · deepseek-v4-pro/);
+  const input = screen.getByLabelText("故事灵感") as HTMLTextAreaElement;
+  fireEvent.click(screen.getByText("悬疑"));
+  fireEvent.click(screen.getByText("给我灵感"));
+  expect(input.value).toContain("车牌号");
+  fireEvent.click(screen.getByText("情感"));
+  expect(input.value).toContain("车牌号");
+  fireEvent.click(screen.getByText("给我灵感"));
+  expect(input.value).toContain("婚礼");
+  fireEvent.change(input, { target: { value: "自己的故事" } });
+  fireEvent.change(screen.getByLabelText("更多剧本类型"), { target: { value: "科幻" } });
+  expect(input.value).toBe("自己的故事");
+  fireEvent.change(screen.getByLabelText("更多剧本类型"), { target: { value: "custom" } });
+  fireEvent.click(screen.getByText("AI 自动生成"));
+  expect(screen.getByRole("alert").textContent).toContain("请填写剧本类型");
+  fireEvent.change(screen.getByLabelText("自定义剧本类型"), { target: { value: "民国探案" } });
+  cleanup();
+  render(<NewFilm />);
+  await screen.findByText(/DeepSeek · deepseek-v4-pro/);
+  expect(screen.getByDisplayValue("民国探案")).toBeTruthy();
+  expect(screen.getByDisplayValue("自己的故事")).toBeTruthy();
+  expect(writes).toEqual([]);
+});
+
+it("does not create a project if FF binding switches before submit", async () => {
+  let current = ffOptions;
+  mountApi(false, null, () => current);
+  render(<Home />);
+  await screen.findByText(/FF API · grok-4.7/);
+  current = textOptions;
+  fireEvent.click(screen.getByText("AI 自动生成"));
+  await screen.findByText(/编剧配置有变化/);
+  expect(writes).toEqual([]);
+});
+
+it.each(["AUTO_CREATION_STORAGE_UNAVAILABLE", "AUTO_CREATION_MODEL_UNAVAILABLE"])("blocks a missing FF prerequisite without fallback: %s", async code => {
+  let ready = false;
+  mountApi(false, null, () => ready ? ffOptions : { ...ffOptions, code, storageReady: !code.includes("STORAGE"), enabled: false });
+  render(<Home />);
+  await screen.findByText(code.includes("STORAGE") ? /请联系管理员检查数据库迁移/ : /当前编剧模型不可用/);
+  expect(screen.getByRole("button", { name: /AI 自动生成/ }).hasAttribute("disabled")).toBe(true);
+  ready = true;
+  fireEvent.click(screen.getByText("重新检查"));
+  await screen.findByText(/FF API · grok-4.7/);
+  expect(writes).toEqual([]);
 });

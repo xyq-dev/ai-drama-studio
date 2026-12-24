@@ -61,8 +61,10 @@ it("preflights the exact blank one-click start and reuses the saved run identity
 it("excludes hidden ideas when importing a script and requires permission to use it", async () => {
   api(false);
   render(<NewFilm initialOptions={options} />);
-  fireEvent.click(await screen.findByText("给我灵感"));
+  fireEvent.click(await screen.findByText("悬疑"));
+  fireEvent.click(screen.getByText("给我灵感"));
   fireEvent.click(screen.getByText("导入剧本"));
+  expect(screen.queryByRole("group", { name: "剧本类型" })).toBeNull();
   fireEvent.change(screen.getByLabelText("剧本原稿"), { target: { value: "第一场 雨夜。\n林晚转身。" } });
   fireEvent.change(screen.getByLabelText("单集时长"), { target: { value: "90" } });
   fireEvent.click(screen.getByText("AI 自动生成"));
@@ -154,4 +156,23 @@ it("keeps screenplay recovery and frame repair available after the revision limi
   fireEvent.click(await screen.findByText("检查分镜图和视频提示词"));
   expect(screen.getByLabelText("上传分镜图")).toBeTruthy();
   expect(send).not.toHaveBeenCalled();
+});
+
+it.each(["", "修好一部旧手机"])("keeps the genre identical in preflight, video launch and same-key recovery %s", async idea => {
+  render(<NewFilm initialOptions={options} />);
+  fireEvent.click(await screen.findByText("悬疑"));
+  fireEvent.change(screen.getByLabelText("故事灵感"), { target: { value: idea } });
+  fireEvent.click(screen.getByText("AI 自动生成"));
+  await screen.findByText(/未收到完整回执/);
+  expect(writes[0]!.body).toEqual(writes[2]!.body);
+  expect(writes[0]!.body.idea).toContain("悬疑");
+  expect(writes[0]!.body.idea).toContain(idea);
+  expect(writes[1]!.body.premise).toBe(idea);
+  expect(readNewFilmRequest()?.genre).toBe("悬疑");
+  cleanup();
+  render(<NewFilm initialOptions={options} />);
+  expect(screen.getByRole("button", { name: "悬疑" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.click(await screen.findByText(/按原请求重试/));
+  await waitFor(() => expect(writes).toHaveLength(4));
+  expect(writes[3]).toEqual(writes[2]);
 });

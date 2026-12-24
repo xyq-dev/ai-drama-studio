@@ -16,13 +16,23 @@
 .page { display: grid; grid-template-columns: minmax(0, 824fr) minmax(0, 496fr); gap: 24px; margin: auto; max-width: 1440px; padding: 32px clamp(24px,3.34vw,48px) 36px; }
 .page svg, .header svg { flex-shrink: 0; }
 .panel, .sample, .still { min-width: 0; min-height: 820px; border-radius: 20px; }
-.panel { padding: 36px 40px; background: var(--studio-card); border: 1px solid var(--studio-line); overflow-wrap: anywhere; }
+.panel { padding: 28px 40px; background: var(--studio-card); border: 1px solid var(--studio-line); overflow-wrap: anywhere; }
 .panel h1 { gap: 14px; font-size: 34px; line-height: 48px; font-weight: 700; }
 .panel h1 svg, .tools button:last-of-type, .head > span { color: var(--studio-accent); }
 .intro, .meta { font-size: 18px; color: var(--studio-muted); margin: 8px 0 18px; }
-.editor { display: flex; flex-direction: column; min-height: 192px; padding: 18px 22px 12px; border-radius: 14px; border: 1px solid var(--studio-input-line); background: var(--studio-raised); }
+.genres { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px 16px; margin: 0 0 16px; }
+.genres > span { font-weight: 600; }
+.genreChoices { display: grid; grid-template-columns: 1.2fr repeat(4, 1fr) 1.2fr; gap: 8px; }
+.panel .genreChoices :is(button, select) { text-align: center; min-width: 0; border: 1px solid var(--studio-line); border-radius: 10px; font-size: 16px; }
+.panel .genreChoices select { width: 100%; cursor: pointer; }
+.panel .genreChoices :is([aria-pressed=true], [data-selected=true]) {
+  background: var(--studio-selected); border-color: var(--studio-accent); color: var(--studio-accent-hover); font-weight: 600;
+}
+.genreChoices :is(button, select):enabled:hover { border-color: var(--studio-accent); }
+.panel .genres input { grid-column: 1 / -1; width: 100%; min-width: 0; border: 1px solid var(--studio-input-line); padding-inline: 12px; }
+.editor { display: flex; flex-direction: column; min-height: 148px; padding: 14px 22px 12px; border-radius: 14px; border: 1px solid var(--studio-input-line); background: var(--studio-raised); }
 .editor:focus-within { border-color: var(--studio-accent); }
-.panel .editor textarea { flex: 1; width: 100%; min-height: 110px; background: transparent; resize: vertical; font-size: 18px; line-height: 1.7; border: 0; }
+.panel .editor textarea { flex: 1; width: 100%; min-height: 76px; height: 76px; background: transparent; resize: vertical; font-size: 18px; line-height: 1.7; border: 0; }
 .panel .editor textarea::placeholder { opacity: 1; }
 .tools { gap: 22px; font-weight: 500; flex-wrap: wrap; }
 .tools button + button::before { content: ""; height: 20px; width: 1px; background: var(--studio-line); margin-right: 12px; }
@@ -34,7 +44,7 @@
 .settings > * + * { border-left: 1px solid var(--studio-line); }
 .panel .settings select { border: 0; width: auto; max-width: 74%; min-width: 0; cursor: pointer; }
 .panel h2 { font-size: 22px; line-height: 34px; font-weight: 700; }
-.steps { display: flex; justify-content: space-between; margin: 20px 0 18px; gap: 6px; }
+.steps { display: flex; justify-content: space-between; margin: 16px 0 14px; gap: 6px; }
 .steps li { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 12px; font-weight: 600; position: relative; }
 .steps li:not(:last-child)::after { position: absolute; left: calc(50% + 46px); top: 44%; width: calc(100% - 86px); height: 1px; background: var(--studio-input-line); content: ""; }
 .icon { width: 58px; height: 58px; flex: none; border-radius: 50%; }
@@ -44,7 +54,7 @@
 .icon[data-kind=prompt] { background: #fff4db; color: #aa6005; }
 .icon[data-kind=mic] { background: #e1f7f4; color: #007d76; }
 .icon[data-kind=clap] { background: #fee8e6; color: var(--studio-accent); }
-.budget { min-height: 78px; border-top: 1px solid var(--studio-line); justify-content: space-between; color: var(--studio-muted); }
+.budget { min-height: 64px; border-top: 1px solid var(--studio-line); justify-content: space-between; color: var(--studio-muted); }
 .budget button { color: var(--studio-text); flex-shrink: 0; font-weight: 600; }
 .budgetFields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
 .budgetFields label { display: grid; gap: 4px; min-width: 0; }
@@ -106,6 +116,9 @@
 .empty { display: flex; flex-direction: column; align-items: center; gap: 16px; margin: auto; color: #e3e9e5; }
 
 @media (max-width: 1140px) {
+  .genres { column-gap: 10px; }
+  .genreChoices { gap: 6px; }
+  .panel .genreChoices :is(button, select) { font-size: 14px; }
   .header { padding-inline: 24px; gap: 24px; }
   .page { padding: 24px; gap: 16px; }
   .panel { padding: 28px 24px; }
@@ -144,13 +157,16 @@
   .panel h1 { font-size: 24px; line-height: 34px; gap: 8px; }
   .panel h1 svg { width: 20px; }
   .intro, .meta { font-size: 14px; margin: 6px 0 18px; }
+  .genres { grid-template-columns: minmax(0, 1fr); gap: 6px; margin-bottom: 12px; font-size: 14px; }
+  .genreChoices { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .panel .intro { margin-bottom: 12px; }
   .editor { padding: 12px 14px 8px; min-height: 132px; }
   .panel .editor textarea { min-height: 62px; height: 62px; font-size: 15px; }
   .tools { font-size: 13px; gap: 4px 10px; }
   .tools button { gap: 4px; }
   .tools button + button::before { margin-right: 4px; }
   .tools > span { font-size: 12px; }
-  .settings { height: 46px; font-size: 13px; }
+  .settings { margin-block: 12px; height: 46px; font-size: 13px; }
   .settings > *:first-child, .settings > *:last-child { flex: 1.1; }
   .rights { font-size: 14px; }
   .panel h2 { font-size: 18px; line-height: 28px; }
@@ -162,7 +178,7 @@
   .steps li::after { display: none; }
   .steps .icon, .progress .icon { width: 34px; height: 34px; }
   .icon svg { width: 18px; height: 18px; }
-  .budget { min-height: 54px; font-size: 13px; border: 0; margin-bottom: 10px; }
+  .budget { min-height: 44px; font-size: 13px; border: 0; margin-bottom: 8px; }
   .budget > span { gap: 4px; }
   .budgetFields { font-size: 14px; }
   .panel .primary { min-height: 54px; font-size: 20px; padding-block: 10px; }

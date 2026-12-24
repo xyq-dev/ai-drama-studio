@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FeatureConfigView, FeatureKey, FeatureVendor } from "@ai-drama/contracts";
+import { FF_API_BASE_URL, FF_API_WRITING_ADAPTER, type FeatureConfigView, type FeatureKey, type FeatureVendor } from "@ai-drama/contracts";
 import { writingFeatureBinding } from "../studio/feature-writing-binding";
 import { FeatureConfigVault } from "./feature-config-vault";
 import { FeatureUsageStore } from "./feature-usage-store";
@@ -563,6 +563,17 @@ describe("feature configuration", () => {
     expect(slot(deepseek, "writing", "deepseek").model).toBe("deepseek-flash");
   });
 
+  it("keeps a missing FF secret unavailable instead of returning a null writing lock", async () => {
+    const { service, vault } = await open();
+    await enable(service, "writing", "ff-api", "team/Writer-v2", KEYS.writing);
+    const doc = await vault.read();
+    delete doc.credentials[doc.features.writing.live!.credentialRef];
+    vi.spyOn(vault, "read").mockResolvedValueOnce(doc);
+    expect(await writingFeatureBinding(service, WS_A).service.featureWritingLock!()).toMatchObject({
+      providerKey: "ff-api", modelUnavailable: true, apiKey: "",
+    });
+  });
+
   it("rolls the live version back without changing a locked credential", async () => {
     const { service } = await open();
     await enable(service, "writing", "deepseek", "deepseek-flash", KEYS.writingDeepseek);
@@ -574,10 +585,23 @@ describe("feature configuration", () => {
     expect(card(enabled, "writing").canRollback).toBe(true);
     expect((await service.readBinding("writing"))?.model).toBe("team/Writer-v2");
     expect((await service.credentialForTask("writing", WS_A, "writing-lock"))?.apiKey).toBe(KEYS.writingDeepseek);
+    const binding = writingFeatureBinding(service, WS_A);
+    const lock = (await binding.service.featureWritingLock!())!;
+    expect(lock).toMatchObject({ providerKey: "ff-api", providerAdapter: FF_API_WRITING_ADAPTER, model: "team/Writer-v2" });
+    const run = { id: randomUUID(), providerKey: lock.providerKey, model: lock.model };
+    await binding.service.featureWritingCommit!({
+      runId: run.id, projectId: "work-1", model: lock.model,
+      providerKey: lock.providerKey, configVersion: lock.configVersion, credentialRef: lock.credentialRef!,
+    });
     const rolled = await service.rollback("writing", { expectedRevision: enabled.revision });
     expect((await service.readBinding("writing"))?.model).toBe("deepseek-flash");
     expect((await service.readBinding("writing"))?.secret).toBe(KEYS.writingDeepseek);
     expect(card(rolled, "writing").canRollback).toBe(false);
+    expect((await binding.service.featureWritingLock!())?.providerKey).toBe("deepseek");
+    expect(await binding.engine.featureCredential!(run)).toEqual({
+      apiKey: KEYS.writing, models: ["team/Writer-v2"], url: FF_API_BASE_URL + "/chat/completions",
+    });
+    expect(await binding.engine.featureCredential!({ ...run, providerKey: "deepseek" })).toBeNull();
     expect((await service.credentialForTask("writing", WS_A, "writing-lock"))?.apiKey).toBe(KEYS.writingDeepseek);
     expect(JSON.stringify(rolled)).not.toContain(KEYS.writing);
     expect(JSON.stringify(rolled)).not.toContain(KEYS.writingDeepseek);
