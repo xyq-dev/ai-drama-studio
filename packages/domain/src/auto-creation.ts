@@ -1,9 +1,10 @@
-import { mergeAutoRevision, missingShotCapacity, revisionPatchInstructions, revisionPatchTargets } from "./auto-creation-patch";
+import { continuityFindings } from "./auto-creation-continuity";
+import { continuityFields, mergeAutoRevision, missingShotCapacity, revisionPatchInstructions, revisionPatchTargets } from "./auto-creation-patch";
 import { repairAutoEpisodeAssetNeeds } from "./auto-creation-asset-repair";
 import {
   AUTO_CREATION_BIBLE_SCHEMA,
   AUTO_CREATION_CHECKS_V17,
-  AUTO_CREATION_CHECKS_V22,
+  autoUsesActionableReview,
   autoRecoveryNote,
   readAutoStageRecovery,
   type AutoStageRecovery,
@@ -632,8 +633,12 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
   const genreRule = writesProse && input.constraints.genre
     ? [`题材已锁定为「${input.constraints.genre}」。研究聚焦该题材的叙事方法；所有候选和成稿都让它参与主要冲突、人物行动和结局，不能只把它当作标签或背景。`]
     : [];
+  const globalReview = input.promptVersion === AUTO_CREATION_PROMPT_VERSION;
   const head = [`提示版本：${executedPromptVersion(input)}`, ideaLine(input), ...constraintLines(input), ...genreRule, ...screenwriterNotes(input, kind)];
-  if ((kind === "research" || kind === "directions") && executedChecksVersion(input) === AUTO_CREATION_CHECKS_V22
+  if (globalReview && (kind === "bible" || kind === "outline" || kind === "episode" || kind === "revise")) {
+    head.push("以同一条因果链安排人物知情时点、行动动机、道具经手与状态、地点和时序。分镜动作须有对应时长，给对白、停顿和结尾阅读留时间。末镜时长与最后一秒的画面要分清。");
+  }
+  if ((kind === "research" || kind === "directions") && checksRevision(executedChecksVersion(input)) >= 22
     && storyGenerations(input.idea).size) {
     head.push("区分角色与观众。想法中的年代可以作为故事设定，写明是剧中人物。描述观众、观看需求和情绪诉求时只写生活情境和希望看到的情节，勿从题材推断观众的出生年代或年龄段。");
   }
@@ -738,7 +743,7 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
       const excessScenes = episode.scenes.length - sceneLimit(input.episodeSeconds);
       const extraShots = missingShotCapacity(episode, input.episodeSeconds, shotSecondsRange(input.episodeSeconds).min);
       const patchTargets = revisionPatchTargets({
-        episode, ...(brief && { story: { outline: context.outline!, bible: context.bible! } }),
+        episode, globalSync: globalReview, ...(brief && { story: { outline: context.outline!, bible: context.bible! } }),
       }, excessScenes, extraShots);
       revisionReferences = { ...sceneReferences(context.bible!), issueIds: issues.flatMap(item => item.ids), patchEpisodeNo: episodeNo, patchTargets };
       lines = [
@@ -746,7 +751,8 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
         brief
           ? `任务：自动一致性修订（${AUTO_USER_REVISE_PATH_VERSION}），修改第 ${String(episodeNo)} 集（第 ${String(round)} 轮），必要时同步大纲与正文动机。`
           : `任务：定向修改第 ${String(episodeNo)} 集（第 ${String(round)} 轮修改），冻结设定优先于本轮和历史审阅建议。`,
-        ...revisionPatchInstructions(episodeNo, Boolean(brief), excessScenes, extraShots),
+        ...revisionPatchInstructions(episodeNo, Boolean(brief), excessScenes, extraShots, globalReview),
+        ...(globalReview && !brief ? ["按全剧设定和对应集大纲修正本集，检查相邻集交接，不得改写其他集。"] : []),
         "保留原有关系、结局和交接事实，不新增人物或地点。每句对白的人物必须在本场出场名单内。",
         `本次可用编号：locationId 仅 ${revisionReferences.locationIds.join("、")}；characterIds 和对白 characterId 仅 ${revisionReferences.characterIds.join("、")}。`,
         episodeLimits(input),
@@ -814,7 +820,7 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
   } else {
     const round = autoStageRound(stageKey)!;
     const findings = deterministicFindings(input, context);
-    const actionableReview = input.promptVersion === AUTO_CREATION_PROMPT_VERSION;
+    const actionableReview = autoUsesActionableReview(input.promptVersion);
     lines = [
       `审阅轮次：第 ${String(round)} 轮（${executedChecksVersion(input)}）`,
       `提示版本：${executedPromptVersion(input)}`,
@@ -827,6 +833,12 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
       ...(actionableReview ? [
         "严重度只表示优先级。只要有明确依据和改法，就算轻微也列入 issues。problem 写明对剧情或拍摄的影响，suggestion 写清在何处改成什么动作、台词或镜头。纯风格偏好、笼统润色只放在 assessment。",
         "特别核对前后动作和声音的落点、反转所需的可感知线索、镜头衔接时的道具状态。已解决的问题不要重复提出，没有实际缺陷就返回空 issues。",
+      ] : []),
+      ...(globalReview ? [
+        "全局一致性核对：以本轮合并后的完整稿为准，逐项比对设定、故事正文、大纲、分集交接、场景动作、声音、逐句对白及分镜。核对人物动机和知情先后、时间地点、道具归属和状态、伏笔与结局。逐场估算对白时长，检查每镜动作、停顿、读字时间能否放下，区分末镜和末秒。",
+        "复审逐条回查上轮问题和连带影响，尤其检查正文已改而设定或大纲仍沿用旧说法。所有未解决和新增冲突都列入 issues，注明冲突双方位置、引文和修法，不因已修过或轮次用尽放行。没有原文证据不得臆测。",
+        input.episodeCount === 1 ? "把证据定位到需要修改的一方，允许只改滞后的设定或大纲。"
+          : "多集以冻结设定和大纲为准，证据定位到需修改的分集。全局材料本身冲突且不能靠分集修正时按 high 报告。",
       ] : []),
       ...(writesProse ? ["核对 outline.storyProse 是从开端、冲突和转折写到结局的连续故事，而非摘要或条目。检查正文、大纲、各集的关键事件、人物选择和结局一致，并且核心冲突符合已冻结题材。实质不符按 high 报告，正文问题归入 outline，改编偏离归入对应集。"] : []),
       "审阅单集时，若关键结果发生在场外，优先建议用已登记地点和可出场人物，通过动作、道具或消息把结果呈现给观众。",
@@ -968,7 +980,7 @@ function numberFrame(input: AutoCreationFrozenInput): AutoNumberFrame {
       ...(maxLocations === null ? [] : [[maxLocations, "地点上限"] as const]),
     ],
     frozenAudience: frozenAudiencePhrase(input.constraints.audience),
-    ...(executedChecksVersion(input) === AUTO_CREATION_CHECKS_V22 ? { storyGenerations: storyGenerations(input.idea) } : {}),
+    ...(checksRevision(executedChecksVersion(input)) >= 22 ? { storyGenerations: storyGenerations(input.idea) } : {}),
     episodeCount: input.episodeCount,
     episodeSeconds: input.episodeSeconds,
     maxCharacters,
@@ -1389,6 +1401,9 @@ export function deterministicFindings(input: AutoCreationFrozenInput, context: A
       continue;
     }
     const { episode } = current;
+    if (input.promptVersion === AUTO_CREATION_PROMPT_VERSION && checksRevision(input.checksVersion) >= 23) {
+      findings.push(...continuityFindings(episode, input.episodeCount === 1 && context.outline ? { bible, outline: context.outline } : undefined));
+    }
     const limit = sceneLimit(input.episodeSeconds);
     if (episode.scenes.length > limit) {
       findings.push({ check: "scene_count", target, severity: "high", detail: `共 ${String(episode.scenes.length)} 场，超过约 ${String(input.episodeSeconds)} 秒目标的 ${String(limit)} 场上限。` });
@@ -1443,10 +1458,11 @@ export function deterministicFindings(input: AutoCreationFrozenInput, context: A
 }
 
 // Do not spend a round on IDs, schema names or fields the patch writer cannot change.
-function editableReviewText(target: string, context: AutoCreationContext): string[] {
+function editableReviewText(target: string, context: AutoCreationContext, globalSync: boolean): string[] {
   if (target === "bible") {
     const bible = context.bible!;
-    return textsOf([bible.logline, bible.synopsis, bible.story.obstacles, bible.story.keyChoices,
+    return textsOf([...(globalSync ? continuityFields(bible).map(field => field.value) : []),
+      bible.logline, bible.synopsis, bible.story.obstacles, bible.story.keyChoices,
       bible.story.causalChain, bible.characters.map(character => character.motivation)]);
   }
   if (target === "outline") {
@@ -1473,7 +1489,7 @@ function isActionableSuggestion(issue: AutoReviewIssue, input: AutoCreationFroze
   const optional = /^(?:仅供参考|个人偏好|风格偏好|可改可不改|可选润色|保持原样|保留原稿|酌情处理|(?:暂无|没有|无需|无须|不需要|无)(?:明确|具体|实质性?)?(?:问题|建议|改动|修改|调整))/u;
   if (optional.test(problem) || optional.test(suggestion)) return false;
   if (/^(?:让|使|修改|改进|优化|润色|完善|加强|调整|提升|增强)?(?:一下|细节|表达|剧情|台词|节奏|画面|文笔|语言|质感|表现力|即可|更好|更精彩|更自然|更流畅)+$/u.test(suggestion)) return false;
-  return editableReviewText(issue.target, context).some(field => normalize(field).includes(quote));
+  return editableReviewText(issue.target, context, input.promptVersion === AUTO_CREATION_PROMPT_VERSION).some(field => normalize(field).includes(quote));
 }
 
 /** v20 stores the decision once. Replaying a pre-v20 review must never add a paid round. */
@@ -1489,7 +1505,7 @@ function checkReview(input: AutoCreationFrozenInput, review: ReturnType<typeof a
   const issues: AutoReviewIssue[] = review.issues.map((issue) => {
     const evidenceVerified = evidenceInTarget(issue.target, issue.evidence, context);
     const verified = { ...issue, evidenceVerified };
-    if (input.promptVersion !== AUTO_CREATION_PROMPT_VERSION) return verified;
+    if (!autoUsesActionableReview(input.promptVersion)) return verified;
     return { ...verified, requiresRevision: evidenceVerified && (issue.severity === "high"
       || isActionableSuggestion(verified, input, context)) };
   });
@@ -1539,7 +1555,8 @@ function validateRevisionPatch(stageKey: string, value: unknown, input: AutoCrea
   const brief = context.userRevise;
   if (brief && (input.episodeCount !== 1 || !automaticStoryRevision(input, review))) return { ok: false, code: "dangling_reference" };
   const merged = mergeAutoRevision({
-    episode, ...(brief && { story: { bible: context.bible, outline: context.outline } }),
+    episode, globalSync: input.promptVersion === AUTO_CREATION_PROMPT_VERSION,
+    ...(brief && { story: { bible: context.bible, outline: context.outline } }),
   }, patch.data, episode.scenes.length - sceneLimit(input.episodeSeconds),
   missingShotCapacity(episode, input.episodeSeconds, shotSecondsRange(input.episodeSeconds).min));
   if (!merged) return { ok: false, code: "invalid_output", field: "edits" };
@@ -1549,10 +1566,11 @@ function validateRevisionPatch(stageKey: string, value: unknown, input: AutoCrea
   const repaired = recoverAssets ? repairAutoEpisodeAssetNeeds(proposed) : { value: proposed, repairs: [] };
   const parsed = autoRevisionSchema(input.episodeCount).safeParse(repaired.value);
   if (!parsed.success) return zodFailure(parsed.error);
-  const synced = merged.story;
-  if (repaired.repairs.length && canonicalInputHash(parsed.data) === canonicalInputHash({ ...episode, changes: patch.data.changes })
-    && (!synced || (canonicalInputHash(synced.bible) === canonicalInputHash(context.bible)
-      && canonicalInputHash(synced.outline) === canonicalInputHash(context.outline)))) {
+  // A purely local edit must not rewrite companion stages or invalidate their dependency hashes.
+  const storyChanged = merged.story && (canonicalInputHash(merged.story.bible) !== canonicalInputHash(context.bible)
+    || canonicalInputHash(merged.story.outline) !== canonicalInputHash(context.outline));
+  const synced = storyChanged || input.promptVersion !== AUTO_CREATION_PROMPT_VERSION ? merged.story : undefined;
+  if (!storyChanged && repaired.repairs.length && canonicalInputHash(parsed.data) === canonicalInputHash({ ...episode, changes: patch.data.changes })) {
     return { ok: false, code: "invalid_output", field: "edits" };
   }
   if (synced) {
@@ -1729,7 +1747,7 @@ export function validateAutoStageOutputWithRecovery(stageKey: string, content: s
   }
 
   const mayDropHypotheses = checksRevision(version) >= 21;
-  const mayDropAgeItem = version === AUTO_CREATION_CHECKS_V22;
+  const mayDropAgeItem = checksRevision(version) >= 22;
   const recoverable = recoverableRationaleIndex(original) !== null
     || (mayDropHypotheses && unsupportedAudienceHypothesis(original) !== null)
     || (mayDropAgeItem && unsupportedAgeItem(original) !== null);
@@ -1809,8 +1827,10 @@ export function autoStageDependencies(stageKey: string, stages: readonly AutoSta
 export function automaticStoryRevision(input: AutoCreationFrozenInput, review: AutoReviewOutput): AutoUserReviseBrief | null {
   if (!autoUsesScreenwriterControls(input.promptVersion) || input.episodeCount !== 1 || review.passed) return null;
   const issues = openIssues(review);
-  if (!issues.some(({ target }) => target === "bible" || target === "outline")
-    || issues.some(({ target }) => !["episode:1", "bible", "outline"].includes(target))) return null;
+  if (!issues.length || issues.some(({ target }) => !["episode:1", "bible", "outline"].includes(target))) return null;
+  // A change to a shot or line can invalidate the ending even if the reviewer only cited the episode.
+  if (input.promptVersion !== AUTO_CREATION_PROMPT_VERSION
+    && !issues.some(({ target }) => target === "bible" || target === "outline")) return null;
   return { pathVersion: AUTO_USER_REVISE_PATH_VERSION, automatic: true, syncStory: true, episodeTargets: [1],
     findingIds: issues.map((item) => item.id), instruction: "" };
 }

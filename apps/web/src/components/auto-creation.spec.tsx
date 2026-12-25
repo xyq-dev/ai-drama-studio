@@ -366,12 +366,18 @@ describe("AI 自动创作 start card", () => {
     await screen.findByTestId("auto-provider-target");
     expect((screen.getByLabelText("集数") as HTMLSelectElement).value).toBe("6");
     expect((screen.getByLabelText("每集时长") as HTMLSelectElement).value).toBe("90");
+    expect(screen.getByTestId("auto-calls").textContent).toContain("本次预算上限 12 次");
+    fireEvent.change(document.getElementById("auto-budget")!, { target: { value: "13" } });
+    expect(screen.getByText("调用预算最多 12 次。")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "开始创作" }));
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
+    fireEvent.change(document.getElementById("auto-budget")!, { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "开始创作" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith(`/projects/${P1}/auto`));
     const posts = calls.filter((call) => call.method === "POST");
     expect(posts).toHaveLength(2);
     expect(posts[0]!.body).toMatchObject({ premise: "", episodeCount: 6, targetEpisodeSeconds: 90 });
-    expect(posts[1]!.body).toMatchObject({ idea: "", constraints: { genre: "都市情感" }, episodeCount: 6, episodeSeconds: 90 });
+    expect(posts[1]!.body).toMatchObject({ idea: "", constraints: { genre: "都市情感" }, episodeCount: 6, episodeSeconds: 90, callBudget: 12 });
   });
 
   it("uses the configured episode defaults when the plan was not edited", async () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AUTO_CREATION_PROMPT_VERSION,
+  AUTO_CREATION_PROMPT_V20,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   autoCreationConstraintsSchema,
   autoCreationHardCap,
@@ -66,9 +67,16 @@ function limitedOf(answer: string): string {
 }
 
 describe("budget arithmetic", () => {
-  it("normal N+5, worst adds each round's rewrites plus a review, the hard cap adds two confirmed resends", () => {
+  it("counts the full plan separately from the v21 ceiling including confirmed resends", () => {
     expect([autoCreationNormalCalls(1), autoCreationWorstCalls(1, 2), autoCreationHardCap(1, 2)]).toEqual([6, 10, 12]);
-    expect([autoCreationNormalCalls(6), autoCreationWorstCalls(6, 2), autoCreationHardCap(6, 0)]).toEqual([11, 19, 13]);
+    expect([autoCreationNormalCalls(6), autoCreationWorstCalls(6, 2), autoCreationHardCap(6, 0)]).toEqual([11, 19, 12]);
+    for (const episodes of [1, 2, 3, 4, 5, 6]) {
+      for (const rounds of [0, 1, 2]) {
+        const previous = autoCreationWorstCalls(episodes, rounds) + 2;
+        expect(autoCreationHardCap(episodes, rounds, AUTO_CREATION_PROMPT_V20)).toBe(previous);
+        expect(autoCreationHardCap(episodes, rounds)).toBe(Math.min(previous, 12));
+      }
+    }
   });
 });
 

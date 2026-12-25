@@ -5,6 +5,7 @@ import {
   AUTO_CREATION_LEGACY_PROMPT_VERSION,
   AUTO_CREATION_PROMPT_V18,
   AUTO_CREATION_PROMPT_V19,
+  AUTO_CREATION_PROMPT_V20,
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   AUTO_VIEWING_DURATION_REASONS,
@@ -184,6 +185,17 @@ describe("FF API automatic creation", () => {
       expect(seen.slice(6).map(s => s.stage)).toEqual(["revise:1:episode:1", "review:2", "revise:2:episode:1", "review:3"]);
     });
 
+    it("keeps a frozen v20 episode-only patch actionable without granting it v21 setting edits", async () => {
+      const { engine, run, seen, view } = await setupNotes([[timing]], {
+        versions: { promptVersion: AUTO_CREATION_PROMPT_V20, checksVersion: "ads.auto-creation.checks.v22" },
+      });
+      await engine.drive(run.id);
+      expect(await view()).toMatchObject({ state: "completed", quality: "passed", callsUsed: 8, revisionRoundsUsed: 1 });
+      expect(seen[6]!.user).toContain("设定、大纲、故事正文均已冻结");
+      expect(autoFixtureBlock(seen[7]!.user, "待审：设定档案 bible")).toEqual(fixtureAutoBible());
+      expect(autoFixtureBlock(seen[7]!.user, "待审：分集大纲 outline")).toEqual(autoFixtureBlock(seen[5]!.user, "待审：分集大纲 outline"));
+    });
+
     it.each([
       { versions: { promptVersion: AUTO_CREATION_PROMPT_V19, checksVersion: AUTO_CREATION_CHECKS_VERSION } },
       { revisionRounds: 0 },
@@ -197,6 +209,98 @@ describe("FF API automatic creation", () => {
       if (settings.callBudget === 7) expect(result).toMatchObject({ quality: "needs_work", errorCode: "revision_budget_exhausted" });
       expect(seen).toHaveLength(6);
     });
+  });
+
+  it("《替我读一遍》 catches a stale ending despite an FF pass and repairs only the setting in round two", async () => {
+    // Condensed synthetic scenes, preserving the 14 + 15 + 31 second cut and the original timing conflict.
+    const title = "替我读一遍";
+    const stale = "末秒固定贴地近景，核对鞋印、翻正黄卡、按住“别开”。";
+    const fixed = "末镜固定贴地近景，核对鞋印，再翻正黄卡。最后一秒，“别开”两字完整不动。";
+    const bible = {
+      schema: fixtureAutoBible().schema, title, logline: "锁匠在门外听见自己的声音。", synopsis: "锁匠请屋主再递一次卡，发现有人想掩盖她拒绝开门的意思。",
+      story: {
+        protagonistId: "C1", desire: "帮到屋主", weakness: "怕耽误时间", goal: "确认开门意愿", stakes: "开错门会伤害屋主",
+        obstacles: ["屋主失语"], keyChoices: [{ choice: "请她再递一次卡", consequence: "拆穿谎言" }],
+        twist: { reveal: "屋主拒绝开门", setups: ["黄卡背面的灰印"] }, payoffs: ["鞋印吻合"], ending: stale,
+        causalChain: ["听见录音", "看见鞋尖挡卡", "等到黄卡翻正"],
+      },
+      characters: ["锁匠", "丈夫", "屋主"].map((name, i) => ({
+        id: `C${i + 1}`, name, identity: name, goal: ["核对", "进门", "拒绝"][i],
+        weakness: "心急", motivation: "维护自身安全", voice: "低声", presence: "on_screen",
+      })),
+      relationships: [{ from: "C2", to: "C3", relation: "夫妻", change: "分歧暴露" }],
+      locations: [{ id: "L1", name: "楼道", intExt: "INT", timeOfDay: "夜", layout: "门下有缝", productionNotes: "留足低机位空间" }],
+      props: [{ id: "P1", name: "黄卡", ownerId: "C3", purpose: "沟通", change: "背面留下灰印" }],
+    };
+    const outline = {
+      schema: fixtureAutoOutline(1).schema, resolution: stale,
+      episodes: [{ episodeNo: 1, title, opening: bible.logline, goal: "核对意愿", obstacle: "丈夫阻拦", action: "再次递卡",
+        turn: "鞋印吻合", result: "拒绝开门", newInformation: "卡上写着别开", emotionShift: "疑惑到警觉", handoff: "门没开",
+        characterIds: ["C1", "C2", "C3"], locationIds: ["L1"] }],
+      storyProse: [
+        "锁匠在楼道里放下工具袋，刚要伸手碰锁，门内就响起她自己的声音。她想起上次来这里时，失语的屋主请她帮忙录过几句常用的话，供自己按键播放。门外的丈夫说她只是按错了键，又指着脚边那盒没拆封的药催促锁匠。",
+        "屋主从门下送出一张黄卡，背面朝上。锁匠还没看清，丈夫已经用鞋尖把卡推了回去。他说妻子手不稳，刚才伸手拿卡时碰到了旁边的按键。锁匠记得那双手的确不太灵活，却也留意到他鞋底的花纹缺了一角。",
+        "锁匠把袋子拉好，俯身对门内说，请再递一次卡。过了好一会儿，黄卡才沿着原来的砖缝慢慢挪出来。丈夫又要伸脚，锁匠拿工具袋挡住他。鞋底和旧灰印缺角吻合。屋主把卡翻过来，锁匠读清了上面的字，没有开门。",
+      ],
+    };
+    const scene = (sceneNo: number, action: string, ...shots: [number, string][]) => ({
+      sceneNo, action, characterIds: ["C1", "C2", "C3"], locationId: "L1", timeOfDay: "夜", assetNeeds: ["黄卡"], sound: "楼道底噪",
+      dialogue: sceneNo === 3 ? [{ characterId: "C1", line: "请再递一次卡。", delivery: "轻声" }] : [],
+      shots: shots.map(([seconds, description], i) => ({ shotNo: i + 1, seconds, framing: "近景", description })),
+    });
+    const draft = { schema: AUTO_CREATION_EPISODE_SCHEMA, title, episodeNo: 1, handoffFacts: ["门没开"], scenes: [
+      scene(1, "锁匠停手。", [3, "门内响起录音。"], [4, "丈夫指向药盒。"], [7, "锁匠认出自己的声音。"]),
+      scene(2, "鞋尖把卡送回。", [6, "鞋底花纹缺角。"], [5, "锁匠低头。"], [4, "药盒还没拆。"]),
+      scene(3, "锁匠等来黄卡。", [3, "拉好工具袋。"], [8, "锁匠俯身请屋主递卡。"], [11, "静候。"], [5, "黄卡再次伸出。"], [4, stale]),
+    ] };
+    const { engine, run, seen, view } = await setup({
+      providerKey, model, featureCredential: async () => binding, constraints: { genre: "悬疑", subgenre: "心理悬疑" },
+      override(stage) {
+        if (stage === "bible") return ffReply(bible);
+        if (stage === "outline") return ffReply(outline);
+        if (stage === "episode:1") return ffReply(draft);
+        if (stage === "review:1") return ffReply({ ...fixtureAutoReview(1), verdict: "revise", issues: [{
+          id: "R1", target: "episode:1", dimension: "feasibility", severity: "high", evidence: stale,
+          problem: "最后一秒要完成多个动作，来不及读清卡面。", suggestion: "把等待缩短两秒，提前翻卡，留一秒定格。",
+        }] });
+        if (stage === "revise:1:episode:1") return ffReply({ episodeNo: 1, edits: [
+          { target: "scene.3.shot.3.seconds", text: "9" }, { target: "scene.3.shot.5.seconds", text: "6" },
+          { target: "scene.3.shot.5.description", text: fixed }, { target: "outline.resolution", text: fixed },
+        ], changes: [{ issueId: "R1", change: "末镜改为六秒。" }] });
+        if (stage === "revise:2:episode:1") {
+          const issues = autoFixtureBlock(seen.at(-1)!.user, "需要解决的问题") as { target: string; ids: string[] }[];
+          const issueId = issues.find(issue => issue.target === "bible")?.ids[0];
+          return ffReply({ episodeNo: 1, edits: [{ target: "bible.ending", text: fixed }], changes: [{ issueId, change: "同步设定结尾。" }] });
+        }
+      },
+    });
+    await engine.drive(run.id);
+    await engine.drive(run.id);
+    const result = await view();
+    expect(result).toMatchObject({ state: "completed", quality: "passed", callsUsed: 10, callCap: 12, revisionRoundsUsed: 2,
+      storySave: "saved", openIssues: [], currentEpisodes: { "episode:1": "revise:2:episode:1" } });
+    expect(seen.map(s => s.stage)).toEqual(["research", "directions", "bible", "outline", "episode:1", "review:1",
+      "revise:1:episode:1", "review:2", "revise:2:episode:1", "review:3"]);
+    const output = (key: string) => result.stages.find(stage => stage.stageKey === key)!.output;
+    expect(output("review:2")).toMatchObject({ verdict: "pass", issues: [], passed: false,
+      deterministic: expect.arrayContaining([expect.objectContaining({ severity: "high", target: "bible" })]) });
+    expect(output("review:3")).toMatchObject({ passed: true });
+    const revised = structuredClone(draft);
+    const shots = revised.scenes[2]!.shots;
+    shots[2]!.seconds = 9;
+    shots[4]!.seconds = 6;
+    shots[4]!.description = fixed;
+    expect(output("episode:1")).toEqual(draft);
+    expect(output("revise:1:episode:1")).toMatchObject(revised);
+    expect(output("revise:2:episode:1")).toMatchObject(revised);
+    expect(output("bible")).toEqual({ ...bible, story: { ...bible.story, ending: fixed } });
+    expect(output("outline")).toEqual({ ...outline, resolution: fixed });
+    expect(autoFixtureBlock(seen[7]!.user, "待审：设定档案 bible")).toEqual(bible);
+    expect(autoFixtureBlock(seen[9]!.user, "待审：设定档案 bible")).toEqual(output("bible"));
+    for (const review of [seen[7]!, seen[9]!]) {
+      expect(autoFixtureBlock(review.user, "待审：分集大纲 outline")).toEqual(output("outline"));
+      expect(autoFixtureBlock(review.user, "待审：episode:1")).toEqual(revised);
+    }
   });
 
   it("repairs a verified motive with the single episode and reviews the synced story on the same FF binding", async () => {
@@ -1834,8 +1938,9 @@ describe("automatic creation engine", () => {
     expect(project.stories.find((story) => story.id === project.currentStoryId)!.text).toBe("人工改过的故事正文");
   });
 
-  it("automatic fail-then-revise still uses the frozen story path and is unchanged", async () => {
-    const { engine, seen, view, run } = await setup({ plan: { review: { highIssueRounds: [1] } } });
+  it("frozen v20 automatic fail-then-revise still uses the frozen story path", async () => {
+    const { engine, seen, view, run } = await setup({ plan: { review: { highIssueRounds: [1] } },
+      versions: { promptVersion: AUTO_CREATION_PROMPT_V20, checksVersion: "ads.auto-creation.checks.v22" } });
     await engine.drive(run.id);
     const revise = seen.find((item) => item.stage === "revise:1:episode:1")!;
     expect(revise.user).toContain("故事正文（已冻结）");

@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   AUTO_CREATION_BIBLE_SCHEMA, AUTO_CREATION_CHECKS_VERSION, AUTO_CREATION_EPISODE_SCHEMA, AUTO_CREATION_OUTLINE_SCHEMA,
-  AUTO_CREATION_PROMPT_V19, AUTO_CREATION_PROMPT_VERSION, AUTO_CREATION_REVIEW_SCHEMA, AUTO_REVIEW_DIMENSIONS, autoCreationConstraintsSchema,
+  AUTO_CREATION_PROMPT_V19, AUTO_CREATION_PROMPT_V20, AUTO_CREATION_PROMPT_VERSION, AUTO_CREATION_REVIEW_SCHEMA, AUTO_REVIEW_DIMENSIONS, autoCreationConstraintsSchema,
   type AutoCreationFrozenInput, type AutoEpisode, type AutoReview, type AutoReviewOutput, type AutoRevisionPatch,
 } from "@ai-drama/contracts";
-import { type AutoCreationContext, automaticStoryRevision, buildAutoCreationPrompt, openIssues, revisionTargets,
+import { type AutoCreationContext, automaticStoryRevision, buildAutoCreationPrompt, deterministicFindings, openIssues, revisionTargets,
   validateAutoStageOutputWithRecovery } from "./auto-creation";
 import { mergeAutoRevision } from "./auto-creation-patch";
 
@@ -79,7 +79,7 @@ describe("evidence-backed automatic revisions", () => {
 
   it.each([
     { evidence: "是我挂的。轻声" }, { evidence: "C1" }, { evidence: "不存在的台词" },
-    { target: "bible", evidence: "签字" }, { target: "outline", evidence: "L1" },
+    { target: "bible", evidence: "姐姐" }, { target: "outline", evidence: "L1" },
     { suggestion: "仅供参考：把对白换成方言。" }, { suggestion: "建议再优化一下。" },
     { suggestion: "让剧情更精彩。" }, { suggestion: "建议改为「林晚按停录音。」" },
     { suggestion: "暂无具体建议。" }, { problem: "没有问题。" }, { suggestion: note.problem },
@@ -89,6 +89,12 @@ describe("evidence-backed automatic revisions", () => {
     expect(review.issues).toMatchObject([{ ...fields, requiresRevision: false }]);
     expect(openIssues(review)).toEqual([]);
     expect(revisionTargets(review, 1)).toEqual([]);
+  });
+
+  it("reviews a cited ending in v21 while leaving v20 feedback display-only", () => {
+    const issue = { ...note, target: "bible", evidence: "签字", problem: "结局的签字没有交代是谁做的。", suggestion: "说明是林晚在交接单上签字。" };
+    expect(openIssues(score([issue]).review)).toMatchObject([{ id: "R1", target: "bible" }]);
+    expect(openIssues(score([issue], { ...input, promptVersion: AUTO_CREATION_PROMPT_V20 }).review)).toEqual([]);
   });
 
   it("does not let model output decide whether another call is needed", () => {
@@ -219,5 +225,80 @@ describe("server-only revision assembly", () => {
     const merged = mergeAutoRevision(base, patch([edit, cut]), 1)!;
     expect(merged.episode.scenes.map(s => s.sceneNo)).toEqual([1, 2]);
     expect(merged.episode.scenes[0]!.dialogue[0]!.line).toBe(edit.text);
+  });
+});
+
+describe("v21 global consistency", () => {
+  const legacy = { ...input, promptVersion: AUTO_CREATION_PROMPT_V20, checksVersion: "ads.auto-creation.checks.v22" } as const;
+  it("allows related fields in a single episode patch without a separate bible issue", () => {
+    const ctx = context();
+    const review = ctx.reviews[0]!.review;
+    expect(automaticStoryRevision(legacy, review)).toBeNull();
+    expect(automaticStoryRevision({ ...input, episodeCount: 2 }, review)).toBeNull();
+    ctx.userRevise = automaticStoryRevision(input, review)!;
+    ctx.bible!.props = [{ id: "P1", name: "录音笔", purpose: "交接", ownerId: "C1", change: "落在桌上" }];
+    const prompt = buildAutoCreationPrompt("revise:1:episode:1", input, ctx);
+    const edits = [edit,
+      { target: "bible.ending", text: "林晚交还录音笔。" },
+      { target: "bible.prop.P1.change", text: "交还录音笔" },
+      { target: "bible.location.L1.productionNotes", text: "给交接动作一个近景" },
+      { target: "bible.character.C1.goal", text: "确认录音的日期" },
+      { target: "outline.result", text: "林晚把录音笔递回。" },
+      { target: "story.2", text: "她决定把录音笔交还母亲。".repeat(8) },
+      { target: "scene.3.shot.2.description", text: "交接录音笔。" },
+    ];
+    expect(prompt.revisionReferences?.patchTargets).toEqual(expect.arrayContaining(edits.map(item => item.target)));
+    const before = structuredClone(ctx);
+    expect(validate(ctx, patch(edits))).toMatchObject({ ok: true, userReviseApply: {
+      bible: { story: { ending: edits[1]!.text }, props: [{ change: edits[2]!.text, ownerId: "C1" }] },
+      outline: { episodes: [{ result: edits[5]!.text }] },
+    } });
+    for (const target of ["bible.prop.P1.ownerId", "bible.prop.P2.change", "bible.character.C1.identity",
+      "bible.character.C1.name", "bible.location.L1.__proto__", "outline.episodeNo"]) {
+      expect(validate(ctx, patch([...edits, { target, text: "C2" }]))).toMatchObject({ ok: false });
+    }
+    expect(validate(ctx, patch([...edits, { target: "bible.payoffs.1", text: "错".repeat(151) }]))).toMatchObject({ ok: false });
+    expect(ctx).toEqual(before);
+  });
+
+  it("does not expand the field allowlist of an existing v20 sync", () => {
+    const ctx = context(true);
+    const answer = patch([{ target: "bible.ending", text: "末镜翻卡，末秒定格。" }]);
+    expect(validateAutoStageOutputWithRecovery("revise:1:episode:1", JSON.stringify(answer), legacy, ctx))
+      .toMatchObject({ ok: false, field: "edits" });
+    expect(validate(ctx, answer)).toMatchObject({ ok: true, userReviseApply: { bible: { story: { ending: answer.edits[0]!.text } } } });
+  });
+
+  it("flags unfilmable local timings, including conflicts outside the episode, without changing pre-v21 checks", () => {
+    const ctx = structuredClone(context());
+    const draft = ctx.episodes.get(1)!.episode;
+    const scene = draft.scenes[0]!;
+    scene.shots[0]!.seconds = 1;
+    scene.shots[1]!.seconds = 1;
+    scene.shots[0]!.description = "定格三秒后切黑。";
+    scene.dialogue[0]!.line = "给我一个重新来过的机会。".repeat(4);
+    ctx.bible!.locations[0]!.productionNotes = "末秒固定近景，对纹、翻卡、按字。";
+    ctx.outline!.resolution = "末镜时长为六秒。";
+    const findings = deterministicFindings(input, ctx);
+    expect(findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ check: "ending_continuity", target: "bible", detail: expect.stringContaining("productionNotes") }),
+      expect.objectContaining({ check: "ending_continuity", target: "outline", detail: expect.stringContaining("分镜末镜为 10 秒") }),
+      expect.objectContaining({ check: "scene_speech", target: "episode:1", severity: "high" }),
+      expect.objectContaining({ check: "shot_timing", target: "episode:1", detail: expect.stringContaining("定格三秒") }),
+    ]));
+    expect(deterministicFindings(legacy, ctx).some(item => ["ending_continuity", "scene_speech", "shot_timing"].includes(item.check))).toBe(false);
+    expect(buildAutoCreationPrompt("review:2", input, ctx).user).toContain("复审逐条回查");
+    expect(buildAutoCreationPrompt("review:2", legacy, ctx).user).not.toContain("全局一致性核对");
+  });
+
+  it("does not confuse a final hold with the preceding action or timing of an earlier episode", () => {
+    const ctx = structuredClone(context());
+    ctx.bible!.story.ending = "末镜十秒，先抬脚、翻卡、按住卡边。最后一秒，字迹完整不动。";
+    ctx.outline!.resolution = "最后一镜共10秒。最后一秒前抬手、翻卡、按字。";
+    ctx.episodes.get(1)!.episode.scenes[0]!.shots[0]!.description = "静候十秒。";
+    expect(deterministicFindings(input, ctx)).toEqual([]);
+    ctx.bible!.story.ending = "末镜六秒。";
+    ctx.episodes.set(2, { stageKey: "episode:2", episode: { ...episode, episodeNo: 2 } });
+    expect(deterministicFindings({ ...input, episodeCount: 2 }, ctx).some(item => item.target === "bible")).toBe(false);
   });
 });
