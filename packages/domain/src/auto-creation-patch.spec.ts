@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   AUTO_CREATION_BIBLE_SCHEMA, AUTO_CREATION_CHECKS_VERSION, AUTO_CREATION_EPISODE_SCHEMA, AUTO_CREATION_OUTLINE_SCHEMA,
-  AUTO_CREATION_PROMPT_VERSION, AUTO_CREATION_REVIEW_SCHEMA, AUTO_REVIEW_DIMENSIONS, autoCreationConstraintsSchema,
-  type AutoCreationFrozenInput, type AutoEpisode, type AutoRevisionPatch,
+  AUTO_CREATION_PROMPT_V19, AUTO_CREATION_PROMPT_VERSION, AUTO_CREATION_REVIEW_SCHEMA, AUTO_REVIEW_DIMENSIONS, autoCreationConstraintsSchema,
+  type AutoCreationFrozenInput, type AutoEpisode, type AutoReview, type AutoReviewOutput, type AutoRevisionPatch,
 } from "@ai-drama/contracts";
-import { type AutoCreationContext, automaticStoryRevision, buildAutoCreationPrompt, validateAutoStageOutputWithRecovery } from "./auto-creation";
+import { type AutoCreationContext, automaticStoryRevision, buildAutoCreationPrompt, openIssues, revisionTargets,
+  validateAutoStageOutputWithRecovery } from "./auto-creation";
 import { mergeAutoRevision } from "./auto-creation-patch";
 
 const input: AutoCreationFrozenInput = {
@@ -55,6 +56,88 @@ function context(sync = false): AutoCreationContext {
 const validate = (ctx: AutoCreationContext, answer: unknown) =>
   validateAutoStageOutputWithRecovery("revise:1:episode:1", JSON.stringify(answer), input, ctx);
 const patch = (edits: AutoRevisionPatch["edits"]): AutoRevisionPatch => ({ episodeNo: 1, edits, changes: [change] });
+
+describe("evidence-backed automatic revisions", () => {
+  const note: AutoReview["issues"][number] = {
+    id: "R1", target: "episode:1", severity: "low", dimension: "causality", evidence: "林晚按停录音。",
+    problem: "录音没有开始就被按停。", suggestion: "先让林晚按播放，听见杂音后再按停。",
+  };
+  const score = (issues: AutoReview["issues"], settings = input) => {
+    const ctx = context();
+    ctx.reviews = [];
+    for (let n = 2; n <= settings.episodeCount; n++) {
+      ctx.episodes.set(n, { stageKey: `episode:${n}`, episode: { ...episode, episodeNo: n } });
+    }
+    const answer: AutoReview = { schema: AUTO_CREATION_REVIEW_SCHEMA, verdict: "pass", issues,
+      dimensions: AUTO_REVIEW_DIMENSIONS.map(key => ({ key, assessment: "已审阅", internalScore: 3 })) };
+    const checked = validateAutoStageOutputWithRecovery("review:1", JSON.stringify(answer), settings, ctx);
+    if (!checked.ok) throw new Error(checked.code);
+    const review = checked.output as AutoReviewOutput;
+    ctx.reviews.push({ stageKey: "review:1", review });
+    return { ctx, review };
+  };
+
+  it.each([
+    { evidence: "是我挂的。轻声" }, { evidence: "C1" }, { evidence: "不存在的台词" },
+    { target: "bible", evidence: "签字" }, { target: "outline", evidence: "L1" },
+    { suggestion: "仅供参考：把对白换成方言。" }, { suggestion: "建议再优化一下。" },
+    { suggestion: "让剧情更精彩。" }, { suggestion: "建议改为「林晚按停录音。」" },
+    { suggestion: "暂无具体建议。" }, { problem: "没有问题。" }, { suggestion: note.problem },
+  ])("keeps non-actionable feedback visible without starting a round: %o", fields => {
+    const { review } = score([{ ...note, ...fields }]);
+    expect(review.passed).toBe(true);
+    expect(review.issues).toMatchObject([{ ...fields, requiresRevision: false }]);
+    expect(openIssues(review)).toEqual([]);
+    expect(revisionTargets(review, 1)).toEqual([]);
+  });
+
+  it("does not let model output decide whether another call is needed", () => {
+    const forged = { ...note, requiresRevision: true };
+    expect(() => score([forged])).toThrow();
+  });
+
+  it("only admits issue IDs chosen for the patch, including after saving and reloading", () => {
+    const { ctx, review } = score([note, { ...note, id: "R2", severity: "medium", suggestion: "润色一下。" },
+      { ...note, id: "R3", severity: "high", evidence: "是我挂的。轻声" }]);
+    expect(review.passed).toBe(false);
+    expect(openIssues(JSON.parse(JSON.stringify(review)) as AutoReviewOutput).map(item => item.id)).toEqual(["R1"]);
+    const prompt = buildAutoCreationPrompt("revise:1:episode:1", input, ctx);
+    expect(prompt.revisionReferences?.issueIds).toContain("R1");
+    expect(prompt.revisionReferences?.issueIds).not.toContain("R2");
+    expect(prompt.revisionReferences?.issueIds).not.toContain("R3");
+    expect(validate(ctx, { ...patch([edit]), changes: [{ ...change, issueId: "R2" }] }))
+      .toMatchObject({ ok: false, code: "dangling_reference" });
+  });
+
+  it("synchronizes actionable story notes only when the whole story can be updated in one episode", () => {
+    const notes = [{ ...note, target: "bible", evidence: "找妹妹", suggestion: "补充母亲隐瞒妹妹下落的动机。" },
+      { ...note, id: "R2", target: "outline", evidence: "轻嗒", suggestion: "补上林晚按停止键发出的轻嗒声。" }];
+    const { review } = score(notes);
+    expect(automaticStoryRevision(input, review)).toMatchObject({ automatic: true, findingIds: ["R1", "R2"] });
+    const multi = score([...notes, { ...note, id: "R3", target: "episode:2" }], { ...input, episodeCount: 2 });
+    expect(openIssues(multi.review).map(item => item.id)).toEqual(["R3"]);
+    expect(revisionTargets(multi.review, 2)).toEqual([2]);
+  });
+
+  it("reserves capped slots for higher severities before dispatching episodes in story order", () => {
+    const levels = ["low", "medium", "low", "high", "high"] as const;
+    const { review } = score(levels.map((severity, i) => ({
+      ...note, id: `R${i + 1}`, severity, target: `episode:${i + 1}`,
+    })), { ...input, episodeCount: levels.length });
+    expect(revisionTargets(review, levels.length)).toEqual([2, 4, 5]);
+  });
+
+  it("keeps v19 high-only triggers and accompanying medium notes on the original patch contract", () => {
+    const legacy = { ...input, promptVersion: AUTO_CREATION_PROMPT_V19 };
+    const { ctx, review } = score([note, { ...note, id: "R2", severity: "medium" },
+      { ...note, id: "R3", severity: "high" }], legacy);
+    expect(review.issues[0]).not.toHaveProperty("requiresRevision");
+    expect(openIssues(review).map(item => item.id)).toEqual(["R3"]);
+    const refs = buildAutoCreationPrompt("revise:1:episode:1", legacy, ctx).revisionReferences!;
+    expect(refs.patchEpisodeNo).toBe(1);
+    expect(refs.issueIds.filter(id => id.startsWith("R"))).toEqual(["R2", "R3"]);
+  });
+});
 
 describe("server-only revision assembly", () => {
   it("keeps every untouched field, including identical lines in other scenes; the saved output is a full revision", () => {

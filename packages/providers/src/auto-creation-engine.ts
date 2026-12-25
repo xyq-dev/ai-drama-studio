@@ -617,7 +617,10 @@ export class AutoCreationEngine {
     const round = autoStageRound(lastReviewStage.stageKey)!;
     const quality: Exclude<AutoCreationQuality, "pending"> = review.passed ? "passed" : "needs_work";
     let errorCode: string | null = null;
-    if (!review.passed) {
+    // Automatic rounds precede the first save attempt. After either a save or a human draft conflict,
+    // result-page edits authorize only their quoted round. Keep the frozen pre-v20 continuation policy.
+    const reviewedManualEdit = run.input.promptVersion === AUTO_CREATION_PROMPT_VERSION && run.storySave !== "pending";
+    if (!review.passed && !reviewedManualEdit) {
       const story = automaticStoryRevision(run.input, review);
       const targets = story?.episodeTargets ?? revisionTargets(review, run.input.episodeCount);
       const roundsLeft = round <= run.input.revisionRounds && run.revisionRoundsUsed < round;
@@ -626,7 +629,6 @@ export class AutoCreationEngine {
         errorCode = "unrevisable_issues";
       } else if (targets.length > 0 && roundsLeft) {
         // The whole round must fit the run's own budget before any of it is planned.
-        // storySave may already be "saved" after a user-initiated revise; automatic fail-path rounds still append.
         if (run.callsUsed + targets.length + 1 <= run.callCap) {
           const keys = [...targets.map((episodeNo) => `revise:${String(round)}:episode:${String(episodeNo)}`), `review:${String(round + 1)}`];
           return this.deps.store.appendRound(this.workspaceId, run.id, this.executorId, keys, round, this.now().toISOString());
@@ -645,7 +647,7 @@ export class AutoCreationEngine {
       }
       return this.finish(run.id, "completed", errorCode, quality);
     }
-    if (run.storySave === "conflict") return this.finish(run.id, "needs_attention", "story_conflict");
+    if (run.storySave === "conflict") return this.finish(run.id, "needs_attention", "story_conflict", reviewedManualEdit ? quality : undefined);
     const text = formatAutoStory(run.id, quality, autoContextFromStages(stages));
     if (text === null) return this.finish(run.id, "needs_attention", "story_too_large", quality);
     const saved = await this.deps.store.saveStory(this.workspaceId, run.id, this.executorId, text, quality, this.now().toISOString());

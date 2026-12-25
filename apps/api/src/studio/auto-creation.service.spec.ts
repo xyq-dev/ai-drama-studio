@@ -741,15 +741,15 @@ describe("automatic creation API", () => {
   });
 
   it("user revise findings-only and both quote paths work without charging before confirm", async () => {
-    const { service, settle, run, seen } = setup({ fixture: { review: { lowIssueRounds: [1] } } });
+    const { service, settle, run, seen } = setup({ fixture: { review: { preferenceRounds: [1] } } });
     const started = await service.start(P1, { revisionRounds: 2, callBudget: 12 }, TOKEN, CONTEXT("findings-path"));
     const runId = (started.body as { run: AutoCreationRunView }).run.runId;
     await settle();
     const completed = await run(runId);
     expect(completed.quality).toBe("passed");
-    const findingId = completed.selectableFindings?.find((item) => item.id === "R2")?.id
-      ?? completed.selectableFindings?.[0]?.id;
-    expect(findingId).toBeTruthy();
+    expect(seen).toHaveLength(6);
+    const findingId = completed.selectableFindings?.find((item) => item.id === "R9")?.id;
+    expect(findingId).toBe("R9");
     const before = seen.length;
     const findingsQuote = await service.userRevise(P1, runId, { findingIds: [findingId!], confirm: false }, TOKEN, CONTEXT());
     expect(findingsQuote.status).toBe(200);
@@ -762,6 +762,30 @@ describe("automatic creation API", () => {
     expect((await service.userRevise(P1, runId, { findingIds: [findingId!], confirm: true }, TOKEN, CONTEXT("findings-only"))).status).toBe(200);
     await settle();
     expect(seen.slice(before).map((item) => item.stage)).toEqual(["revise:1:episode:1", "review:2"]);
+  });
+
+  it.each([
+    { review: { lowIssueRounds: [2] }, id: "R1", conflict: false },
+    { review: { bibleIssueRounds: [2] }, id: "R3", conflict: false },
+    { review: { lowIssueRounds: [2] }, id: "R1", conflict: true },
+  ])("does not append an unquoted round after a confirmed manual edit ($id, conflict=$conflict)", async ({ review, id, conflict }) => {
+    const { service, settle, run, seen, store } = setup({ fixture: { review } });
+    const started = await service.start(P1, { revisionRounds: 2, callBudget: 12 }, TOKEN, CONTEXT("manual-review-start"));
+    const runId = (started.body as { run: AutoCreationRunView }).run.runId;
+    if (conflict) store.writeHumanStory(P1, "人工稿");
+    await settle();
+    expect(await run(runId)).toMatchObject({ quality: "passed", callsUsed: 6, storySave: conflict ? "conflict" : "saved" });
+    const before = seen.length;
+    const revised = await service.userRevise(P1, runId, { instruction: "只改陈默的台词", confirm: true }, TOKEN, CONTEXT("manual-review"));
+    expect(revised.status).toBe(200);
+    await settle();
+    expect(seen.slice(before).map(item => item.stage)).toEqual(["revise:1:episode:1", "review:2"]);
+    const result = await run(runId);
+    expect(result).toMatchObject({ quality: "needs_work", callsUsed: 8, openIssues: [{ id }] });
+    if (conflict) {
+      expect(result).toMatchObject({ state: "needs_attention", storySave: "conflict", errorCode: "story_conflict" });
+      expect(store.projects.get(P1)!.stories.map(item => item.text)).toEqual(["人工稿"]);
+    }
   });
 
   it("confirm replays a matching resume identity before eligibility checks", async () => {

@@ -65,17 +65,23 @@ export const AUTO_CREATION_PROMPT_V17 = "ads.auto-creation.prompt.v17" as const;
 /** v18: genre direction, pace and evidence-backed single-episode story synchronization. */
 export const AUTO_CREATION_PROMPT_V18 = "ads.auto-creation.prompt.v18" as const;
 /** v19: only automatic revisions return targeted edits. Stored outputs stay complete. */
-export const AUTO_CREATION_PROMPT_VERSION = "ads.auto-creation.prompt.v19" as const;
+export const AUTO_CREATION_PROMPT_V19 = "ads.auto-creation.prompt.v19" as const;
+/** v20: actionable, quoted review feedback can trigger an automatic patch regardless of severity. */
+export const AUTO_CREATION_PROMPT_VERSION = "ads.auto-creation.prompt.v20" as const;
 /** Every prompt version a stored run may carry. Pre-v15 runs retain the v14 output contract when resumed. */
 export type AutoCreationPromptVersion = "ads.auto-creation.prompt.v1" | "ads.auto-creation.prompt.v2" | "ads.auto-creation.prompt.v3"
   | "ads.auto-creation.prompt.v4" | "ads.auto-creation.prompt.v5" | "ads.auto-creation.prompt.v6" | "ads.auto-creation.prompt.v7"
   | "ads.auto-creation.prompt.v8" | "ads.auto-creation.prompt.v9" | "ads.auto-creation.prompt.v10" | "ads.auto-creation.prompt.v11"
   | "ads.auto-creation.prompt.v12" | "ads.auto-creation.prompt.v13"
   | typeof AUTO_CREATION_LEGACY_PROMPT_VERSION | typeof AUTO_CREATION_PROMPT_V15 | typeof AUTO_CREATION_PROMPT_V16
-  | typeof AUTO_CREATION_PROMPT_V17 | typeof AUTO_CREATION_PROMPT_V18 | typeof AUTO_CREATION_PROMPT_VERSION;
+  | typeof AUTO_CREATION_PROMPT_V17 | typeof AUTO_CREATION_PROMPT_V18 | typeof AUTO_CREATION_PROMPT_V19 | typeof AUTO_CREATION_PROMPT_VERSION;
+
+export function autoUsesRevisionPatch(version: AutoCreationPromptVersion): boolean {
+  return version === AUTO_CREATION_PROMPT_V19 || version === AUTO_CREATION_PROMPT_VERSION;
+}
 
 export function autoUsesScreenwriterControls(version: AutoCreationPromptVersion): boolean {
-  return version === AUTO_CREATION_PROMPT_V18 || version === AUTO_CREATION_PROMPT_VERSION;
+  return version === AUTO_CREATION_PROMPT_V18 || autoUsesRevisionPatch(version);
 }
 
 /** v17 introduced limited research without a compulsory hypothesis. Keep that contract on replay. */
@@ -1037,6 +1043,8 @@ export interface AutoReviewIssue {
   suggestion: string;
   /** The quote was found in the target text. Unverified issues are shown but never block or drive a revision. */
   evidenceVerified: boolean;
+  /** Server decision stored with a v20 review. Absent on earlier reviews. Never accepted from the model. */
+  requiresRevision?: boolean;
 }
 
 /** A review stage's stored output: the model's review with verified evidence, and the code's own findings. */
@@ -1049,7 +1057,7 @@ export interface AutoReviewOutput {
   deterministic: AutoCheckFinding[];
   /** Episodes and their content hashes the review read. */
   reviewed: Record<string, string>;
-  /** Code's decision: no high-severity verified issue and no deterministic finding. */
+  /** Server decision based on blocking checks and the frozen review policy. */
   passed: boolean;
 }
 
@@ -1195,7 +1203,7 @@ export function autoCreationJsonSchema(kind: AutoCreationStageKind, episodeCount
       return { name: "auto_episode", schema: episode };
     case "revise": {
       const changes = arr(obj({ issueId: references?.issueIds.length ? enumOf(references.issueIds) : str(5), change: str(150) }), 1, 10);
-      if (researchVersion === AUTO_CREATION_PROMPT_VERSION && (!userRevise || references?.patchEpisodeNo !== undefined)) {
+      if (autoUsesRevisionPatch(researchVersion) && (!userRevise || references?.patchEpisodeNo !== undefined)) {
         return { name: "auto_revision_patch", schema: obj({
           episodeNo: enumOf(references?.patchEpisodeNo === undefined ? numbers : [references.patchEpisodeNo]),
           edits: arr(obj({

@@ -13,6 +13,7 @@ import {
   autoCreationJsonSchema,
   autoRevisionPatchSchema,
   AUTO_CREATION_PROMPT_V18,
+  AUTO_CREATION_PROMPT_V19,
   autoResearchAnswerSchema,
   autoResearchAnswerSchemaFor,
   autoResearchCatalogAnswerSchema,
@@ -126,11 +127,12 @@ describe("research v4: one mode builds the provider schema and the zod check", (
 });
 
 describe("automatic revision contract", () => {
-  it.each([false, true])("sends only edits for v19 (synchronizing story: %s), keeping v18 response shapes frozen", sync => {
+  it.each([false, true])("sends only edits for v19 and v20 (synchronizing story: %s), keeping v18 response shapes frozen", sync => {
     const refs = { issueIds: ["R1", "K2"], characterIds: ["C1"], locationIds: ["L1"] };
     const episodeNo = sync ? 1 : 4;
     const wire = autoCreationJsonSchema("revise", episodeNo, null, null, { ...refs, patchEpisodeNo: episodeNo }, true, sync);
     expect(wire.name).toBe("auto_revision_patch");
+    expect(autoCreationJsonSchema("revise", episodeNo, null, null, { ...refs, patchEpisodeNo: episodeNo }, true, sync, AUTO_CREATION_PROMPT_V19)).toEqual(wire);
     const schema = wire.schema as Json;
     expect(jsonShape(schema)).toEqual(zodShape(autoRevisionPatchSchema));
     expect(schema.properties?.episodeNo?.enum).toEqual([episodeNo]);

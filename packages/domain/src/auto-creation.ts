@@ -14,6 +14,7 @@ import {
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_PROMPT_V16,
   autoAllowsEmptyHypotheses,
+  autoUsesRevisionPatch,
   autoUsesScreenwriterControls,
   autoRevisionPatchSchema,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
@@ -613,7 +614,7 @@ function screenwriterNotes(input: AutoCreationFrozenInput, kind: AutoCreationPro
 }
 
 function usesRevisionPatch(input: AutoCreationFrozenInput, context: AutoCreationContext): boolean {
-  return input.promptVersion === AUTO_CREATION_PROMPT_VERSION && (!context.userRevise || context.userRevise.automatic === true);
+  return autoUsesRevisionPatch(input.promptVersion) && (!context.userRevise || context.userRevise.automatic === true);
 }
 
 function syncIssues(input: AutoCreationFrozenInput, review: AutoReviewOutput, brief: AutoUserReviseBrief, episodeNo: number) {
@@ -813,6 +814,7 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
   } else {
     const round = autoStageRound(stageKey)!;
     const findings = deterministicFindings(input, context);
+    const actionableReview = input.promptVersion === AUTO_CREATION_PROMPT_VERSION;
     lines = [
       `审阅轮次：第 ${String(round)} 轮（${executedChecksVersion(input)}）`,
       `提示版本：${executedPromptVersion(input)}`,
@@ -822,10 +824,14 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
       "评价标准（逐项给 assessment 和 internalScore，key 依次为下列英文键）：",
       ...AUTO_REVIEW_DIMENSIONS.map((key) => `- ${key}（${AUTO_REVIEW_DIMENSION_LABELS[key]}）：${AUTO_REVIEW_RUBRIC[key]!}`),
       "issues：只写需要修改的具体问题；target 为 bible、outline 或 episode:集号；severity 为 high（不改就不合格）、medium、low；evidence 逐字摘自 target 的文本。",
+      ...(actionableReview ? [
+        "严重度只表示优先级。只要有明确依据和改法，就算轻微也列入 issues。problem 写明对剧情或拍摄的影响，suggestion 写清在何处改成什么动作、台词或镜头。纯风格偏好、笼统润色只放在 assessment。",
+        "特别核对前后动作和声音的落点、反转所需的可感知线索、镜头衔接时的道具状态。已解决的问题不要重复提出，没有实际缺陷就返回空 issues。",
+      ] : []),
       ...(writesProse ? ["核对 outline.storyProse 是从开端、冲突和转折写到结局的连续故事，而非摘要或条目。检查正文、大纲、各集的关键事件、人物选择和结局一致，并且核心冲突符合已冻结题材。实质不符按 high 报告，正文问题归入 outline，改编偏离归入对应集。"] : []),
       "审阅单集时，若关键结果发生在场外，优先建议用已登记地点和可出场人物，通过动作、道具或消息把结果呈现给观众。",
       data("单集修改可用编号", sceneReferences(context.bible!)),
-      "verdict：没有 high 问题时为 pass，否则为 revise。",
+      actionableReview ? "verdict：有上述具体问题就填 revise，否则填 pass。" : "verdict：没有 high 问题时为 pass，否则为 revise。",
       `schema 固定为 "${AUTO_CREATION_REVIEW_SCHEMA}"；问题编号 R1–R10。`,
       data("程序检查已发现的问题（供参考，不必重复；同类结果已合并计数，完整列表由程序保存）", findingsSummary(findings)),
       data("待审：设定档案 bible", context.bible),
@@ -1303,7 +1309,8 @@ function revisionIssueBlock(review: AutoReviewOutput, episodeNo: number): Array<
       severity: items.some((item) => item.severity === "high") ? "high" : "medium",
       detail: items.length > 1 ? `${items[0]!.detail}（同类共 ${String(items.length)} 条）` : items[0]!.detail,
     })),
-    ...review.issues.filter((item) => item.evidenceVerified && item.target === target && item.severity !== "low")
+    // Before v20 a high issue also brought along any verified medium notes on the same episode.
+    ...review.issues.filter((item) => item.evidenceVerified && item.target === target && (item.requiresRevision ?? item.severity !== "low"))
       .map((item) => ({ ids: [item.id], severity: item.severity, detail: `${item.problem}（原文：${item.evidence}；可调整的审阅建议：${item.suggestion}）` })),
   ];
 }
@@ -1435,15 +1442,59 @@ export function deterministicFindings(input: AutoCreationFrozenInput, context: A
   return findings.map((finding, index) => ({ id: `K${String(index + 1)}`, ...finding }));
 }
 
+// Do not spend a round on IDs, schema names or fields the patch writer cannot change.
+function editableReviewText(target: string, context: AutoCreationContext): string[] {
+  if (target === "bible") {
+    const bible = context.bible!;
+    return textsOf([bible.logline, bible.synopsis, bible.story.obstacles, bible.story.keyChoices,
+      bible.story.causalChain, bible.characters.map(character => character.motivation)]);
+  }
+  if (target === "outline") {
+    const { episodes, resolution, storyProse } = context.outline!;
+    const { characterIds: _characters, locationIds: _locations, ...entry } = episodes[0]!;
+    return textsOf([entry, resolution, storyProse]);
+  }
+  const episode = context.episodes.get(autoStageEpisodeNo(target)!)!.episode;
+  return textsOf([episode.title, episode.handoffFacts, episode.scenes.map(scene => [
+    scene.action, scene.sound, scene.timeOfDay, scene.assetNeeds, scene.shots,
+    scene.dialogue.map(line => [line.line, line.delivery]),
+  ])]);
+}
+
+/** The reviewer assesses narrative impact. Reject unactionable notes before reserving any extra calls. */
+function isActionableSuggestion(issue: AutoReviewIssue, input: AutoCreationFrozenInput, context: AutoCreationContext): boolean {
+  if (input.episodeCount > 1 && !issue.target.startsWith("episode:")) return false;
+  const quote = normalize(issue.evidence);
+  const words = (value: string) => value.replace(/[^\p{L}\p{N}]/gu, "");
+  const problem = words(issue.problem);
+  const suggestion = words(issue.suggestion).replace(/^(?:建议|可以|请|考虑|最好|再|进一步|适当)+/u, "");
+  if (words(quote).length < 2 || problem.length < 2 || suggestion.length < 4
+    || suggestion === problem || suggestion.replace(/^(?:改成|改为|替换为)/u, "") === words(quote)) return false;
+  const optional = /^(?:仅供参考|个人偏好|风格偏好|可改可不改|可选润色|保持原样|保留原稿|酌情处理|(?:暂无|没有|无需|无须|不需要|无)(?:明确|具体|实质性?)?(?:问题|建议|改动|修改|调整))/u;
+  if (optional.test(problem) || optional.test(suggestion)) return false;
+  if (/^(?:让|使|修改|改进|优化|润色|完善|加强|调整|提升|增强)?(?:一下|细节|表达|剧情|台词|节奏|画面|文笔|语言|质感|表现力|即可|更好|更精彩|更自然|更流畅)+$/u.test(suggestion)) return false;
+  return editableReviewText(issue.target, context).some(field => normalize(field).includes(quote));
+}
+
+/** v20 stores the decision once. Replaying a pre-v20 review must never add a paid round. */
+function needsRevision(issue: AutoReviewIssue): boolean {
+  return issue.evidenceVerified && (issue.requiresRevision ?? issue.severity === "high");
+}
+
 function checkReview(input: AutoCreationFrozenInput, review: ReturnType<typeof autoReviewSchema.parse>, context: AutoCreationContext): AutoValidation {
   const keys = review.dimensions.map((item) => item.key);
   if (new Set(keys).size !== keys.length) return { ok: false, code: "duplicate_id" };
   const ids = review.issues.map((item) => item.id);
   if (new Set(ids).size !== ids.length) return { ok: false, code: "duplicate_id" };
-  const issues: AutoReviewIssue[] = review.issues.map((issue) => ({ ...issue, evidenceVerified: evidenceInTarget(issue.target, issue.evidence, context) }));
+  const issues: AutoReviewIssue[] = review.issues.map((issue) => {
+    const evidenceVerified = evidenceInTarget(issue.target, issue.evidence, context);
+    const verified = { ...issue, evidenceVerified };
+    if (input.promptVersion !== AUTO_CREATION_PROMPT_VERSION) return verified;
+    return { ...verified, requiresRevision: evidenceVerified && (issue.severity === "high"
+      || isActionableSuggestion(verified, input, context)) };
+  });
   const deterministic = deterministicFindings(input, context);
-  const passed = deterministic.every((item) => item.severity !== "high")
-    && issues.every((item) => !(item.evidenceVerified && item.severity === "high"));
+  const passed = deterministic.every((item) => item.severity !== "high") && !issues.some(needsRevision);
   const reviewed: Record<string, string> = {};
   for (const [episodeNo, value] of context.episodes) reviewed[`episode:${String(episodeNo)}`] = canonicalInputHash(value.episode);
   const output: AutoReviewOutput = {
@@ -1764,26 +1815,24 @@ export function automaticStoryRevision(input: AutoCreationFrozenInput, review: A
     findingIds: issues.map((item) => item.id), instruction: "" };
 }
 
-/** Episodes a review asks to rewrite next round: blocking findings and verified high issues, episode order. */
+/** Prefer serious issues when the per-round cap binds, then dispatch in episode order for continuity. */
 export function revisionTargets(review: AutoReviewOutput, episodeCount: number): number[] {
-  const blocking = new Set<number>();
-  for (const item of review.deterministic) {
-    const episodeNo = /^episode:(\d)$/.exec(item.target)?.[1];
-    if (item.severity === "high" && episodeNo) blocking.add(Number(episodeNo));
+  const priorities = new Map<number, number>();
+  for (const item of openIssues(review)) {
+    const episodeNo = Number(/^episode:(\d)$/.exec(item.target)?.[1]);
+    if (!episodeNo || episodeNo > episodeCount) continue;
+    const priority = item.severity === "high" ? 3 : item.severity === "medium" ? 2 : 1;
+    priorities.set(episodeNo, Math.max(priority, priorities.get(episodeNo) ?? 0));
   }
-  for (const item of review.issues) {
-    const episodeNo = /^episode:(\d)$/.exec(item.target)?.[1];
-    if (item.evidenceVerified && item.severity === "high" && episodeNo) blocking.add(Number(episodeNo));
-  }
-  return [...blocking].filter((episodeNo) => episodeNo >= 1 && episodeNo <= episodeCount).sort((a, b) => a - b)
-    .slice(0, autoCreationRevisionsPerRound(episodeCount));
+  return [...priorities].sort(([a, x], [b, y]) => y - x || a - b)
+    .slice(0, autoCreationRevisionsPerRound(episodeCount)).map(([episodeNo]) => episodeNo).sort((a, b) => a - b);
 }
 
 /** Open, blocking problems of a review: what keeps a run at "needs work". */
 export function openIssues(review: AutoReviewOutput): Array<{ id: string; target: string; severity: string; detail: string }> {
   return [
     ...review.deterministic.filter((item) => item.severity === "high").map((item) => ({ id: item.id, target: item.target, severity: item.severity, detail: item.detail })),
-    ...review.issues.filter((item) => item.evidenceVerified && item.severity === "high")
+    ...review.issues.filter(needsRevision)
       .map((item) => ({ id: item.id, target: item.target, severity: item.severity, detail: `${item.problem}（原文：${item.evidence}）` })),
   ];
 }
