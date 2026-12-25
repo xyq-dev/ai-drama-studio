@@ -11,6 +11,8 @@ import {
   AUTO_RESEARCH_STRUCTURE_SERVER_KEYS,
   autoAssembleLimitedResearch,
   autoCreationJsonSchema,
+  autoRevisionPatchSchema,
+  AUTO_CREATION_PROMPT_V18,
   autoResearchAnswerSchema,
   autoResearchAnswerSchemaFor,
   autoResearchCatalogAnswerSchema,
@@ -120,6 +122,25 @@ describe("research v4: one mode builds the provider schema and the zod check", (
     expect(autoResearchAnswerSchemaFor("sourced")).toBe(autoResearchAnswerSchema);
     expect(autoResearchCatalogAnswerSchemaFor("limited")).toBe(autoResearchLimitedCatalogAnswerSchema);
     expect(autoResearchCatalogAnswerSchemaFor("sourced")).toBe(autoResearchCatalogAnswerSchema);
+  });
+});
+
+describe("automatic revision contract", () => {
+  it.each([false, true])("sends only edits for v19 (synchronizing story: %s), keeping v18 response shapes frozen", sync => {
+    const refs = { issueIds: ["R1", "K2"], characterIds: ["C1"], locationIds: ["L1"] };
+    const episodeNo = sync ? 1 : 4;
+    const wire = autoCreationJsonSchema("revise", episodeNo, null, null, { ...refs, patchEpisodeNo: episodeNo }, true, sync);
+    expect(wire.name).toBe("auto_revision_patch");
+    const schema = wire.schema as Json;
+    expect(jsonShape(schema)).toEqual(zodShape(autoRevisionPatchSchema));
+    expect(schema.properties?.episodeNo?.enum).toEqual([episodeNo]);
+    expect(schema.properties?.changes?.items?.properties?.issueId?.enum).toEqual(refs.issueIds);
+    expect(schema.required).toEqual(["episodeNo", "edits", "changes"]);
+    const old = autoCreationJsonSchema("revise", episodeNo, null, null, refs, true, sync, AUTO_CREATION_PROMPT_V18);
+    expect(old.name).toBe(sync ? "auto_user_revision" : "auto_revision");
+    expect(old.schema.required).toContain("scenes");
+    expect(old.schema.required).not.toContain("edits");
+    if (sync) expect(JSON.stringify(old.schema)).toContain("motivations");
   });
 });
 

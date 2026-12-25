@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   AUTO_CREATION_CHECKS_VERSION,
   AUTO_CREATION_LEGACY_PROMPT_VERSION,
+  AUTO_CREATION_PROMPT_V18,
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   AUTO_VIEWING_DURATION_REASONS,
@@ -12,6 +13,7 @@ import {
   autoCreationConstraintsSchema,
   autoBibleSchema,
   autoErrorParts,
+  autoRevisionPatchSchema,
   autoRevisionSchema,
   type AutoCreationConstraints,
   type AutoCreationFrozenInput,
@@ -96,6 +98,7 @@ describe("FF API automatic creation", () => {
   const providerKey = "ff-api" as const;
   const model = "vendor/writer-v1";
   const binding = { apiKey: "synthetic-ff-secret", models: [model], url: "https://api.playhubs.cn/v1/chat/completions" };
+  const ffReply = (value: unknown, finish = "stop") => ({ status: 200, body: { ...chatCompletionsAnswer(value, finish), model } });
 
   it("sends every stage to the frozen FF model without storing the key in the run", async () => {
     const featureCredential = vi.fn(async () => binding);
@@ -130,6 +133,15 @@ describe("FF API automatic creation", () => {
     expect(seen[4]!.user).toContain("公平线索");
     expect(seen[5]!.user).toContain("开场前3秒");
     expect(seen[6]!.user).toContain("自动一致性修订");
+    expect(seen[6]!.system).toContain("auto_revision_patch");
+    expect(seen[6]!.system).toContain('"story.2"');
+    expect(seen[6]!.system).not.toContain('"story.9"');
+    const example = seen[6]!.system.split("EXAMPLE JSON OUTPUT:\n")[1]!;
+    const echoed: unknown = JSON.parse(example);
+    expect(echoed).toMatchObject({ episodeNo: 1, changes: [{ issueId: "R1" }] });
+    expect(autoRevisionPatchSchema.safeParse(echoed).success).toBe(false);
+    expect(seen[6]!.system).not.toContain('"storyProse"');
+    expect(seen[6]!.user).toContain("ads.auto-creation.patch.v1");
     expect(seen[6]!.user).toContain("补充赵强的压力来源");
     expect(seen[6]!.user).not.toContain("跨字段拼接");
     expect(seen[7]!.user).toContain("争房产或拖延签字");
@@ -141,6 +153,80 @@ describe("FF API automatic creation", () => {
     expect(stage("revise:1:episode:1")).toMatchObject({ upstreamChanged: false, output: { changes: [
       { issueId: "R1" }, { issueId: "R3" },
     ] } });
+    const draft = fixtureAutoEpisode(1);
+    expect(stage("episode:1").output).toEqual(draft);
+    const { changes: _changes, ...merged } = autoRevisionSchema(1).parse(stage("revise:1:episode:1").output);
+    expect(merged.scenes[0]!.action).not.toBe(draft.scenes[0]!.action);
+    expect(merged.scenes.slice(1)).toEqual(draft.scenes.slice(1));
+    const revisedOutline = stage("outline").output as AutoOutline;
+    expect(revisedOutline.storyProse![1]).toContain("争房产或拖延签字");
+    expect(revisedOutline.storyProse![0]).toBe(fixtureAutoStoryProse(false)[0]);
+    expect(autoFixtureBlock(seen[7]!.user, "待审：分集大纲 outline")).toEqual(revisedOutline);
+    expect(autoFixtureBlock(seen[7]!.user, "待审：设定档案 bible")).toEqual(stage("bible").output);
+    expect(autoFixtureBlock(seen[7]!.user, "待审：episode:1")).toEqual(merged);
+  });
+
+  it.each(["length", "invented character"])("discards the entire FF edit on %s, keeps the draft and waits for explicit resume", async reason => {
+    const { engine, run, store, seen, view } = await setup({
+      providerKey, model, featureCredential: async () => binding, callBudget: 12,
+      constraints: { genre: "悬疑", subgenre: "心理悬疑" }, plan: { review: { bibleIssueRounds: [1] } },
+      override(stage, attempt) {
+        if (stage !== "revise:1:episode:1" || attempt !== 1) return;
+        // Even a parseable patch must never be committed if FF explicitly reports a truncated answer.
+        return ffReply({ episodeNo: 1, edits: [
+          { target: "scene.1.action", text: "禁止落库的局部编辑。" },
+          { target: "outline.obstacle", text: "禁止落库的设定。" },
+          { target: reason === "length" ? "bible.character.C2.motivation" : "bible.character.C8.motivation", text: "怕被开除。" },
+        ], changes: [{ issueId: "R3", change: "调整动机。" }] }, reason === "length" ? "length" : "stop");
+      },
+    });
+    await engine.drive(run.id);
+    await engine.maintain();
+    await engine.drive(run.id);
+    const stopped = await view();
+    expect(stopped).toMatchObject({ state: "partial", callsUsed: 7, callCap: 12,
+      currentEpisodes: { "episode:1": "episode:1" } });
+    if (reason === "length") expect(stopped.errorCode).toBe("truncated");
+    expect(seen).toHaveLength(7);
+    expect(stopped.stages.find(s => s.stageKey === "revise:1:episode:1")).toMatchObject({ state: "rejected", output: null });
+    expect(stopped.stages.find(s => s.stageKey === "episode:1")!.output).toEqual(fixtureAutoEpisode(1));
+    expect(stopped.stages.find(s => s.stageKey === "bible")!.output).toEqual(fixtureAutoBible());
+    expect(stopped.stages.find(s => s.stageKey === "outline")!.output).toMatchObject({ storyProse: fixtureAutoStoryProse(false) });
+    expect(JSON.stringify(await store.getRunById(WS, run.id))).not.toContain("禁止落库");
+
+    const resume = await store.prepareResume(WS, P1, run.id, { resumeKey: "retry-once", requestHash: hashAutoResume(run.id, []),
+      confirmedCallIds: [], maxActiveRuns: 1, providerReady: true, blocked: false }, new Date(START).toISOString());
+    expect(resume.kind).toBe("ok");
+    await engine.drive(run.id);
+    expect(seen.slice(7).map(s => s.stage)).toEqual(["revise:1:episode:1", "review:2"]);
+    expect(seen[7]).toEqual(seen[6]);
+    expect(await view()).toMatchObject({ state: "completed", quality: "passed", callsUsed: 9, revisionRoundsUsed: 1 });
+  });
+
+  it("merges the second FF edit into the latest draft and preserves both earlier versions", async () => {
+    const { engine, run, seen, view } = await setup({
+      providerKey, model, featureCredential: async () => binding, callBudget: 12,
+      plan: { review: { highIssueRounds: [1, 2] } },
+      override(stage) {
+        if (stage !== "revise:2:episode:1") return;
+        return ffReply({ episodeNo: 1, edits: [{ target: "scene.1.dialogue.2.line", text: "麻烦写上时间，系统漏单了。" }],
+          changes: [{ issueId: "R1", change: "说明请顾客签名的理由。" }] });
+      },
+    });
+    await engine.drive(run.id);
+    const result = await view();
+    expect(result).toMatchObject({ state: "completed", quality: "passed", callsUsed: 10, revisionRoundsUsed: 2 });
+    const output = (key: string) => result.stages.find(s => s.stageKey === key)!.output;
+    const original = fixtureAutoEpisode(1);
+    expect(output("episode:1")).toEqual(original);
+    const { changes: _firstChanges, ...first } = autoRevisionSchema(1).parse(output("revise:1:episode:1"));
+    expect(first.scenes[0]!.action).not.toBe(original.scenes[0]!.action);
+    expect(first.scenes[0]!.dialogue).toEqual(original.scenes[0]!.dialogue);
+    expect(autoFixtureBlock(seen[8]!.user, "当前剧本")).toEqual(first);
+    const expected = structuredClone(first);
+    expected.scenes[0]!.dialogue[1]!.line = "麻烦写上时间，系统漏单了。";
+    expect(output("revise:2:episode:1")).toMatchObject(expected);
+    expect(autoFixtureBlock(seen[9]!.user, "待审：episode:1")).toEqual(expected);
   });
 
   it.each([
@@ -166,8 +252,9 @@ describe("FF API automatic creation", () => {
     expect(seen[7]!.stage).toBe("review:2");
   });
 
-  it("rejects an invented character without altering the last good episode, bible or outline", async () => {
-    const { engine, run, view } = await setup({ plan: { review: { bibleIssueRounds: [1] } }, override(stage) {
+  it("keeps the frozen v18 full revision protocol and rejects an invented character without modifying the draft", async () => {
+    const { engine, run, view, seen } = await setup({ versions: { promptVersion: AUTO_CREATION_PROMPT_V18, checksVersion: AUTO_CREATION_CHECKS_VERSION },
+      plan: { review: { bibleIssueRounds: [1] } }, override(stage) {
       if (stage !== "revise:1:episode:1") return;
       const outline = fixtureAutoOutline(1);
       outline.storyProse = fixtureAutoStoryProse(false).map(line => "发生了新的矛盾。" + line);
@@ -176,6 +263,8 @@ describe("FF API automatic creation", () => {
     } });
     await engine.drive(run.id);
     const result = await view();
+    expect(seen[6]!.user).toContain("自动一致性修订");
+    expect(seen[6]!.user).not.toContain("ads.auto-creation.patch.v1");
     expect(result).toMatchObject({ state: "partial", callsUsed: 7, currentEpisodes: { "episode:1": "episode:1" } });
     expect(result.stages.find(s => s.stageKey === "revise:1:episode:1")!.errorCode).toContain("bibleSync.motivations");
     expect(result.stages.find(s => s.stageKey === "bible")!.output).toEqual(fixtureAutoBible());
@@ -1624,6 +1713,7 @@ describe("automatic creation engine", () => {
     expect(seen.slice(before).map((item) => item.stage)).toEqual(["revise:1:episode:1", "review:2"]);
     const revisePrompt = seen.find((item) => item.stage === "revise:1:episode:1")!;
     expect(revisePrompt.user).toContain("ads.auto-creation.user-revise.v1");
+    expect(revisePrompt.user).not.toContain("ads.auto-creation.patch.v1");
     expect(revisePrompt.user).not.toContain("故事正文（已冻结）");
     expect(revisePrompt.user).toContain("当前故事正文（可按意见修改动机与相应描写）");
     const outline = result.stages.find((stage) => stage.stageKey === "outline")!.output as AutoOutline;
