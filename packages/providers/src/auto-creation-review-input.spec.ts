@@ -4,6 +4,7 @@ import {
   AUTO_CREATION_LEGACY_PROMPT_VERSION,
   AUTO_CREATION_PROMPT_MAX_CHARS,
   AUTO_CREATION_PROMPT_V18,
+  AUTO_CREATION_PROMPT_V20,
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_REVIEW_SCHEMA,
   AUTO_REVIEW_DIMENSIONS,
@@ -52,14 +53,17 @@ function providers(): Record<TitleWritingProviderKey, WritingProviderConfig> {
   return titleWritingProviderConfigs({ ANTHROPIC_API_KEY: "sk-ant-api03-test-secret-0123456789", TITLE_WRITING_ANTHROPIC_MODELS: "m-1" });
 }
 
-async function setup(options: { episodeCount: number; plan?: AutoFixturePlan; constraints?: Partial<AutoCreationConstraints> }) {
+async function setup(options: { episodeCount: number; plan?: AutoFixturePlan; constraints?: Partial<AutoCreationConstraints>;
+  frozenV20?: boolean; callBudget?: number }) {
   const store = new InMemoryAutoCreationStore();
   store.addProject(WS, P1, options.episodeCount);
   const clock = () => new Date(START);
   const run = newAutoRun({
     workspaceId: WS, projectId: P1, actorId: "server-owner", idempotencyKey: "key-1", idea: "",
     constraints: autoCreationConstraintsSchema.parse(options.constraints ?? {}), materials: [], referenceUrls: [], researchFetch: false,
-    episodeCount: options.episodeCount, episodeSeconds: 60, revisionRounds: 2, callBudget: autoCreationHardCap(options.episodeCount, 2),
+    episodeCount: options.episodeCount, episodeSeconds: 60, revisionRounds: 2,
+    callBudget: options.callBudget ?? autoCreationHardCap(options.episodeCount, 2, options.frozenV20 ? AUTO_CREATION_PROMPT_V20 : undefined),
+    ...(options.frozenV20 && { versions: { promptVersion: AUTO_CREATION_PROMPT_V20, checksVersion: "ads.auto-creation.checks.v22" } }),
     providerKey: "anthropic", model: "m-1",
     authorization: { mode: "auto", proof: "site_session", initiatedBy: "server-owner", executor: "auto-creation-engine" }, now: clock(),
   });
@@ -164,8 +168,18 @@ function longestReview(context: AutoCreationContext, frozen: AutoCreationFrozenI
 }
 
 describe("review input of a six-episode run with many repeated check results", () => {
-  it("short valid episodes with hundreds of check results still reach their one review; no extra call, no stop", async () => {
+  it("v21 refuses an oversized internal budget and cannot begin a two-call edit with one call left", async () => {
+    await expect(setup({ episodeCount: 6, callBudget: 13 })).rejects.toThrow(RangeError);
     const { run, engine, seen, view } = await setup({ episodeCount: 6, plan: { crowdedCast: true } });
+    await engine.drive(run.id);
+    expect(seen).toHaveLength(11);
+    expect(seen.at(-1)?.stage).toBe("review:1");
+    expect(await view()).toMatchObject({ state: "completed", quality: "needs_work", errorCode: "revision_budget_exhausted",
+      revisionRoundsUsed: 0, callsUsed: 11, callCap: 12, budget: { callBudget: 12, hardCap: 12 } });
+  });
+
+  it("a frozen v20 run with hundreds of check results can still complete both budgeted rounds", async () => {
+    const { run, engine, seen, view } = await setup({ episodeCount: 6, plan: { crowdedCast: true }, frozenV20: true });
     await engine.drive(run.id);
     const result = await view();
     const firstReview = result.stages.find((stage) => stage.stageKey === "review:1")!;
@@ -189,11 +203,11 @@ describe("review input of a six-episode run with many repeated check results", (
       "revise:2:episode:1", "revise:2:episode:2", "revise:2:episode:3", "review:3",
     ]);
     expect(result).toMatchObject({ state: "completed", quality: "needs_work", errorCode: "revision_rounds_exhausted", storySave: "saved" });
-    expect(result.callsUsed).toBe(19);
+    expect(result).toMatchObject({ callsUsed: 19, callCap: 21, budget: { callBudget: 21, hardCap: 21 } });
   });
 
   it("the review prompt names every kind of result with its count and where it was found", async () => {
-    const { run, engine, seen } = await setup({ episodeCount: 6, plan: { crowdedCast: true } });
+    const { run, engine, seen } = await setup({ episodeCount: 6, plan: { crowdedCast: true }, frozenV20: true });
     await engine.drive(run.id);
     const review = seen.find((item) => item.stage === "review:1")!;
     expect(promptChars(review)).toBeLessThan(30_000);

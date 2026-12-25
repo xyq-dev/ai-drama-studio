@@ -67,17 +67,24 @@ export const AUTO_CREATION_PROMPT_V18 = "ads.auto-creation.prompt.v18" as const;
 /** v19: only automatic revisions return targeted edits. Stored outputs stay complete. */
 export const AUTO_CREATION_PROMPT_V19 = "ads.auto-creation.prompt.v19" as const;
 /** v20: actionable, quoted review feedback can trigger an automatic patch regardless of severity. */
-export const AUTO_CREATION_PROMPT_VERSION = "ads.auto-creation.prompt.v20" as const;
+export const AUTO_CREATION_PROMPT_V20 = "ads.auto-creation.prompt.v20" as const;
+/** v21: synchronize the single-episode story on every automatic patch and recheck the full package. */
+export const AUTO_CREATION_PROMPT_VERSION = "ads.auto-creation.prompt.v21" as const;
 /** Every prompt version a stored run may carry. Pre-v15 runs retain the v14 output contract when resumed. */
 export type AutoCreationPromptVersion = "ads.auto-creation.prompt.v1" | "ads.auto-creation.prompt.v2" | "ads.auto-creation.prompt.v3"
   | "ads.auto-creation.prompt.v4" | "ads.auto-creation.prompt.v5" | "ads.auto-creation.prompt.v6" | "ads.auto-creation.prompt.v7"
   | "ads.auto-creation.prompt.v8" | "ads.auto-creation.prompt.v9" | "ads.auto-creation.prompt.v10" | "ads.auto-creation.prompt.v11"
   | "ads.auto-creation.prompt.v12" | "ads.auto-creation.prompt.v13"
   | typeof AUTO_CREATION_LEGACY_PROMPT_VERSION | typeof AUTO_CREATION_PROMPT_V15 | typeof AUTO_CREATION_PROMPT_V16
-  | typeof AUTO_CREATION_PROMPT_V17 | typeof AUTO_CREATION_PROMPT_V18 | typeof AUTO_CREATION_PROMPT_V19 | typeof AUTO_CREATION_PROMPT_VERSION;
+  | typeof AUTO_CREATION_PROMPT_V17 | typeof AUTO_CREATION_PROMPT_V18 | typeof AUTO_CREATION_PROMPT_V19
+  | typeof AUTO_CREATION_PROMPT_V20 | typeof AUTO_CREATION_PROMPT_VERSION;
+
+export function autoUsesActionableReview(version: AutoCreationPromptVersion): boolean {
+  return version === AUTO_CREATION_PROMPT_V20 || version === AUTO_CREATION_PROMPT_VERSION;
+}
 
 export function autoUsesRevisionPatch(version: AutoCreationPromptVersion): boolean {
-  return version === AUTO_CREATION_PROMPT_V19 || version === AUTO_CREATION_PROMPT_VERSION;
+  return version === AUTO_CREATION_PROMPT_V19 || autoUsesActionableReview(version);
 }
 
 export function autoUsesScreenwriterControls(version: AutoCreationPromptVersion): boolean {
@@ -161,14 +168,15 @@ export const AUTO_CREATION_CHECKS_V17 = "ads.auto-creation.checks.v17" as const;
 export const AUTO_CREATION_CHECKS_V20 = "ads.auto-creation.checks.v20" as const;
 export const AUTO_CREATION_CHECKS_V21 = "ads.auto-creation.checks.v21" as const;
 export const AUTO_CREATION_CHECKS_V22 = "ads.auto-creation.checks.v22" as const;
-export const AUTO_CREATION_CHECKS_VERSION = AUTO_CREATION_CHECKS_V22;
+/** v23: scene speech, shot timing and continuity checks run locally at every review. */
+export const AUTO_CREATION_CHECKS_VERSION = "ads.auto-creation.checks.v23" as const;
 /** Every checks version a stored run or review may carry. */
 export type AutoCreationChecksVersion = "ads.auto-creation.checks.v1" | "ads.auto-creation.checks.v2" | "ads.auto-creation.checks.v3"
   | "ads.auto-creation.checks.v4" | "ads.auto-creation.checks.v5" | "ads.auto-creation.checks.v6" | "ads.auto-creation.checks.v7"
   | "ads.auto-creation.checks.v8" | "ads.auto-creation.checks.v9" | "ads.auto-creation.checks.v10" | "ads.auto-creation.checks.v11"
   | "ads.auto-creation.checks.v12" | "ads.auto-creation.checks.v13" | "ads.auto-creation.checks.v14" | "ads.auto-creation.checks.v15"
   | "ads.auto-creation.checks.v16" | typeof AUTO_CREATION_CHECKS_V17 | "ads.auto-creation.checks.v18" | "ads.auto-creation.checks.v19"
-  | typeof AUTO_CREATION_CHECKS_V20 | typeof AUTO_CREATION_CHECKS_V21 | typeof AUTO_CREATION_CHECKS_V22;
+  | typeof AUTO_CREATION_CHECKS_V20 | typeof AUTO_CREATION_CHECKS_V21 | typeof AUTO_CREATION_CHECKS_V22 | typeof AUTO_CREATION_CHECKS_VERSION;
 /**
  * v4: the answer contract follows the run's saved research mode. limited: the model writes hypotheses, the audience as
  * text, content structures and opportunities only; the server assembles the rest (no facts, no observations, the
@@ -211,7 +219,9 @@ export const AUTO_CREATION_PACKAGE_SCHEMA = "ads.auto-creation.package.v1" as co
 export const AUTO_CREATION_MAX_REVISION_ROUNDS = 2;
 /** Episodes one revision round may rewrite. More flagged episodes stay as open issues of the run. */
 export const AUTO_CREATION_MAX_REVISIONS_PER_ROUND = 3;
-/** Resends a person may confirm (rejected or uncertain stages) on top of the worst-case plan. Never automatic. */
+/** New automatic short-drama tasks share this ceiling across all episodes, revisions, reviews and confirmed resends. */
+export const AUTO_CREATION_MAX_CALLS_PER_RUN = 12;
+/** Room for confirmed resends (rejected or uncertain stages), subject to the run ceiling. Never automatic. */
 export const AUTO_CREATION_RESEND_ALLOWANCE = 2;
 /** The largest prompt sent: a stage whose prompt would be longer stops before any reservation. */
 export const AUTO_CREATION_PROMPT_MAX_CHARS = 40_000;
@@ -232,14 +242,16 @@ export function autoCreationRevisionsPerRound(episodeCount: number): number {
   return Math.min(episodeCount, AUTO_CREATION_MAX_REVISIONS_PER_ROUND);
 }
 
-/** The normal calls plus every allowed revision round (each rewrites at most its per-round episodes and reviews again). */
+/** Demand for the entire plan before the budget is applied. Long plans may have to stop after a review. */
 export function autoCreationWorstCalls(episodeCount: number, revisionRounds: number): number {
   return autoCreationNormalCalls(episodeCount) + revisionRounds * (autoCreationRevisionsPerRound(episodeCount) + 1);
 }
 
-/** The hard per-run cap: the worst case plus the resends a person may confirm. No call is ever reserved past it. */
-export function autoCreationHardCap(episodeCount: number, revisionRounds: number): number {
-  return autoCreationWorstCalls(episodeCount, revisionRounds) + AUTO_CREATION_RESEND_ALLOWANCE;
+/** Retain the original default when reconstructing pre-v21 requests for idempotent replay. */
+export function autoCreationHardCap(episodeCount: number, revisionRounds: number,
+  version: AutoCreationPromptVersion = AUTO_CREATION_PROMPT_VERSION): number {
+  const planned = autoCreationWorstCalls(episodeCount, revisionRounds) + AUTO_CREATION_RESEND_ALLOWANCE;
+  return version === AUTO_CREATION_PROMPT_VERSION ? Math.min(planned, AUTO_CREATION_MAX_CALLS_PER_RUN) : planned;
 }
 
 export const AUTO_CREATION_STAGE_KEY = /^(sources|research|directions|bible|outline|episode:[1-6]|review:[1-3]|revise:[1-2]:episode:[1-6])$/;
@@ -1308,17 +1320,18 @@ export function readAutoStageRecovery(stageKey: string, state: AutoCreationStage
     const { rationaleRemoved, hypothesisRemoved } = value as Record<string, unknown>;
     if (!Object.hasOwn(value, "rationaleRemoved") || typeof rationaleRemoved !== "boolean") return null;
     const version = output.serverRecord.executedWith.checksVersion;
+    const supportsAgeRemoval = version === AUTO_CREATION_CHECKS_V22 || version === AUTO_CREATION_CHECKS_VERSION;
     const canHaveRemovedHypothesis = Array.isArray(output.hypotheses) && output.hypotheses.length < 8;
     if (kind === "research_age_removed") {
       const lists = [output.audience?.viewingNeeds, output.audience?.emotionalAppeals];
-      return version === AUTO_CREATION_CHECKS_V22 && Object.keys(value).length === 3
+      return supportsAgeRemoval && Object.keys(value).length === 3
         && Object.hasOwn(value, "hypothesisRemoved") && typeof hypothesisRemoved === "boolean"
         && (!hypothesisRemoved || canHaveRemovedHypothesis)
         && lists.every((list) => Array.isArray(list) && list.length > 0 && list.length <= 5) && lists.some((list) => list.length < 5)
         ? { kind, rationaleRemoved, hypothesisRemoved } : null;
     }
     return Object.keys(value).length === 2 && canHaveRemovedHypothesis
-      && (version === AUTO_CREATION_CHECKS_V21 || version === AUTO_CREATION_CHECKS_V22) ? { kind, rationaleRemoved } : null;
+      && (version === AUTO_CREATION_CHECKS_V21 || supportsAgeRemoval) ? { kind, rationaleRemoved } : null;
   }
   const episodeNo = autoStageEpisodeNo(stageKey);
   if (kind !== "asset_needs_compacted" || Object.keys(value).length !== 2 || !Object.hasOwn(value, "sceneNos")

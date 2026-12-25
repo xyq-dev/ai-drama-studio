@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   AUTO_CREATION_CHECKS_VERSION,
+  autoUsesActionableReview,
   BAILIAN_AI_SDK_ADAPTER,
   BAILIAN_WRITING_PROVIDER_KEY,
   FF_API_WRITING_ADAPTER,
@@ -172,10 +173,15 @@ export function newAutoRun(options: {
    */
   versions?: Pick<AutoCreationFrozenInput, "promptVersion" | "checksVersion">;
 }): AutoRunRecord {
+  const promptVersion = options.versions?.promptVersion ?? AUTO_CREATION_PROMPT_VERSION;
+  if (!Number.isSafeInteger(options.callBudget) || options.callBudget < autoCreationNormalCalls(options.episodeCount)
+    || options.callBudget > autoCreationHardCap(options.episodeCount, options.revisionRounds, promptVersion)) {
+    throw new RangeError("Invalid auto-creation call budget");
+  }
   const storyboardSource = options.storyboardSource === "upload" ? "upload" as const : "model" as const;
   const input: AutoCreationFrozenInput = {
     schema: AUTO_CREATION_INPUT_SCHEMA,
-    promptVersion: options.versions?.promptVersion ?? AUTO_CREATION_PROMPT_VERSION,
+    promptVersion,
     selectionRules: AUTO_CREATION_SELECTION_RULES,
     checksVersion: options.versions?.checksVersion ?? AUTO_CREATION_CHECKS_VERSION,
     idea: options.idea,
@@ -309,7 +315,7 @@ export function autoRunView(bundle: AutoRunBundle, options: { researchFetch?: bo
     budget: {
       normalCalls: autoCreationNormalCalls(input.episodeCount),
       worstCalls: autoCreationWorstCalls(input.episodeCount, input.revisionRounds),
-      hardCap: autoCreationHardCap(input.episodeCount, input.revisionRounds),
+      hardCap: autoCreationHardCap(input.episodeCount, input.revisionRounds, input.promptVersion),
       callBudget: input.callBudget,
       revisionRounds: input.revisionRounds,
       revisionsPerRound: autoCreationRevisionsPerRound(input.episodeCount),
@@ -619,7 +625,7 @@ export class AutoCreationEngine {
     let errorCode: string | null = null;
     // Automatic rounds precede the first save attempt. After either a save or a human draft conflict,
     // result-page edits authorize only their quoted round. Keep the frozen pre-v20 continuation policy.
-    const reviewedManualEdit = run.input.promptVersion === AUTO_CREATION_PROMPT_VERSION && run.storySave !== "pending";
+    const reviewedManualEdit = autoUsesActionableReview(run.input.promptVersion) && run.storySave !== "pending";
     if (!review.passed && !reviewedManualEdit) {
       const story = automaticStoryRevision(run.input, review);
       const targets = story?.episodeTargets ?? revisionTargets(review, run.input.episodeCount);

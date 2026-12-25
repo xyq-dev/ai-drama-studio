@@ -829,8 +829,45 @@ describe("automatic creation API", () => {
     expect(seen.slice(before)).toHaveLength(2);
   });
 
-  it("quotes and revises only the displayed fourth episode and binds retries to it", async () => {
-    const { service, settle, run, seen } = setup({ plan: { episodeCount: 6, targetEpisodeSeconds: 60 } });
+  it("enforces a 12-call limit across all six episodes, including manual revision and review", async () => {
+    const { service, settle, run, seen, store } = setup({ plan: { episodeCount: 6, targetEpisodeSeconds: 60 } });
+    const key = CONTEXT("v21-budget");
+    expect(errorCode((await service.start(P1, { callBudget: 13 }, TOKEN, key)).body)).toBe("AUTO_CREATION_BUDGET_TOO_HIGH");
+    expect(store.runs).toHaveLength(0);
+    const started = await service.start(P1, {}, TOKEN, key);
+    const runId = (started.body as { run: AutoCreationRunView }).run.runId;
+    await settle();
+    expect(await run(runId)).toMatchObject({ callCap: 12, callsUsed: 11, budget: { callBudget: 12, hardCap: 12 } });
+    expect((await service.start(P1, {}, TOKEN, key)).status).toBe(200);
+    expect(errorCode((await service.start(P1, { callBudget: 13 }, TOKEN, key)).body)).toBe("IDEMPOTENCY_KEY_REUSED");
+    const edit = { episodeNumber: 4, instruction: "把车票提前露出", confirm: true };
+    expect(errorCode((await service.userRevise(P1, runId, edit, TOKEN, CONTEXT("over-budget"))).body)).toBe("AUTO_CREATION_BUDGET_EXHAUSTED");
+    await settle();
+    expect(seen).toHaveLength(11);
+  });
+
+  it("replays an omitted six-episode v20 budget at its original 21 calls without creating another run", async () => {
+    const { service, settle, run, seen, store } = setup({ plan: { episodeCount: 6, targetEpisodeSeconds: 60 } });
+    const key = CONTEXT("v20-receipt");
+    await service.start(P1, {}, TOKEN, key);
+    await settle();
+    const stored = store.runs[0]!;
+    stored.input = { ...stored.input, promptVersion: "ads.auto-creation.prompt.v20", callBudget: 21 };
+    stored.callCap = 21;
+    stored.inputHash = hashAutoCreationInput(stored.projectId, stored.input);
+    const before = snapshot(store, stored.id);
+    expect((await service.start(P1, {}, TOKEN, key)).status).toBe(200);
+    expect((await service.start(P1, { callBudget: 21 }, TOKEN, key)).status).toBe(200);
+    expect(errorCode((await service.start(P1, { callBudget: 12 }, TOKEN, key)).body)).toBe("IDEMPOTENCY_KEY_REUSED");
+    await settle();
+    expect(await run(stored.id)).toMatchObject({ callCap: 21, budget: { hardCap: 21, callBudget: 21 } });
+    expect(snapshot(store, stored.id)).toEqual(before);
+    expect(store.runs).toHaveLength(1);
+    expect(seen).toHaveLength(11);
+  });
+
+  it("quotes and revises only the displayed fourth episode and binds retries to it within twelve calls", async () => {
+    const { service, settle, run, seen } = setup({ plan: { episodeCount: 5, targetEpisodeSeconds: 60 } });
     const started = await service.start(P1, { revisionRounds: 2 }, TOKEN, CONTEXT("scope-start"));
     const runId = (started.body as { run: AutoCreationRunView }).run.runId;
     await settle();
@@ -845,7 +882,7 @@ describe("automatic creation API", () => {
     const confirm = (episodeNumber: number) => service.userRevise(P1, runId, { ...edit, episodeNumber, confirm: true }, TOKEN, CONTEXT("scope-confirm"));
     expect((await confirm(4)).status).toBe(200);
     await settle();
-    expect((await run(runId)).state).toBe("completed");
+    expect(await run(runId)).toMatchObject({ state: "completed", callsUsed: 12, callCap: 12 });
     expect((await confirm(4)).status).toBe(200);
     expect(errorCode((await confirm(5)).body)).toBe("IDEMPOTENCY_KEY_REUSED");
     await settle();

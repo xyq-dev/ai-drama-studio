@@ -5,6 +5,7 @@ import {
   AUTO_CREATION_OUTLINE_SCHEMA,
   AUTO_CREATION_PROMPT_V18,
   AUTO_CREATION_PROMPT_V19,
+  AUTO_CREATION_PROMPT_V20,
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   AUTO_CREATION_RESEARCH_SCHEMA,
@@ -648,7 +649,7 @@ const FIXTURE_DURATION_BOUNDARY_WHY: Readonly<Record<NonNullable<AutoFixturePlan
 export function autoFixtureAnswer(user: string, plan: AutoFixturePlan = {}): unknown {
   const stage = autoFixtureStageOf(user);
   const count = autoFixtureEpisodeCount(user);
-  const current = [AUTO_CREATION_PROMPT_V19, AUTO_CREATION_PROMPT_VERSION].some(version => user.includes(`提示版本：${version}\n`));
+  const current = [AUTO_CREATION_PROMPT_V19, AUTO_CREATION_PROMPT_V20, AUTO_CREATION_PROMPT_VERSION].some(version => user.includes(`提示版本：${version}\n`));
   const xianxia = (current || user.includes(`提示版本：${AUTO_CREATION_PROMPT_V18}\n`)) && user.includes("\n- 题材：玄幻修仙\n");
   if (stage === "research") {
     const research = plan.creativeQuantities || plan.hiddenStatistic || plan.unplacedQuantities || plan.statisticAfterUnplaced
@@ -715,7 +716,7 @@ export function autoFixtureAnswer(user: string, plan: AutoFixturePlan = {}): unk
   const episodeNo = Number(stage.split(":").at(-1));
   if (stage.startsWith("revise:")) {
     // Each entry names the issue ids it covers (repeated check results are grouped); an older prompt used one id.
-    const issues = (autoFixtureBlock(user, "需要解决的问题") as Array<{ id?: string; ids?: string[] }> | null) ?? [];
+    const issues = (autoFixtureBlock(user, "需要解决的问题") as Array<{ id?: string; ids?: string[]; target?: string }> | null) ?? [];
     const ids = issues.flatMap((issue) => issue.ids ?? (issue.id ? [issue.id] : [])).slice(0, 10);
     const changes = ids.map((issueId) => ({ issueId, change: "按问题定向修改。" }));
     if (user.includes("ads.auto-creation.patch.v1")) {
@@ -726,7 +727,7 @@ export function autoFixtureAnswer(user: string, plan: AutoFixturePlan = {}): unk
         edits.push({ target: "scene.6.remove", text: "true" });
       }
       if (plan.revisionScene4Assets) edits.push({ target: "scene.4.assetNeeds", text: plan.revisionScene4Assets.join("\n") });
-      if (user.includes("任务：自动一致性修订")) {
+      if (user.includes("任务：自动一致性修订") && issues.some(item => item.target === "bible" || item.target === "outline")) {
         const motive = "赵强怕考核不达标，拿上次客户争房产或拖延签字的纠纷作借口。";
         edits.push({ target: "outline.obstacle", text: motive },
           { target: "story.2", text: motive + fixtureAutoStoryProse(false)[1]! });

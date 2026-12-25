@@ -377,9 +377,14 @@ export class AutoCreationService {
       ? "feature" as const
       : !previous && locked?.apiKey && locked.credentialRef ? "feature" as const : undefined;
     const researchFetch = replayed ? replayed.researchFetch : this.deps.research.fetchEnabled;
-    const hardCap = autoCreationHardCap(plan.episodeCount, request.revisionRounds);
+    const hardCap = autoCreationHardCap(plan.episodeCount, request.revisionRounds, replayed?.promptVersion);
     const normal = autoCreationNormalCalls(plan.episodeCount);
     const callBudget = request.callBudget ?? hardCap;
+    // Do not normalize a different budget under an existing key, even if today's ceiling is lower.
+    if (previous && (!replayed || plan.episodeCount !== replayed.episodeCount
+      || callBudget !== replayed.callBudget || request.revisionRounds !== replayed.revisionRounds)) {
+      return failure(409, "IDEMPOTENCY_KEY_REUSED");
+    }
     if (!previous) {
       if (callBudget < normal) return failure(400, "AUTO_CREATION_BUDGET_TOO_LOW", { normalCalls: normal, callBudget });
       if (callBudget > hardCap) return failure(400, "AUTO_CREATION_BUDGET_TOO_HIGH", { hardCap, callBudget });
