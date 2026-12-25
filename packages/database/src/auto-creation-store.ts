@@ -32,7 +32,8 @@ import { projectEpisodePlanIn } from "./episode-plan";
 import { AUTO_CREATION_MIGRATION, BAILIAN_WRITING_MIGRATION, AUTO_CREATION_FF_API_MIGRATION } from "./migrations";
 import type { TextChainService } from "./text-chain";
 import { settleCreatorQuotaHold } from "./creator-quota-settle";
-import { recentWritingCalls, runningWritingRuns, writingCallLockKey } from "./writing-candidate-store";
+import { writingQuotaFor } from "./writing-quota";
+import { runningWritingRuns, writingCallLockKey } from "./writing-candidate-store";
 import { shortSequelEpisodesIn } from "./short-sequel";
 
 export { AUTO_CREATION_MIGRATION };
@@ -257,10 +258,11 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
       const projectRow = project.rows[0];
       if (!projectRow || projectRow.current_story_revision_id !== null || projectRow.has_run === true) return { kind: "project_not_empty" };
       // One concurrency cap for title writing and automatic creation runs.
-      if (autoRunning.length + titleRunning.length >= limits.maxActiveRuns) return { kind: "blocked", code: "AUTO_CREATION_ACTIVE_RUN_CAP" };
+      const quota = await writingQuotaFor(this.pool, client, run.workspaceId);
+      if (autoRunning.length + titleRunning.length >= quota.maxActiveRuns(limits.maxActiveRuns)) return { kind: "blocked", code: "AUTO_CREATION_ACTIVE_RUN_CAP" };
       // A start check only: the normal calls must still fit the shared rolling cap. Each send still reserves atomically.
-      const remainingCalls = Math.max(0, limits.maxCallsPerDay - await recentWritingCalls(client, run.workspaceId, limits.sinceIso));
-      if (remainingCalls < limits.requiredCalls) {
+      const remainingCalls = await quota.remaining(limits);
+      if (remainingCalls !== null && remainingCalls < limits.requiredCalls) {
         return { kind: "blocked", code: "AUTO_CREATION_DAILY_QUOTA_LOW", requiredCalls: limits.requiredCalls, remainingCalls };
       }
       const inserted = await client.query<Row>(
@@ -358,7 +360,8 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
       if (!run) return { kind: "lost" };
       if (run.cancelRequestedAt !== null) return { kind: "canceled" };
       if (run.callsUsed >= run.callCap) return { kind: "blocked", code: "AUTO_CREATION_RUN_CAP" };
-      if (await recentWritingCalls(client, call.workspaceId, limits.sinceIso) >= limits.maxCallsPerDay) return { kind: "blocked", code: "AUTO_CREATION_DAILY_CAP" };
+      const quota = await writingQuotaFor(this.pool, client, call.workspaceId);
+      if (await quota.remaining(limits) === 0) return { kind: "blocked", code: "AUTO_CREATION_DAILY_CAP" };
       const stage = await client.query(
         `UPDATE auto_creation_stage SET state = 'reserved', attempt_no = $3, error_code = NULL, updated_at = $4
           WHERE run_id = $1 AND stage_key = $2 AND state = 'pending'`, [call.runId, call.stageKey, call.attemptNo, nowIso]);
@@ -532,7 +535,8 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
       if (titleProjects.includes(projectId)) return { kind: "active" };
       const others = await runningWritingRuns(client, workspaceId);
       if (others.some((item) => (item.kind === "series" || item.kind === "vimax") && item.projectId === projectId)) return { kind: "active" };
-      if (titleProjects.length + others.length >= request.maxActiveRuns) return { kind: "active_cap" };
+      const quota = await writingQuotaFor(this.pool, client, workspaceId);
+      if (titleProjects.length + others.length >= quota.maxActiveRuns(request.maxActiveRuns)) return { kind: "active_cap" };
       const stages = (await client.query<Row>(`SELECT ${STAGE_COLUMNS} FROM auto_creation_stage WHERE run_id = $1`, [runId])).rows.map(toStage);
       if (!stages.every((stage) => stage.state === "completed")) return { kind: "not_eligible" };
       if (run.revisionRoundsUsed !== request.round - 1) return { kind: "rounds_exhausted" };
@@ -651,7 +655,8 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
       const others = await runningWritingRuns(client, workspaceId);
       if (others.some((item) => (item.kind === "series" || item.kind === "vimax") && item.projectId === projectId)) return { kind: "active" };
       const autoRunning = others.length;
-      if (titleRunning + autoRunning >= request.maxActiveRuns) return { kind: "active_cap" };
+      const quota = await writingQuotaFor(this.pool, client, workspaceId);
+      if (titleRunning + autoRunning >= quota.maxActiveRuns(request.maxActiveRuns)) return { kind: "active_cap" };
       const stages = (await client.query<Row>(`SELECT ${STAGE_COLUMNS} FROM auto_creation_stage WHERE run_id = $1`, [runId])).rows.map(toStage);
       const calls = (await client.query<Row>("SELECT id, stage_key, attempt_no, state FROM auto_creation_call WHERE run_id = $1", [runId])).rows
         .map((item) => ({ callId: String(item.id), stepKey: String(item.stage_key) as TitleWritingStepKey, attemptNo: Number(item.attempt_no), state: item.state as AutoCallRecord["state"] }));

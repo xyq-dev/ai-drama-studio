@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import {
   AI_MODELS_CATALOG_HREF,
   AI_MODELS_HOME_HREF,
+  AI_MODELS_QUOTA_HREF,
   AI_MODEL_CHANNELS,
   channelFeatures,
   isAiModelsPath,
@@ -84,6 +85,7 @@ function MoreManagement({ pathname, visible }: { pathname: string; visible: bool
 }
 
 function crumbFor(pathname: string): string[] {
+  if (pathname === AI_MODELS_QUOTA_HREF) return ["管理后台", "AI 大模型", "调用额度"];
   if (isFeatureConfigPath(pathname)) return ["管理后台", "AI 大模型", "功能配置"];
   if (pathname === AI_MODELS_CATALOG_HREF) return ["管理后台", "AI 大模型", "渠道与密钥"];
   if (isAiModelsPath(pathname)) {
@@ -175,7 +177,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const crumb = crumbFor(pathname);
   const category = crumb[1] ?? "AI 大模型";
   const inModels = isFeatureConfigPath(pathname) || isAiModelsPath(pathname);
-  const vendorDetail = isAiModelsPath(pathname) && pathname !== AI_MODELS_CATALOG_HREF;
+  const vendorDetail = AI_MODEL_CHANNELS.some((item) => pathname === item.href);
   const [open, setOpen] = useState(false);
   const [wide, setWide] = useState(true);
   const [busy, setBusy] = useState(false);

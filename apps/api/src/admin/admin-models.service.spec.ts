@@ -1,3 +1,4 @@
+import { WritingQuota } from "./writing-quota";
 import { randomBytes } from "node:crypto";
 import { chmod, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -157,6 +158,24 @@ describe.skipIf(process.platform === "win32")("managed models runtime (real encr
     expect(JSON.stringify(changed)).not.toContain("synthetic-deepseek-key");
     expect(await readFile(bootstrap.path, "utf8")).not.toContain("synthetic-deepseek-key");
   });
+  it("applies the rolling rule independently of a pending provider revision", async () => {
+    const { env, bootstrap } = await fixture();
+    const service = await AdminModelsService.open(env, bootstrap, async () => true);
+    const staged = { expectedRevision: 0, defaultProvider: null, maxCallsPerDay: 8, maxActiveRuns: 2 };
+    await service.updateLimits(staged);
+    const original = await readFile(bootstrap.path);
+    const initial = { mode: "fixed" as const, maxCallsPerDay: 30, maxActiveRuns: 1, warningPercent: 80 as const };
+    service.writingQuota = new WritingQuota(bootstrap, base.APP_WORKSPACE_ID, initial,
+      async () => ({ asOf: new Date().toISOString(), used: 27, activeRuns: 1, nextReleaseAt: null, nextReleaseCount: 0,
+        readyAt: null, breakdown: [{ kind: "auto_creation", count: 27 }] }), async () => null);
+    expect((await service.view()).saved.maxCallsPerDay).toBe(8);
+    await service.writingQuota.save({ ...initial, expectedRevision: 0, mode: "unlimited", maxActiveRuns: 3 }, "admin");
+    expect(await service.view()).toMatchObject({ savedRevision: 1, activeRevision: 0, pendingRestart: true,
+      active: { maxActiveRuns: 3, writingQuotaMode: "unlimited" } });
+    await expect(service.updateLimits({ ...staged, expectedRevision: 1 })).rejects.toMatchObject({ status: 409 });
+    expect(await readFile(bootstrap.path)).toEqual(original);
+  });
+
   it("defers activation for running jobs, including limit changes; needs a later restart to apply", async () => {
     const { env, bootstrap } = await fixture();
     const first = await AdminModelsService.open(env, bootstrap, async () => true);

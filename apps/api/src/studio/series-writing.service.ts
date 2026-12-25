@@ -1,3 +1,4 @@
+import { writingQuotaFields, type WritingQuotaOptions } from "./writing-quota-options";
 import { offeredWritingProviders, retiredChannel } from "./writing-channels";
 import { randomUUID } from "node:crypto";
 import {
@@ -79,6 +80,7 @@ export interface SeriesWritingDependencies {
   store: SeriesWritingStore;
   engine: Pick<SeriesWritingEngine, "workspaceId" | "drive" | "maintain">;
   projects: Pick<RuntimeStore, "getProject" | "episodePlanReady">;
+  writingLimits?: WritingQuotaOptions["writingLimits"];
   maxCallsPerDay: number;
   maxActiveRuns: number;
   research: { fetchEnabled: boolean; allowedHosts: readonly string[] };
@@ -198,7 +200,7 @@ export class SeriesWritingService {
       enabled: this.deps.enabled, code, storageReady, operatorTokenRequired: this.deps.siteOperator !== true,
       viewerIsCreator,
       defaultProvider: this.deps.defaultProvider ?? firstReady, providers, configurationPending: pending,
-      maxCallsPerDay: this.deps.maxCallsPerDay, maxActiveRuns: this.deps.maxActiveRuns, billing: "unknown",
+      ...await writingQuotaFields(this.deps, this.deps.maxActiveRuns), billing: "unknown",
       episodes: { min: SERIES_MIN_EPISODES, max: SERIES_MAX_EPISODES, secondsChoices: [...SERIES_SECONDS_CHOICES], defaultSeconds: SERIES_DEFAULT_SECONDS,
         batchSize: SERIES_BATCH_SIZE, outlineChunk: SERIES_OUTLINE_CHUNK },
       formula: "6 + ceil(N/6) + N + ceil(N/3)",

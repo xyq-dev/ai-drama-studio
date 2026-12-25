@@ -47,7 +47,8 @@ import { projectOwnerColumnReady } from "./creator-access-context";
 import { episodePlanReadyIn } from "./episode-plan";
 import { SERIES_WRITING_MIGRATION } from "./migrations";
 import type { TextChainService } from "./text-chain";
-import { recentWritingCalls, runningWritingRuns, writingCallLockKey } from "./writing-candidate-store";
+import { writingQuotaFor } from "./writing-quota";
+import { runningWritingRuns, writingCallLockKey } from "./writing-candidate-store";
 
 export { SERIES_WRITING_MIGRATION };
 
@@ -357,11 +358,12 @@ export class PostgresSeriesWritingStore implements SeriesWritingStore {
       if (same) return { kind: "active", runKind: same.kind, runId: same.id };
       const admission = admit(await this.load(query, series));
       if (admission.kind === "refused") return admission;
-      if (active.length >= limits.maxActiveRuns) return { kind: "blocked", code: "SERIES_ACTIVE_RUN_CAP" };
+      const quota = await writingQuotaFor(this.pool, client, grant.workspaceId);
+      if (active.length >= quota.maxActiveRuns(limits.maxActiveRuns)) return { kind: "blocked", code: "SERIES_ACTIVE_RUN_CAP" };
       // Daily admission of the current bounded stage (its job) only; each send still reserves under the call lock.
       const required = seriesJobSends(admission.job);
-      const remaining = Math.max(0, limits.maxCallsPerDay - await recentWritingCalls(client, grant.workspaceId, limits.sinceIso));
-      if (remaining < required) return { kind: "daily_quota_low", requiredCalls: required, remainingCalls: remaining };
+      const remaining = await quota.remaining(limits);
+      if (remaining !== null && remaining < required) return { kind: "daily_quota_low", requiredCalls: required, remainingCalls: remaining };
       await client.query(
         `INSERT INTO series_writing_grant (id, series_id, workspace_id, project_id, actor_id, idempotency_key, request_hash, input_json, provider_key, model,
            call_budget, calls_used, state, created_at, updated_at)
@@ -450,7 +452,8 @@ export class PostgresSeriesWritingStore implements SeriesWritingStore {
       if (upstream) return { kind: "upstream", code: upstream };
       if (run.callsUsed >= run.callCap) return { kind: "blocked", code: "SERIES_JOB_CAP" };
       if (grant.callsUsed >= grant.callBudget) return { kind: "blocked", code: "SERIES_GRANT_BUDGET" };
-      if (await recentWritingCalls(client, call.workspaceId, limits.sinceIso) >= limits.maxCallsPerDay) return { kind: "blocked", code: "SERIES_DAILY_CAP" };
+      const quota = await writingQuotaFor(this.pool, client, call.workspaceId);
+      if (await quota.remaining(limits) === 0) return { kind: "blocked", code: "SERIES_DAILY_CAP" };
       const stage = await client.query(
         `UPDATE series_writing_stage SET state = 'reserved', attempt_no = $3, error_code = NULL, updated_at = $4
           WHERE run_id = $1 AND stage_key = $2 AND state = 'pending'`, [call.runId, call.stageKey, call.attemptNo, nowIso]);
@@ -578,12 +581,14 @@ export class PostgresSeriesWritingStore implements SeriesWritingStore {
       await this.stopGrant(client, grant.id, "stopped", decision.code, nowIso);
       return { kind: "grant_stopped", reason: decision.code };
     }
-    if ((await this.activeRuns(client, grant.workspaceId)).length >= limits.maxActiveRuns) {
+    const quota = await writingQuotaFor(this.pool, client, grant.workspaceId);
+    if ((await this.activeRuns(client, grant.workspaceId)).length >= quota.maxActiveRuns(limits.maxActiveRuns)) {
       await this.stopGrant(client, grant.id, "stopped", "active_run_cap", nowIso);
       return { kind: "grant_stopped", reason: "active_run_cap" };
     }
     const required = seriesJobSends(decision.job);
-    if (Math.max(0, limits.maxCallsPerDay - await recentWritingCalls(client, grant.workspaceId, limits.sinceIso)) < required) {
+    const remaining = await quota.remaining(limits);
+    if (remaining !== null && remaining < required) {
       await this.stopGrant(client, grant.id, "stopped", "daily_quota_low", nowIso);
       return { kind: "grant_stopped", reason: "daily_quota_low" };
     }
@@ -698,7 +703,8 @@ export class PostgresSeriesWritingStore implements SeriesWritingStore {
       if (grant.state === "completed" || grant.state === "canceled") return { kind: "not_resumable" };
       const active = await this.activeRuns(client, workspaceId);
       if (active.some((item) => item.projectId === projectId)) return { kind: "active" };
-      if (active.length >= request.limits.maxActiveRuns) return { kind: "active_cap" };
+      const quota = await writingQuotaFor(this.pool, client, workspaceId);
+      if (active.length >= quota.maxActiveRuns(request.limits.maxActiveRuns)) return { kind: "active_cap" };
       const snapshot = await this.load(query, series);
       const last = snapshot.jobs.filter((job) => job.run.grantId === grantId).sort((a, b) => a.run.seq - b.run.seq).at(-1)!;
       const record = async () => {
@@ -733,8 +739,8 @@ export class PostgresSeriesWritingStore implements SeriesWritingStore {
       if (!request.providerReady) return { kind: "provider_unconfigured" };
       if (grant.callsUsed + seriesGrantRemainingSends(snapshot, grant) > grant.callBudget) return { kind: "budget_exhausted" };
       const required = seriesJobSends(decision.job);
-      const remaining = Math.max(0, request.limits.maxCallsPerDay - await recentWritingCalls(client, workspaceId, request.limits.sinceIso));
-      if (remaining < required) return { kind: "daily_quota_low", requiredCalls: required, remainingCalls: remaining };
+      const remaining = await quota.remaining(request.limits);
+      if (remaining !== null && remaining < required) return { kind: "daily_quota_low", requiredCalls: required, remainingCalls: remaining };
       await record();
       await client.query("UPDATE series_writing_grant SET state = 'running', stop_reason = NULL, cancel_requested_at = NULL, updated_at = $2 WHERE id = $1", [grantId, nowIso]);
       await this.insertJob(client, decision.job, null);

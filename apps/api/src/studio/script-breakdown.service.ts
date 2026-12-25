@@ -1,3 +1,4 @@
+import { writingQuotaFields, type WritingQuotaOptions } from "./writing-quota-options";
 import { offeredWritingProviders, retiredChannel } from "./writing-channels";
 import {
   SCRIPT_BREAKDOWN_CALL_CAP,
@@ -50,6 +51,7 @@ export interface ScriptBreakdownDependencies {
   /** The title writing engine of this workspace: it drives runs of both kinds. */
   engine: Pick<TitleWritingEngine, "workspaceId" | "drive">;
   projects: Pick<RuntimeStore, "getProject">;
+  writingLimits?: WritingQuotaOptions["writingLimits"];
   maxCallsPerDay: number;
   maxActiveRuns: number;
   clock?: () => Date;
@@ -173,7 +175,7 @@ export class ScriptBreakdownService {
       operatorTokenRequired: this.deps.siteOperator !== true,
       defaultProvider: await this.readyDefault(),
       providers,
-      maxCallsPerDay: this.deps.maxCallsPerDay,
+      ...await writingQuotaFields(this.deps),
       callCapPerRun: SCRIPT_BREAKDOWN_CALL_CAP,
       billing: "unknown",
       limits: SCRIPT_BREAKDOWN_LIMITS,

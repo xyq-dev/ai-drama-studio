@@ -1,3 +1,5 @@
+import { WritingQuota, writingAvailability } from "../admin/writing-quota";
+import type { WritingQuotaSettings } from "@ai-drama/contracts";
 import { Injectable, type OnModuleDestroy } from "@nestjs/common";
 import { isAbsolute, dirname, join } from "node:path";
 import {
@@ -16,7 +18,7 @@ import {
   VimaxPreviewSourceStore,
   VimaxCandidateStore,
   closePostgresPool,
-  createPostgresPool,
+  createPostgresPool, registerWritingQuota, readWritingQuotaUsage,
   openStorageSettingsStore, storageSettingsOptions,
   type PostgresPool,
 } from "@ai-drama/database";
@@ -263,6 +265,18 @@ export class StudioRuntime implements OnModuleDestroy {
     const titleProviders = managed ? managedProviderConfigs(managed) : studioWritingProviders(titleWritingProviderConfigs({}));
     const maxCallsPerDay = managed?.maxCallsPerDay ?? env.TITLE_WRITING_MAX_CALLS_PER_DAY;
     const maxActiveRuns = managed?.maxActiveRuns ?? env.TITLE_WRITING_MAX_ACTIVE_RUNS;
+    const initialQuota: WritingQuotaSettings = { mode: "fixed", maxCallsPerDay, maxActiveRuns, warningPercent: 80 };
+    const usage = (settings: WritingQuotaSettings, required: number) =>
+      readWritingQuotaUsage(pool, workspaceId, new Date(), settings, required);
+    const quota = admin && adminModels ? new WritingQuota(admin, workspaceId, initialQuota, usage, async () => {
+      const current = await featureConfig?.readBinding("writing");
+      return current && !current.modelUnavailable && current.secret ? { provider: current.vendor, model: current.model } : null;
+    }) : null;
+    const writingLimits = async () => quota ? await quota.settings() : initialQuota;
+    if (adminModels && quota) {
+      adminModels.writingQuota = quota;
+      registerWritingQuota(pool, workspaceId, writingLimits);
+    }
     // The shared recovery engine must enforce the same authorization as the HTTP services, for each run kind.
     const allowedRunKinds: TitleRunKind[] = [];
     if (titleWritingEnabled) allowedRunKinds.push("title");
@@ -315,6 +329,7 @@ export class StudioRuntime implements OnModuleDestroy {
     // Options say when the console holds saved settings this API has not applied yet (never a value, never a gate).
     const configurationPending = adminModels ? async () => await adminModels!.pendingRestart() : undefined;
     const titleWriting = new TitleWritingService({
+      writingLimits,
       workspaceId,
       nodeEnv: env.NODE_ENV,
       enabled: titleWritingEnabled,
@@ -332,6 +347,7 @@ export class StudioRuntime implements OnModuleDestroy {
       ...writingBinding.service,
     });
     const scriptBreakdown = new ScriptBreakdownService({
+      writingLimits,
       workspaceId,
       nodeEnv: env.NODE_ENV,
       enabled: scriptBreakdownEnabled,
@@ -346,6 +362,7 @@ export class StudioRuntime implements OnModuleDestroy {
       maxActiveRuns,
     });
     const writingCandidates = new WritingCandidateService({
+      writingLimits,
       ...(featureConfig && { skillEnabled: (id) => featureConfig!.skillEnabled(id) }),
       workspaceId,
       nodeEnv: env.NODE_ENV,
@@ -383,6 +400,10 @@ export class StudioRuntime implements OnModuleDestroy {
       ...(env.AUTO_CREATION_RESEARCH_FETCH ? { fetchPages: createResearchFetcher({ allowedHosts }), defaultResearchUrls: [...OCEAN_ENGINE_ENTRY_URLS] } : {}),
     });
     const autoCreation = new AutoCreationService({
+      quotaPreview: async (required) => {
+        const policy = await writingLimits();
+        return { policy, availability: await writingAvailability(policy, required, usage) };
+      },
       workspaceId,
       creatorMembership: membership,
       enabled: autoCreationEnabled,
@@ -417,6 +438,7 @@ export class StudioRuntime implements OnModuleDestroy {
       ...(env.AUTO_CREATION_RESEARCH_FETCH ? { fetchPages: createResearchFetcher({ allowedHosts }), defaultResearchUrls: [...OCEAN_ENGINE_ENTRY_URLS] } : {}),
     });
     const seriesWriting = new SeriesWritingService({
+      writingLimits,
       workspaceId,
       enabled: titleWritingEnabled && env.SERIES_WRITING_ENABLED,
       operatorToken: env.TITLE_WRITING_OPERATOR_TOKEN ?? null,
@@ -433,7 +455,8 @@ export class StudioRuntime implements OnModuleDestroy {
     });
     const vimaxProductionAllowed = env.VIMAX_ALLOW_PRODUCTION === true && siteLoginValid;
     const planningStore = new PostgresVimaxPlanningStore(pool);
-    const vimaxPlanning = new VimaxPlanningService({ workspaceId, nodeEnv: env.NODE_ENV,
+    const vimaxPlanning = new VimaxPlanningService({
+      writingLimits, workspaceId, nodeEnv: env.NODE_ENV,
       ...(featureConfig && { skillEnabled: (id) => featureConfig!.skillEnabled(id) }),
       enabled: titleWritingEnabled && env.VIMAX_PLANNING_ENABLED === true,
       allowProduction: vimaxProductionAllowed, siteAuthRequired: siteLoginValid, siteOperator: siteLoginValid,

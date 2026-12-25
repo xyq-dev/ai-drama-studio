@@ -24,6 +24,7 @@ export interface SeriesOptionsView {
   defaultProvider: string | null;
   providers: Array<{ providerKey: string; label: string; ready: boolean; models: string[]; defaultModel: string | null; missing: string[] }>;
   configurationPending: boolean;
+  writingQuotaMode?: "fixed" | "unlimited";
   maxCallsPerDay: number;
   maxActiveRuns: number;
   billing: "unknown";

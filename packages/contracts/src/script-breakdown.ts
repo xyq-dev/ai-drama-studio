@@ -246,6 +246,7 @@ export interface ScriptBreakdownOptionsView {
   operatorTokenRequired: boolean;
   defaultProvider: TitleWritingProviderKey | null;
   providers: TitleWritingProviderOption[];
+  writingQuotaMode?: "fixed" | "unlimited";
   maxCallsPerDay: number;
   callCapPerRun: number;
   billing: "unknown";

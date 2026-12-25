@@ -10,7 +10,8 @@ import { PersistenceError, type DatabasePool } from "./job-service";
 import { vimaxActorMatch } from "./vimax-actor";
 import { settleCreatorQuotaHold } from "./creator-quota-settle";
 import { VimaxPreviewSourceStore } from "./vimax-preview-source";
-import { recentWritingCalls, runningWritingRuns, writingCallLockKey } from "./writing-candidate-store";
+import { writingQuotaFor } from "./writing-quota";
+import { runningWritingRuns, writingCallLockKey } from "./writing-candidate-store";
 
 type Row = QueryResultRow & Record<string, unknown>;
 export const VIMAX_PLANNING_COLUMNS = ["id", "workspace_id", "project_id", "episode_id", "actor_id", "idempotency_key", "request_hash",
@@ -137,8 +138,9 @@ export class PostgresVimaxPlanningStore implements VimaxPlanningStore {
       if (titles.rows.some((row) => String(row.project_id) === r.projectId) || running.some((row) => row.kind !== "vimax" && row.projectId === r.projectId)) {
         return { kind: "blocked", code: "VIMAX_PLANNING_PROJECT_ACTIVE" };
       }
-      if (titles.rows.length + running.length >= limits.maxActiveRuns) return { kind: "blocked", code: "VIMAX_PLANNING_ACTIVE_CAP" };
-      if (await recentWritingCalls(c, r.workspaceId, limits.sinceIso) >= limits.maxCallsPerDay) return { kind: "blocked", code: "VIMAX_PLANNING_DAILY_CAP" };
+      const quota = await writingQuotaFor(this.pool, c, r.workspaceId);
+      if (titles.rows.length + running.length >= quota.maxActiveRuns(limits.maxActiveRuns)) return { kind: "blocked", code: "VIMAX_PLANNING_ACTIVE_CAP" };
+      if (await quota.remaining(limits) === 0) return { kind: "blocked", code: "VIMAX_PLANNING_DAILY_CAP" };
       const denial = await reserveForCreate?.(c);
       if (denial) return { kind: "quota_denied", denial };
       const inserted = await c.query<Row>(`INSERT INTO vimax_planning_request (id,workspace_id,project_id,episode_id,actor_id,idempotency_key,request_hash,frozen_hash,frozen_json,

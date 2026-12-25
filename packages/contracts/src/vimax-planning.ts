@@ -114,6 +114,7 @@ export type VimaxPlanningPage = z.infer<typeof vimaxPlanningPageSchema>;
 export const vimaxPlanningOptionsSchema = z.object({
   schema: z.literal("ads.vimax-planning.options.v1"), enabled: z.boolean(), code: z.string(), storageReady: z.boolean(),
   providerKey: z.enum(TITLE_WRITING_PROVIDER_KEYS).nullable(), model: z.string().nullable(), budget: vimaxPlanningFrozenSchema.shape.budget,
+  writingQuotaMode: z.enum(["fixed", "unlimited"]).optional(),
   maxCallsPerDay: z.number().int().nonnegative(), quotaAccounting: z.literal("reservation"), billing: z.literal("unknown"),
 }).strict();
 export type VimaxPlanningOptions = z.infer<typeof vimaxPlanningOptionsSchema>;

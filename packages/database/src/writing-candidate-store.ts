@@ -15,7 +15,8 @@ import type {
   WritingCandidateState,
   WritingCandidateStore,
 } from "@ai-drama/contracts";
-import { SERIES_NEVER_SENT_ERROR_CODES, SHORT_SEQUEL_AI_SCHEMA } from "@ai-drama/contracts";
+import { SHORT_SEQUEL_AI_SCHEMA } from "@ai-drama/contracts";
+import { writingQuotaFor, writingWindow } from "./writing-quota";
 import { PersistenceError, type DatabasePool } from "./job-service";
 import { settleCreatorQuotaHold } from "./creator-quota-settle";
 import { WRITING_CANDIDATE_DEEPSEEK_MIGRATION, WRITING_CANDIDATE_MIGRATION } from "./migrations";
@@ -111,49 +112,27 @@ type ShortSequelCreation = { kind: "created" | "existing"; attempt: ShortSequelA
   | { kind: "advanced"; attempt: ShortSequelAiAttempt }
   | { kind: "conflict" | "active" | "source_changed" | "body_exists" | "needs_confirmation" | "daily_cap" | "active_cap" };
 
-/**
- * Calls made in the rolling window by title writing, online candidates and automatic creation together: one daily cap
- * covers every paid text call of the workspace. A table may not exist yet (its migration not applied); it then counts zero.
- * Callers hold the workspace call lock (title_writing_call:<workspace>), so the count and their insert are atomic.
- */
-export async function recentWritingCalls(client: PoolClient, workspaceId: string, sinceIso: string): Promise<number> {
-  const present = await client.query<Row>(
-    `SELECT to_regclass('title_writing_call') IS NOT NULL AS title, to_regclass('writing_candidate_request') IS NOT NULL AS candidate,
-            to_regclass('auto_creation_call') IS NOT NULL AS auto, to_regclass('series_writing_call') IS NOT NULL AS series,
-            to_regclass('vimax_planning_request') IS NOT NULL AS vimax`,
-  );
-  let total = 0;
-  if (present.rows[0]?.title === true) {
-    const titles = await client.query<Row>(
-      "SELECT count(*)::int AS recent FROM title_writing_call WHERE workspace_id = $1 AND created_at >= $2", [workspaceId, sinceIso]);
-    total += Number(titles.rows[0]?.recent ?? 0);
+export { recentWritingCalls } from "./writing-quota";
+
+/** The quota panel and creator preflight share a read-only snapshot. Failures never masquerade as zero use. */
+export async function readWritingQuotaUsage(pool: DatabasePool, workspaceId: string, now: Date,
+  settings: { mode: "fixed" | "unlimited"; maxCallsPerDay: number }, requiredCalls: number) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const usage = await writingWindow(client, workspaceId, now, settings, requiredCalls);
+    const running = await runningWritingRuns(client, workspaceId);
+    const titles = (await client.query("SELECT to_regclass('title_writing_run') IS NOT NULL AS present")).rows[0]?.present === true
+      ? Number((await client.query("SELECT count(*) AS active FROM title_writing_run WHERE workspace_id = $1 AND state = 'running'", [workspaceId])).rows[0].active)
+      : 0;
+    await client.query("COMMIT");
+    return { ...usage, asOf: now.toISOString(), activeRuns: titles + running.length };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
   }
-  if (present.rows[0]?.candidate === true) {
-    const candidates = await client.query<Row>(
-      "SELECT count(*)::int AS recent FROM writing_candidate_request WHERE workspace_id = $1 AND created_at >= $2", [workspaceId, sinceIso]);
-    total += Number(candidates.rows[0]?.recent ?? 0);
-  }
-  if (present.rows[0]?.auto === true) {
-    const autos = await client.query<Row>(
-      "SELECT count(*)::int AS recent FROM auto_creation_call WHERE workspace_id = $1 AND created_at >= $2", [workspaceId, sinceIso]);
-    total += Number(autos.rows[0]?.recent ?? 0);
-  }
-  if (present.rows[0]?.series === true) {
-    // A series call that was never sent (given back by recovery, or closed by a cancel before its send) counts nowhere.
-    const series = await client.query<Row>(
-      `SELECT count(*)::int AS recent FROM series_writing_call
-        WHERE workspace_id = $1 AND created_at >= $2 AND NOT (state = 'rejected' AND error_code = ANY($3::text[]))`,
-      [workspaceId, sinceIso, [...SERIES_NEVER_SENT_ERROR_CODES]]);
-    total += Number(series.rows[0]?.recent ?? 0);
-  }
-  if (present.rows[0]?.vimax === true) {
-    // Planning reserves a single call. Every reservation occupies the cap for 24 h, including canceled/unsent ones.
-    // This conservative accounting is explicit in its API/UI; it is not a claim of actual sends or charges.
-    const planning = await client.query<Row>(
-      "SELECT count(*)::int AS recent FROM vimax_planning_request WHERE workspace_id = $1 AND created_at >= $2", [workspaceId, sinceIso]);
-    total += Number(planning.rows[0]?.recent ?? 0);
-  }
-  return total;
 }
 
 /**
@@ -262,7 +241,8 @@ export class PostgresWritingCandidateStore implements WritingCandidateStore {
       if (latest && latest.state === "unknown" && record.confirmedRequestId !== String(latest.id)) {
         return { kind: "needs_confirmation", requestId: String(latest.id) };
       }
-      if (await recentWritingCalls(client, record.workspaceId, limits.sinceIso) >= limits.maxCallsPerDay) {
+      const quota = await writingQuotaFor(this.pool, client, record.workspaceId);
+      if (await quota.remaining(limits) === 0) {
         return { kind: "blocked", code: "WRITING_CANDIDATE_DAILY_CAP" };
       }
       const inserted = await client.query<Row>(
@@ -422,8 +402,9 @@ export class PostgresWritingCandidateStore implements WritingCandidateStore {
       if (openCandidate || running.some(run => run.projectId === projectId) || titles.some(run => run.project_id === projectId)) {
         return { kind: "active" };
       }
-      if (running.length + titles.length >= options.maxActiveRuns) return { kind: "active_cap" };
-      if (await recentWritingCalls(client, workspaceId, options.sinceIso) >= options.maxCallsPerDay) return { kind: "daily_cap" };
+      const quota = await writingQuotaFor(this.pool, client, workspaceId);
+      if (running.length + titles.length >= quota.maxActiveRuns(options.maxActiveRuns)) return { kind: "active_cap" };
+      if (await quota.remaining(options) === 0) return { kind: "daily_cap" };
       // Each send is separately recorded against the shared paid-call quota. Resuming preserves input.taskId.
       const row = (await client.query<Row>(`INSERT INTO writing_candidate_request
         (id, workspace_id, project_id, actor_id, idempotency_key, request_hash, input_json, mode, episode_id,

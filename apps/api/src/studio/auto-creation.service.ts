@@ -24,7 +24,7 @@ import {
   type AutoCreationFrozenInput,
   type FrozenWritingProviderAdapter,
   isLegacyDeepseekRun,
-  type AutoCreationOptionsView,
+  type AutoCreationOptionsView, type WritingAvailability, type WritingQuotaSettings,
   type AutoCreationStore,
   type AutoRunBundle,
   type TitleWritingProviderKey,
@@ -71,6 +71,7 @@ export interface AutoCreationDependencies {
   store: AutoCreationStore;
   engine: Pick<AutoCreationEngine, "workspaceId" | "executorId" | "drive" | "maintain">;
   projects: Pick<RuntimeStore, "getProject" | "getProjectEpisodePlan" | "episodePlanReady">;
+  quotaPreview?: (required: number) => Promise<{ policy: WritingQuotaSettings; availability: WritingAvailability }>;
   maxCallsPerDay: number;
   maxActiveRuns: number;
   research: { fetchEnabled: boolean; allowedHosts: readonly string[] };
@@ -247,6 +248,8 @@ export class AutoCreationService {
     } catch {
       pending = false;
     }
+    const quota = this.deps.quotaPreview && storageReady && this.deps.enabled
+      ? await this.deps.quotaPreview(autoCreationNormalCalls(1)).catch(() => null) : undefined;
     const body: AutoCreationOptionsView = {
       enabled: this.deps.enabled,
       code,
@@ -258,8 +261,9 @@ export class AutoCreationService {
       defaultProvider: lockBlocks && !lockedKey ? null : lockedKey ?? this.deps.defaultProvider ?? firstReady,
       providers,
       configurationPending: pending,
-      maxCallsPerDay: this.deps.maxCallsPerDay,
-      maxActiveRuns: this.deps.maxActiveRuns,
+      maxCallsPerDay: quota?.policy.maxCallsPerDay ?? this.deps.maxCallsPerDay,
+      maxActiveRuns: quota?.policy.maxActiveRuns ?? this.deps.maxActiveRuns,
+      ...(quota !== undefined && { writingAvailability: quota?.availability ?? null }),
       billing: "unknown",
       episodePlan: {
         minEpisodes: TITLE_WRITING_MIN_EPISODES, maxEpisodes: TITLE_WRITING_MAX_EPISODES, defaultEpisodes: AUTO_CREATION_DEFAULT_EPISODES,
@@ -446,9 +450,16 @@ export class AutoCreationService {
         requiredCalls: normal,
       });
       if (created.kind === "blocked") {
-        return created.code === "AUTO_CREATION_DAILY_QUOTA_LOW"
-          ? failure(429, created.code, { requiredCalls: created.requiredCalls, remainingCalls: created.remainingCalls })
-          : failure(429, created.code);
+        if (created.code !== "AUTO_CREATION_DAILY_QUOTA_LOW") return failure(429, created.code);
+        const { requiredCalls, remainingCalls } = created;
+        if (!this.deps.quotaPreview) return failure(429, created.code, { requiredCalls, remainingCalls });
+        const quota = await this.deps.quotaPreview(requiredCalls).catch(() => null);
+        const readyAt = quota?.availability.readyAt ?? null;
+        const retry = readyAt ? "预计 " + new Date(readyAt).toLocaleString("zh-CN", {
+          timeZone: "Asia/Shanghai", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
+        }) + "（北京时间）可重试。" : "请等待额度恢复或联系管理员。";
+        const message = `最近 24 小时剩余 ${remainingCalls} 次，启动至少需要 ${requiredCalls} 次。本次未发出调用。${retry}`;
+        return { status: 429, body: { error: { code: created.code, message, details: { requiredCalls, remainingCalls, readyAt } } } };
       }
       if (created.kind === "project_not_empty") return failure(409, "AUTO_CREATION_PROJECT_NOT_EMPTY");
       if (created.kind === "active") return failure(409, "AUTO_CREATION_RUN_ACTIVE", created.runKind === "auto" ? { runId: created.runId } : { runKind: created.runKind });

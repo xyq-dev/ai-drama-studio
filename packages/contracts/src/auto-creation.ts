@@ -1730,6 +1730,8 @@ export interface AutoCreationOptionsView {
   defaultProvider: AutoCreationProviderKey | null;
   providers: Array<{ providerKey: AutoCreationProviderKey; label: string; ready: boolean; models: string[]; defaultModel: string | null; missing: string[] }>;
   configurationPending?: boolean;
+  /** Absence means the deployment predates quota previews. No actor or project data. */
+  writingAvailability?: import("./writing-quota").WritingAvailability | null;
   maxCallsPerDay: number;
   maxActiveRuns: number;
   billing: "unknown";
