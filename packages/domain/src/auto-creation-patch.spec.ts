@@ -291,6 +291,26 @@ describe("v21 global consistency", () => {
     expect(buildAutoCreationPrompt("review:2", legacy, ctx).user).not.toContain("全局一致性核对");
   });
 
+  it.each(["不要定格三秒，直接切黑。", "无需停顿三秒，立即推门。", "不能再静候 3 秒。", "不静止三秒。", "禁止画面停留三秒。"])(
+    "ignores a negated hold and still checks the next actual hold: %s", instruction => {
+      const ctx = structuredClone(context());
+      const shot = ctx.episodes.get(1)!.episode.scenes[0]!.shots[0]!;
+      shot.seconds = 1;
+      shot.description = instruction + "定格一秒。";
+      const timings = () => deterministicFindings(input, ctx).filter(item => item.check === "shot_timing");
+      expect(timings()).toEqual([]);
+      shot.description += "随后静默两秒。";
+      expect(timings()).toMatchObject([{ detail: expect.stringContaining("静默两秒") }]);
+    });
+
+  it("checks the final shot's actual length after a rejected suggestion", () => {
+    const ctx = structuredClone(context());
+    ctx.bible!.story.ending = "不要在末秒翻卡、按字。取消末镜六秒的方案，末镜十秒。";
+    expect(deterministicFindings(input, ctx)).toEqual([]);
+    ctx.bible!.story.ending = "取消末镜六秒的方案，末镜八秒。";
+    expect(deterministicFindings(input, ctx)).toMatchObject([{ detail: expect.stringContaining("末镜八秒") }]);
+  });
+
   it("does not confuse a final hold with the preceding action or timing of an earlier episode", () => {
     const ctx = structuredClone(context());
     ctx.bible!.story.ending = "末镜十秒，先抬脚、翻卡、按住卡边。最后一秒，字迹完整不动。";
