@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   AUTO_CREATION_CHECKS_VERSION,
+  AUTO_CREATION_EPISODE_SCHEMA,
   AUTO_CREATION_LEGACY_PROMPT_VERSION,
   AUTO_CREATION_PROMPT_V18,
+  AUTO_CREATION_PROMPT_V19,
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   AUTO_VIEWING_DURATION_REASONS,
@@ -112,6 +114,89 @@ describe("FF API automatic creation", () => {
       expect(request).toMatchObject({ model, url: binding.url, authorization: "Bearer " + binding.apiKey });
     }
     expect(JSON.stringify(await store.getRunById(WS, run.id))).not.toContain(binding.apiKey);
+  });
+
+  describe("《别看我的》— actionable review notes despite a model pass", () => {
+    const scene = (sceneNo: number, action: string, sound: string, ...shots: [number, string][]) => ({
+      sceneNo, locationId: "L1", timeOfDay: "深夜", characterIds: ["C1", "C2"], action, sound,
+      dialogue: sceneNo === 1 ? [{ characterId: "C1", line: "别看我的，您听。", delivery: "低声" }] : [],
+      shots: shots.map(([seconds, description], i) => ({ shotNo: i + 1, seconds, framing: "近景", description })), assetNeeds: [],
+    });
+    const draft = {
+      schema: AUTO_CREATION_EPISODE_SCHEMA, episodeNo: 1, title: "别看我的", handoffFacts: ["林素擦去自己写的四个字。"],
+      scenes: [
+        scene(1, "林素盖住稿纸。", "一声“妈”，尾音骤断，紧跟纸边轻轻一声“沙”。", [7, "林素的手盖住纸。"]),
+        scene(2, "周宁敲空格起播。“妈”刚完，林素按停，推纸。", "键响。", [10, "两只手和键盘同框。"]),
+        scene(3, "周宁把试听起点往前挪两秒。他点播放。林素照旧按停、推纸。", "稿纸擦到桌缝。", [8, "鼠标左移。"], [8, "播放头在人声前。"]),
+        scene(4, "周宁从头放完，写下“听不清”。", "四下擦字声。", [12, "从周宁点播放起不切。"], [15, "林素擦去“别怪自己”。"]),
+      ],
+    };
+    const timing = { id: "R1", target: "episode:1", dimension: "causality", severity: "medium",
+      evidence: "尾音骤断，紧跟纸边轻轻一声“沙”。", problem: "首场与第二场按停的落点不同，观众会误以为录音被剪过。",
+      suggestion: "首场让“妈”完整落音再按停，与第二场的停点一致。" } as const;
+    const cue = { id: "R2", target: "episode:1", dimension: "twistSetup", severity: "medium",
+      evidence: "他点播放。林素照旧按停、推纸。", problem: "林素低头时缺少起播信号，按早两秒显得巧合。",
+      suggestion: "第三场让周宁像第二场一样敲空格起播，林素听见键响后默数。" } as const;
+    const reset = { id: "R3", target: "episode:1", dimension: "feasibility", severity: "low",
+      evidence: "从周宁点播放起不切。", problem: "播放头还停在人声前，长镜头漏掉了回到文件头的动作。",
+      suggestion: "第四场让周宁先用鼠标点回文件头再按空格播放，长镜头从复位动作开始。" } as const;
+    const edits = {
+      R1: { target: "scene.1.sound", text: "一声“妈”完整落音，按停后纸边沙响。" },
+      R2: { target: "scene.3.action", text: "周宁把起点往前挪两秒，敲空格起播。林素听到键响，默数后按停、推纸。" },
+      R3: { target: "scene.4.shot.1.description", text: "周宁点回文件头，再按播放，全程不切。" },
+    };
+    type Note = typeof timing | typeof cue | typeof reset;
+    const setupNotes = (rounds: Note[][], options: Pick<Setup, "versions" | "revisionRounds" | "callBudget"> = {}) =>
+      setup({ ...options, providerKey, model, featureCredential: async () => binding, override(stage) {
+        if (stage === "episode:1") return ffReply(draft);
+        if (!stage.startsWith("review:") && !stage.startsWith("revise:")) return;
+        const round = Number(stage.split(":")[1]);
+        const issues = rounds[round - 1] ?? [];
+        if (stage.startsWith("review:")) return ffReply({ ...fixtureAutoReview(round), verdict: "pass", issues });
+        return ffReply({ episodeNo: 1,
+          edits: issues.map(issue => edits[issue.id]),
+          changes: issues.map(issue => ({ issueId: issue.id, change: issue.suggestion })) });
+      } });
+
+    it("merges three notes in one patch and rechecks the whole episode while preserving the original", async () => {
+      const { engine, run, seen, view } = await setupNotes([[timing, cue, reset]]);
+      await engine.drive(run.id);
+      const result = await view();
+      expect(result).toMatchObject({ state: "completed", quality: "passed", callsUsed: 8, callCap: 12, revisionRoundsUsed: 1 });
+      expect(seen.slice(5).map(s => s.stage)).toEqual(["review:1", "revise:1:episode:1", "review:2"]);
+      expect(seen[6]!.system).toContain("auto_revision_patch");
+      for (const note of [timing, cue, reset]) expect(seen[6]!.user).toContain(note.suggestion);
+      const merged = structuredClone(draft);
+      merged.scenes[0]!.sound = edits.R1.text;
+      merged.scenes[2]!.action = edits.R2.text;
+      merged.scenes[3]!.shots[0]!.description = edits.R3.text;
+      expect(result.stages.find(s => s.stageKey === "episode:1")!.output).toEqual(draft);
+      expect(result.stages.find(s => s.stageKey === "revise:1:episode:1")!.output).toMatchObject(merged);
+      expect(autoFixtureBlock(seen[7]!.user, "待审：episode:1")).toEqual(merged);
+    });
+
+    it("can start with one actionable low note but never spends the two resend slots on a third round", async () => {
+      const { engine, run, seen, view } = await setupNotes([[reset], [timing], [cue]]);
+      await engine.drive(run.id);
+      await engine.drive(run.id);
+      expect(await view()).toMatchObject({ state: "completed", callsUsed: 10, callCap: 12, revisionRoundsUsed: 2,
+        quality: "needs_work", errorCode: "revision_rounds_exhausted", openIssues: [{ id: cue.id }] });
+      expect(seen.slice(6).map(s => s.stage)).toEqual(["revise:1:episode:1", "review:2", "revise:2:episode:1", "review:3"]);
+    });
+
+    it.each([
+      { versions: { promptVersion: AUTO_CREATION_PROMPT_V19, checksVersion: AUTO_CREATION_CHECKS_VERSION } },
+      { revisionRounds: 0 },
+      { callBudget: 7 },
+    ])("keeps the draft and spends no extra calls for %o", async settings => {
+      const { engine, run, seen, view } = await setupNotes([[timing, cue, reset]], settings);
+      await engine.drive(run.id);
+      const result = await view();
+      expect(result).toMatchObject({ state: "completed", callsUsed: 6, revisionRoundsUsed: 0, currentEpisodes: { "episode:1": "episode:1" } });
+      if (settings.versions) expect(result.quality).toBe("passed");
+      if (settings.callBudget === 7) expect(result).toMatchObject({ quality: "needs_work", errorCode: "revision_budget_exhausted" });
+      expect(seen).toHaveLength(6);
+    });
   });
 
   it("repairs a verified motive with the single episode and reviews the synced story on the same FF binding", async () => {

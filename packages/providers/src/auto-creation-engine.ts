@@ -617,7 +617,10 @@ export class AutoCreationEngine {
     const round = autoStageRound(lastReviewStage.stageKey)!;
     const quality: Exclude<AutoCreationQuality, "pending"> = review.passed ? "passed" : "needs_work";
     let errorCode: string | null = null;
-    if (!review.passed) {
+    // After an explicit result-page edit, only the quoted edit + review was requested. Don't automatically
+    // spend a second round on its feedback. Pre-v20 runs keep their frozen continuation behavior.
+    const reviewedManualEdit = run.input.promptVersion === AUTO_CREATION_PROMPT_VERSION && run.storySave === "saved";
+    if (!review.passed && !reviewedManualEdit) {
       const story = automaticStoryRevision(run.input, review);
       const targets = story?.episodeTargets ?? revisionTargets(review, run.input.episodeCount);
       const roundsLeft = round <= run.input.revisionRounds && run.revisionRoundsUsed < round;
@@ -626,7 +629,6 @@ export class AutoCreationEngine {
         errorCode = "unrevisable_issues";
       } else if (targets.length > 0 && roundsLeft) {
         // The whole round must fit the run's own budget before any of it is planned.
-        // storySave may already be "saved" after a user-initiated revise; automatic fail-path rounds still append.
         if (run.callsUsed + targets.length + 1 <= run.callCap) {
           const keys = [...targets.map((episodeNo) => `revise:${String(round)}:episode:${String(episodeNo)}`), `review:${String(round + 1)}`];
           return this.deps.store.appendRound(this.workspaceId, run.id, this.executorId, keys, round, this.now().toISOString());

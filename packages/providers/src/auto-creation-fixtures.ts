@@ -4,6 +4,7 @@ import {
   AUTO_CREATION_EPISODE_SCHEMA,
   AUTO_CREATION_OUTLINE_SCHEMA,
   AUTO_CREATION_PROMPT_V18,
+  AUTO_CREATION_PROMPT_V19,
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   AUTO_CREATION_RESEARCH_SCHEMA,
@@ -454,8 +455,10 @@ export function fixtureAutoCrowdedEpisode(episodeNo: number, options: { tag?: st
 export interface AutoReviewPlan {
   /** Verified high-severity issue on episode 1 in these rounds (a revision is then due). */
   highIssueRounds?: number[];
-  /** Verified low-severity findings that still leave the review as pass (user-revise selection). */
+  /** Low-severity feedback. The mock reviewer's verdict is still pass. */
   lowIssueRounds?: number[];
+  /** Optional editorial preference available for manual selection. */
+  preferenceRounds?: number[];
   /** An issue whose quote is not in the text (kept, never acted on). */
   unverifiedIssue?: boolean;
   /** A verified high-severity issue on the bible in these rounds (no episode revision can fix it). */
@@ -477,6 +480,10 @@ export function fixtureAutoReview(round: number, plan: AutoReviewPlan = {}): Aut
       evidence: "陈默把餐盒放在门口", problem: "开门前缺少可见权衡。", suggestion: "写清可见犹豫。" });
     issues.push({ id: "R2", dimension: "motivation", severity: "low", target: "outline",
       evidence: "赵强要求补签名", problem: "阻碍者动机可改为误以为争房产。", suggestion: "同步大纲与正文动机。" });
+  }
+  if (plan.preferenceRounds?.includes(round)) {
+    issues.push({ id: "R9", dimension: "conflictAction", severity: "low", target: "episode:1",
+      evidence: "陈默把餐盒放在门口", problem: "个人偏好，留一些表演空间。", suggestion: "仅供参考：开门前多停一拍。" });
   }
   if (plan.bibleIssueRounds?.includes(round)) {
     issues.push({ id: "R3", dimension: "motivation", severity: "high", target: "bible",
@@ -641,7 +648,7 @@ const FIXTURE_DURATION_BOUNDARY_WHY: Readonly<Record<NonNullable<AutoFixturePlan
 export function autoFixtureAnswer(user: string, plan: AutoFixturePlan = {}): unknown {
   const stage = autoFixtureStageOf(user);
   const count = autoFixtureEpisodeCount(user);
-  const current = user.includes(`提示版本：${AUTO_CREATION_PROMPT_VERSION}\n`);
+  const current = [AUTO_CREATION_PROMPT_V19, AUTO_CREATION_PROMPT_VERSION].some(version => user.includes(`提示版本：${version}\n`));
   const xianxia = (current || user.includes(`提示版本：${AUTO_CREATION_PROMPT_V18}\n`)) && user.includes("\n- 题材：玄幻修仙\n");
   if (stage === "research") {
     const research = plan.creativeQuantities || plan.hiddenStatistic || plan.unplacedQuantities || plan.statisticAfterUnplaced
