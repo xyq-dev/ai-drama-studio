@@ -212,10 +212,12 @@ export {
   PostgresWritingCandidateStore,
   WRITING_CANDIDATE_COLUMNS,
   recentWritingCalls,
+  readWritingQuotaUsage,
   writingCallLockKey,
 } from "./writing-candidate-store";
 export { VimaxPreviewSourceStore, type VimaxPreviewSourceRead } from "./vimax-preview-source";
 export { VimaxCandidateStore } from "./vimax-candidate-store";
+export { registerWritingQuota } from "./writing-quota";
 export { PostgresVimaxPlanningStore, VIMAX_PLANNING_COLUMNS } from "./vimax-planning-store";
 
 export * from "./speech-store";

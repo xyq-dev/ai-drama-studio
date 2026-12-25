@@ -1,7 +1,8 @@
+import type { WritingQuota } from "./writing-quota";
 import { Body, Controller, Get, Headers, Inject, Optional, Param, Post, Put, Res } from "@nestjs/common";
 import {
   isActiveModelChannel,
-  adminLimitsUpdateSchema,
+  adminLimitsUpdateSchema, writingQuotaUpdateSchema,
   adminProviderKeySchema,
   adminProviderUpdateSchema, adminVendorKeySchema, adminVendorSaveSchema, adminVendorCheckSchema,
   type AdminVendorKey, type AdminVendorSave, type AdminVendorCheck, type AdminVendorView, type AdminVendorCheckResult,
@@ -15,6 +16,7 @@ import type { StaffPermission } from "@ai-drama/domain";
 export const ADMIN_MODELS_SERVICE = "ADMIN_MODELS_SERVICE";
 
 export interface AdminModelsBackend {
+  writingQuota?: Pick<WritingQuota, "view" | "save">;
   vendors(): Promise<AdminVendorView[]>;
   vendor(vendor: AdminVendorKey): Promise<AdminVendorView>;
   saveVendor(vendor: AdminVendorKey, body: AdminVendorSave): Promise<AdminVendorView>;
@@ -59,6 +61,26 @@ export class AdminModelsController {
       if (!key.success || !isActiveModelChannel(key.data) || !input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
       assertCredentialPermission(session, input.data);
       return backend.updateProvider(key.data, input.data);
+    });
+  }
+
+  @Get("models/writing-quota")
+  quota(@Headers() headers: RequestHeaders, @Res({ passthrough: true }) response: AdminResponse) {
+    return this.send(response, () => {
+      const { backend } = this.authorizedBackend(headers, false, "enable_models");
+      if (!backend.writingQuota) throw new AdminHttpError(503, "ADMIN_NOT_CONFIGURED");
+      return backend.writingQuota.view();
+    });
+  }
+
+  @Put("models/writing-quota")
+  saveQuota(@Headers() headers: RequestHeaders, @Body() body: unknown, @Res({ passthrough: true }) response: AdminResponse) {
+    return this.send(response, () => {
+      const { backend, session } = this.authorizedBackend(headers, true, "enable_models");
+      if (!backend.writingQuota) throw new AdminHttpError(503, "ADMIN_NOT_CONFIGURED");
+      const input = writingQuotaUpdateSchema.safeParse(body);
+      if (!input.success) throw new AdminHttpError(400, "ADMIN_CONFIG_INVALID");
+      return backend.writingQuota.save(input.data, session.username);
     });
   }
 

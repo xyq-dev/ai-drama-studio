@@ -19,7 +19,9 @@ describe("administrator browser transport (site login)", () => {
       "ffApi",
       "saveDeepseek",
       "saveFfApi",
+      "saveWritingQuota",
       "syncFfApi",
+      "writingQuota",
     ]);
   });
   it("sends the site session CSRF token only in the mutation header and does not request provider APIs", async () => {

@@ -7,6 +7,7 @@ import {
 import { AutoCreationClient, autoErrorText, autoHeadline, autoOptionsUnavailable, stageOf, type AutoCreationRunView } from "../lib/auto-creation-client";
 import { activeWriter, currentWriter, NEW_FILM_DRAFT, readNewFilmRequest, releaseRequest, retainRequest,
   filmInputForRequest, storyDirection, submitNewFilm, validGenre, writingOnly, writingRequest, type FilmStartDraft, type NewFilmRequest } from "../lib/film-creation";
+import { refusedWritingStart, writingQuotaNotice } from "../lib/writing-quota";
 import { FilmProductionClient, filmRequestDefinitivelyRejected } from "../lib/film-production-client";
 import { useAutoCreationOptions } from "../lib/use-auto-creation-options";
 import { useCreatorWritingAccess } from "../lib/creator-writing-access";
@@ -75,6 +76,7 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
   const provider = textMode && !writing.loading ? activeWriter(writing.options) : null;
   const access = useCreatorWritingAccess(!!provider && writing.options?.viewerIsCreator === true);
   const onlyText = !!provider && input.entry === "idea";
+  const quota = onlyText && writing.options && !pending ? writingQuotaNotice(writing.options, input.settings.episodeCount, input.policy.maxRevisionRounds) : null;
   const noPlan = !!existing && (existing.writingMode === "series" || !existing.targetEpisodeSeconds || !existing.episodeCount);
 
   useEffect(() => {
@@ -170,6 +172,11 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
         const selected = activeWriter(fresh);
         if (!selected || !fresh || request.writing.revisionRounds > fresh.revisionRounds.max || selected.providerKey !== request.writing.providerKey || selected.defaultModel !== request.writing.model ||
             request.creator !== (fresh?.viewerIsCreator === true)) throw Error("编剧配置有变化，请先核对我的作品和当前服务。");
+        const latest = writingQuotaNotice(fresh, value.settings.episodeCount, request.writing.revisionRounds);
+        if (latest?.blocked) {
+          writing.recheck();
+          throw Error(latest.text);
+        }
         if (!await access.check()) return;
         if (existing && (existing.episodeCount !== value.settings.episodeCount || existing.targetEpisodeSeconds !== value.settings.episodeSeconds))
           throw Error("集数与时长需符合原作品的设置。其他规格请新建作品。");
@@ -190,7 +197,7 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
     } catch (e) {
       if (!alive.current) return;
       if (!sent) setError(message(e));
-      else if (job && filmRequestDefinitivelyRejected(e) && e instanceof ApiError && e.status !== 401) {
+      else if (job && (filmRequestDefinitivelyRejected(e) || (job.writing && refusedWritingStart(e))) && e instanceof ApiError && e.status !== 401) {
         access.recordRefusal(e);
         try { releaseRequest(job); setPending(null); } catch { /* Retain the original request. */ }
         if (job.projectId && !existing) {
@@ -221,11 +228,16 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
   const config = !textMode && options?.videoGenerationEnabled ? options.autoVideo : undefined;
   const writerInfo = provider && writing.options ? {
     name: `${provider.label} · ${provider.defaultModel}`, maxRounds: writing.options.revisionRounds.max,
-    blocked: access.blocked || noPlan,
+    blocked: access.blocked || noPlan || !!quota?.blocked,
   } : undefined;
   const status = <>
     {existing && <p className={styles.muted}>{existing.title}</p>}
     {feedback}
+    {quota && !noPlan && !access.reason && !failure && <p role="status" className={quota.blocked ? styles.notice : styles.muted}>
+      {quota.text !== error && quota.text}
+      {quota.blocked && <button type="button" disabled={busy} className={styles.textButton}
+        onClick={() => { setError(""); writing.recheck(); }}>重新检查额度</button>}
+    </p>}
     {onBack && <button type="button" className={styles.textButton} disabled={busy} onClick={onBack}>返回本次编剧稿</button>}
     {(!hydrated || (!options && !failure) || (textMode && writing.loading)) && <p role="status">正在检查创作服务…</p>}
     {textMode && !provider && !writing.loading && <p className={styles.notice} role="alert">

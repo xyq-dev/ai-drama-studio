@@ -353,6 +353,12 @@
   color: var(--admin-muted, #53637b);
 }
 
+.modelHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .modelTabs {
   display: flex;
   gap: 16px;
@@ -693,9 +699,20 @@
   }
   .modelTabs {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1.1fr 1fr 1fr;
     gap: 0;
     margin-top: 8px;
+  }
+  .modelTabs a {
+    gap: 4px;
+  }
+  .modelHeading h1 {
+    font-size: 23px;
+  }
+  @media (max-width: 370px) {
+    .modelTabs :is(img, svg) {
+      display: none;
+    }
   }
   .bindingColumns {
     position: absolute;

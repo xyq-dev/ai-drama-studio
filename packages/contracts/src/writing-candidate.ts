@@ -257,6 +257,7 @@ export interface WritingCandidateOptionsView {
   providers: TitleWritingProviderOption[];
   /** A model configuration was saved in the console and waits for the API restart to apply it. Absent from older APIs. */
   configurationPending?: boolean;
+  writingQuotaMode?: "fixed" | "unlimited";
   maxCallsPerDay: number;
   billing: "unknown";
 }

@@ -1,3 +1,4 @@
+import { writingQuotaFields, type WritingQuotaOptions } from "./writing-quota-options";
 import { randomUUID } from "node:crypto";
 import {
   TITLE_WRITING_PROVIDER_PREFERENCE, VIMAX_PLANNING_BUDGET, vimaxPlanningStartSchema,
@@ -19,6 +20,7 @@ export interface VimaxPlanningDependencies extends OperatorPolicy {
   providers: Record<TitleWritingProviderKey, WritingProviderConfig>;
   store: VimaxPlanningStore;
   executor: { workspaceId: string; executorId: string; execute(requestId: string): Promise<void>; maintain(): Promise<void> };
+  writingLimits?: WritingQuotaOptions["writingLimits"];
   maxCallsPerDay: number; maxActiveRuns: number; clock?: () => Date; schedule?: (work: () => Promise<void>) => void;
 }
 export interface VimaxPlanningResult { status: number; body: unknown }
@@ -78,7 +80,7 @@ export class VimaxPlanningService {
       code: !this.active() ? "VIMAX_PLANNING_DISABLED" : !storageReady ? "VIMAX_PLANNING_STORAGE_UNAVAILABLE"
         : !ready ? "VIMAX_PLANNING_PROVIDER_UNCONFIGURED" : "VIMAX_PLANNING_READY",
       providerKey, model: provider?.models[0] ?? null, budget: { ...VIMAX_PLANNING_BUDGET },
-      maxCallsPerDay: this.deps.maxCallsPerDay, quotaAccounting: "reservation", billing: "unknown" };
+      ...await writingQuotaFields(this.deps), quotaAccounting: "reservation", billing: "unknown" };
     return { status: 200, body };
   }
   private found(record: VimaxPlanningRecord | null, projectId: string, episodeId: string, status = 200, replayed = false): VimaxPlanningResult {

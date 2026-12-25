@@ -502,7 +502,7 @@ export function ScriptBreakdownPanel(props: ScriptBreakdownPanelProps) {
         </p>
       ) : null}
       {options ? (
-        <p className="mt-1 text-sm text-neutral-600">每次拆解调用上限 {options.callCapPerRun} 次（计入最近 24 小时 {options.maxCallsPerDay} 次的共同额度，不是自动重试次数），费用未知。结果未知的调用不会自动重发。</p>
+        <p className="mt-1 text-sm text-neutral-600">每次拆解调用上限 {options.callCapPerRun} 次（{options.writingQuotaMode === "unlimited" ? "工作区不限调用次数" : `计入最近 24 小时 ${options.maxCallsPerDay} 次的共同额度`}），费用未知。结果未知的调用不会自动重发。</p>
       ) : null}
       {/* Said here whenever the line under the start button gives another reason (a request still to confirm). */}
       {disabled && startBlocked !== featureBlocked ? (

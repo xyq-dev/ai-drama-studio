@@ -42,6 +42,7 @@ function backend() {
     view: vi.fn(async () => VIEW),
     updateProvider: vi.fn(async () => VIEW),
     updateLimits: vi.fn(async () => VIEW),
+    writingQuota: { view: vi.fn(async () => ({ revision: 0 })), save: vi.fn(async () => ({ revision: 1 })) },
   };
 }
 
@@ -106,6 +107,32 @@ describe("administrator model settings real HTTP boundary (site login)", () => {
     const view = await response.json() as { csrfToken: string };
     return { cookie, headers: { cookie, origin: ORIGIN, "content-type": "application/json", "x-csrf-token": view.csrfToken } };
   }
+
+  it("restricts quota reads and writes to enable_models and checks CSRF, revision, and payload", async () => {
+    const auth = await start({ staff: true });
+    const path = "/admin/models/writing-quota";
+    const payload = { expectedRevision: 0, mode: "unlimited", maxActiveRuns: 1, maxCallsPerDay: 30, warningPercent: 80 };
+    expect((await request(path)).status).toBe(401);
+    const { headers } = await signedIn();
+    const put = (values = {}, extra = {}) => request(path, {
+      method: "PUT", headers: { ...headers, ...extra }, body: JSON.stringify({ ...payload, ...values }),
+    });
+    auth!.syncStaff("staff", { status: "active", permissions: [] });
+    expect((await request(path, { headers })).status).toBe(403);
+    expect((await put()).status).toBe(403);
+    auth!.syncStaff("staff", { status: "active", permissions: ["enable_models"] });
+    expect((await put({}, { "x-csrf-token": "bad" })).status).toBe(403);
+    expect((await put({ maxCallsPerDay: 0 })).status).toBe(400);
+    expect((await put({ actor: "impostor" })).status).toBe(400);
+    expect(store.writingQuota.save).not.toHaveBeenCalled();
+    const view = await request(path, { headers });
+    privateHeaders(view);
+    expect(view.status).toBe(200);
+    expect((await put()).status).toBe(200);
+    expect(store.writingQuota.save).toHaveBeenCalledWith(payload, "admin");
+    store.writingQuota.save.mockRejectedValueOnce({ code: "ADMIN_CONFIG_CONFLICT" });
+    expect((await put()).status).toBe(409);
+  });
 
   it("checks credential permission on provider and vendor writes independently of enable_models", async () => {
     const auth = await start({ staff: true });

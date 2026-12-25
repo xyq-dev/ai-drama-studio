@@ -108,6 +108,7 @@ export interface AdminProviderView {
   missing: string[];
 }
 export interface AdminSettingsView {
+  writingQuotaMode?: "fixed" | "unlimited";
   defaultProvider: TitleWritingProviderKey | null;
   maxCallsPerDay: number;
   maxActiveRuns: number;

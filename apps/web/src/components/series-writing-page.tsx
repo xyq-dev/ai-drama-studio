@@ -426,7 +426,7 @@ export function SeriesWritingPage({ projectId, client = defaultClient }: { proje
               <li>授权：{summary.jobs.join("；") || "无"}</li>
               <li>正常调用 {normalCalls} 次 + 重发 {resend} 次 = 预算 {callBudget} 次；每个子任务最多 {options?.maxCallsPerJob ?? 60} 次。</li>
               <li>每次输出上限 {options?.maxOutputTokensPerCall ?? 4096} tokens；输入上限 {options?.maxPromptChars ?? 40000} 字符。默认不自动修改、不自动重试；机器发现问题时标为待修改，停止后续调度。</li>
-              <li>日限额按当前这一步准入（最近 24 小时上限 {options?.maxCallsPerDay ?? "?"} 次，与其他 AI 创作共用）；额度不足会停在两步之间，不会换任务、换服务或追加预算。</li>
+              <li>{options?.writingQuotaMode === "unlimited" ? "工作区不限调用次数，单次任务仍受预算限制。" : `日限额按当前这一步准入（最近 24 小时上限 ${options?.maxCallsPerDay ?? "?"} 次，与其他 AI 创作共用）。额度不足会停在两步之间，不会换任务、换服务或追加预算。`}</li>
               <li>研究：{options?.research.expectedMode === "sourced" ? "有可读取的市场资料" : "AI 创作策划（受众待验证，市场证据不可用）"}。</li>
             </ul>
             {view.next.blockers.length > 0 && card.preset === "continue" ? (

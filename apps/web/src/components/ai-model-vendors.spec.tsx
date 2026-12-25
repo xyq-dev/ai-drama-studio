@@ -64,7 +64,8 @@ it("lists the FF image and shared channels with DeepSeek and never fetches retir
   const tabs = within(screen.getByRole("navigation", { name: "模型管理" }));
   expect(screen.getByRole("heading", { name: "AI 大模型" })).toBeTruthy();
   expect(tabs.getByRole("link", { current: "page" }).textContent).toBe("渠道与密钥");
-  expect(tabs.getAllByRole("link")).toHaveLength(2);
+  expect(tabs.getAllByRole("link")).toHaveLength(3);
+  expect(tabs.getByRole("link", { name: "调用额度" }).getAttribute("href")).toBe("/admin/ai-models/quota");
   expect(tabs.getByRole("link", { name: "功能配置" }).getAttribute("href")).toBe("/admin/features");
   const list = within(screen.getByRole("region", { name: "渠道与密钥" }));
   expect(list.getByRole("link", { name: "FF API 接入设置" }).getAttribute("href")).toBe("/admin/ai-models/ff-api");

@@ -1,3 +1,4 @@
+import { writingQuotaFields, type WritingQuotaOptions } from "./writing-quota-options";
 import { offeredWritingProviders, retiredChannel } from "./writing-channels";
 import { z } from "zod";
 import {
@@ -60,6 +61,7 @@ export interface TitleWritingDependencies {
   engine: Pick<TitleWritingEngine, "workspaceId" | "drive" | "maintain">;
   /** The project and its episode plan: the plan, not the request, decides N, the target seconds and the version. */
   projects: Pick<RuntimeStore, "getProject" | "getProjectEpisodePlan" | "episodePlanReady">;
+  writingLimits?: WritingQuotaOptions["writingLimits"];
   maxCallsPerDay: number;
   maxActiveRuns: number;
   /** Whether the model console holds saved settings waiting for the API restart (options only; never gates a send). */
@@ -251,8 +253,7 @@ export class TitleWritingService {
       defaultProvider: reportedDefault,
       providers,
       configurationPending: await this.configurationPending(),
-      maxCallsPerDay: this.deps.maxCallsPerDay,
-      maxActiveRuns: this.deps.maxActiveRuns,
+      ...await writingQuotaFields(this.deps, this.deps.maxActiveRuns),
       callCapPerRun: TITLE_WRITING_CALL_CAP_PER_RUN,
       billing: "unknown",
       defaults: titleWritingSettingsSchema.parse({}),

@@ -489,7 +489,7 @@ export function TitleWritingStart() {
         {planUnavailable ? <p className={styles.warning} role="status">{planUnavailable}</p> : null}
         {options && !unavailable ? (
           <p className={styles.helper}>
-            服务端已配置：{readyProviders.map((item) => item.label).join("、")}。最近 24 小时最多 {options.maxCallsPerDay} 次模型调用；
+            服务端已配置：{readyProviders.map((item) => item.label).join("、")}。{options.writingQuotaMode === "unlimited" ? "工作区不限调用次数" : `最近 24 小时最多 ${options.maxCallsPerDay} 次模型调用`}；
             开始前剩余次数少于正常需要的次数时，不会创建任务。费用以服务商账单为准，本页不估算金额。
           </p>
         ) : null}

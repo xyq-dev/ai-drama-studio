@@ -25,6 +25,7 @@ export function channelFeatures(vendor: AiModelChannel["id"]) {
 
 export const AI_MODELS_HOME_HREF = "/admin/features";
 export const AI_MODELS_CATALOG_HREF = "/admin/ai-models";
+export const AI_MODELS_QUOTA_HREF = "/admin/ai-models/quota";
 
 export function isAiModelsPath(pathname: string): boolean {
   return pathname === AI_MODELS_CATALOG_HREF || pathname.startsWith(`${AI_MODELS_CATALOG_HREF}/`);

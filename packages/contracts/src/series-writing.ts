@@ -1124,6 +1124,7 @@ export type SeriesPlanStory = { mode: "from_plan"; text: string } | { mode: "ado
 
 export interface SeriesLimits {
   sinceIso: string;
+  writingQuotaMode?: "fixed" | "unlimited";
   maxCallsPerDay: number;
   maxActiveRuns: number;
 }

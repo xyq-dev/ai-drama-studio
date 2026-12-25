@@ -1,3 +1,4 @@
+import { writingQuotaFields, type WritingQuotaOptions } from "./writing-quota-options";
 import { offeredWritingProviders, retiredChannel } from "./writing-channels";
 import { z } from "zod";
 import {
@@ -38,6 +39,7 @@ export interface WritingCandidateDependencies {
   executor: Pick<WritingCandidateExecutor, "workspaceId" | "executorId" | "execute" | "maintain">;
   projects: Pick<RuntimeStore, "getProject" | "getProjectEpisodePlan">;
   /** The shared rolling 24 h cap of every paid text call of the workspace. */
+  writingLimits?: WritingQuotaOptions["writingLimits"];
   maxCallsPerDay: number;
   /** Whether the model console holds saved settings waiting for the API restart (options only; never gates a send). */
   configurationPending?: () => Promise<boolean>;
@@ -155,7 +157,7 @@ export class WritingCandidateService {
       defaultProvider,
       providers,
       configurationPending: await this.configurationPending(),
-      maxCallsPerDay: this.deps.maxCallsPerDay,
+      ...await writingQuotaFields(this.deps),
       billing: "unknown",
     };
     return { status: 200, body };

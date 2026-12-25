@@ -1,4 +1,4 @@
-import { FF_API_BASE_URL, FF_API_CATALOG_TTL_MS, WRITING_MODEL_CHANNELS, ffApiModelIdSchema } from "@ai-drama/contracts";
+import { FF_API_BASE_URL, FF_API_CATALOG_TTL_MS, WRITING_MODEL_CHANNELS, ffApiModelIdSchema, writingQuotaViewSchema } from "@ai-drama/contracts";
 import type {
   FfImageChannel,
   FfApiConnectionView,
@@ -7,6 +7,7 @@ import type {
   AdminVendorCheckResult,
   AdminVendorSave,
   AdminVendorView,
+  WritingQuotaUpdate,
 } from "@ai-drama/contracts";
 import { withSession } from "./site-session";
 
@@ -39,6 +40,12 @@ function checkRevision(view: Pick<AdminVendorView, "keyConfigured" | "revision">
   ) {
     throw new AdminApiError(0, "INVALID_RESPONSE");
   }
+}
+
+function writingQuotaView(payload: unknown) {
+  const result = writingQuotaViewSchema.safeParse(payload);
+  if (!result.success) throw new AdminApiError(0, "INVALID_RESPONSE");
+  return result.data;
 }
 
 function deepseekView(view: AdminVendorView) {
@@ -112,6 +119,9 @@ export function createAdminModelsClient(fetchImpl?: FetchLike) {
     return payload as T;
   }
   return {
+    writingQuota: () => request("/models/writing-quota", "GET").then(writingQuotaView),
+    saveWritingQuota: (update: WritingQuotaUpdate) =>
+      request("/models/writing-quota", "PUT", update).then(writingQuotaView),
     ffApi: (channel: Gateway = "ff-api") =>
       request<FfApiConnectionView>(`/models/${channel}`, "GET").then(ffView),
     checkFfApi: (channel: Gateway, expectedRevision: number, apiKey: string) =>

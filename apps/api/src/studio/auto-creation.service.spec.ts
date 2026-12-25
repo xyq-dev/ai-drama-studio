@@ -38,6 +38,7 @@ interface Setup {
   fetchPages?: (urls: readonly string[]) => Promise<FetchedPage[]>;
   seen?: AutoFixtureExchange[];
   studioChannels?: boolean;
+  quotaPreview?: AutoCreationDependencies["quotaPreview"];
   featureWritingLock?: AutoCreationDependencies["featureWritingLock"];
   sdkFetch?: typeof fetch;
   featureWritingCommit?: (input: { runId: string }) => Promise<void>;
@@ -59,6 +60,7 @@ function setup(options: Setup = {}) {
     ...(options.fetchPages ? { fetchPages: options.fetchPages } : {}) });
   const pending: Array<() => Promise<void>> = [];
   const service = new AutoCreationService({
+    ...(options.quotaPreview && { quotaPreview: options.quotaPreview }),
     creatorMembership: options.creatorMembership, siteOperator: options.siteOperator,
     workspaceId: WS, enabled: options.enabled ?? true, operatorToken: TOKEN, defaultProvider: options.defaultProvider ?? null, providers, store, engine,
     projects: {
@@ -543,6 +545,24 @@ describe("automatic creation API", () => {
     // An explicit choice of a ready provider is honored, and only that provider is called.
     const chosen = await service.start(P1, { providerKey: "openai" }, TOKEN, CONTEXT("k2"));
     expect(chosen.status).toBe(201);
+  });
+
+  it("previews the minimum and returns a recoverable quota rejection without starting the writer", async () => {
+    const readyAt = "2026-12-25T12:42:00.001Z";
+    const { service, store, seen } = setup({ maxCallsPerDay: 30, quotaPreview: async (requiredCalls) => ({
+      policy: { mode: "fixed", maxCallsPerDay: 30, maxActiveRuns: 3, warningPercent: 80 },
+      availability: { mode: "fixed", activeRuns: 1, remainingCalls: 3, requiredCalls, readyAt },
+    }) });
+    for (let i = 0; i < 27; i++) store.otherCalls.push({ workspaceId: WS, createdAt: new Date().toISOString() });
+    expect((await service.options(true)).body).toMatchObject({
+      maxActiveRuns: 3, writingAvailability: { requiredCalls: 6, remainingCalls: 3, readyAt },
+    });
+    expect(await service.start(P1, {}, TOKEN, CONTEXT("quota"))).toMatchObject({
+      status: 429, body: { error: { code: "AUTO_CREATION_DAILY_QUOTA_LOW",
+        details: { requiredCalls: 6, remainingCalls: 3, readyAt }, message: expect.stringContaining("北京时间") } },
+    });
+    expect(store.runs).toHaveLength(0);
+    expect(seen).toHaveLength(0);
   });
 
   it("too few calls left in the shared daily cap: no run, no call", async () => {

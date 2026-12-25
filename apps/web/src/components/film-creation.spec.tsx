@@ -529,3 +529,81 @@ it("keeps the visible limit when a typed value becomes valid after enabling revi
   expect(await screen.findByRole("button", { name: /生成第 1 集剧本.*最多 9 次/ })).toBeTruthy();
   expect(writes).toEqual([]);
 });
+
+const workspaceQuota = {
+  ...ffOptions, maxActiveRuns: 1, maxCallsPerDay: 30,
+  writingAvailability: { mode: "fixed", remainingCalls: 3, activeRuns: 0, requiredCalls: 6, readyAt: "2026-12-25T12:41:59.999Z" },
+};
+
+it("shows the rolling deficit in Beijing time and enables unlimited without raising the single-run cap", async () => {
+  let unlimited = false;
+  mountApi(false, null, () => unlimited ? { ...workspaceQuota, writingAvailability: {
+    ...workspaceQuota.writingAvailability, mode: "unlimited", remainingCalls: null, readyAt: null,
+  } } : workspaceQuota);
+  render(<NewFilm />);
+  await screen.findByText(/还差 3 次。预计.*20:42/);
+  expect(screen.getByRole("button", { name: /AI 自动生成/ }).hasAttribute("disabled")).toBe(true);
+  fireEvent.change(screen.getByLabelText("故事灵感"), { target: { value: "窗外有个陌生人。" } });
+  unlimited = true;
+  fireEvent.click(screen.getByRole("button", { name: "重新检查额度" }));
+  await screen.findByText(/工作区不限调用次数/);
+  const start = screen.getByRole("button", { name: /AI 自动生成/ });
+  expect(start.hasAttribute("disabled")).toBe(false);
+  expect(start.textContent).toContain("最多 12 次");
+  expect((screen.getByLabelText("故事灵感") as HTMLTextAreaElement).value).toBe("窗外有个陌生人。");
+  expect(writes).toEqual([]);
+});
+
+it.each([
+  { quota: null, text: /无法核实编剧额度/ },
+  { quota: { ...workspaceQuota.writingAvailability, remainingCalls: -5 }, text: /无法核实编剧额度/ },
+  { quota: { ...workspaceQuota.writingAvailability, activeRuns: 1, remainingCalls: null, mode: "unlimited" }, text: /并发上限为 1/ },
+])("blocks unsafe quota and full concurrency before creating a project", async ({ quota, text }) => {
+  mountApi(false, null, () => ({ ...workspaceQuota, writingAvailability: quota }));
+  render(<NewFilm />);
+  await screen.findByText(text);
+  expect(screen.getByRole("button", { name: /AI 自动生成/ }).hasAttribute("disabled")).toBe(true);
+  expect(writes).toEqual([]);
+});
+
+it("checks quota again at click time before writing a project or journaling a start", async () => {
+  let calls = 0;
+  mountApi(false, null, () => ++calls === 1 ? ffOptions : workspaceQuota);
+  render(<NewFilm />);
+  fireEvent.click(await screen.findByRole("button", { name: /AI 自动生成.*同意/ }));
+  await screen.findByText(/还差 3 次/);
+  expect(writes).toEqual([]);
+  expect(readNewFilmRequest()).toBeNull();
+  expect(screen.queryByText(/上次启动尚未确认/)).toBeNull();
+});
+
+it.each(["AUTO_CREATION_DAILY_QUOTA_LOW", "AUTO_CREATION_ACTIVE_RUN_CAP", "RATE_LIMITED"])(
+  "only discards the pending identity on a known 429 refusal %s", async code => {
+    const navigate = vi.spyOn(window.location, "assign").mockImplementation(() => {});
+    const baseFetch = fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) =>
+      init?.method === "POST" && path.endsWith("/auto-runs")
+        ? json({ error: { code, message: "服务端拒绝，本次未发出调用。" } }, 429) : baseFetch(path, init));
+    render(<NewFilm />);
+    fireEvent.click(await screen.findByRole("button", { name: /AI 自动生成.*同意/ }));
+    if (code === "RATE_LIMITED") {
+      await screen.findByText(/未收到完整回执/);
+      expect(readNewFilmRequest()?.projectId).toBe(projectId);
+      expect(navigate).not.toHaveBeenCalled();
+    } else {
+      await screen.findByText(/服务端拒绝/);
+      expect(readNewFilmRequest()).toBeNull();
+      expect(navigate).toHaveBeenCalledWith(`/projects/${projectId}/film`);
+      expect(sessionStorage.getItem(`ads-workbench-draft:film:start:${projectId}:refusal`)).toContain("本次未发出调用");
+    }
+  });
+
+it("allows the initial pass when a complete two-round revision is tight", async () => {
+  mountApi(false, null, () => ({ ...workspaceQuota, writingAvailability: {
+    ...workspaceQuota.writingAvailability, remainingCalls: 8, readyAt: null,
+  } }));
+  render(<NewFilm />);
+  await screen.findByText(/剩余 8 次，可以启动。完成全部修订和复审预计需要 10 次/);
+  expect(screen.getByRole("button", { name: /AI 自动生成/ }).hasAttribute("disabled")).toBe(false);
+  expect(writes).toEqual([]);
+});

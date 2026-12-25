@@ -135,7 +135,7 @@ function PlanningSession(props: VimaxPlanningPanelProps) {
     {opened && <div className={styles.body}>
       <p>每个请求最多发送 1 次文本规划，费用未知。预约占用 24 小时名额，记录不代表实际发送或收费。</p>
       <p>使用服务端文本模型：{providerActive ? options?.providerKey : "尚未配置"} / {providerActive ? options?.model ?? "—" : "—"}。不自动重试或切换模型。</p>
-      {options && <p>最近 24 小时共享额度上限：{options.maxCallsPerDay}。{!ready ? "在线规划尚未启用或配置不完整。" : ""}</p>}
+      {options && <p>最近 24 小时共享额度上限：{options.writingQuotaMode === "unlimited" ? "无限次" : options.maxCallsPerDay}。{!ready ? "在线规划尚未启用或配置不完整。" : ""}</p>}
       <button type="button" disabled={reading || busy} onClick={() => void reload()}>刷新规划记录</button>
       {error && <p role="alert">{error}</p>}{storageError && <p role="alert">{storageError}</p>}{notice && <p role="status">{notice}</p>}
       {pending && <aside className={styles.pending}>

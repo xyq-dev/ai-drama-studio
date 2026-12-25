@@ -45,7 +45,8 @@ import { FF_API_WRITING_MIGRATION, WRITING_PROVIDER_MIGRATION } from "./migratio
 import { PersistenceError, type DatabasePool } from "./job-service";
 import type { TextChainService } from "./text-chain";
 import { settleCreatorQuotaHold } from "./creator-quota-settle";
-import { recentWritingCalls, writingCallLockKey, runningWritingRuns } from "./writing-candidate-store";
+import { writingQuotaFor } from "./writing-quota";
+import { writingCallLockKey, runningWritingRuns } from "./writing-candidate-store";
 import { readWorkbenchPlan } from "./script-workbench-validation";
 
 /**
@@ -313,16 +314,17 @@ export class PostgresTitleWritingStore implements TitleWritingStore {
       // Running automatic creation runs and series jobs share the concurrency cap, and a work one of them is writing takes
       // no other run.
       const autoRunning = (await runningWritingRuns(client, run.workspaceId)).map((item) => ({ project_id: item.projectId }));
+      const quota = await writingQuotaFor(this.pool, client, run.workspaceId);
       if (autoRunning.some((row) => String(row.project_id) === run.projectId)
-        || active.rows.length + autoRunning.length >= limits.maxActiveRuns) return { kind: "blocked", code: "TITLE_WRITING_ACTIVE_RUN_CAP" };
+        || active.rows.length + autoRunning.length >= quota.maxActiveRuns(limits.maxActiveRuns)) return { kind: "blocked", code: "TITLE_WRITING_ACTIVE_RUN_CAP" };
       if (limits.quota) {
         // A start check only, after the key lookup so a replay is never refused by it. It reads the rolling 24-hour
         // count without the call lock (lock order stays run lock -> run row, as before) and reserves nothing: each
         // send still reserves its call atomically in reserveCall.
-        const { sinceIso, maxCallsPerDay, requiredCalls } = limits.quota;
+        const { requiredCalls } = limits.quota;
         // Online candidates share the daily cap with title writing calls.
-        const remainingCalls = Math.max(0, maxCallsPerDay - await recentWritingCalls(client, run.workspaceId, sinceIso));
-        if (remainingCalls < requiredCalls) return { kind: "blocked", code: "TITLE_WRITING_DAILY_QUOTA_LOW", requiredCalls, remainingCalls };
+        const remainingCalls = await quota.remaining(limits.quota);
+        if (remainingCalls !== null && remainingCalls < requiredCalls) return { kind: "blocked", code: "TITLE_WRITING_DAILY_QUOTA_LOW", requiredCalls, remainingCalls };
       }
       const breakdown = isScriptBreakdownInput(run.input) ? run.input : null;
       const inserted = breakdown
@@ -417,7 +419,8 @@ export class PostgresTitleWritingStore implements TitleWritingStore {
       }
       if (run.callsUsed >= run.callCap) return { kind: "blocked", code: "TITLE_WRITING_RUN_CAP" };
       // One rolling cap for every paid text call of the workspace: title writing calls and online candidates.
-      if (await recentWritingCalls(client, call.workspaceId, limits.sinceIso) >= limits.maxCallsPerDay) return { kind: "blocked", code: "TITLE_WRITING_DAILY_CAP" };
+      const quota = await writingQuotaFor(this.pool, client, call.workspaceId);
+      if (await quota.remaining(limits) === 0) return { kind: "blocked", code: "TITLE_WRITING_DAILY_CAP" };
       const step = await client.query(
         `UPDATE title_writing_step SET state = 'reserved', attempt_no = $3, error_code = NULL, updated_at = $4
           WHERE run_id = $1 AND step_key = $2 AND state = 'pending'`,
@@ -591,7 +594,8 @@ export class PostgresTitleWritingStore implements TitleWritingStore {
       // Running automatic creation runs and series jobs share the cap, and a work one of them is writing takes no other run.
       const autoRunning = (await runningWritingRuns(client, workspaceId)).map((item) => ({ project_id: item.projectId }));
       if (autoRunning.some((item) => String(item.project_id) === projectId)) return { kind: "active" };
-      if (running.rows.length + autoRunning.length >= request.maxActiveRuns) return { kind: "active_cap" };
+      const quota = await writingQuotaFor(this.pool, client, workspaceId);
+      if (running.rows.length + autoRunning.length >= quota.maxActiveRuns(request.maxActiveRuns)) return { kind: "active_cap" };
       const steps = (await client.query<Row>(`SELECT ${STEP_COLUMNS} FROM title_writing_step WHERE run_id = $1`, [runId])).rows.map(toStep);
       const calls = (await client.query<Row>("SELECT id, step_key, attempt_no, state FROM title_writing_call WHERE run_id = $1", [runId])).rows
         .map((item) => ({ callId: String(item.id), stepKey: item.step_key as TitleWritingStepKey, attemptNo: Number(item.attempt_no),

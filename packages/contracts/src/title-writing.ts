@@ -640,6 +640,7 @@ export interface TitleWritingOptionsView {
   providers: TitleWritingProviderOption<TitleWritingChoice>[];
   /** A model configuration was saved in the console and waits for the API restart to apply it. Absent from older APIs. */
   configurationPending?: boolean;
+  writingQuotaMode?: "fixed" | "unlimited";
   maxCallsPerDay: number;
   maxActiveRuns: number;
   /** The v1 cap, also the cap of a three-episode v2 run. A v2 run's own cap is N+5 (titleWritingCallCap). */

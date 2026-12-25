@@ -1,3 +1,4 @@
+import type { WritingQuota } from "./writing-quota";
 import {
   WRITING_MODEL_CHANNELS, writingModelOptions, adminVendorSaveSchema, isActiveModelChannel,
   type AdminVendorKey, type AdminVendorSave, type AdminVendorCheck, type AdminVendorCheckResult, type AdminVendorView,
@@ -83,6 +84,7 @@ function validateKey(body: AdminProviderUpdate | AdminVendorSave): void {
 }
 
 export class AdminModelsService implements AdminModelsBackend {
+  writingQuota?: WritingQuota;
   private readonly catalogChecks = new Map<string, Promise<AdminVendorCheckResult>>();
   private constructor(
     private readonly vault: ModelConfigVault,
@@ -185,11 +187,16 @@ export class AdminModelsService implements AdminModelsBackend {
   async view(): Promise<AdminModelsView> {
     const doc = await this.vault.read();
     const retired = await this.vault.retiredNote();
+    const quota = await this.writingQuota?.override();
+    const limits = quota && {
+      maxCallsPerDay: quota.maxCallsPerDay, maxActiveRuns: quota.maxActiveRuns, writingQuotaMode: quota.mode,
+    };
     return {
       savedRevision: doc.saved.revision, activeRevision: this.effective.revision,
       pendingRestart: doc.saved.revision !== this.effective.revision, activationDeferred: this.deferred,
       source: doc.saved.revision === 0 ? "environment" : "managed",
-      saved: settingsView(doc.saved), active: settingsView(this.effective), titleWriting: { ...this.state },
+      saved: { ...settingsView(doc.saved), ...limits }, active: { ...settingsView(this.effective), ...limits },
+      titleWriting: { ...this.state },
       audit: doc.audit, validation: "local_only", storage: await this.readStorage(),
       ...(retired ? { retired: { providers: retired.providers as NonNullable<AdminModelsView["retired"]>["providers"],
         retiredDefault: retired.retiredDefault as NonNullable<AdminModelsView["retired"]>["retiredDefault"], backupKept: retired.backupKept } } : {}),
@@ -219,6 +226,8 @@ export class AdminModelsService implements AdminModelsBackend {
 
   async updateLimits(body: AdminLimitsUpdate): Promise<AdminModelsView> {
     if (body.defaultProvider !== null) requireDirectChannel(body.defaultProvider);
+    // A staged legacy limits request cannot silently override the hot workspace rule.
+    if (await this.writingQuota?.override()) throw new AdminHttpError(409, "ADMIN_CONFIG_CONFLICT");
     await this.vault.updateLimits(body);
     return this.view();
   }
