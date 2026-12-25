@@ -63,18 +63,24 @@ export const AUTO_CREATION_PROMPT_V15 = "ads.auto-creation.prompt.v15" as const;
 export const AUTO_CREATION_PROMPT_V16 = "ads.auto-creation.prompt.v16" as const;
 export const AUTO_CREATION_PROMPT_V17 = "ads.auto-creation.prompt.v17" as const;
 /** v18: genre direction, pace and evidence-backed single-episode story synchronization. */
-export const AUTO_CREATION_PROMPT_VERSION = "ads.auto-creation.prompt.v18" as const;
+export const AUTO_CREATION_PROMPT_V18 = "ads.auto-creation.prompt.v18" as const;
+/** v19: only automatic revisions return targeted edits. Stored outputs stay complete. */
+export const AUTO_CREATION_PROMPT_VERSION = "ads.auto-creation.prompt.v19" as const;
 /** Every prompt version a stored run may carry. Pre-v15 runs retain the v14 output contract when resumed. */
 export type AutoCreationPromptVersion = "ads.auto-creation.prompt.v1" | "ads.auto-creation.prompt.v2" | "ads.auto-creation.prompt.v3"
   | "ads.auto-creation.prompt.v4" | "ads.auto-creation.prompt.v5" | "ads.auto-creation.prompt.v6" | "ads.auto-creation.prompt.v7"
   | "ads.auto-creation.prompt.v8" | "ads.auto-creation.prompt.v9" | "ads.auto-creation.prompt.v10" | "ads.auto-creation.prompt.v11"
   | "ads.auto-creation.prompt.v12" | "ads.auto-creation.prompt.v13"
   | typeof AUTO_CREATION_LEGACY_PROMPT_VERSION | typeof AUTO_CREATION_PROMPT_V15 | typeof AUTO_CREATION_PROMPT_V16
-  | typeof AUTO_CREATION_PROMPT_V17 | typeof AUTO_CREATION_PROMPT_VERSION;
+  | typeof AUTO_CREATION_PROMPT_V17 | typeof AUTO_CREATION_PROMPT_V18 | typeof AUTO_CREATION_PROMPT_VERSION;
+
+export function autoUsesScreenwriterControls(version: AutoCreationPromptVersion): boolean {
+  return version === AUTO_CREATION_PROMPT_V18 || version === AUTO_CREATION_PROMPT_VERSION;
+}
 
 /** v17 introduced limited research without a compulsory hypothesis. Keep that contract on replay. */
 export function autoAllowsEmptyHypotheses(version: AutoCreationPromptVersion): boolean {
-  return version === AUTO_CREATION_PROMPT_V17 || version === AUTO_CREATION_PROMPT_VERSION;
+  return version === AUTO_CREATION_PROMPT_V17 || autoUsesScreenwriterControls(version);
 }
 
 export function autoCreationWritesStoryProse(promptVersion: AutoCreationPromptVersion): boolean {
@@ -955,6 +961,22 @@ export function autoRevisionSchema(episodeCount: number) {
 }
 export type AutoRevision = z.infer<ReturnType<typeof autoRevisionSchema>>;
 
+/** Wire only. A revision stage always stores a fully validated AutoRevision, never this envelope. */
+export const AUTO_REVISION_EXAMPLE_MARKER = "【示例占位】";
+export const AUTO_REVISION_MAX_EDITS = 20;
+export const AUTO_REVISION_MAX_TEXT = 900;
+export const AUTO_REVISION_MAX_TARGET = 48;
+export const autoRevisionPatchSchema = z.object({
+  episodeNo: z.number().int().min(1).max(6),
+  edits: z.array(z.object({
+    target: text(1, AUTO_REVISION_MAX_TARGET),
+    text: text(1, AUTO_REVISION_MAX_TEXT),
+  }).strict()).min(1).max(AUTO_REVISION_MAX_EDITS),
+  changes: autoRevisionSchema(1).shape.changes,
+}).strict().refine(patch => !patch.edits.some(edit => edit.text.includes(AUTO_REVISION_EXAMPLE_MARKER))
+  && !patch.changes.some(change => change.change.includes(AUTO_REVISION_EXAMPLE_MARKER)), "不要照抄修订示例");
+export type AutoRevisionPatch = z.infer<typeof autoRevisionPatchSchema>;
+
 export const AUTO_REVIEW_DIMENSIONS = [
   "characters", "motivation", "goalStakes", "conflictAction", "causality", "twistSetup", "payoffEnding", "dialogue",
   "feasibility", "originality",
@@ -1063,6 +1085,9 @@ export interface AutoRevisionReferences {
   locationIds: readonly string[];
   characterIds: readonly string[];
   issueIds: readonly string[];
+  /** Server-derived for automatic revisions only. Manual revisions retain their full response. */
+  patchEpisodeNo?: number;
+  patchTargets?: readonly string[] | undefined;
 }
 
 /**
@@ -1170,6 +1195,16 @@ export function autoCreationJsonSchema(kind: AutoCreationStageKind, episodeCount
       return { name: "auto_episode", schema: episode };
     case "revise": {
       const changes = arr(obj({ issueId: references?.issueIds.length ? enumOf(references.issueIds) : str(5), change: str(150) }), 1, 10);
+      if (researchVersion === AUTO_CREATION_PROMPT_VERSION && (!userRevise || references?.patchEpisodeNo !== undefined)) {
+        return { name: "auto_revision_patch", schema: obj({
+          episodeNo: enumOf(references?.patchEpisodeNo === undefined ? numbers : [references.patchEpisodeNo]),
+          edits: arr(obj({
+            target: references?.patchTargets?.length ? enumOf(references.patchTargets) : str(AUTO_REVISION_MAX_TARGET),
+            text: str(AUTO_REVISION_MAX_TEXT),
+          }), 1, AUTO_REVISION_MAX_EDITS),
+          changes,
+        }) };
+      }
       if (!userRevise) {
         return { name: "auto_revision", schema: { ...episode, required: [...episode.required, "changes"], properties: {
           ...episode.properties, changes } } };
@@ -1186,7 +1221,7 @@ export function autoCreationJsonSchema(kind: AutoCreationStageKind, episodeCount
         resolution: str(300),
       });
       // OpenAI strict Structured Outputs: every property must be required; optional values use nullable anyOf.
-      const singleStory = researchVersion === AUTO_CREATION_PROMPT_VERSION && episodeCount === 1;
+      const singleStory = autoUsesScreenwriterControls(researchVersion) && episodeCount === 1;
       const bibleSyncObject = obj({
         logline: { anyOf: [str(120), { type: "null" }] },
         synopsis: { anyOf: [str(600), { type: "null" }] },

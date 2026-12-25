@@ -3,6 +3,7 @@ import {
   AUTO_CREATION_DIRECTIONS_SCHEMA,
   AUTO_CREATION_EPISODE_SCHEMA,
   AUTO_CREATION_OUTLINE_SCHEMA,
+  AUTO_CREATION_PROMPT_V18,
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   AUTO_CREATION_RESEARCH_SCHEMA,
@@ -22,6 +23,7 @@ import {
   type AutoResearchV2,
   type AutoResearchV3,
   type AutoReview,
+  type AutoRevisionPatch,
   type AutoViewingDurationReason,
 } from "@ai-drama/contracts";
 import { AUTO_REFERENCE_CATALOG_BLOCK } from "@ai-drama/domain";
@@ -639,7 +641,8 @@ const FIXTURE_DURATION_BOUNDARY_WHY: Readonly<Record<NonNullable<AutoFixturePlan
 export function autoFixtureAnswer(user: string, plan: AutoFixturePlan = {}): unknown {
   const stage = autoFixtureStageOf(user);
   const count = autoFixtureEpisodeCount(user);
-  const xianxia = user.includes(`提示版本：${AUTO_CREATION_PROMPT_VERSION}\n`) && user.includes("\n- 题材：玄幻修仙\n");
+  const current = user.includes(`提示版本：${AUTO_CREATION_PROMPT_VERSION}\n`);
+  const xianxia = (current || user.includes(`提示版本：${AUTO_CREATION_PROMPT_V18}\n`)) && user.includes("\n- 题材：玄幻修仙\n");
   if (stage === "research") {
     const research = plan.creativeQuantities || plan.hiddenStatistic || plan.unplacedQuantities || plan.statisticAfterUnplaced
       ? fixtureAutoCreativeResearch({ hiddenStatistic: plan.hiddenStatistic, episodeCount: count, unplaced: plan.unplacedQuantities,
@@ -707,11 +710,28 @@ export function autoFixtureAnswer(user: string, plan: AutoFixturePlan = {}): unk
     // Each entry names the issue ids it covers (repeated check results are grouped); an older prompt used one id.
     const issues = (autoFixtureBlock(user, "需要解决的问题") as Array<{ id?: string; ids?: string[] }> | null) ?? [];
     const ids = issues.flatMap((issue) => issue.ids ?? (issue.id ? [issue.id] : [])).slice(0, 10);
+    const changes = ids.map((issueId) => ({ issueId, change: "按问题定向修改。" }));
+    if (user.includes("ads.auto-creation.patch.v1")) {
+      const round = stage.split(":")[1]!;
+      const edits = [{ target: "scene.1.action", text: `模型替身样例（第${round}轮修订）：陈默把餐盒放在门口，拿出手写单，请顾客留下签收时间。` }];
+      if (plan.soloCast) edits.push({ target: "scene.2.characterIds", text: "C1" });
+      if (plan.longEpisodes?.includes(episodeNo) && !plan.revisionsStayLong && round === "1") {
+        edits.push({ target: "scene.6.remove", text: "true" });
+      }
+      if (plan.revisionScene4Assets) edits.push({ target: "scene.4.assetNeeds", text: plan.revisionScene4Assets.join("\n") });
+      if (user.includes("任务：自动一致性修订")) {
+        const motive = "赵强怕考核不达标，拿上次客户争房产或拖延签字的纠纷作借口。";
+        edits.push({ target: "outline.obstacle", text: motive },
+          { target: "story.2", text: motive + fixtureAutoStoryProse(false)[1]! });
+        if (ids.includes("R3")) edits.push({ target: "bible.character.C2.motivation", text: "怕完不成虚报的指标，丢掉站长职位" });
+      }
+      return { episodeNo, edits, changes } satisfies AutoRevisionPatch;
+    }
     const revised = xianxia ? fixtureAutoXianxiaEpisode(episodeNo, count, autoFixtureEpisodeSeconds(user))
       : plan.soloCast ? fixtureAutoSoloEpisode(episodeNo, { tag: "模型替身样例（修订）" })
       : plan.crowdedCast ? fixtureAutoCrowdedEpisode(episodeNo, { tag: "模型替身样例（修订）", padding: plan.crowdedPadding })
         : fixtureAutoEpisode(episodeNo, { tooManyScenes: plan.revisionsStayLong, tag: "模型替身样例（修订）", scene4Assets: plan.revisionScene4Assets });
-    const base = { ...revised, changes: ids.map((issueId) => ({ issueId, change: "按问题定向修改。" })) };
+    const base = { ...revised, changes };
     // User-initiated multi-artifact path: also return outline + pointed bible sync (not the frozen single-episode path).
     if (user.includes("ads.auto-creation.user-revise.v1") || user.includes("用户发起的一致性改稿")) {
       const outline = xianxia ? fixtureAutoXianxiaOutline(count) : fixtureAutoOutline(count);
@@ -742,7 +762,9 @@ export function autoFixtureAnswer(user: string, plan: AutoFixturePlan = {}): unk
   if (xianxia) return fixtureAutoXianxiaEpisode(episodeNo, count, autoFixtureEpisodeSeconds(user));
   if (plan.soloCast) return fixtureAutoSoloEpisode(episodeNo, { mentionedOnScreen: true });
   if (plan.crowdedCast) return fixtureAutoCrowdedEpisode(episodeNo, { padding: plan.crowdedPadding });
-  return fixtureAutoEpisode(episodeNo, { tooManyScenes: plan.longEpisodes?.includes(episodeNo) });
+  // A patch may edit the fourth scene's asset list only if that scene already exists.
+  return fixtureAutoEpisode(episodeNo, { tooManyScenes: plan.longEpisodes?.includes(episodeNo),
+    scene4Assets: current && plan.revisionScene4Assets ? [] : undefined });
 }
 
 function wire(url: string, value: unknown, model: unknown): unknown {

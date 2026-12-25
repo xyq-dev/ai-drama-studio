@@ -3,6 +3,7 @@ import {
   AUTO_CREATION_EPISODE_SCHEMA,
   AUTO_CREATION_LEGACY_PROMPT_VERSION,
   AUTO_CREATION_PROMPT_MAX_CHARS,
+  AUTO_CREATION_PROMPT_V18,
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_REVIEW_SCHEMA,
   AUTO_REVIEW_DIMENSIONS,
@@ -269,8 +270,8 @@ describe("cumulative review input budget", () => {
     expect(findingsSummary(findings.slice(0, 3))).toEqual(findings.slice(0, 3));
   });
 
-  it("a revision is measured in place of the version it replaces", () => {
-    const frozen = longestInput();
+  it.each([input().promptVersion, AUTO_CREATION_PROMPT_V18, AUTO_CREATION_PROMPT_VERSION])("%s: review budget counts the complete merged episode", (promptVersion) => {
+    const frozen = { ...longestInput(), promptVersion };
     const firstSix = [1, 2, 3, 4, 5].map((episodeNo) => episodeOfLength(episodeNo, 3_000));
     const room6 = autoReviewRoom("episode:6", frozen, contextWith(firstSix));
     const six = [...firstSix, episodeOfLength(6, room6)];
@@ -279,6 +280,15 @@ describe("cumulative review input budget", () => {
     const reviseRoom = autoReviewRoom("revise:1:episode:2", frozen, reviewed);
     expect(reviseRoom).toBe(3_000);
     const changes = [{ issueId: "R1", change: "按问题修改。" }];
+    if (promptVersion === AUTO_CREATION_PROMPT_VERSION) {
+      // Both patches are tiny. A one-character increase in the merged episode exceeds the shared limit.
+      const answer = (text: string) => JSON.stringify({ episodeNo: 2, edits: [{ target: "scene.1.timeOfDay", text }], changes });
+      expect(validateAutoStageOutput("revise:1:episode:2", answer("黎明"), frozen, reviewed))
+        .toMatchObject({ ok: false, code: "too_large", detail: "review_budget" });
+      expect(validateAutoStageOutput("revise:1:episode:2", answer("日"), frozen, reviewed).ok).toBe(true);
+      expect(reviewed.episodes.get(2)!.episode.scenes[0]!.timeOfDay).toBe("夜");
+      return;
+    }
     const longer = validateAutoStageOutput("revise:1:episode:2", JSON.stringify({ ...episodeOfLength(2, 3_001), changes }), frozen, reviewed);
     expect(longer).toMatchObject({ ok: false, code: "too_large", detail: "review_budget" });
     expect(validateAutoStageOutput("revise:1:episode:2", JSON.stringify({ ...episodeOfLength(2, 2_500), changes }), frozen, reviewed).ok).toBe(true);

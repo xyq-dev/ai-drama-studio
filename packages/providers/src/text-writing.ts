@@ -1,5 +1,5 @@
 import {
-  FF_API_BASE_URL, ffApiKeySchema, ffApiModelIdSchema, TITLE_WRITING_DEFAULT_MODELS, WRITING_MODEL_CHANNELS, anthropicKeyProblem, anthropicWorkspaceIdValid, deepseekKeyProblem, type TitleWritingProviderKey,
+  AUTO_REVISION_EXAMPLE_MARKER, FF_API_BASE_URL, ffApiKeySchema, ffApiModelIdSchema, TITLE_WRITING_DEFAULT_MODELS, WRITING_MODEL_CHANNELS, anthropicKeyProblem, anthropicWorkspaceIdValid, deepseekKeyProblem, type TitleWritingProviderKey,
 } from "@ai-drama/contracts";
 import {
   ResponseBodyError,
@@ -360,11 +360,21 @@ export const anthropicWritingAdapter: WritingAdapter = {
  * system prompt (which itself is unchanged), together with the word "json" the mode requires. The answer is still
  * checked against the same zod schemas and domain rules as every other provider's: parsable JSON is not enough.
  */
-function jsonOutputExample(schema: Record<string, unknown>): string {
+function jsonOutputExample(schema: Record<string, unknown>, schemaName: string): string {
   const properties = schema.properties && typeof schema.properties === "object" && !Array.isArray(schema.properties)
     ? schema.properties as Record<string, unknown>
     : null;
   if (!properties) return "{\"ok\":true}";
+  // The generic example would ask for episode 0 and empty arrays, invalid for every patch.
+  if (schemaName === "auto_revision_patch") {
+    const fields = properties as {
+      episodeNo?: { enum?: number[] };
+      changes?: { items?: { properties?: { issueId?: { enum?: string[] } } } };
+    };
+    return JSON.stringify({ episodeNo: fields.episodeNo?.enum?.[0] ?? 1,
+      edits: [{ target: "scene.1.action", text: `${AUTO_REVISION_EXAMPLE_MARKER}修改后的动作` }],
+      changes: [{ issueId: fields.changes?.items?.properties?.issueId?.enum?.[0] ?? "R1", change: `${AUTO_REVISION_EXAMPLE_MARKER}改动说明` }] });
+  }
   const example: Record<string, unknown> = {};
   for (const [key, definition] of Object.entries(properties)) {
     if (!/^[A-Za-z0-9_]{1,64}$/.test(key)) continue;
@@ -384,7 +394,7 @@ function jsonOutputExample(schema: Record<string, unknown>): string {
 export function deepseekSystemMessage(system: string, schemaName: string, jsonSchema: Record<string, unknown>): string {
   return `${system}\n\n输出格式（json）：只输出一个 JSON 对象，不要输出 Markdown 代码块、解释或其他文字。`
     + `该对象必须符合下面名为 ${schemaName} 的 JSON Schema：\n${JSON.stringify(jsonSchema)}`
-    + `\nEXAMPLE JSON OUTPUT:\n${jsonOutputExample(jsonSchema)}`;
+    + `\nEXAMPLE JSON OUTPUT:\n${jsonOutputExample(jsonSchema, schemaName)}`;
 }
 
 function deepseekUsage(value: unknown): WritingUsage {
