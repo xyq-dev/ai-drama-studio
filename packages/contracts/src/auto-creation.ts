@@ -71,7 +71,9 @@ export const AUTO_CREATION_PROMPT_V20 = "ads.auto-creation.prompt.v20" as const;
 /** v21: synchronize the single-episode story on every automatic patch and recheck the full package. */
 export const AUTO_CREATION_PROMPT_V21 = "ads.auto-creation.prompt.v21" as const;
 /** v22: allow a third budgeted revision and recheck, retaining the strongest reviewed draft. */
-export const AUTO_CREATION_PROMPT_VERSION = "ads.auto-creation.prompt.v22" as const;
+export const AUTO_CREATION_PROMPT_V22 = "ads.auto-creation.prompt.v22" as const;
+/** v23: structured viewer notes and a final check of the goal against the filmed choice. */
+export const AUTO_CREATION_PROMPT_VERSION = "ads.auto-creation.prompt.v23" as const;
 /** Every prompt version a stored run may carry. Pre-v15 runs retain the v14 output contract when resumed. */
 export type AutoCreationPromptVersion = "ads.auto-creation.prompt.v1" | "ads.auto-creation.prompt.v2" | "ads.auto-creation.prompt.v3"
   | "ads.auto-creation.prompt.v4" | "ads.auto-creation.prompt.v5" | "ads.auto-creation.prompt.v6" | "ads.auto-creation.prompt.v7"
@@ -79,10 +81,18 @@ export type AutoCreationPromptVersion = "ads.auto-creation.prompt.v1" | "ads.aut
   | "ads.auto-creation.prompt.v12" | "ads.auto-creation.prompt.v13"
   | typeof AUTO_CREATION_LEGACY_PROMPT_VERSION | typeof AUTO_CREATION_PROMPT_V15 | typeof AUTO_CREATION_PROMPT_V16
   | typeof AUTO_CREATION_PROMPT_V17 | typeof AUTO_CREATION_PROMPT_V18 | typeof AUTO_CREATION_PROMPT_V19
-  | typeof AUTO_CREATION_PROMPT_V20 | typeof AUTO_CREATION_PROMPT_V21 | typeof AUTO_CREATION_PROMPT_VERSION;
+  | typeof AUTO_CREATION_PROMPT_V20 | typeof AUTO_CREATION_PROMPT_V21 | typeof AUTO_CREATION_PROMPT_V22 | typeof AUTO_CREATION_PROMPT_VERSION;
+
+export function autoUsesViewerChecks(version: AutoCreationPromptVersion): boolean {
+  return version === AUTO_CREATION_PROMPT_VERSION;
+}
+
+export function autoUsesThreeRoundReview(version: AutoCreationPromptVersion): boolean {
+  return version === AUTO_CREATION_PROMPT_V22 || autoUsesViewerChecks(version);
+}
 
 export function autoUsesGlobalReview(version: AutoCreationPromptVersion): boolean {
-  return version === AUTO_CREATION_PROMPT_V21 || version === AUTO_CREATION_PROMPT_VERSION;
+  return version === AUTO_CREATION_PROMPT_V21 || autoUsesThreeRoundReview(version);
 }
 
 export function autoUsesActionableReview(version: AutoCreationPromptVersion): boolean {
@@ -175,14 +185,16 @@ export const AUTO_CREATION_CHECKS_V20 = "ads.auto-creation.checks.v20" as const;
 export const AUTO_CREATION_CHECKS_V21 = "ads.auto-creation.checks.v21" as const;
 export const AUTO_CREATION_CHECKS_V22 = "ads.auto-creation.checks.v22" as const;
 /** v23: scene speech, shot timing and continuity checks run locally at every review. */
-export const AUTO_CREATION_CHECKS_VERSION = "ads.auto-creation.checks.v23" as const;
+export const AUTO_CREATION_CHECKS_V23 = "ads.auto-creation.checks.v23" as const;
+/** v24: give the reviewer timed beat references and check evidence for viewer feedback. */
+export const AUTO_CREATION_CHECKS_VERSION = "ads.auto-creation.checks.v24" as const;
 /** Every checks version a stored run or review may carry. */
 export type AutoCreationChecksVersion = "ads.auto-creation.checks.v1" | "ads.auto-creation.checks.v2" | "ads.auto-creation.checks.v3"
   | "ads.auto-creation.checks.v4" | "ads.auto-creation.checks.v5" | "ads.auto-creation.checks.v6" | "ads.auto-creation.checks.v7"
   | "ads.auto-creation.checks.v8" | "ads.auto-creation.checks.v9" | "ads.auto-creation.checks.v10" | "ads.auto-creation.checks.v11"
   | "ads.auto-creation.checks.v12" | "ads.auto-creation.checks.v13" | "ads.auto-creation.checks.v14" | "ads.auto-creation.checks.v15"
   | "ads.auto-creation.checks.v16" | typeof AUTO_CREATION_CHECKS_V17 | "ads.auto-creation.checks.v18" | "ads.auto-creation.checks.v19"
-  | typeof AUTO_CREATION_CHECKS_V20 | typeof AUTO_CREATION_CHECKS_V21 | typeof AUTO_CREATION_CHECKS_V22 | typeof AUTO_CREATION_CHECKS_VERSION;
+  | typeof AUTO_CREATION_CHECKS_V20 | typeof AUTO_CREATION_CHECKS_V21 | typeof AUTO_CREATION_CHECKS_V22 | typeof AUTO_CREATION_CHECKS_V23 | typeof AUTO_CREATION_CHECKS_VERSION;
 /**
  * v4: the answer contract follows the run's saved research mode. limited: the model writes hypotheses, the audience as
  * text, content structures and opportunities only; the server assembles the rest (no facts, no observations, the
@@ -226,7 +238,7 @@ export const AUTO_CREATION_MAX_REVISION_ROUNDS = 3;
 
 /** Reconstruct omitted revision limits against the frozen version of an existing request. */
 export function autoCreationMaxRevisionRounds(version: AutoCreationPromptVersion): number {
-  return version === AUTO_CREATION_PROMPT_VERSION ? AUTO_CREATION_MAX_REVISION_ROUNDS : 2;
+  return autoUsesThreeRoundReview(version) ? AUTO_CREATION_MAX_REVISION_ROUNDS : 2;
 }
 /** Episodes one revision round may rewrite. More flagged episodes stay as open issues of the run. */
 export const AUTO_CREATION_MAX_REVISIONS_PER_ROUND = 3;
@@ -1046,7 +1058,21 @@ export const autoReviewSchema = z.object({
     suggestion: text(1, 150),
   }).strict()).max(10),
 }).strict();
-export type AutoReview = z.infer<typeof autoReviewSchema>;
+// Separate editorial observations from the ten historical scores. No audience statistics or call decisions.
+export const AUTO_VIEWER_CHECK_KEYS = ["hook", "emotion", "dialogue", "retention", "payoff"] as const;
+export const AUTO_VIEWER_CHECK_LABELS: Record<(typeof AUTO_VIEWER_CHECK_KEYS)[number], string> = {
+  hook: "开场吸引力", emotion: "情绪张力", dialogue: "对白自然度", retention: "观众留存风险", payoff: "反转与结尾冲击力",
+};
+export const AUTO_VIEWER_CHECK_MAX_CHARS = 100;
+const viewerNote = text(1, AUTO_VIEWER_CHECK_MAX_CHARS);
+const viewerChecksSchema = z.object({
+  hook: viewerNote, emotion: viewerNote, dialogue: viewerNote, retention: viewerNote, payoff: viewerNote,
+}).strict();
+const viewerReviewSchema = autoReviewSchema.extend({ viewerChecks: viewerChecksSchema });
+export function autoReviewSchemaFor(version: AutoCreationPromptVersion) {
+  return autoUsesViewerChecks(version) ? viewerReviewSchema : autoReviewSchema;
+}
+export type AutoReview = z.infer<typeof autoReviewSchema> & { viewerChecks?: z.infer<typeof viewerChecksSchema> };
 
 /** A finding of the deterministic checks (code, not a model). */
 export interface AutoCheckFinding {
@@ -1077,11 +1103,12 @@ export interface AutoReviewOutput {
   checksVersion: AutoCreationChecksVersion;
   verdict: "pass" | "revise";
   dimensions: AutoReview["dimensions"];
+  viewerChecks?: NonNullable<AutoReview["viewerChecks"]>;
   issues: AutoReviewIssue[];
   deterministic: AutoCheckFinding[];
   /** Episodes and their content hashes the review read. */
   reviewed: Record<string, string>;
-  /** V22 only. The candidate regressed; this completed review identifies the retained package. */
+  /** From V22. The candidate regressed; this completed review identifies the retained package. */
   retainedReviewKey?: string;
   /** Internal restart-safe snapshot for restoring single-episode rewrites. Excluded from views, exports and model inputs. */
   storyCheckpoint?: { bible: AutoBible; outline: AutoOutline };
@@ -1276,6 +1303,9 @@ export function autoCreationJsonSchema(kind: AutoCreationStageKind, episodeCount
       return { name: "auto_review", schema: obj({
         schema: enumOf([AUTO_CREATION_REVIEW_SCHEMA]),
         verdict: enumOf(["pass", "revise"]),
+        ...(autoUsesViewerChecks(researchVersion) ? {
+          viewerChecks: obj(Object.fromEntries(AUTO_VIEWER_CHECK_KEYS.map(key => [key, str(AUTO_VIEWER_CHECK_MAX_CHARS)]))),
+        } : {}),
         dimensions: arr(obj({ key: enumOf(AUTO_REVIEW_DIMENSIONS), assessment: str(150), internalScore: int(1, 5) }),
           AUTO_REVIEW_DIMENSIONS.length, AUTO_REVIEW_DIMENSIONS.length),
         issues: arr(obj({ id: str(3), dimension: enumOf(AUTO_REVIEW_DIMENSIONS), severity: enumOf(["high", "medium", "low"]),
@@ -1336,7 +1366,7 @@ export function readAutoStageRecovery(stageKey: string, state: AutoCreationStage
     const { rationaleRemoved, hypothesisRemoved } = value as Record<string, unknown>;
     if (!Object.hasOwn(value, "rationaleRemoved") || typeof rationaleRemoved !== "boolean") return null;
     const version = output.serverRecord.executedWith.checksVersion;
-    const supportsAgeRemoval = version === AUTO_CREATION_CHECKS_V22 || version === AUTO_CREATION_CHECKS_VERSION;
+    const supportsAgeRemoval = version === AUTO_CREATION_CHECKS_V22 || version === AUTO_CREATION_CHECKS_V23 || version === AUTO_CREATION_CHECKS_VERSION;
     const canHaveRemovedHypothesis = Array.isArray(output.hypotheses) && output.hypotheses.length < 8;
     if (kind === "research_age_removed") {
       const lists = [output.audience?.viewingNeeds, output.audience?.emotionalAppeals];
@@ -1587,7 +1617,7 @@ export type AutoScriptPlacement =
  */
 export interface AutoCreationStore {
   storageReady(): Promise<boolean>;
-  /** V22 needs round three and review four. Historical receipts remain readable without this migration. */
+  /** V22 and later need round three and review four. Historical receipts remain readable without this migration. */
   revisionStorageReady(): Promise<boolean>;
   /** Whether a run of this provider can be stored (the provider CHECK of the new tables names it). */
   providerStorageReady(providerKey: AutoCreationProviderKey): Promise<boolean>;

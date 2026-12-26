@@ -7,6 +7,8 @@ import {
   AUTO_CREATION_PROMPT_V19,
   AUTO_CREATION_PROMPT_V20,
   AUTO_CREATION_PROMPT_V21,
+  AUTO_CREATION_PROMPT_V22,
+  AUTO_CREATION_CHECKS_V23,
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   AUTO_VIEWING_DURATION_REASONS,
@@ -154,7 +156,7 @@ describe("FF API automatic creation", () => {
         if (!stage.startsWith("review:") && !stage.startsWith("revise:")) return;
         const round = Number(stage.split(":")[1]);
         const issues = rounds[round - 1] ?? [];
-        if (stage.startsWith("review:")) return ffReply({ ...fixtureAutoReview(round), verdict: "pass", issues });
+        if (stage.startsWith("review:")) return ffReply({ ...fixtureAutoReview(round, {}, !options.versions), verdict: "pass", issues });
         return ffReply({ episodeNo: 1,
           edits: issues.map(issue => edits[issue.id]),
           changes: issues.map(issue => ({ issueId: issue.id, change: issue.suggestion })) });
@@ -188,14 +190,20 @@ describe("FF API automatic creation", () => {
       expect(seen.slice(6).map(s => s.stage)).toEqual(["revise:1:episode:1", "review:2", "revise:2:episode:1", "review:3"]);
     });
 
-    it("V22 can spend exactly the last two calls on a third patch and a fourth review", async () => {
-      const { engine, run, seen, view } = await setupNotes([[timing], [cue], [reset]], { revisionRounds: 3 });
+    it.each([true, false])("spends exactly twelve calls through the third patch and fourth review (frozen V22: %s)", async legacy => {
+      const { engine, run, seen, view } = await setupNotes([[timing], [cue], [reset]], { revisionRounds: 3,
+        ...(legacy && { versions: { promptVersion: AUTO_CREATION_PROMPT_V22, checksVersion: AUTO_CREATION_CHECKS_V23 } }) });
+      expect(run.input.revisionRounds).toBe(3);
       await engine.drive(run.id);
       await engine.drive(run.id);
       const result = await view();
       expect(result).toMatchObject({ state: "completed", quality: "passed", callsUsed: 12, callCap: 12, revisionRoundsUsed: 3,
         openIssues: [], currentEpisodes: { "episode:1": "revise:3:episode:1" } });
       expect(seen.slice(-2).map(s => s.stage)).toEqual(["revise:3:episode:1", "review:4"]);
+      for (const request of seen.filter(s => s.stage.startsWith("review:"))) {
+        expect(request.user.includes("viewerChecks")).toBe(!legacy);
+        expect(request.system.includes("viewerChecks")).toBe(!legacy);
+      }
       const merged = structuredClone(draft);
       merged.scenes[0]!.sound = edits.R1.text;
       merged.scenes[2]!.action = edits.R2.text;
@@ -256,6 +264,95 @@ describe("FF API automatic creation", () => {
     });
   });
 
+  it("V23 《眉毛接上了》 recomputes pacing and fixes the cited goal while preserving the ending", async () => {
+    // Offline, abbreviated reproduction of the V22 cut. The transport supplies model answers, never a live request.
+    const title = "眉毛接上了";
+    const goal = "把自己整个人圈进选区，让母亲看过删人预览，亲口确认再出片。";
+    const newGoal = "让母亲看过删人预览，她不亲自确认，就不出独照。";
+    const bible = {
+      schema: fixtureAutoBible().schema, title, logline: "母亲要删掉合照里的陌生人。", synopsis: "女儿误会了母亲的意思。",
+      story: { protagonistId: "C1", desire: "留下合照", weakness: "在意旧疤", goal, stakes: "从合照里消失",
+        obstacles: ["母亲要求删人"], keyChoices: [{ choice: "递笔", consequence: "母亲拒接" }],
+        twist: { reveal: "母亲要留下旧疤", setups: ["指尖只走半截眉"] }, payoffs: ["停指"], ending: "两人都在照片上。",
+        causalChain: ["补眉", "预览独照", "留下旧疤"] },
+      characters: ["许禾", "周芸"].map((name, i) => ({ id: `C${i + 1}`, name, identity: i ? "母亲" : "修图师",
+        goal: "取合照", weakness: "嘴硬", motivation: "留念", voice: "轻声", presence: "on_screen" })),
+      props: [{ id: "P1", name: "修图笔", purpose: "请取片人点确认", ownerId: "C1", change: "递出又收回" }],
+      relationships: [], locations: [{ id: "L1", name: "照相馆", intExt: "INT", timeOfDay: "傍晚", layout: "柜台", productionNotes: "屏幕可转" }],
+    };
+    const outline = {
+      schema: fixtureAutoOutline(1).schema, resolution: bible.story.ending,
+      episodes: [{ episodeNo: 1, title, opening: bible.logline, goal: newGoal, obstacle: "母亲不接笔", action: "删人预览",
+        turn: "举片对眉", result: "留下旧疤", newInformation: "女儿把眉毛补好了", emotionShift: "委屈到释然",
+        handoff: "留下合照", characterIds: ["C1", "C2"], locationIds: ["L1"] }],
+      storyProse: [
+        "营业灯刚灭，周芸的手指落在样片里那个年轻女人的眉毛上。她说要把这个陌生人修掉。柜台后的许禾抬头看着母亲，照片上那个被她指着的年轻人，就是自己。她不愿意那道疤跟着上墙，才把左眉补好。",
+        "许禾低头，拿笔沿着自己的轮廓走了一圈。她将屏幕转向母亲。屏幕上只剩下周芸一个人，手指仍然弯着，却没了可搭的肩膀。许禾把笔递到柜沿，等母亲亲自确认。母亲没有接，却把样片举到了她的身边。",
+        "纸上那道眉顺顺当当，真人的左眉却断在母亲刚刚停手的地方。许禾摸摸自己的眉缺，转回屏幕，退出预览，撤掉选区，关掉补眉图层。纸走完了，许禾把新片盖在旧片上，周芸的食指又沿着女儿的左眉走了半截，没盖住那道疤。",
+      ],
+    };
+    const scene = (sceneNo: number, action: string, ...shots: [number, string][]) => ({
+      sceneNo, action, characterIds: ["C1", "C2"], locationId: "L1", timeOfDay: "傍晚", assetNeeds: ["样片"], sound: "纸响",
+      dialogue: sceneNo === 1 ? [{ characterId: "C2", line: "把这个陌生人修掉。", delivery: "像在下单" },
+        { characterId: "C1", line: "妈，修掉可就剩你了。", delivery: "停顿" }] : [],
+      shots: shots.map(([seconds, description], i) => ({ shotNo: i + 1, seconds, framing: "近景", description })),
+    });
+    const slow = "许禾圈住自己，笔尖反复描边。";
+    const draft = { schema: AUTO_CREATION_EPISODE_SCHEMA, title, episodeNo: 1, handoffFacts: ["留住合照"], scenes: [
+      scene(1, "周芸指着照片要删人。", [3, "指尖只走半截眉。"], [8, "女儿抬眼。"], [13, slow]),
+      scene(2, "许禾递笔。", [6, "屏幕转向母亲。"], [3, "周芸不接笔。"], [10, "举片对眉，许禾摸到旧疤。"]),
+      scene(3, "保留旧疤。", [3, "许禾转回屏幕。"], [5, "只关补眉图层。"], [4, "新片出纸。"], [4, "叠放样片。"], [1, "指尖停在疤前。"]),
+    ] };
+    const notes = { hook: "母亲要修掉的竟是女儿。", emotion: "递笔交出删人决定。", dialogue: "称呼妈揭示关系。",
+      retention: "首场第三镜反复描边，压力停滞。", payoff: "指尖回到原处，留住疤。" };
+    const revisedNotes = { ...notes, retention: "圈选绕开母亲的手，母亲的表情交代新信息。" };
+    const { engine, run, seen, view, store } = await setup({
+      revisionRounds: 3, providerKey, model, featureCredential: async () => binding, constraints: { genre: "悬疑", subgenre: "心理悬疑" },
+      override(stage) {
+        if (stage === "bible") return ffReply(bible);
+        if (stage === "outline") return ffReply(outline);
+        if (stage === "episode:1") return ffReply(draft);
+        if (stage === "review:1") return ffReply({ ...fixtureAutoReview(1), viewerChecks: notes, issues: [
+          { id: "R1", dimension: "originality", target: "episode:1", severity: "medium", evidence: slow,
+            problem: "描边反复，观众等不到母亲的反应。", suggestion: "圈选时绕开母亲的手，挪两秒给转屏时的反应。" },
+          { id: "R2", dimension: "goalStakes", target: "bible", severity: "low", evidence: goal,
+            problem: "要求口头确认和递笔点确认相悖。", suggestion: newGoal },
+        ] });
+        if (stage === "revise:1:episode:1") return ffReply({ episodeNo: 1, edits: [
+          { target: "scene.1.shot.3.description", text: "笔尖绕过母亲的手，选区合拢。" },
+          { target: "scene.1.shot.3.seconds", text: "11" }, { target: "scene.2.shot.1.seconds", text: "8" },
+          { target: "scene.2.shot.1.description", text: "屏幕转向母亲，周芸看着自己悬空的手，手指收紧。" },
+          { target: "bible.goal", text: newGoal },
+        ], changes: [{ issueId: "R1", change: "给母亲的反应留时间。" }, { issueId: "R2", change: "确认方式与递笔一致。" }] });
+        if (stage === "review:2") return ffReply({ ...fixtureAutoReview(2), viewerChecks: revisedNotes });
+      },
+    });
+    await engine.drive(run.id);
+    await engine.drive(run.id);
+    const result = await view();
+    expect(result).toMatchObject({ state: "completed", quality: "passed", revisionRoundsUsed: 1, callsUsed: 8, callCap: 12,
+      promptVersion: "ads.auto-creation.prompt.v23", checksVersion: "ads.auto-creation.checks.v24" });
+    expect(seen).toHaveLength(8);
+    expect(seen[0]!.user).not.toContain("viewerChecks");
+    expect(seen[4]!.user).toContain("试读每句对白");
+    expect(seen[5]!.user).toContain("时长本身不算问题");
+    expect(seen[6]!.user).toContain("bible.goal");
+    const timing = (i: number) => autoFixtureBlock(seen[i]!.user, "逐集长镜核对（起止秒，仅供定位）");
+    expect(timing(5)).toEqual([{ episode: 1, total: 60, longest: [expect.objectContaining({ at: "1场3镜", start: 11, end: 24, seconds: 13 }), expect.anything()] }]);
+    expect(timing(7)).toEqual([{ episode: 1, total: 60, longest: [{ at: "1场3镜", start: 11, end: 22, seconds: 11 },
+      { at: "2场3镜", start: 33, end: 43, seconds: 10 }] }]);
+    expect(autoFixtureBlock(seen[7]!.user, "待审：设定档案 bible")).toMatchObject({ story: { goal: newGoal } });
+    const merged = autoFixtureBlock(seen[7]!.user, "待审：episode:1") as typeof draft;
+    expect(merged.scenes.flatMap(scene => scene.shots)).toHaveLength(11);
+    expect(merged.scenes[2]).toEqual(draft.scenes[2]);
+    expect(result.stages.find(stage => stage.stageKey === "episode:1")?.output).toEqual(draft);
+    const bundle = (await store.getRunById(WS, run.id))!;
+    const meta = { runId: run.id, projectId: P1, input: run.input, quality: result.quality, state: result.state,
+      callsUsed: 8, callCap: 12, revisionRoundsUsed: 1, storySave: "saved", generatedAt: new Date(START).toISOString() };
+    expect(autoPackageJson(meta, bundle.stages)).toMatchObject({ reviews: [{ viewerChecks: notes }, { viewerChecks: revisedNotes }] });
+    expect(autoPackageMarkdown(meta, bundle.stages)).toContain(revisedNotes.retention);
+  });
+
   it("《替我读一遍》 catches a stale ending despite an FF pass and repairs only the setting in round two", async () => {
     // Condensed synthetic scenes, preserving the 14 + 15 + 31 second cut and the original timing conflict.
     const title = "替我读一遍";
@@ -304,7 +401,7 @@ describe("FF API automatic creation", () => {
         if (stage === "bible") return ffReply(bible);
         if (stage === "outline") return ffReply(outline);
         if (stage === "episode:1") return ffReply(draft);
-        if (stage === "review:1") return ffReply({ ...fixtureAutoReview(1), verdict: "revise", issues: [{
+        if (stage === "review:1") return ffReply({ ...fixtureAutoReview(1, {}, true), verdict: "revise", issues: [{
           id: "R1", target: "episode:1", dimension: "feasibility", severity: "high", evidence: stale,
           problem: "最后一秒要完成多个动作，来不及读清卡面。", suggestion: "把等待缩短两秒，提前翻卡，留一秒定格。",
         }] });
@@ -533,7 +630,7 @@ describe("FF API automatic creation", () => {
   it("only rewrites the single episode for a verified outline conflict, then rechecks it", async () => {
     const { engine, run, seen, view } = await setup({ override(stage) {
       if (stage !== "review:1") return;
-      const review = fixtureAutoReview(1, { lowIssueRounds: [1] });
+      const review = fixtureAutoReview(1, { lowIssueRounds: [1] }, true);
       return { status: 200, body: messagesAnswer({ ...review, verdict: "revise", issues: [{ ...review.issues[1]!, evidence: "赵强否认", severity: "high" }] }) };
     } });
     await engine.drive(run.id);

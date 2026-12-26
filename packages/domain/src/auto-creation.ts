@@ -1,3 +1,4 @@
+import { viewerNotes, viewerTiming, vagueViewerAdvice } from "./auto-creation-viewer";
 import { continuityFindings } from "./auto-creation-continuity";
 import { continuityFields, mergeAutoRevision, missingShotCapacity, revisionPatchInstructions, revisionPatchTargets, revisionTextFields } from "./auto-creation-patch";
 import { repairAutoEpisodeAssetNeeds } from "./auto-creation-asset-repair";
@@ -14,7 +15,10 @@ import {
   AUTO_CREATION_EPISODE_SCHEMA,
   AUTO_CREATION_LEGACY_PROMPT_VERSION,
   AUTO_CREATION_OUTLINE_SCHEMA,
-  AUTO_CREATION_PROMPT_VERSION,
+  autoUsesThreeRoundReview,
+  autoUsesViewerChecks,
+  AUTO_VIEWER_CHECK_KEYS,
+  AUTO_VIEWER_CHECK_LABELS,
   AUTO_CREATION_PROMPT_V16,
   autoAllowsEmptyHypotheses,
   autoUsesRevisionPatch,
@@ -53,7 +57,8 @@ import {
   autoResearchHasServerRecord,
   autoLimitedResearchSchemaFor,
   autoResearchMarketEvidence,
-  autoReviewSchema,
+  autoReviewSchemaFor,
+  type AutoReview,
   autoRevisionSchema,
   autoStageEpisodeNo,
   autoStageKind,
@@ -618,6 +623,7 @@ const genreCraft = new Map<string, string>([
 function screenwriterNotes(input: AutoCreationFrozenInput, kind: AutoCreationPrompt["kind"]): string[] {
   if (!autoUsesScreenwriterControls(input.promptVersion) || kind === "research") return [];
   return [
+    ...(autoUsesViewerChecks(input.promptVersion) ? viewerNotes(kind) : []),
     genreCraft.get(input.constraints.genre) ?? "根据题材和故事灵感选定一个核心冲突，让主角的选择影响结局。",
     "开场前3秒用可见动作、物件或一句反常对白抓住观众。按目标时长和节奏分配冲突升级、关键选择与结尾，给表演留时间。结尾回应开场，反转必须有前置线索。",
     "核对人物在何时知道什么、为什么现在行动、为何不能更早解决。保持人物位置、关键道具和时间线连续。用短对白和能拍到的动作讲清因果。",
@@ -638,9 +644,17 @@ function syncIssues(input: AutoCreationFrozenInput, review: AutoReviewOutput, br
   });
 }
 
+function canSyncGoal(input: AutoCreationFrozenInput, context: AutoCreationContext, review: AutoReviewOutput): boolean {
+  if (!autoUsesViewerChecks(input.promptVersion) || input.episodeCount !== 1 || !context.bible) return false;
+  const goal = normalize(context.bible.story.goal);
+  return review.issues.some(issue => issue.target === "bible" && needsRevision(issue)
+    && normalize(issue.evidence).length >= 2 && goal.includes(normalize(issue.evidence)));
+}
+
 /** V22: find exact, whole-field citations in the current package without inventing or widening any patch address.
  * A surviving quote may be intentional. It directs reinspection but never creates a finding or a charge by itself. */
-function citationLocations(stageKey: string, context: AutoCreationContext, single: boolean) {
+function citationLocations(stageKey: string, context: AutoCreationContext, input: AutoCreationFrozenInput) {
+  const single = input.episodeCount === 1;
   const revising = autoStageKind(stageKey) === "revise";
   const review = revising
     ? context.reviews.find(item => autoStageRound(item.stageKey) === autoStageRound(stageKey))?.review
@@ -658,7 +672,7 @@ function citationLocations(stageKey: string, context: AutoCreationContext, singl
     if (no === null) return [];
     const current = context.episodes.get(no);
     if (!current) return [];
-    if (!fields.has(no)) fields.set(no, revisionTextFields({ episode: current.episode, globalSync: true, story }));
+    if (!fields.has(no)) fields.set(no, revisionTextFields({ episode: current.episode, globalSync: true, story, allowGoal: canSyncGoal(input, context, review) }));
     const quote = normalize(issue.evidence);
     if (!quote) return [];
     const matches = fields.get(no)!.filter(field => normalize(field.value).includes(quote)).map(field => field.target);
@@ -676,7 +690,7 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
     ? [`题材已锁定为「${input.constraints.genre}」。研究聚焦该题材的叙事方法；所有候选和成稿都让它参与主要冲突、人物行动和结局，不能只把它当作标签或背景。`]
     : [];
   const globalReview = autoUsesGlobalReview(input.promptVersion);
-  const traceEvidence = input.promptVersion === AUTO_CREATION_PROMPT_VERSION;
+  const traceEvidence = autoUsesThreeRoundReview(input.promptVersion);
   const head = [`提示版本：${executedPromptVersion(input)}`, ideaLine(input), ...constraintLines(input), ...genreRule, ...screenwriterNotes(input, kind)];
   if (globalReview && (kind === "bible" || kind === "outline" || kind === "episode" || kind === "revise")) {
     head.push("以同一条因果链安排人物知情时点、行动动机、道具经手与状态、地点和时序。分镜动作须有对应时长，给对白、停顿和结尾阅读留时间。末镜时长与最后一秒的画面要分清。");
@@ -788,8 +802,9 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
       const issues = brief ? syncIssues(input, review, brief, episodeNo) : revisionIssueBlock(review, episodeNo);
       const excessScenes = episode.scenes.length - sceneLimit(input.episodeSeconds);
       const extraShots = missingShotCapacity(episode, input.episodeSeconds, shotSecondsRange(input.episodeSeconds).min);
+      const allowGoal = !!brief && canSyncGoal(input, context, review);
       const patchTargets = revisionPatchTargets({
-        episode, globalSync: globalReview, ...(brief && { story: { outline: context.outline!, bible: context.bible! } }),
+        episode, globalSync: globalReview, allowGoal, ...(brief && { story: { outline: context.outline!, bible: context.bible! } }),
       }, excessScenes, extraShots);
       revisionReferences = { ...sceneReferences(context.bible!), issueIds: issues.flatMap(item => item.ids), patchEpisodeNo: episodeNo, patchTargets };
       lines = [
@@ -798,6 +813,7 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
           ? `任务：自动一致性修订（${AUTO_USER_REVISE_PATH_VERSION}），修改第 ${String(episodeNo)} 集（第 ${String(round)} 轮），必要时同步大纲与正文动机。`
           : `任务：定向修改第 ${String(episodeNo)} 集（第 ${String(round)} 轮修改），冻结设定优先于本轮和历史审阅建议。`,
         ...revisionPatchInstructions(episodeNo, Boolean(brief), excessScenes, extraShots, globalReview),
+        ...(allowGoal ? ["本轮有已核实的主线目标引文。可用 bible.goal 澄清 story.goal（最多150字），只纠正达成条件，不改变主角意图或结局。"] : []),
         ...(traceEvidence ? [
           "逐条核实引文的上下文和相同事实的其他表述。按人物、对白、道具文字、动作起止、镜头与交接事实逐项对齐，只改真正矛盾的字段。勿机械替换重复台词或有意的伏笔。",
           ...(round === input.revisionRounds ? ["本轮只处理审阅确认的遗留问题与直接牵连处，不另加戏，不改已通过的段落。"] : []),
@@ -912,12 +928,17 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
   const system = AUTO_CREATION_SYSTEM_PROMPTS[kind];
   let user = lines.join("\n");
   if (traceEvidence && (kind === "review" || (kind === "revise" && usesRevisionPatch(input, context)))) {
-    const locations = citationLocations(stageKey, context, input.episodeCount === 1);
+    const locations = citationLocations(stageKey, context, input);
     if (locations.length) {
       const extra = "\n" + data("已核验引文在当前稿中的位置（只供核对，每条最多八处）", locations);
       // This index is optional. The full package, constraints and issue list always take priority.
       if (system.length + user.length + extra.length <= AUTO_CREATION_PROMPT_MAX_CHARS) user += extra;
     }
+  }
+  if (kind === "review" && autoUsesViewerChecks(input.promptVersion) && checksRevision(input.checksVersion) >= 24) {
+    const timing = [...context.episodes.values()].map(({ episode }) => viewerTiming(episode)).sort((a, b) => a.episode - b.episode);
+    const extra = "\n" + data("逐集长镜核对（起止秒，仅供定位）", timing);
+    if (system.length + user.length + extra.length <= AUTO_CREATION_PROMPT_MAX_CHARS) user += extra;
   }
   return { kind, system, user, ...(revisionReferences && { revisionReferences }) };
 }
@@ -1525,10 +1546,11 @@ export function deterministicFindings(input: AutoCreationFrozenInput, context: A
 }
 
 // Do not spend a round on IDs, schema names or fields the patch writer cannot change.
-function editableReviewText(target: string, context: AutoCreationContext, globalSync: boolean): string[] {
+function editableReviewText(target: string, context: AutoCreationContext, input: AutoCreationFrozenInput): string[] {
   if (target === "bible") {
     const bible = context.bible!;
-    return textsOf([...(globalSync ? continuityFields(bible).map(field => field.value) : []),
+    return textsOf([...(autoUsesGlobalReview(input.promptVersion) ? continuityFields(bible).map(field => field.value) : []),
+      ...(autoUsesViewerChecks(input.promptVersion) ? [bible.story.goal] : []),
       bible.logline, bible.synopsis, bible.story.obstacles, bible.story.keyChoices,
       bible.story.causalChain, bible.characters.map(character => character.motivation)]);
   }
@@ -1556,7 +1578,8 @@ function isActionableSuggestion(issue: AutoReviewIssue, input: AutoCreationFroze
   const optional = /^(?:仅供参考|个人偏好|风格偏好|可改可不改|可选润色|保持原样|保留原稿|酌情处理|(?:暂无|没有|无需|无须|不需要|无)(?:明确|具体|实质性?)?(?:问题|建议|改动|修改|调整))/u;
   if (optional.test(problem) || optional.test(suggestion)) return false;
   if (/^(?:让|使|修改|改进|优化|润色|完善|加强|调整|提升|增强)?(?:一下|细节|表达|剧情|台词|节奏|画面|文笔|语言|质感|表现力|即可|更好|更精彩|更自然|更流畅)+$/u.test(suggestion)) return false;
-  return editableReviewText(issue.target, context, autoUsesGlobalReview(input.promptVersion)).some(field => normalize(field).includes(quote));
+  if (autoUsesViewerChecks(input.promptVersion) && vagueViewerAdvice(suggestion)) return false;
+  return editableReviewText(issue.target, context, input).some(field => normalize(field).includes(quote));
 }
 
 /** v20 stores the decision once. Replaying a pre-v20 review must never add a paid round. */
@@ -1564,7 +1587,7 @@ function needsRevision(issue: AutoReviewIssue): boolean {
   return issue.evidenceVerified && (issue.requiresRevision ?? issue.severity === "high");
 }
 
-function checkReview(input: AutoCreationFrozenInput, review: ReturnType<typeof autoReviewSchema.parse>, context: AutoCreationContext): AutoValidation {
+function checkReview(input: AutoCreationFrozenInput, review: AutoReview, context: AutoCreationContext): AutoValidation {
   const keys = review.dimensions.map((item) => item.key);
   if (new Set(keys).size !== keys.length) return { ok: false, code: "duplicate_id" };
   const ids = review.issues.map((item) => item.id);
@@ -1585,6 +1608,7 @@ function checkReview(input: AutoCreationFrozenInput, review: ReturnType<typeof a
     checksVersion: executedChecksVersion(input),
     verdict: review.verdict,
     dimensions: review.dimensions,
+    ...(review.viewerChecks && { viewerChecks: review.viewerChecks }),
     issues,
     deterministic,
     reviewed,
@@ -1622,7 +1646,7 @@ function validateRevisionPatch(stageKey: string, value: unknown, input: AutoCrea
   const brief = context.userRevise;
   if (brief && (input.episodeCount !== 1 || !automaticStoryRevision(input, review))) return { ok: false, code: "dangling_reference" };
   const merged = mergeAutoRevision({
-    episode, globalSync: autoUsesGlobalReview(input.promptVersion),
+    episode, globalSync: autoUsesGlobalReview(input.promptVersion), allowGoal: !!brief && canSyncGoal(input, context, review),
     ...(brief && { story: { bible: context.bible, outline: context.outline } }),
   }, patch.data, episode.scenes.length - sceneLimit(input.episodeSeconds),
   missingShotCapacity(episode, input.episodeSeconds, shotSecondsRange(input.episodeSeconds).min));
@@ -1766,7 +1790,7 @@ function validateStage(stageKey: string, content: string, input: AutoCreationFro
   }
   if (kind === "review") {
     if (textsOf(value).some((item) => /<\s*script/i.test(item))) return { ok: false, code: "unsafe_content" };
-    const parsed = autoReviewSchema.safeParse(value);
+    const parsed = autoReviewSchemaFor(input.promptVersion).safeParse(value);
     return parsed.success ? checkReview(input, parsed.data, context) : zodFailure(parsed.error);
   }
   return { ok: false, code: "invalid_step" };
@@ -2212,6 +2236,11 @@ export function autoPackageMarkdown(meta: AutoPackageMeta, stages: readonly Auto
       push(`### ${stageKey}：${review.passed ? "通过" : "未通过"}（模型结论 ${review.verdict}，以程序判定为准）`, "");
       if (review.retainedReviewKey) push(`本轮问题加重，沿用 ${review.retainedReviewKey} 对应的较优稿。`, "");
       push(...review.dimensions.map((item) => `- ${AUTO_REVIEW_DIMENSION_LABELS[item.key]}：${item.assessment}（内部参考 ${String(item.internalScore)}/5）`));
+      if (review.viewerChecks) {
+        push("", "#### 观赏性检查", "");
+        for (const key of AUTO_VIEWER_CHECK_KEYS) push(`- ${AUTO_VIEWER_CHECK_LABELS[key]} · ${review.viewerChecks[key]}`);
+        push("");
+      }
       push(...review.deterministic.map((item) => `- [程序检查 ${item.id}·${item.severity}] ${item.target}：${item.detail}`));
       push(...review.issues.map((item) => `- [AI 审阅 ${item.id}·${item.severity}${item.evidenceVerified ? "" : "·原文未找到，未采用"}] ${item.target}：${item.problem}（原文：「${item.evidence}」；建议：${item.suggestion}）`), "");
     }

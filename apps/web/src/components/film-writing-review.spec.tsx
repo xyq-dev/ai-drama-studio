@@ -39,6 +39,31 @@ async function open(run: AutoCreationRunView) {
 }
 afterEach(() => { cleanup(); vi.restoreAllMocks(); window.sessionStorage.clear(); });
 
+it("opens the five viewing notes for the retained review without authorizing edits", async () => {
+  const run = reviewed();
+  const current = run.stages.at(-1)!.output as AutoReviewOutput;
+  current.viewerChecks = { hook: "第一秒就有争执。", emotion: "伸手前有犹豫。", dialogue: "追问符合身份。",
+    retention: "停顿处有新动作。", payoff: "签名呼应开头。" };
+  run.stages.push(writingStage("review:3", { ...current, retainedReviewKey: "review:2",
+    viewerChecks: { ...current.viewerChecks, hook: "退回候选的开场" } }));
+  vi.spyOn(AutoCreationClient.prototype, "get").mockResolvedValue(run);
+  const client = vi.spyOn(AutoCreationClient.prototype, "userRevise");
+  await open(run);
+  expect(screen.getByText("为什么不核对签名？")).toBeTruthy();
+  const toggle = screen.getByText("查看 5 项观赏性检查");
+  const details = toggle.closest("details")!;
+  expect(details.open).toBe(false);
+  fireEvent.click(toggle);
+  expect(details.open).toBe(true);
+  const items = within(details).getAllByRole("listitem");
+  expect(items).toHaveLength(5);
+  Object.values(current.viewerChecks).forEach((note, i) => expect(items[i]!.textContent).toContain(note));
+  expect(details.textContent).not.toContain("退回候选的开场");
+  fireEvent.click(toggle);
+  expect(details.open).toBe(false);
+  expect(client).not.toHaveBeenCalled();
+});
+
 it("opens the actual writing route on the latest verified finding, keeps episode, scene and shot in sync, and retains the original for free", async () => {
   const run = reviewed();
   vi.spyOn(AutoCreationClient.prototype, "get").mockResolvedValue(run);
@@ -46,6 +71,7 @@ it("opens the actual writing route on the latest verified finding, keeps episode
   await open(run);
   expect(screen.getByText("为什么不核对签名？")).toBeTruthy();
   expect(screen.queryByText("无依据的意见")).toBeNull();
+  expect(screen.queryByText(/观赏性检查/)).toBeNull();
   expect(screen.queryByText("开场动作没有体现陈默的主动选择。")).toBeNull();
   expect(button("第 2 场").getAttribute("aria-pressed")).toBe("true");
   expect(within(screen.getByRole("navigation", { name: "创作导航" })).getByRole("link", { name: "分镜图" }).getAttribute("href")).toContain("episode=1&shot=03");

@@ -7,6 +7,7 @@ import {
   AUTO_CREATION_PROMPT_V19,
   AUTO_CREATION_PROMPT_V20,
   AUTO_CREATION_PROMPT_V21,
+  AUTO_CREATION_PROMPT_V22,
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   AUTO_CREATION_RESEARCH_SCHEMA,
@@ -471,7 +472,7 @@ export interface AutoReviewPlan {
   joinedBibleEvidenceRounds?: number[];
 }
 
-export function fixtureAutoReview(round: number, plan: AutoReviewPlan = {}): AutoReview {
+export function fixtureAutoReview(round: number, plan: AutoReviewPlan = {}, viewer = false): AutoReview {
   const issues: AutoReview["issues"] = [];
   if (plan.highIssueRounds?.includes(round)) {
     issues.push({ id: "R1", dimension: "conflictAction", severity: "high", target: "episode:1",
@@ -505,6 +506,10 @@ export function fixtureAutoReview(round: number, plan: AutoReviewPlan = {}): Aut
   }
   return {
     schema: AUTO_CREATION_REVIEW_SCHEMA,
+    ...(viewer ? { viewerChecks: {
+      hook: "替身：开场放下餐盒，引出欠款。", emotion: "替身：签名使压力升级。", dialogue: "替身：问签名符合送餐人身份。",
+      retention: "替身：回执出现后局势变化。", payoff: "替身：手写单回应开场。",
+    } } : {}),
     verdict: issues.some((item) => item.severity === "high") ? "revise" : "pass",
     dimensions: AUTO_REVIEW_DIMENSIONS.map((key) => ({ key, assessment: `模型替身样例：${key} 检查说明。`, internalScore: 4 })),
     issues,
@@ -650,7 +655,7 @@ const FIXTURE_DURATION_BOUNDARY_WHY: Readonly<Record<NonNullable<AutoFixturePlan
 export function autoFixtureAnswer(user: string, plan: AutoFixturePlan = {}): unknown {
   const stage = autoFixtureStageOf(user);
   const count = autoFixtureEpisodeCount(user);
-  const current = [AUTO_CREATION_PROMPT_V19, AUTO_CREATION_PROMPT_V20, AUTO_CREATION_PROMPT_V21, AUTO_CREATION_PROMPT_VERSION].some(version => user.includes(`提示版本：${version}\n`));
+  const current = [AUTO_CREATION_PROMPT_V19, AUTO_CREATION_PROMPT_V20, AUTO_CREATION_PROMPT_V21, AUTO_CREATION_PROMPT_V22, AUTO_CREATION_PROMPT_VERSION].some(version => user.includes(`提示版本：${version}\n`));
   const xianxia = (current || user.includes(`提示版本：${AUTO_CREATION_PROMPT_V18}\n`)) && user.includes("\n- 题材：玄幻修仙\n");
   if (stage === "research") {
     const research = plan.creativeQuantities || plan.hiddenStatistic || plan.unplacedQuantities || plan.statisticAfterUnplaced
@@ -713,7 +718,8 @@ export function autoFixtureAnswer(user: string, plan: AutoFixturePlan = {}): unk
     }
     return outline;
   }
-  if (stage.startsWith("review:")) return fixtureAutoReview(Number(stage.split(":")[1]), plan.review);
+  if (stage.startsWith("review:")) return fixtureAutoReview(Number(stage.split(":")[1]), plan.review,
+    user.includes(`提示版本：${AUTO_CREATION_PROMPT_VERSION}\n`));
   const episodeNo = Number(stage.split(":").at(-1));
   if (stage.startsWith("revise:")) {
     // Each entry names the issue ids it covers (repeated check results are grouped); an older prompt used one id.
