@@ -21,6 +21,7 @@ import {
   autoCreationHardCap,
   autoCreationHasBudget,
   autoUsesSelfCorrection,
+  autoUsesV25,
   AUTO_CREATION_MAX_EXPLICIT_BUDGET,
   AUTO_CREATION_SOUND_MAX_CHARS,
   autoCreationMaxRevisionRounds,
@@ -271,14 +272,27 @@ function correctionHint(error: string | null): string | null {
   return null;
 }
 
-function automaticPatch(run: AutoRunRecord, next: AutoStageRecord): boolean {
-  return autoUsesSelfCorrection(run.input.promptVersion) && run.storySave === "pending" && autoStageKind(next.stageKey) === "revise";
+function automaticCorrectionHint(run: AutoRunRecord, next: AutoStageRecord, error: string | null): string | null {
+  const { promptVersion, checksVersion, revisionRounds } = run.input;
+  if (!error || !autoUsesSelfCorrection(promptVersion) || run.storySave !== "pending") return null;
+  const v25 = autoUsesV25(promptVersion) && checksVersion === AUTO_CREATION_CHECKS_VERSION;
+  if (v25 && revisionRounds > 0 && next.stageKey === "directions") {
+    const { code, field, semantic } = autoErrorParts(error);
+    if (code !== "unsourced_number" || semantic !== "market_statistic"
+      || !/^candidates\[\d+\]\.(?:differentiation|difficultyNote|audienceFit)$/u.test(field ?? "")) return null;
+    return "上次选题含无依据的统计数字。请从原始创作要求和已核实的研究重新选题，以人物、冲突和动作说明差异和可拍性，不编造观众观看时长、人数、比例或排名。创作目标时长不代表观众行为。重新提交完整选题，仅返回约定的 JSON。";
+  }
+  if (autoStageKind(next.stageKey) !== "revise") return null;
+  const hint = v25 && error === "invalid_output@edits:desire_omitted"
+    ? "请同时修正审稿明确指出的 story.desire 人物动机，使它与大纲、动作和对白一致。"
+    : correctionHint(error);
+  return hint ? `上次修订未通过校验，原稿未变。${hint}请基于原稿重新提交完整的局部修订补丁，仅返回约定的 JSON。` : null;
 }
 
 function pendingPrompt(run: AutoRunRecord, next: AutoStageRecord, context: AutoCreationContext) {
   const prompt = buildAutoCreationPrompt(next.stageKey, run.input, context);
-  const hint = automaticPatch(run, next) && next.attemptNo === 1 ? correctionHint(next.errorCode) : null;
-  return hint ? { ...prompt, user: `${prompt.user}\n上次修订未通过校验，原稿未变。${hint}请基于原稿重新提交完整的局部修订补丁，仅返回约定的 JSON。` } : prompt;
+  const hint = next.attemptNo === 1 ? automaticCorrectionHint(run, next, next.errorCode) : null;
+  return hint ? { ...prompt, user: `${prompt.user}\n${hint}` } : prompt;
 }
 
 /**
@@ -683,8 +697,8 @@ export class AutoCreationEngine {
       // An escaped key echo inside the answer's JSON could evade the transport's literal redaction.
       const rejectionDiagnostic = diagnostic && !exchange.content.replace(/\\u([0-9a-f]{4})/giu, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))).includes(provider.apiKey)
         ? diagnostic : null;
-      // callsUsed is the snapshot before this attempt. Keep room for the fresh patch and its review.
-      const retryCorrection = automaticPatch(run, next) && call.attemptNo === 1 && correctionHint(errorCode) !== null
+      // callsUsed is the snapshot before this attempt. Reserve the correction and every outstanding stage through review.
+      const retryCorrection = call.attemptNo === 1 && automaticCorrectionHint(run, next, errorCode) !== null
         && autoCreationHasBudget(run.callCap, run.callsUsed, 1 + stages.filter(stage => stage.state !== "completed").length);
       patch = { state: "rejected", errorCode, output: null, outputHash: null, dependsOn: preservedUserBrief,
         ...(retryCorrection && { retryCorrection }),

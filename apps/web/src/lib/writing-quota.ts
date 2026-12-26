@@ -1,5 +1,5 @@
 import {
-  AUTO_CREATION_PROMPT_V23, autoCreationHardCap, autoCreationNormalCalls, autoCreationWorstCalls, writingAvailabilitySchema, type AutoCreationOptionsView,
+  AUTO_CREATION_PROMPT_V23, AUTO_CREATION_PROMPT_V24, autoCreationHardCap, autoCreationNormalCalls, autoCreationWorstCalls, writingAvailabilitySchema, type AutoCreationOptionsView,
 } from "@ai-drama/contracts";
 import { TitleWritingError } from "./title-writing-client";
 
@@ -21,8 +21,9 @@ export function writingTaskCap(episodes: number, rounds: number, unlimitedCalls?
   return unlimitedCalls === true ? null : autoCreationHardCap(episodes, rounds, AUTO_CREATION_PROMPT_V23);
 }
 
-export function writingFullCalls(episodes: number, rounds: number, unlimitedCalls?: boolean) {
-  return autoCreationWorstCalls(episodes, rounds, unlimitedCalls === true ? undefined : AUTO_CREATION_PROMPT_V23);
+export function writingFullCalls(episodes: number, rounds: number, unlimitedCalls?: boolean, directionRetry?: boolean) {
+  return autoCreationWorstCalls(episodes, rounds, unlimitedCalls !== true ? AUTO_CREATION_PROMPT_V23
+    : directionRetry === true ? undefined : AUTO_CREATION_PROMPT_V24);
 }
 
 export function writingQuotaNotice(options: AutoCreationOptionsView, episodes: number, rounds: number) {
@@ -43,7 +44,7 @@ export function writingQuotaNotice(options: AutoCreationOptionsView, episodes: n
     return { blocked: true, text: `已有 ${activeRuns} 个编剧任务在运行，并发上限为 ${options.maxActiveRuns} 个。请等待任务结束后再试。` };
   }
   const allowed = Math.min(rounds, options.revisionRounds.max);
-  const full = writingFullCalls(episodes, allowed, options.unlimitedCalls);
+  const full = writingFullCalls(episodes, allowed, options.unlimitedCalls, options.directionRetry);
   const cap = writingTaskCap(episodes, allowed, options.unlimitedCalls);
   if (remainingCalls !== null && remainingCalls < Math.min(full, cap ?? full)) {
     if (cap !== null && full > cap) {

@@ -72,7 +72,8 @@ seven, automatic creation and V22 migration checksums. Run only
 from the target release. The guarded transaction locks `auto_creation_run` with
 `NOWAIT` and checks the old constraints before changing the budget columns.
 Resolve drift or lock contention before retrying. Verify the new ledger entry,
-both validated checks and `callBudgetStorageReady()` before accepting V24 runs.
+both validated checks and the V24 release's `callBudgetStorageReady()` before
+accepting V24 runs. For a V25 release continue with the next step.
 
 A V24 budget must match the frozen input. An explicit JSON null means unlimited
 calls per run. A positive integer still caps calls. Earlier versions retain the
@@ -81,3 +82,25 @@ active-run limit and usage ledger remain independent. Each correction reserves
 and counts another call. No historical data is rewritten. For rollback keep
 the migration and isolate all V24 runs, including resumable tasks, from older
 executors which cannot read an unlimited budget.
+
+### V25 per-run call budgets
+
+Pause new runs and resumes, drain active runs, verify a backup and check the
+V24 migration ledger and checksum. From the V25 release apply only
+`pnpm --filter @ai-drama/database migrate -- --only 20261226000300_auto_creation_v25`.
+The guarded transaction takes an exclusive `NOWAIT` lock on `auto_creation_run`
+and requires both validated V24 budget checks. It replaces only
+`auto_creation_run_call_cap_check`. Resolve drift or lock contention before retrying.
+
+V24 and V25 require an explicit JSON `callBudget` matching the column, either
+null or a positive integer. Missing and unknown prompt versions retain the
+legacy 1–60 limit. Existing rows, usage checks, quota policies and the call
+ledger are unchanged. A directions correction reserves a new attempt and counts
+as another call.
+
+Verify the V25 ledger checksum and both validated constraints. The V25
+`callBudgetStorageReady()` must return true before reopening automatic creation.
+The V24 release expects the previous constraint and will fail its readiness
+check after migration. For a rollback leave the migration in place, keep
+automatic creation paused and isolate V25 runs from older executors until a
+compatible release is ready.
