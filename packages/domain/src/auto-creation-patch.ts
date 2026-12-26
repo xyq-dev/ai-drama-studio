@@ -40,6 +40,8 @@ interface RevisionBase {
   episode: AutoEpisode;
   story?: { outline: AutoOutline; bible: AutoBible };
   globalSync?: boolean;
+  /** Only the single-story V23 patch with a verified quotation of this goal can change it. */
+  allowGoal?: boolean;
 }
 
 // Build a finite address book from this snapshot. No model-supplied key is ever traversed or assigned.
@@ -74,7 +76,8 @@ export function continuityFields(bible: AutoBible) {
   return fields;
 }
 
-function storyTargets(register: Register, { outline, bible }: NonNullable<RevisionBase["story"]>, globalSync = false) {
+function storyTargets(register: Register, { outline, bible }: NonNullable<RevisionBase["story"]>, globalSync = false, allowGoal = false) {
+  if (globalSync && allowGoal) register("bible.goal", text => { bible.story.goal = text; }, bible.story.goal);
   if (globalSync) for (const field of continuityFields(bible)) register(field.target, field.replace, field.value);
   outline.storyProse?.forEach((value, i, prose) => register(`story.${i + 1}`, text => { prose[i] = text; }, value));
   const entry = outline.episodes[0]!;
@@ -132,7 +135,7 @@ export function revisionTextFields(base: RevisionBase) {
     else current?.forEach(value => fields.push({ target, value }));
   };
   episodeTargets(read, base.episode, new Set(), 0);
-  if (base.story) storyTargets(read, base.story, base.globalSync);
+  if (base.story) storyTargets(read, base.story, base.globalSync, base.allowGoal);
   return fields;
 }
 
@@ -141,7 +144,7 @@ export function revisionPatchTargets(base: RevisionBase, excessScenes: number, e
   const targets: string[] = [];
   const list: Register = target => targets.push(target);
   episodeTargets(list, base.episode, new Set(), extraShots);
-  if (base.story) storyTargets(list, base.story, base.globalSync);
+  if (base.story) storyTargets(list, base.story, base.globalSync, base.allowGoal);
   if (excessScenes > 0) targets.push(...base.episode.scenes.map(s => `scene.${s.sceneNo}.remove`));
   // Avoid turning a large episode into a second long schema in the JSON-mode system message.
   return targets.length <= 128 ? targets : undefined;
@@ -166,7 +169,7 @@ export function mergeAutoRevision(base: RevisionBase, patch: AutoRevisionPatch, 
   const writers = new Map<string, (text: string) => void>();
   const register: Register = (target, write) => writers.set(target, write);
   episodeTargets(register, merged.episode, removed, extraShots);
-  if (merged.story) storyTargets(register, merged.story, merged.globalSync);
+  if (merged.story) storyTargets(register, merged.story, merged.globalSync, merged.allowGoal);
   for (const { target, text } of replacements) {
     const write = writers.get(target);
     if (!write) return null;

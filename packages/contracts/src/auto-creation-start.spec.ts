@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  AUTO_CREATION_PROMPT_V20, AUTO_CREATION_PROMPT_V21, AUTO_CREATION_PROMPT_VERSION, AUTO_CREATION_STAGE_KEY,
+  AUTO_CREATION_PROMPT_V20, AUTO_CREATION_PROMPT_V21, AUTO_CREATION_PROMPT_V22, AUTO_CREATION_PROMPT_VERSION, AUTO_CREATION_STAGE_KEY,
+  AUTO_CREATION_REVIEW_SCHEMA, AUTO_REVIEW_DIMENSIONS, AUTO_VIEWER_CHECK_KEYS, autoCreationJsonSchema, autoReviewSchemaFor,
   autoCreationHardCap, autoCreationMaxRevisionRounds, autoCreationStartSchema, autoCreationWorstCalls,
   autoStageEpisodeNo, autoStageRound, autoUsesGlobalReview,
 } from "./auto-creation";
@@ -24,15 +25,17 @@ describe("automatic creation writing choice", () => {
   });
 });
 
-describe("V22 automatic writing limits", () => {
+describe("V23 automatic writing limits", () => {
   it("defaults to three complete rounds, keeps the opt-out and caps every new run at twelve", () => {
-    expect(AUTO_CREATION_PROMPT_VERSION).toBe("ads.auto-creation.prompt.v22");
+    expect(AUTO_CREATION_PROMPT_VERSION).toBe("ads.auto-creation.prompt.v23");
     expect(autoCreationStartSchema.parse({}).revisionRounds).toBe(3);
     expect(autoCreationStartSchema.parse({ revisionRounds: 0 }).revisionRounds).toBe(0);
     expect(autoCreationStartSchema.safeParse({ revisionRounds: 4 }).success).toBe(false);
     expect(autoCreationWorstCalls(1, 3)).toBe(12);
     for (let n = 1; n <= 6; n++) expect(autoCreationHardCap(n, 3)).toBe(12);
     expect(autoCreationHardCap(1, 0)).toBe(8);
+    expect(autoCreationMaxRevisionRounds(AUTO_CREATION_PROMPT_V22)).toBe(3);
+    expect(autoCreationHardCap(1, 3, AUTO_CREATION_PROMPT_V22)).toBe(12);
     expect(autoCreationMaxRevisionRounds(AUTO_CREATION_PROMPT_V21)).toBe(2);
     expect(autoCreationHardCap(6, 2, AUTO_CREATION_PROMPT_V21)).toBe(12);
     expect(autoCreationHardCap(6, 2, AUTO_CREATION_PROMPT_V20)).toBe(21);
@@ -49,4 +52,32 @@ describe("V22 automatic writing limits", () => {
       expect(autoStageRound(key)).toBeNull();
     }
   });
+});
+
+describe("V23 viewer checks", () => {
+  const review = { schema: AUTO_CREATION_REVIEW_SCHEMA, verdict: "pass", issues: [],
+    dimensions: AUTO_REVIEW_DIMENSIONS.map(key => ({ key, assessment: "递笔完成选择。", internalScore: 4 })) };
+  const viewerChecks = { hook: "抢笔", emotion: "退让", dialogue: "试探", retention: "悬笔", payoff: "签名" };
+
+  it("keeps the provider schema and the server validator aligned for new and frozen jobs", () => {
+    const current = autoReviewSchemaFor(AUTO_CREATION_PROMPT_VERSION);
+    const previous = autoReviewSchemaFor(AUTO_CREATION_PROMPT_V22);
+    expect(current.safeParse(review).success).toBe(false);
+    expect(current.safeParse({ ...review, viewerChecks }).success).toBe(true);
+    expect(previous.safeParse(review).success).toBe(true);
+    expect(previous.safeParse({ ...review, viewerChecks }).success).toBe(false);
+    const schema = autoCreationJsonSchema("review", 1).schema;
+    expect(schema.required).toContain("viewerChecks");
+    expect(schema).toMatchObject({ properties: { viewerChecks: {
+      required: AUTO_VIEWER_CHECK_KEYS, additionalProperties: false, properties: { hook: { maxLength: 100 } },
+    } } });
+    const frozen = autoCreationJsonSchema("review", 1, null, null, undefined, false, false, AUTO_CREATION_PROMPT_V22);
+    expect(frozen.schema).not.toHaveProperty("properties.viewerChecks");
+  });
+
+  it.each([{ emotion: undefined }, { dialogue: " " }, { payoff: "字".repeat(101) }, { score: 99 }])(
+    "rejects incomplete, oversized or invented check fields %o", change => {
+      expect(autoReviewSchemaFor(AUTO_CREATION_PROMPT_VERSION)
+        .safeParse({ ...review, viewerChecks: { ...viewerChecks, ...change } }).success).toBe(false);
+    });
 });

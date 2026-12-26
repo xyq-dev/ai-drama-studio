@@ -8,6 +8,7 @@ import { autoErrorText, autoHeadline, stageOf } from "../lib/auto-creation-clien
 import type { FilmWritingEpisode } from "../lib/film-writing-plan";
 import { writingReview } from "../lib/film-writing-review";
 import { AutoEpisodeList } from "./auto-episode-list";
+import { AutoViewerChecks } from "./auto-viewer-checks";
 import { BoardIcon } from "./board-navigation";
 import { CreatorShell } from "./creator-shell";
 import { FilmWritingPlanSection } from "./film-writing-plan";
@@ -194,6 +195,7 @@ export function FilmWritingReview({ run, title, plans, onFlow, onContinue, refre
               run.callCap - run.callsUsed < 2 ? "剩余调用次数不足以修改并复审。" : "本次记录仅供查看。"}
             可导出剧本手动编辑。
           </p>}
+          <AutoViewerChecks checks={review?.viewerChecks} />
         </section>
       </div>
       <details className={css.summary}>

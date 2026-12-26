@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   AUTO_CREATION_BIBLE_SCHEMA, AUTO_CREATION_CHECKS_VERSION, AUTO_CREATION_EPISODE_SCHEMA, AUTO_CREATION_OUTLINE_SCHEMA,
-  AUTO_CREATION_PROMPT_V19, AUTO_CREATION_PROMPT_V20, AUTO_CREATION_PROMPT_VERSION, AUTO_CREATION_REVIEW_SCHEMA, AUTO_REVIEW_DIMENSIONS, autoCreationConstraintsSchema,
+  AUTO_CREATION_PROMPT_V19, AUTO_CREATION_PROMPT_V20, AUTO_CREATION_PROMPT_V22, AUTO_CREATION_PROMPT_VERSION,
+  AUTO_CREATION_REVIEW_SCHEMA, AUTO_REVIEW_DIMENSIONS, autoCreationConstraintsSchema,
   type AutoCreationFrozenInput, type AutoEpisode, type AutoReview, type AutoReviewOutput, type AutoRevisionPatch,
 } from "@ai-drama/contracts";
 import { type AutoCreationContext, automaticStoryRevision, buildAutoCreationPrompt, deterministicFindings, openIssues, revisionTargets,
@@ -69,6 +70,9 @@ describe("evidence-backed automatic revisions", () => {
       ctx.episodes.set(n, { stageKey: `episode:${n}`, episode: { ...episode, episodeNo: n } });
     }
     const answer: AutoReview = { schema: AUTO_CREATION_REVIEW_SCHEMA, verdict: "pass", issues,
+      ...(settings.promptVersion === AUTO_CREATION_PROMPT_VERSION ? { viewerChecks: {
+        hook: "按停录音。", emotion: "按停后有犹豫。", dialogue: "反问自然。", retention: "动作推进。", payoff: "录音回收。",
+      } } : {}),
       dimensions: AUTO_REVIEW_DIMENSIONS.map(key => ({ key, assessment: "已审阅", internalScore: 3 })) };
     const checked = validateAutoStageOutputWithRecovery("review:1", JSON.stringify(answer), settings, ctx);
     if (!checked.ok) throw new Error(checked.code);
@@ -89,6 +93,30 @@ describe("evidence-backed automatic revisions", () => {
     expect(review.issues).toMatchObject([{ ...fields, requiresRevision: false }]);
     expect(openIssues(review)).toEqual([]);
     expect(revisionTargets(review, 1)).toEqual([]);
+  });
+
+  it.each(["提高观众留存率", "增强开场吸引力", "让对白更自然", "再提升情绪张力", "增强反转冲击力"])(
+    "does not spend a round on a vague viewing preference: %s", suggestion => {
+      expect(score([{ ...note, suggestion }]).review.passed).toBe(true);
+    });
+
+  it("keeps the goal frozen for unquoted changes, old tasks and multiple episodes", () => {
+    const goal = { ...note, dimension: "goalStakes" as const, target: "bible", evidence: "查清",
+      problem: "目标未点明要核实的事。", suggestion: "写清要核实录音时间。" };
+    const editGoal = patch([{ target: "bible.goal", text: "查清录音的时间" }]);
+    const current = score([goal]);
+    expect(current.review.passed).toBe(false);
+    current.ctx.userRevise = automaticStoryRevision(input, current.review)!;
+    expect(validate(current.ctx, editGoal)).toMatchObject({ ok: true, userReviseApply: { bible: { story: { goal: "查清录音的时间" } } } });
+    expect(validate(current.ctx, patch([{ target: "bible.goal", text: "字".repeat(151) }])).ok).toBe(false);
+    for (const opts of [{ ...input, promptVersion: AUTO_CREATION_PROMPT_V22 }, { ...input, episodeCount: 2 }]) {
+      const { review, ctx } = score([goal], opts);
+      expect(review.passed).toBe(true);
+      expect(validateAutoStageOutputWithRecovery("revise:1:episode:1", JSON.stringify(editGoal), opts, ctx).ok).toBe(false);
+    }
+    const ctx = context(true);
+    expect(buildAutoCreationPrompt("revise:1:episode:1", input, ctx).revisionReferences?.patchTargets).not.toContain("bible.goal");
+    expect(validate(ctx, editGoal)).toMatchObject({ ok: false, field: "edits" });
   });
 
   it("reviews a cited ending in v21 while leaving v20 feedback display-only", () => {

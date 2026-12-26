@@ -4,7 +4,7 @@ import {
   AUTO_CREATION_DEFAULT_SECONDS,
   AUTO_CREATION_MAX_REVISION_ROUNDS,
   AUTO_CREATION_PROMPT_MAX_CHARS,
-  AUTO_CREATION_PROMPT_VERSION,
+  autoUsesThreeRoundReview,
   FF_API_BASE_URL,
   FF_API_WRITING_ADAPTER,
   ffApiKeySchema,
@@ -578,7 +578,7 @@ export class AutoCreationService {
       }
     }
 
-    if (existing.run.input.promptVersion === AUTO_CREATION_PROMPT_VERSION && !await this.deps.store.revisionStorageReady()) {
+    if (autoUsesThreeRoundReview(existing.run.input.promptVersion) && !await this.deps.store.revisionStorageReady()) {
       return failure(503, "AUTO_CREATION_STORAGE_UNAVAILABLE", { message: REVISION_STORAGE_GAP });
     }
     const planned = planAutoUserRevise(existing, { findingIds, instruction, episodeNumber });
@@ -663,7 +663,7 @@ export class AutoCreationService {
     // A stopped run is not running, so its saved stages cannot change before the store decides; a replayed key is
     // still answered first. A run final for good (story_too_large) is refused by the store itself.
     const block = autoResumeBlock(existing, { researchFetch: this.deps.research.fetchEnabled });
-    const revisionReady = input.promptVersion !== AUTO_CREATION_PROMPT_VERSION || await this.deps.store.revisionStorageReady();
+    const revisionReady = !autoUsesThreeRoundReview(input.promptVersion) || await this.deps.store.revisionStorageReady();
     const quota = writingResumeQuotaCheck(this.deps.creatorMembership ?? installedCreatorMembership()?.store, existing.run, "auto-creation");
     const prepared = await this.deps.store.prepareResume(this.deps.workspaceId, projectId, runId, {
       ...(quota ? { reserveForSend: quota } : {}),

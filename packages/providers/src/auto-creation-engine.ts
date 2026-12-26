@@ -12,6 +12,7 @@ import {
   isBailianWritingModel,
   AUTO_CREATION_INPUT_SCHEMA,
   AUTO_CREATION_PROMPT_MAX_CHARS,
+  autoUsesThreeRoundReview,
   AUTO_CREATION_PROMPT_VERSION,
   autoErrorCodeWith,
   autoErrorParts,
@@ -418,7 +419,7 @@ function regressed(candidate: AutoReviewOutput, previous: AutoReviewOutput): boo
  */
 function reviewSelection(run: AutoRunRecord, stages: readonly AutoStageRecord[], context: AutoCreationContext,
   review: AutoReviewOutput): { output: AutoReviewOutput; restore?: AutoReviewOutput["storyCheckpoint"] } {
-  if (run.input.promptVersion !== AUTO_CREATION_PROMPT_VERSION || run.storySave !== "pending" || review.passed) {
+  if (!autoUsesThreeRoundReview(run.input.promptVersion) || run.storySave !== "pending" || review.passed) {
     return { output: review };
   }
   const previous = context.reviews.at(-1);
@@ -533,7 +534,7 @@ export class AutoCreationEngine {
       return this.deps.store.completeLocalStage(this.workspaceId, runId, this.executorId, "sources", output, canonicalInputHash(output), this.now().toISOString());
     }
     if (isLegacyDeepseekRun(run.input)) return this.finish(runId, "needs_attention", "legacy_provider_run");
-    if (run.input.promptVersion === AUTO_CREATION_PROMPT_VERSION && !await this.deps.store.revisionStorageReady()) {
+    if (autoUsesThreeRoundReview(run.input.promptVersion) && !await this.deps.store.revisionStorageReady()) {
       return this.finish(runId, "needs_attention", "revision_storage_unavailable");
     }
     // Never another provider or model: the run's own, frozen ones, or nothing.

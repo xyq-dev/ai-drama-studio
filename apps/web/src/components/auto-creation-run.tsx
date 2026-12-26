@@ -61,6 +61,7 @@ import {
 } from "../lib/auto-creation-client";
 import { AutoEpisodeList } from "./auto-episode-list";
 import { AutoEpisodeStoryboards } from "./auto-episode-storyboards";
+import { AutoViewerChecks } from "./auto-viewer-checks";
 import { BeginnerShell } from "./beginner-shell";
 import { ShortSequelEntry } from "./short-sequel-entry";
 import styles from "./title-writing.module.css";
@@ -736,6 +737,7 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
                     {review.issues.map((item) => <li key={item.id}>[AI 审阅 {item.id}·{item.severity}{item.evidenceVerified ? "" : "·原文未找到，未采用"}] {item.target}：{item.problem}（原文「{item.evidence}」；建议：{item.suggestion}）</li>)}
                     {review.deterministic.length + review.issues.length === 0 ? <li>没有发现需要修改的问题。</li> : null}
                   </ul>
+                  <AutoViewerChecks checks={review.viewerChecks} />
                   <details className={styles.more}>
                     <summary>各项评价</summary>
                     <ul className={autoStyles.list}>{review.dimensions.map((item) => <li key={item.key}>{AUTO_REVIEW_DIMENSION_LABELS[item.key]}：{item.assessment}（内部参考 {item.internalScore}/5）</li>)}</ul>

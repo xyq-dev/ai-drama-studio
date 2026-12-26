@@ -82,7 +82,7 @@ const check = (body: unknown, frozen = input()) => validateAutoStageOutput("bibl
 
 describe("checks.v17 bible unrecognized top-level keys", () => {
   it("names the current checks version", () => {
-    expect(AUTO_CREATION_CHECKS_VERSION).toBe("ads.auto-creation.checks.v23");
+    expect(AUTO_CREATION_CHECKS_VERSION).toBe("ads.auto-creation.checks.v24");
   });
 
   it("a legal bible still passes and is saved as written", () => {

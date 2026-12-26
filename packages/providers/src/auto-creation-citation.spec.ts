@@ -72,7 +72,7 @@ const issues: AutoReview["issues"] = [
     problem: "两指一直压住纸边，再次伸手会多一次松手。", suggestion: payoff },
 ];
 function review(ctx: AutoCreationContext, round: number, notes: AutoReview["issues"]) {
-  const reply: AutoReview = { schema: AUTO_CREATION_REVIEW_SCHEMA, verdict: "pass", issues: notes,
+  const reply: AutoReview = { ...fixtureAutoReview(round, {}, true), schema: AUTO_CREATION_REVIEW_SCHEMA, verdict: "pass", issues: notes,
     dimensions: AUTO_REVIEW_DIMENSIONS.map(key => ({ key, assessment: "已核对", internalScore: 4 })) };
   const stageKey = `review:${round}`;
   const checked = validateAutoStageOutputWithRecovery(stageKey, JSON.stringify(reply), input, ctx);
@@ -96,7 +96,7 @@ function finalPatch(ctx: AutoCreationContext) {
   ] };
 }
 
-describe("V22 《签在扣印上》", () => {
+describe("V23 《签在扣印上》", () => {
   it("runs three revisions on a simulated FF channel and ends at 12 with the bottom sheet and timing repaired", async () => {
     const workspaceId = "11111111-1111-4111-8111-111111111111";
     const projectId = "22222222-2222-4222-8222-222222222222";
@@ -128,7 +128,7 @@ describe("V22 《签在扣印上》", () => {
         if (stage === "episode:1") return reply(draft);
         if (stage === "review:1" || stage === "review:2") {
           const opening = stage === "review:1";
-          return reply({ ...fixtureAutoReview(opening ? 1 : 2), issues: [{ id: "R1", severity: "high", target: "episode:1",
+          return reply({ ...fixtureAutoReview(opening ? 1 : 2, {}, true), issues: [{ id: "R1", severity: "high", target: "episode:1",
             dimension: opening ? "motivation" : "causality", evidence: opening ? first.line : second.action,
             problem: opening ? "找衣服的动机不明。" : "少了压纸和反锁的动作。", suggestion: opening ? line : action }] });
         }
@@ -137,7 +137,7 @@ describe("V22 《签在扣印上》", () => {
           return reply({ episodeNo: 1, edits: [opening ? { target: "scene.1.dialogue.1.line", text: line }
             : { target: "scene.2.action", text: action }], changes: [{ issueId: "R1", change: opening ? "补动机。" : "补动作。" }] });
         }
-        if (stage === "review:3") return reply({ ...fixtureAutoReview(3), issues });
+        if (stage === "review:3") return reply({ ...fixtureAutoReview(3, {}, true), issues });
         if (stage === "revise:3:episode:1") return reply(finalPatch(ctx));
       } }),
     });
