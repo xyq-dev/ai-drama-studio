@@ -391,15 +391,20 @@ describe("AI 自动创作 start card", () => {
     expect(calls.every((call) => call.method === "GET")).toBe(true);
   });
 
-  it("shows the real provider, the call counts and the research limits before anything is sent", async () => {
-    server(options());
+  it("shows V22's third round without increasing the call ceiling before anything is sent", async () => {
+    server(options({ revisionRounds: { max: 3, default: 3 } }));
     render(<AutoCreationStart />);
     await waitFor(() => expect(screen.getByTestId("auto-provider-target").textContent).toContain("DeepSeek · deepseek-flash"));
     expect(screen.getByTestId("auto-calls").textContent).toContain("正常 6 次");
-    expect(screen.getByTestId("auto-calls").textContent).toContain("最坏 10 次");
+    expect((screen.getByLabelText("最多修改轮次") as HTMLSelectElement).value).toBe("3");
+    expect(screen.getByTestId("auto-calls").textContent).toContain("最坏 12 次");
+    expect(screen.getByTestId("auto-calls").textContent).toContain("本次预算上限 12 次");
     expect(screen.getByTestId("auto-research-mode").textContent).toContain("AI 创作策划");
     fireEvent.change(screen.getByLabelText("集数"), { target: { value: "3" } });
     expect(screen.getByTestId("auto-calls").textContent).toContain("正常 8 次");
+    expect(screen.getByTestId("auto-calls").textContent).toContain("本次预算上限 12 次");
+    expect(screen.getByTestId("auto-calls").textContent).toContain("剩余次数不足整轮时不再修改");
+    expect(screen.getByTestId("auto-calls").textContent).not.toContain("最坏 20 次");
   });
 
   it("does not create a work when the refreshed writer model is unavailable", async () => {

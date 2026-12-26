@@ -211,6 +211,7 @@ describe("Postgres automatic creation research refusal", () => {
         return { rowCount: 1, rows: [{ "?column?": 1 }] };
       }
       if (sql.startsWith("UPDATE auto_creation_stage SET output_json = $3::jsonb")) {
+        if (args?.[1] === "outline") expect(args[5]).toBe("b");
         companionWrites.push(String(args?.[1]));
         return { rowCount: 1, rows: [] };
       }

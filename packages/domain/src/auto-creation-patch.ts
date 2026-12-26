@@ -43,7 +43,7 @@ interface RevisionBase {
 }
 
 // Build a finite address book from this snapshot. No model-supplied key is ever traversed or assigned.
-type Writers = Map<string, (text: string) => void>;
+type Register = (target: string, write: (text: string) => void, current?: string | string[]) => void;
 
 /** The same concrete fields drive quotation checks, target enumeration and writes on the cloned draft. */
 export function continuityFields(bible: AutoBible) {
@@ -74,42 +74,42 @@ export function continuityFields(bible: AutoBible) {
   return fields;
 }
 
-function storyTargets(writers: Writers, { outline, bible }: NonNullable<RevisionBase["story"]>, globalSync = false) {
-  if (globalSync) for (const field of continuityFields(bible)) writers.set(field.target, field.replace);
-  outline.storyProse?.forEach((_, i, prose) => writers.set(`story.${i + 1}`, text => { prose[i] = text; }));
+function storyTargets(register: Register, { outline, bible }: NonNullable<RevisionBase["story"]>, globalSync = false) {
+  if (globalSync) for (const field of continuityFields(bible)) register(field.target, field.replace, field.value);
+  outline.storyProse?.forEach((value, i, prose) => register(`story.${i + 1}`, text => { prose[i] = text; }, value));
   const entry = outline.episodes[0]!;
   for (const field of ["title", "opening", "goal", "obstacle", "action", "turn", "result", "newInformation", "emotionShift", "handoff"] as const) {
-    writers.set(`outline.${field}`, text => { entry[field] = text; });
+    register(`outline.${field}`, text => { entry[field] = text; }, entry[field]);
   }
-  writers.set("outline.resolution", text => { outline.resolution = text; });
-  writers.set("bible.logline", text => { bible.logline = text; });
-  writers.set("bible.synopsis", text => { bible.synopsis = text; });
+  register("outline.resolution", text => { outline.resolution = text; }, outline.resolution);
+  register("bible.logline", text => { bible.logline = text; }, bible.logline);
+  register("bible.synopsis", text => { bible.synopsis = text; }, bible.synopsis);
   for (const key of ["obstacles", "causalChain"] as const) {
-    bible.story[key].forEach((_, i, values) => writers.set(`bible.${key}.${i + 1}`, text => { values[i] = text; }));
+    bible.story[key].forEach((value, i, values) => register(`bible.${key}.${i + 1}`, text => { values[i] = text; }, value));
   }
   bible.story.keyChoices.forEach((item, i) => {
-    writers.set(`bible.keyChoices.${i + 1}.choice`, text => { item.choice = text; });
-    writers.set(`bible.keyChoices.${i + 1}.consequence`, text => { item.consequence = text; });
+    register(`bible.keyChoices.${i + 1}.choice`, text => { item.choice = text; }, item.choice);
+    register(`bible.keyChoices.${i + 1}.consequence`, text => { item.consequence = text; }, item.consequence);
   });
   for (const person of bible.characters) {
-    writers.set(`bible.character.${person.id}.motivation`, text => { person.motivation = text; });
+    register(`bible.character.${person.id}.motivation`, text => { person.motivation = text; }, person.motivation);
   }
 }
 
-function episodeTargets(writers: Writers, episode: AutoEpisode, removed: ReadonlySet<number>, extraShots: number) {
-  writers.set("title", text => { episode.title = text; });
-  episode.handoffFacts.forEach((_, i, facts) => writers.set(`handoff.${i + 1}`, text => { facts[i] = text; }));
+function episodeTargets(register: Register, episode: AutoEpisode, removed: ReadonlySet<number>, extraShots: number) {
+  register("title", text => { episode.title = text; }, episode.title);
+  episode.handoffFacts.forEach((value, i, facts) => register(`handoff.${i + 1}`, text => { facts[i] = text; }, value));
   for (const scene of episode.scenes) {
     if (removed.has(scene.sceneNo)) continue;
     const prefix = `scene.${scene.sceneNo}`;
     for (const key of ["action", "sound", "timeOfDay", "locationId"] as const) {
-      writers.set(`${prefix}.${key}`, text => { scene[key] = text; });
+      register(`${prefix}.${key}`, text => { scene[key] = text; }, key === "locationId" ? undefined : scene[key]);
     }
-    writers.set(`${prefix}.assetNeeds`, text => { scene.assetNeeds = text.split(/\r?\n/u); });
-    writers.set(`${prefix}.characterIds`, text => { scene.characterIds = text.split(",").map(id => id.trim()); });
+    register(`${prefix}.assetNeeds`, text => { scene.assetNeeds = text.split(/\r?\n/u); }, scene.assetNeeds);
+    register(`${prefix}.characterIds`, text => { scene.characterIds = text.split(",").map(id => id.trim()); });
     scene.dialogue.forEach((line, i) => {
       for (const key of ["line", "delivery", "characterId"] as const) {
-        writers.set(`${prefix}.dialogue.${i + 1}.${key}`, text => { line[key] = text; });
+        register(`${prefix}.dialogue.${i + 1}.${key}`, text => { line[key] = text; }, key === "characterId" ? undefined : line[key]);
       }
     });
     const available = Math.min(6, scene.shots.length + extraShots);
@@ -117,19 +117,31 @@ function episodeTargets(writers: Writers, episode: AutoEpisode, removed: Readonl
       const id = `${prefix}.shot.${i + 1}`;
       // Missing or non-contiguous new shots fail the complete scene schema after assembly.
       const shot = () => scene.shots[i] ??= { shotNo: i + 1, framing: "", description: "", seconds: 0 };
-      writers.set(`${id}.framing`, text => { shot().framing = text; });
-      writers.set(`${id}.description`, text => { shot().description = text; });
-      writers.set(`${id}.seconds`, text => { shot().seconds = /^(?:[1-9]|1[0-5])$/u.test(text) ? Number(text) : NaN; });
+      register(`${id}.framing`, text => { shot().framing = text; }, scene.shots[i]?.framing);
+      register(`${id}.description`, text => { shot().description = text; }, scene.shots[i]?.description);
+      register(`${id}.seconds`, text => { shot().seconds = /^(?:[1-9]|1[0-5])$/u.test(text) ? Number(text) : NaN; });
     }
   }
 }
 
+/** Reuse the patch allowlist for review citations. Never index IDs, numbers, or a join of two different fields. */
+export function revisionTextFields(base: RevisionBase) {
+  const fields: { target: string; value: string }[] = [];
+  const read: Register = (target, _write, current) => {
+    if (typeof current === "string") fields.push({ target, value: current });
+    else current?.forEach(value => fields.push({ target, value }));
+  };
+  episodeTargets(read, base.episode, new Set(), 0);
+  if (base.story) storyTargets(read, base.story, base.globalSync);
+  return fields;
+}
+
 /** Offer only existing targets on ordinary drafts. Long scripts still use the exact same server-side checks. */
 export function revisionPatchTargets(base: RevisionBase, excessScenes: number, extraShots: number): string[] | undefined {
-  const writers: Writers = new Map();
-  episodeTargets(writers, base.episode, new Set(), extraShots);
-  if (base.story) storyTargets(writers, base.story, base.globalSync);
-  const targets = [...writers.keys()];
+  const targets: string[] = [];
+  const list: Register = target => targets.push(target);
+  episodeTargets(list, base.episode, new Set(), extraShots);
+  if (base.story) storyTargets(list, base.story, base.globalSync);
   if (excessScenes > 0) targets.push(...base.episode.scenes.map(s => `scene.${s.sceneNo}.remove`));
   // Avoid turning a large episode into a second long schema in the JSON-mode system message.
   return targets.length <= 128 ? targets : undefined;
@@ -151,9 +163,10 @@ export function mergeAutoRevision(base: RevisionBase, patch: AutoRevisionPatch, 
     if (text !== "true" || no > base.episode.scenes.length || removed.size >= excessScenes) return null;
     removed.add(no);
   }
-  const writers: Writers = new Map();
-  episodeTargets(writers, merged.episode, removed, extraShots);
-  if (merged.story) storyTargets(writers, merged.story, merged.globalSync);
+  const writers = new Map<string, (text: string) => void>();
+  const register: Register = (target, write) => writers.set(target, write);
+  episodeTargets(register, merged.episode, removed, extraShots);
+  if (merged.story) storyTargets(register, merged.story, merged.globalSync);
   for (const { target, text } of replacements) {
     const write = writers.get(target);
     if (!write) return null;

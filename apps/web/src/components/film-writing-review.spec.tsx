@@ -151,6 +151,33 @@ it("shows a passed re-review with the current episode changes and lets an author
   expect(client.mock.calls[0]?.[2]).toMatchObject({ findingIds: [], instruction: "请把第 1 场压缩到 10 秒", confirm: false });
 });
 
+it("retains the earlier scene, review and selectable evidence while keeping a regressed draft in history", async () => {
+  const run = reviewed();
+  run.stages.push(writingStage("revise:2:episode:1", { ...fixtureAutoEpisode(1, { tag: "退步候选" }), changes: [{ issueId: "R1", change: "候选改动" }] }));
+  const rejected = writingStage("review:3", {
+    ...fixtureAutoReview(3), checksVersion: AUTO_CREATION_CHECKS_VERSION, deterministic: [], passed: false,
+    reviewed: {}, retainedReviewKey: "review:2", issues: [
+      { id: "R1", dimension: "motivation", severity: "high", target: "bible", evidence: "同名编号",
+        problem: "仅候选稿有问题", suggestion: "无效建议", evidenceVerified: true },
+    ],
+  });
+  run.stages.push({ ...rejected, upstreamChanged: true });
+  run.errorCode = "revision_regressed";
+  run.revisionRoundsUsed = 2;
+  run.budget.revisionRounds = 3;
+  vi.spyOn(AutoCreationClient.prototype, "get").mockResolvedValue(run);
+  const client = vi.spyOn(AutoCreationClient.prototype, "userRevise").mockResolvedValue({ run, quote });
+  await open(run);
+  expect(screen.getByText(/已保留较优稿/)).toBeTruthy();
+  expect(screen.getByText("为什么不核对签名？")).toBeTruthy();
+  expect(screen.queryByText("仅候选稿有问题")).toBeNull();
+  expect(within(screen.getByRole("region", { name: "分场剧本" })).getByText(/修改稿：第 2 场/)).toBeTruthy();
+  expect(screen.getByText("候选改动").closest("dialog")).toBeTruthy();
+  fireEvent.click(button("采用修改并复审"));
+  await screen.findByRole("checkbox", { name: /我确认消耗/ });
+  expect(client.mock.calls[0]?.[2]).toMatchObject({ findingIds: ["R1"], confirm: false });
+});
+
 it("blocks a confirmed request if its identity cannot be retained locally", async () => {
   const run = reviewed();
   vi.spyOn(AutoCreationClient.prototype, "get").mockResolvedValue(run);

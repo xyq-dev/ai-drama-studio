@@ -29,7 +29,7 @@ import {
 } from "@ai-drama/contracts";
 import type { DatabasePool } from "./job-service";
 import { projectEpisodePlanIn } from "./episode-plan";
-import { AUTO_CREATION_MIGRATION, BAILIAN_WRITING_MIGRATION, AUTO_CREATION_FF_API_MIGRATION } from "./migrations";
+import { AUTO_CREATION_MIGRATION, BAILIAN_WRITING_MIGRATION, AUTO_CREATION_FF_API_MIGRATION, AUTO_CREATION_V22_MIGRATION } from "./migrations";
 import type { TextChainService } from "./text-chain";
 import { settleCreatorQuotaHold } from "./creator-quota-settle";
 import { writingQuotaFor } from "./writing-quota";
@@ -184,6 +184,30 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
       const present = new Set(result.rows.map((row) => `${String(row.table_name)}.${String(row.column_name)}`));
       this.readyConfirmed = Object.entries(AUTO_CREATION_TABLES).every(([table, columns]) => columns.every((column) => present.has(`${table}.${column}`)));
       return this.readyConfirmed;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Do not start a V22 run unless the full third revision and review can be persisted. */
+  async revisionStorageReady(): Promise<boolean> {
+    if (!await this.storageReady()) return false;
+    try {
+      const { rows } = await this.query(
+        `SELECT c.conname, c.convalidated, pg_get_expr(c.conbin, c.conrelid) AS predicate
+           FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+          WHERE c.contype = 'c' AND EXISTS (SELECT 1 FROM schema_migration WHERE name = $1)
+            AND ((c.conrelid = to_regclass('auto_creation_run') AND a.attname = 'revision_rounds_used')
+              OR (c.conrelid = to_regclass('auto_creation_stage') AND a.attname = 'stage_key'))`,
+        [AUTO_CREATION_V22_MIGRATION],
+      );
+      const checks = new Map([
+        ["auto_creation_run_revision_rounds_used_check", "((revision_rounds_used >= 0) AND (revision_rounds_used <= 3))"],
+        ["auto_creation_stage_stage_key_check", "(stage_key ~ '^(sources|research|directions|bible|outline|episode:[1-6]|review:[1-4]|revise:[1-3]:episode:[1-6])$'::text)"],
+        ["auto_creation_stage_check2", "((script_save IS NULL) = (stage_key !~ '^episode:'::text))"],
+      ]);
+      return rows.length === checks.size && new Set(rows.map(row => row.conname)).size === checks.size
+        && rows.every(row => row.convalidated === true && checks.get(String(row.conname)) === row.predicate);
     } catch {
       return false;
     }
@@ -425,14 +449,16 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
       if (updated.rowCount !== 1) return false;
       if (patch.state === "completed" && patch.companionStages) {
         // The submitted-call fence above must succeed before any companion writes. Keep the entire
-        // output and its post-revision dependency hashes in this transaction.
+        // output and its post-revision dependency hashes in this transaction. A review may retain an
+        // earlier draft, so its own input hashes need not match the companions being restored.
+        const bibleHash = patch.companionStages.find(item => item.stageKey === "bible")?.outputHash ?? patch.dependsOn?.bible ?? null;
         for (const companion of patch.companionStages) {
           const companionUpdated = await client.query(
             `UPDATE auto_creation_stage SET output_json = $3::jsonb, output_hash = $4, updated_at = $5,
               depends_on_json = CASE WHEN stage_key = 'outline' AND $6::text IS NOT NULL
                 THEN jsonb_set(COALESCE(depends_on_json, '{}'::jsonb), '{bible}', to_jsonb($6::text)) ELSE depends_on_json END
               WHERE run_id = $1 AND stage_key = $2 AND state = 'completed'`,
-            [found.run_id, companion.stageKey, JSON.stringify(companion.output), companion.outputHash, nowIso, patch.dependsOn?.bible ?? null]);
+            [found.run_id, companion.stageKey, JSON.stringify(companion.output), companion.outputHash, nowIso, bibleHash]);
           if (companionUpdated.rowCount !== 1) throw new Error("auto-creation companion stage update failed");
         }
       }

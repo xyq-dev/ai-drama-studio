@@ -1,10 +1,12 @@
 import { continuityFindings } from "./auto-creation-continuity";
-import { continuityFields, mergeAutoRevision, missingShotCapacity, revisionPatchInstructions, revisionPatchTargets } from "./auto-creation-patch";
+import { continuityFields, mergeAutoRevision, missingShotCapacity, revisionPatchInstructions, revisionPatchTargets, revisionTextFields } from "./auto-creation-patch";
 import { repairAutoEpisodeAssetNeeds } from "./auto-creation-asset-repair";
 import {
   AUTO_CREATION_BIBLE_SCHEMA,
   AUTO_CREATION_CHECKS_V17,
   autoUsesActionableReview,
+  autoUsesGlobalReview,
+  AUTO_CREATION_PROMPT_MAX_CHARS,
   autoRecoveryNote,
   readAutoStageRecovery,
   type AutoStageRecovery,
@@ -198,10 +200,16 @@ export interface AutoCreationContext {
   userRevise?: AutoUserReviseBrief;
 }
 
-/** Context from completed stages only. An episode's current version is its latest completed revision. */
+/** Checkpoints are server-only. Keep the real findings of every attempt in the audit trail. */
+export function visibleAutoReview({ storyCheckpoint: _checkpoint, ...review }: AutoReviewOutput): AutoReviewOutput {
+  return review;
+}
+
+/** Restore the package as reviewed, including untouched episodes, before applying any later human edits. */
 export function autoContextFromStages(stages: readonly AutoStageRecord[]): AutoCreationContext {
   const done = stages.filter((stage) => stage.state === "completed" && stage.output !== null).sort((a, b) => a.ordinal - b.ordinal);
   const context: AutoCreationContext = { episodes: new Map(), reviews: [] };
+  const versions = new Map<string, AutoCreationContext["episodes"]>();
   for (const stage of done) {
     const kind = autoStageKind(stage.stageKey);
     if (kind === "sources") context.sources = stage.output as AutoSourcesOutput;
@@ -212,9 +220,14 @@ export function autoContextFromStages(stages: readonly AutoStageRecord[]): AutoC
     else if (kind === "episode" || kind === "revise") {
       const episodeNo = autoStageEpisodeNo(stage.stageKey)!;
       const { changes: _changes, ...episode } = stage.output as AutoRevision;
-      // Ordinals grow with every round, so the later stage is the current version.
       context.episodes.set(episodeNo, { stageKey: stage.stageKey, episode: { ...episode, schema: AUTO_CREATION_EPISODE_SCHEMA } });
-    } else if (kind === "review") context.reviews.push({ stageKey: stage.stageKey, review: stage.output as AutoReviewOutput });
+    } else if (kind === "review") {
+      const review = visibleAutoReview(stage.output as AutoReviewOutput);
+      const retained = review.retainedReviewKey && versions.get(review.retainedReviewKey);
+      if (retained) context.episodes = new Map(retained);
+      versions.set(stage.stageKey, new Map(context.episodes));
+      context.reviews.push({ stageKey: stage.stageKey, review });
+    }
   }
   const catalog = autoReferenceCatalogOf(context.sources);
   if (catalog) context.referenceCatalog = catalog;
@@ -625,6 +638,35 @@ function syncIssues(input: AutoCreationFrozenInput, review: AutoReviewOutput, br
   });
 }
 
+/** V22: find exact, whole-field citations in the current package without inventing or widening any patch address.
+ * A surviving quote may be intentional. It directs reinspection but never creates a finding or a charge by itself. */
+function citationLocations(stageKey: string, context: AutoCreationContext, single: boolean) {
+  const revising = autoStageKind(stageKey) === "revise";
+  const review = revising
+    ? context.reviews.find(item => autoStageRound(item.stageKey) === autoStageRound(stageKey))?.review
+    : context.reviews.at(-1)?.review;
+  if (!review || !context.bible || !context.outline) return [];
+  const scoped = autoStageEpisodeNo(stageKey);
+  const cited = review.issues.filter(issue => needsRevision(issue)
+    && (!revising || issue.target === `episode:${scoped}` || context.userRevise?.findingIds.includes(issue.id)));
+  if (!cited.length) return [];
+  const story = single && (!revising || context.userRevise?.syncStory)
+    ? { outline: context.outline, bible: context.bible } : undefined;
+  const fields = new Map<number, ReturnType<typeof revisionTextFields>>();
+  return cited.flatMap(issue => {
+    const no = single ? 1 : autoStageEpisodeNo(issue.target);
+    if (no === null) return [];
+    const current = context.episodes.get(no);
+    if (!current) return [];
+    if (!fields.has(no)) fields.set(no, revisionTextFields({ episode: current.episode, globalSync: true, story }));
+    const quote = normalize(issue.evidence);
+    if (!quote) return [];
+    const matches = fields.get(no)!.filter(field => normalize(field.value).includes(quote)).map(field => field.target);
+    if (!matches.length) return [];
+    return [{ id: issue.id, episodeNo: no, evidence: issue.evidence, locations: [...new Set(matches)].slice(0, 8) }];
+  });
+}
+
 /** The prompt of one stage, built only from the frozen input and completed earlier stages. */
 export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFrozenInput, context: AutoCreationContext): AutoCreationPrompt {
   const kind = autoStageKind(stageKey);
@@ -633,10 +675,14 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
   const genreRule = writesProse && input.constraints.genre
     ? [`题材已锁定为「${input.constraints.genre}」。研究聚焦该题材的叙事方法；所有候选和成稿都让它参与主要冲突、人物行动和结局，不能只把它当作标签或背景。`]
     : [];
-  const globalReview = input.promptVersion === AUTO_CREATION_PROMPT_VERSION;
+  const globalReview = autoUsesGlobalReview(input.promptVersion);
+  const traceEvidence = input.promptVersion === AUTO_CREATION_PROMPT_VERSION;
   const head = [`提示版本：${executedPromptVersion(input)}`, ideaLine(input), ...constraintLines(input), ...genreRule, ...screenwriterNotes(input, kind)];
   if (globalReview && (kind === "bible" || kind === "outline" || kind === "episode" || kind === "revise")) {
     head.push("以同一条因果链安排人物知情时点、行动动机、道具经手与状态、地点和时序。分镜动作须有对应时长，给对白、停顿和结尾阅读留时间。末镜时长与最后一秒的画面要分清。");
+  }
+  if (traceEvidence && (kind === "bible" || kind === "outline" || kind === "episode")) {
+    head.push("逐镜承接前一个动作的结束状态。对白与分镜中的说话人、措辞须一致。关键凭据离开现场后仍须能辨明所指人物、时间与事件，逐处核对道具上的原字。");
   }
   if ((kind === "research" || kind === "directions") && checksRevision(executedChecksVersion(input)) >= 22
     && storyGenerations(input.idea).size) {
@@ -752,8 +798,14 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
           ? `任务：自动一致性修订（${AUTO_USER_REVISE_PATH_VERSION}），修改第 ${String(episodeNo)} 集（第 ${String(round)} 轮），必要时同步大纲与正文动机。`
           : `任务：定向修改第 ${String(episodeNo)} 集（第 ${String(round)} 轮修改），冻结设定优先于本轮和历史审阅建议。`,
         ...revisionPatchInstructions(episodeNo, Boolean(brief), excessScenes, extraShots, globalReview),
+        ...(traceEvidence ? [
+          "逐条核实引文的上下文和相同事实的其他表述。按人物、对白、道具文字、动作起止、镜头与交接事实逐项对齐，只改真正矛盾的字段。勿机械替换重复台词或有意的伏笔。",
+          ...(round === input.revisionRounds ? ["本轮只处理审阅确认的遗留问题与直接牵连处，不另加戏，不改已通过的段落。"] : []),
+        ] : []),
         ...(globalReview && !brief ? ["按全剧设定和对应集大纲修正本集，检查相邻集交接，不得改写其他集。"] : []),
-        "保留原有关系、结局和交接事实，不新增人物或地点。每句对白的人物必须在本场出场名单内。",
+        traceEvidence
+          ? "保留关系、结局走向与交接事实，交接文字中的过时指代须同步澄清。不新增人物或地点。每句对白的人物必须在本场出场名单内。"
+          : "保留原有关系、结局和交接事实，不新增人物或地点。每句对白的人物必须在本场出场名单内。",
         `本次可用编号：locationId 仅 ${revisionReferences.locationIds.join("、")}；characterIds 和对白 characterId 仅 ${revisionReferences.characterIds.join("、")}。`,
         episodeLimits(input),
         data("需要解决的问题", issues),
@@ -834,6 +886,11 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
         "严重度只表示优先级。只要有明确依据和改法，就算轻微也列入 issues。problem 写明对剧情或拍摄的影响，suggestion 写清在何处改成什么动作、台词或镜头。纯风格偏好、笼统润色只放在 assessment。",
         "特别核对前后动作和声音的落点、反转所需的可感知线索、镜头衔接时的道具状态。已解决的问题不要重复提出，没有实际缺陷就返回空 issues。",
       ] : []),
+      ...(traceEvidence ? [
+        "沿人物逐镜追踪视线、手势和道具的经手人。用上一镜的结束状态核对下一镜的动作起点，再回查设定中的回收说明。留意一直持有却又首次拿取、已知却再次初见等冲突。",
+        "对照说话人和对白核实画面描述。将关键道具上的文字单独读一遍，看脱离现场能否辨明所指人物、时间和事件。按剧情需要判断，刻意误导或留白须有原文佐证。",
+        "上轮引文仍出现时须结合新上下文判断是否解决，引文消失时仍查同义表述。只引用当前稿原文，勿把引文定位信息当作新问题。",
+      ] : []),
       ...(globalReview ? [
         "全局一致性核对：以本轮合并后的完整稿为准，逐项比对设定、故事正文、大纲、分集交接、场景动作、声音、逐句对白及分镜。核对人物动机和知情先后、时间地点、道具归属和状态、伏笔与结局。逐场估算对白时长，检查每镜动作、停顿、读字时间能否放下，区分末镜和末秒。",
         "复审逐条回查上轮问题和连带影响，尤其检查正文已改而设定或大纲仍沿用旧说法。所有未解决和新增冲突都列入 issues，注明冲突双方位置、引文和修法，不因已修过或轮次用尽放行。没有原文证据不得臆测。",
@@ -849,10 +906,20 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
       data("待审：设定档案 bible", context.bible),
       data("待审：分集大纲 outline", context.outline),
       ...[...context.episodes.entries()].sort(([a], [b]) => a - b).map(([episodeNo, value]) => data(`待审：episode:${String(episodeNo)}`, value.episode)),
-      ...(context.reviews.length > 0 ? [data("上一轮审阅提出的问题", previousIssues(context.reviews.at(-1)!.review))] : []),
+      ...(context.reviews.length > 0 ? [data("上一轮审阅提出的问题", previousIssues(context.reviews.at(-1)!.review, traceEvidence))] : []),
     ];
   }
-  return { kind, system: AUTO_CREATION_SYSTEM_PROMPTS[kind], user: lines.join("\n"), ...(revisionReferences && { revisionReferences }) };
+  const system = AUTO_CREATION_SYSTEM_PROMPTS[kind];
+  let user = lines.join("\n");
+  if (traceEvidence && (kind === "review" || (kind === "revise" && usesRevisionPatch(input, context)))) {
+    const locations = citationLocations(stageKey, context, input.episodeCount === 1);
+    if (locations.length) {
+      const extra = "\n" + data("已核验引文在当前稿中的位置（只供核对，每条最多八处）", locations);
+      // This index is optional. The full package, constraints and issue list always take priority.
+      if (system.length + user.length + extra.length <= AUTO_CREATION_PROMPT_MAX_CHARS) user += extra;
+    }
+  }
+  return { kind, system, user, ...(revisionReferences && { revisionReferences }) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1351,8 +1418,8 @@ export function findingsSummary(findings: readonly AutoCheckFinding[]): unknown[
 }
 
 /** The previous round's issues as the next review reads them: what was asked, where, how serious. */
-function previousIssues(review: AutoReviewOutput): unknown[] {
-  return review.issues.map((item) => ({ id: item.id, target: item.target, severity: item.severity, problem: item.problem }));
+function previousIssues(review: AutoReviewOutput, verifiedOnly: boolean): unknown[] {
+  return review.issues.filter(item => !verifiedOnly || item.evidenceVerified).map((item) => ({ id: item.id, target: item.target, severity: item.severity, problem: item.problem }));
 }
 
 function reviewTargetValue(target: string, context: AutoCreationContext): unknown {
@@ -1401,7 +1468,7 @@ export function deterministicFindings(input: AutoCreationFrozenInput, context: A
       continue;
     }
     const { episode } = current;
-    if (input.promptVersion === AUTO_CREATION_PROMPT_VERSION && checksRevision(input.checksVersion) >= 23) {
+    if (autoUsesGlobalReview(input.promptVersion) && checksRevision(input.checksVersion) >= 23) {
       findings.push(...continuityFindings(episode, input.episodeCount === 1 && context.outline ? { bible, outline: context.outline } : undefined));
     }
     const limit = sceneLimit(input.episodeSeconds);
@@ -1489,7 +1556,7 @@ function isActionableSuggestion(issue: AutoReviewIssue, input: AutoCreationFroze
   const optional = /^(?:仅供参考|个人偏好|风格偏好|可改可不改|可选润色|保持原样|保留原稿|酌情处理|(?:暂无|没有|无需|无须|不需要|无)(?:明确|具体|实质性?)?(?:问题|建议|改动|修改|调整))/u;
   if (optional.test(problem) || optional.test(suggestion)) return false;
   if (/^(?:让|使|修改|改进|优化|润色|完善|加强|调整|提升|增强)?(?:一下|细节|表达|剧情|台词|节奏|画面|文笔|语言|质感|表现力|即可|更好|更精彩|更自然|更流畅)+$/u.test(suggestion)) return false;
-  return editableReviewText(issue.target, context, input.promptVersion === AUTO_CREATION_PROMPT_VERSION).some(field => normalize(field).includes(quote));
+  return editableReviewText(issue.target, context, autoUsesGlobalReview(input.promptVersion)).some(field => normalize(field).includes(quote));
 }
 
 /** v20 stores the decision once. Replaying a pre-v20 review must never add a paid round. */
@@ -1555,7 +1622,7 @@ function validateRevisionPatch(stageKey: string, value: unknown, input: AutoCrea
   const brief = context.userRevise;
   if (brief && (input.episodeCount !== 1 || !automaticStoryRevision(input, review))) return { ok: false, code: "dangling_reference" };
   const merged = mergeAutoRevision({
-    episode, globalSync: input.promptVersion === AUTO_CREATION_PROMPT_VERSION,
+    episode, globalSync: autoUsesGlobalReview(input.promptVersion),
     ...(brief && { story: { bible: context.bible, outline: context.outline } }),
   }, patch.data, episode.scenes.length - sceneLimit(input.episodeSeconds),
   missingShotCapacity(episode, input.episodeSeconds, shotSecondsRange(input.episodeSeconds).min));
@@ -1569,7 +1636,7 @@ function validateRevisionPatch(stageKey: string, value: unknown, input: AutoCrea
   // A purely local edit must not rewrite companion stages or invalidate their dependency hashes.
   const storyChanged = merged.story && (canonicalInputHash(merged.story.bible) !== canonicalInputHash(context.bible)
     || canonicalInputHash(merged.story.outline) !== canonicalInputHash(context.outline));
-  const synced = storyChanged || input.promptVersion !== AUTO_CREATION_PROMPT_VERSION ? merged.story : undefined;
+  const synced = storyChanged || !autoUsesGlobalReview(input.promptVersion) ? merged.story : undefined;
   if (!storyChanged && repaired.repairs.length && canonicalInputHash(parsed.data) === canonicalInputHash({ ...episode, changes: patch.data.changes })) {
     return { ok: false, code: "invalid_output", field: "edits" };
   }
@@ -1816,7 +1883,8 @@ export function autoStageDependencies(stageKey: string, stages: readonly AutoSta
     }
     if (kind === "revise") {
       const round = autoStageRound(stageKey)!;
-      add(`review:${String(round)}`);
+      const key = `review:${String(round)}`;
+      add(context.reviews.find(item => item.stageKey === key)?.review.retainedReviewKey ?? key);
     }
   }
   return deps;
@@ -1829,7 +1897,7 @@ export function automaticStoryRevision(input: AutoCreationFrozenInput, review: A
   const issues = openIssues(review);
   if (!issues.length || issues.some(({ target }) => !["episode:1", "bible", "outline"].includes(target))) return null;
   // A change to a shot or line can invalidate the ending even if the reviewer only cited the episode.
-  if (input.promptVersion !== AUTO_CREATION_PROMPT_VERSION
+  if (!autoUsesGlobalReview(input.promptVersion)
     && !issues.some(({ target }) => target === "bible" || target === "outline")) return null;
   return { pathVersion: AUTO_USER_REVISE_PATH_VERSION, automatic: true, syncStory: true, episodeTargets: [1],
     findingIds: issues.map((item) => item.id), instruction: "" };
@@ -2142,6 +2210,7 @@ export function autoPackageMarkdown(meta: AutoPackageMeta, stages: readonly Auto
     push("## 检查与修改记录", "");
     for (const { stageKey, review } of context.reviews) {
       push(`### ${stageKey}：${review.passed ? "通过" : "未通过"}（模型结论 ${review.verdict}，以程序判定为准）`, "");
+      if (review.retainedReviewKey) push(`本轮问题加重，沿用 ${review.retainedReviewKey} 对应的较优稿。`, "");
       push(...review.dimensions.map((item) => `- ${AUTO_REVIEW_DIMENSION_LABELS[item.key]}：${item.assessment}（内部参考 ${String(item.internalScore)}/5）`));
       push(...review.deterministic.map((item) => `- [程序检查 ${item.id}·${item.severity}] ${item.target}：${item.detail}`));
       push(...review.issues.map((item) => `- [AI 审阅 ${item.id}·${item.severity}${item.evidenceVerified ? "" : "·原文未找到，未采用"}] ${item.target}：${item.problem}（原文：「${item.evidence}」；建议：${item.suggestion}）`), "");

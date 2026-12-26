@@ -124,6 +124,16 @@ async function dependencies(client: PoolClient, workspaceId: string, projectId: 
         SELECT stage.output_hash FROM auto_creation_stage stage
         WHERE stage.run_id = run.id AND stage.workspace_id = run.workspace_id AND stage.state = 'completed'
           AND (stage.stage_key = placed.stage_key OR stage.stage_key LIKE ('revise:%:' || placed.stage_key))
+          -- V22 can keep a previously reviewed draft. Exclude the rejected interval, even if
+          -- a later round only revises a different episode.
+          AND NOT EXISTS (
+            SELECT 1 FROM auto_creation_stage decision
+            JOIN auto_creation_stage retained ON retained.run_id = decision.run_id AND retained.workspace_id = decision.workspace_id
+              AND retained.stage_key = decision.output_json->>'retainedReviewKey' AND retained.state = 'completed'
+            WHERE decision.run_id = stage.run_id AND decision.workspace_id = stage.workspace_id
+              AND decision.stage_key LIKE 'review:%' AND decision.state = 'completed'
+              AND retained.ordinal < stage.ordinal AND stage.ordinal < decision.ordinal
+          )
         ORDER BY stage.ordinal DESC LIMIT 1
       ) current_package ON true
       JOIN script_revision later ON later.workspace_id = run.workspace_id AND later.project_id = run.project_id

@@ -6,6 +6,7 @@ import {
   AUTO_CREATION_PROMPT_V18,
   AUTO_CREATION_PROMPT_V19,
   AUTO_CREATION_PROMPT_V20,
+  AUTO_CREATION_PROMPT_V21,
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   AUTO_CREATION_RESEARCH_SCHEMA,
@@ -649,7 +650,7 @@ const FIXTURE_DURATION_BOUNDARY_WHY: Readonly<Record<NonNullable<AutoFixturePlan
 export function autoFixtureAnswer(user: string, plan: AutoFixturePlan = {}): unknown {
   const stage = autoFixtureStageOf(user);
   const count = autoFixtureEpisodeCount(user);
-  const current = [AUTO_CREATION_PROMPT_V19, AUTO_CREATION_PROMPT_V20, AUTO_CREATION_PROMPT_VERSION].some(version => user.includes(`提示版本：${version}\n`));
+  const current = [AUTO_CREATION_PROMPT_V19, AUTO_CREATION_PROMPT_V20, AUTO_CREATION_PROMPT_V21, AUTO_CREATION_PROMPT_VERSION].some(version => user.includes(`提示版本：${version}\n`));
   const xianxia = (current || user.includes(`提示版本：${AUTO_CREATION_PROMPT_V18}\n`)) && user.includes("\n- 题材：玄幻修仙\n");
   if (stage === "research") {
     const research = plan.creativeQuantities || plan.hiddenStatistic || plan.unplacedQuantities || plan.statisticAfterUnplaced

@@ -13,7 +13,7 @@ import {
   type AutoStageRecord,
 } from "@ai-drama/contracts";
 import { z } from "zod";
-import { autoContextFromStages, formatAutoStory } from "./auto-creation";
+import { autoContextFromStages, formatAutoStory, visibleAutoReview } from "./auto-creation";
 
 /** Marker stored on pending user-revise stages (depends_on_json) so the engine can build the multi-artifact prompt. */
 export const AUTO_USER_REVISE_DEPENDS_KEY = "__adsUserRevise" as const;
@@ -105,7 +105,11 @@ export function autoSelectableFindings(review: AutoReviewOutput): Array<{ id: st
 export function lastCompletedReview(stages: readonly AutoStageRecord[]): AutoReviewOutput | null {
   const reviews = stages.filter((stage) => autoStageKind(stage.stageKey) === "review" && stage.state === "completed" && stage.output)
     .sort((a, b) => a.ordinal - b.ordinal);
-  return (reviews.at(-1)?.output as AutoReviewOutput | undefined) ?? null;
+  const latest = reviews.at(-1)?.output as AutoReviewOutput | undefined;
+  if (!latest) return null;
+  const selected = latest.retainedReviewKey
+    ? reviews.find(stage => stage.stageKey === latest.retainedReviewKey)?.output as AutoReviewOutput | undefined : latest;
+  return selected ? visibleAutoReview(selected) : null;
 }
 
 /**

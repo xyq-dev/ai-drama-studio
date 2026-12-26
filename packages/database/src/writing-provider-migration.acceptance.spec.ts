@@ -16,7 +16,7 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BAILIAN_AI_SDK_ADAPTER, FF_API_WRITING_ADAPTER, type TitleCallRecord, type TitleRunRecord, type TitleWritingStoredProviderKey } from "@ai-drama/contracts";
 import {
-  AUTO_CREATION_MIGRATION, AUTO_CREATION_FF_API_MIGRATION, BASE_MIGRATIONS, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_PROVIDER_MIGRATION, runMigrations,
+  AUTO_CREATION_MIGRATION, AUTO_CREATION_FF_API_MIGRATION, AUTO_CREATION_V22_MIGRATION, BASE_MIGRATIONS, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_PROVIDER_MIGRATION, runMigrations,
   SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, GUARDED_SINGLE_MIGRATIONS, type MigrationResult,
 } from "./migrations";
 import { PostgresAutoCreationStore } from "./auto-creation-store";
@@ -144,8 +144,8 @@ describe(`provider migration on the ${scenario} schema`, () => {
     applied = await runMigrations(pool, undefined, { only });
     expect(applied.applied).toEqual([WRITING_PROVIDER_MIGRATION]);
     // The independent candidate migration stays pending too: the guarded command applies exactly one migration.
-    expect(applied.leftPending).toEqual(scenario === "base" ? [SCRIPT_BREAKDOWN_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api"]
-      : [WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api"]);
+    expect(applied.leftPending).toEqual(scenario === "base" ? [SCRIPT_BREAKDOWN_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22"]
+      : [WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22"]);
     const ledger = await ledgerNames();
     expect(ledger).toEqual(scenario === "base" ? [...BASE_MIGRATIONS, WRITING_PROVIDER_MIGRATION]
       : [...BASE_MIGRATIONS, SCRIPT_BREAKDOWN_MIGRATION, WRITING_PROVIDER_MIGRATION]);
@@ -201,8 +201,8 @@ describe(`provider migration on the ${scenario} schema`, () => {
 
   it("a later default migrate takes the remaining migrations without repeating this one, and Claude runs stay readable", async () => {
     const later = await runMigrations(pool);
-    expect(later.applied).toEqual(scenario === "base" ? [SCRIPT_BREAKDOWN_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api"]
-      : [WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api"]);
+    expect(later.applied).toEqual(scenario === "base" ? [SCRIPT_BREAKDOWN_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22"]
+      : [WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22"]);
     expect(later.alreadyApplied).toContain(WRITING_PROVIDER_MIGRATION);
     expect(await store.breakdownStorageReady()).toBe(true);
     expect(await store.providerStorageReady("anthropic")).toBe(true);
@@ -410,5 +410,61 @@ it("rolls back the automatic FF API run constraint and ledger if the call constr
       .rejects.toThrow("unexpected provider_key CHECK on auto_creation_call");
     expect(await snapshot()).toEqual(before);
     expect((await pool.query("SELECT 1 FROM schema_migration WHERE name = $1", [AUTO_CREATION_FF_API_MIGRATION])).rows).toEqual([]);
+  });
+});
+
+it("preserves history, admits a third revision and fourth review, and rejects later rounds and invalid episode numbers", async () => {
+  await isolated(async (pool) => {
+    await runMigrations(pool, undefined, onlyProvider(AUTO_CREATION_MIGRATION));
+    const auto = new PostgresAutoCreationStore(pool, new TextChainService(pool));
+    const readHistory = await recordedAuto(pool, auto, "deepseek");
+    const before = await readHistory();
+    expect(await auto.revisionStorageReady()).toBe(false);
+    const options = onlyProvider(AUTO_CREATION_V22_MIGRATION);
+    const first = await runMigrations(pool, undefined, options);
+    expect(first.applied).toEqual([AUTO_CREATION_V22_MIGRATION]);
+    expect(first.leftPending).toContain(AUTO_CREATION_FF_API_MIGRATION);
+    expect(await readHistory()).toEqual(before);
+    expect(await auto.revisionStorageReady()).toBe(true);
+    expect(await runMigrations(pool, undefined, options)).toEqual({
+      applied: [], alreadyApplied: [AUTO_CREATION_V22_MIGRATION], leftPending: first.leftPending,
+    });
+
+    const workspace = (await pool.query("INSERT INTO workspace (name) VALUES ('V22') RETURNING id")).rows[0].id;
+    const project = (await pool.query("INSERT INTO project (workspace_id,title) VALUES ($1,'新剧本') RETURNING id", [workspace])).rows[0].id;
+    const id = randomUUID();
+    await pool.query(`INSERT INTO auto_creation_run
+      (id,workspace_id,project_id,actor_id,idempotency_key,input_hash,input_json,provider_key,model,state,executor_id,lease_until,
+       call_cap,calls_used,revision_rounds_used,created_at,updated_at)
+      VALUES ($1,$2,$3,'owner','test',repeat('a',64),$4,'deepseek','synthetic','running','test',now()+interval '1 minute',12,10,2,now(),now())`,
+    [id, workspace, project, { promptVersion: "ads.auto-creation.prompt.v22", revisionRounds: 3 }]);
+    const keys = ["revise:3:episode:1", "review:4"];
+    expect(await auto.appendRound(workspace, id, "test", keys, 3, now())).toBe(true);
+    expect(await auto.appendRound(workspace, id, "test", keys, 3, now())).toBe(false);
+    const saved = await auto.getRun(workspace, project, id);
+    expect(saved?.run).toMatchObject({ revisionRoundsUsed: 3, callsUsed: 10, callCap: 12 });
+    expect(saved?.stages.map(stage => stage.stageKey)).toEqual(keys);
+    for (const key of ["revise:4:episode:1", "revise:3:episode:7", "review:5"]) {
+      await expect(pool.query(`INSERT INTO auto_creation_stage (run_id,workspace_id,stage_key,ordinal,state,updated_at)
+        VALUES ($1,$2,$3,9,'pending',now())`, [id, workspace, key])).rejects.toMatchObject({ code: "23514" });
+    }
+    await expect(pool.query("UPDATE auto_creation_run SET revision_rounds_used=4 WHERE id=$1", [id]))
+      .rejects.toMatchObject({ code: "23514" });
+    await pool.query("ALTER TABLE auto_creation_stage ADD CHECK (stage_key <> 'review:4') NOT VALID");
+    expect(await auto.revisionStorageReady()).toBe(false);
+  });
+});
+
+it("rejects drifted stage constraints without changing the revision counter or migration ledger", async () => {
+  await isolated(async (pool) => {
+    await runMigrations(pool, undefined, onlyProvider(AUTO_CREATION_MIGRATION));
+    await pool.query("ALTER TABLE auto_creation_stage ADD CHECK (stage_key <> 'review:4') NOT VALID");
+    const snapshot = async () => (await pool.query(`SELECT oid, pg_get_constraintdef(oid) AS predicate FROM pg_constraint
+      WHERE conrelid IN ('auto_creation_run'::regclass, 'auto_creation_stage'::regclass) ORDER BY oid`)).rows;
+    const before = await snapshot();
+    await expect(runMigrations(pool, undefined, onlyProvider(AUTO_CREATION_V22_MIGRATION)))
+      .rejects.toThrow("unexpected automatic creation revision checks");
+    expect(await snapshot()).toEqual(before);
+    expect((await pool.query("SELECT 1 FROM schema_migration WHERE name = $1", [AUTO_CREATION_V22_MIGRATION])).rows).toEqual([]);
   });
 });

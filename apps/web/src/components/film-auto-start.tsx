@@ -1,8 +1,8 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
-import { autoCreationHardCap, autoCreationNormalCalls, autoCreationWorstCalls, filmPolicySchema, filmProductionStartSchema, filmSettingsSchema, type FilmProductionOptions, type FilmProductionStart } from "@ai-drama/contracts";
-import { writingSuffix, type FilmStartDraft } from "../lib/film-creation";
+import { AUTO_CREATION_MAX_REVISION_ROUNDS, autoCreationHardCap, autoCreationNormalCalls, autoCreationWorstCalls, filmPolicySchema, filmProductionStartSchema, filmSettingsSchema, type FilmProductionOptions, type FilmProductionStart } from "@ai-drama/contracts";
+import { writingDraftPolicySchema, writingSuffix, type FilmStartDraft } from "../lib/film-creation";
 import { moreGenres, nextGenreIdea, quickGenres, storyEndings, storyPaces, subgenresFor } from "../lib/film-genres";
 import { FilmAutoShell, FILM_STEPS, FilmIcon } from "./film-auto-shell";
 import styles from "./film-auto.module.css";
@@ -48,7 +48,7 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
   const subgenres = custom ? [] : subgenresFor(genre);
   const [editing, setEditing] = useState(false);
   const episodes = input.settings.episodeCount;
-  const availableRounds = Math.min(2, writer?.maxRounds ?? 0);
+  const availableRounds = Math.min(AUTO_CREATION_MAX_REVISION_ROUNDS, writer?.maxRounds ?? 0);
   const rounds = Math.min(input.policy.maxRevisionRounds, availableRounds);
   const minCalls = autoCreationNormalCalls(episodes);
   const maxCalls = autoCreationHardCap(episodes, rounds);
@@ -144,7 +144,7 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
         entry: "idea", idea: text.trim(), sourceArtifacts: [], scope: { episodeNos: [], sceneIds: [], shotIds: [] },
         settings: filmSettingsSchema.parse({ episodeCount: episodes, episodeSeconds: input.settings.episodeSeconds,
           aspectRatio: "9:16", style: input.settings.style || "写实电影" }),
-        policy: filmPolicySchema.parse({ maxCalls: calls, maxRevisionRounds: rounds, allowUnpricedCalls: true, autoPostprocess: false }),
+        policy: writingDraftPolicySchema.parse({ maxCalls: calls, maxRevisionRounds: rounds, allowUnpricedCalls: true, autoPostprocess: false }),
       });
       return;
     }
@@ -227,10 +227,13 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
       {writing && <section className={styles.review} aria-label="剧情检查">
         <FilmIcon name="shield" size={24} />
         <div><h2>剧情检查与自动修订</h2>
-          <p id="revision-summary">{rounds > 0 ? "先检查人物动机和时间线，按需修订复审，再拆" :
-            availableRounds ? "仅做首次检查，不自动修订或复审。仍生成" : "当前服务仅支持首次检查。仍生成"}<span>文字分镜</span>。</p>
+          <p id="revision-summary">{rounds > 0
+            ? <>核对剧本与<span>文字分镜</span>，按需修订并复审，最多 {rounds} 轮。</>
+            : <>{availableRounds ? "仅做首次检查，不自动修订或复审。" : "当前服务仅支持首次检查。"}仍生成<span>文字分镜</span>。</>}</p>
           {rounds > 0 && validCalls && Number(budget.calls) < fullRevisionCalls && <p className={styles.limited} role="status">
-            当前上限可能不足以完成 {rounds} 轮修订与复审。完整流程预计需 {fullRevisionCalls} 次，可在调用设置中调整。</p>}
+            {fullRevisionCalls > maxCalls
+              ? "多集修订按剩余次数安排，预算不足一轮修改和复审时停止。"
+              : <>当前上限可能不足以完成 {rounds} 轮修订与复审。完整流程预计需 {fullRevisionCalls} 次，可在调用设置中调整。</>}</p>}
         </div>
         <button type="button" role="switch" aria-checked={rounds > 0} aria-label="自动修订和复审" aria-describedby="revision-summary"
           disabled={locked || !availableRounds} className={styles.toggle} onClick={toggleRevision} />

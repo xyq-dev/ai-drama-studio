@@ -53,7 +53,7 @@ afterAll(async () => { await pool.end(); });
 describe("film production real PostgreSQL acceptance", () => {
   it("upgrades additively, retains released data/approval constraints and replays without applying migrations", async () => {
     expect(migrationApplied).toEqual([FILM_PRODUCTION_MIGRATION]); expect(mediaApplied).toEqual([FILM_MEDIA_UPLOAD_MIGRATION]);
-    expect(replayApplied).toEqual([OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api"]);
+    expect(replayApplied).toEqual([OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22"]);
     expect((await runMigrations(pool)).applied).toEqual([]);
     expect(oldProjectAfter).toEqual(oldProject); expect(afterConstraints).toEqual(priorConstraints);
     expect(await store.storageReady()).toBe(true);

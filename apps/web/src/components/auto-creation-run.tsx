@@ -729,6 +729,7 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
               return (
                 <article key={stage.stageKey}>
                   <h3 className={styles.outlineTitle}>{autoStageLabel(stage.stageKey)}：{review.passed ? "通过" : "未通过"}</h3>
+                  {review.retainedReviewKey && <p className={styles.helper}>本轮修改使问题加重，未采用。保留了{autoStageLabel(review.retainedReviewKey)}对应的稿件。</p>}
                   <ul className={autoStyles.list}>
                     {review.deterministic.map((item) => <li key={item.id}>[程序检查 {item.id}·{item.severity}] {item.target}：{item.detail}</li>)}
                     {review.issues.map((item) => <li key={item.id}>[AI 审阅 {item.id}·{item.severity}{item.evidenceVerified ? "" : "·原文未找到，未采用"}] {item.target}：{item.problem}（原文「{item.evidence}」；建议：{item.suggestion}）</li>)}

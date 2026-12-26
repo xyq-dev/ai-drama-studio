@@ -287,6 +287,8 @@ const ERRORS: Record<string, string> = {
   research_sources_missing: "下一步是研究，但这次创作没有有效的已保存资料快照，无法确定研究契约：没有发出调用，也不会默认按有市场资料处理。",
   story_conflict: "作品里已经有故事（可能是你写的），没有覆盖。剧本包仍可查看和下载。",
   story_too_large: "整理后的故事超过保存上限，没有保存，再次继续也只会得到同样的结果。剧本包仍可查看和下载；分集剧本不会写入作品。",
+  revision_regressed: "复审发现问题加重，已保留较优稿。未采用的修改可在版本记录中查看。",
+  revision_storage_unavailable: "编剧修订存储暂不可用，请联系管理员检查数据库迁移。",
   revision_rounds_exhausted: "已用完允许的修改轮次，仍有问题未解决，标记为「待完善」。",
   revision_budget_exhausted: "剩余调用预算不够完成一整轮修改，没有开始修改，标记为「待完善」。",
   unrevisable_issues: "剩余问题出在故事设定或大纲上，定向修改单集无法解决，标记为「待完善」。",

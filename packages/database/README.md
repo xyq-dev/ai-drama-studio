@@ -45,3 +45,21 @@ locks `auto_creation_run` and `auto_creation_call` with NOWAIT, and replaces onl
 their validated provider checks in one transaction. Drain active writers first.
 No history, title-writing tables, or credentials are changed. After migration,
 use a compatible API for rollback as older builds expect the previous Bailian check.
+
+### V22 automatic revisions
+
+Before enabling V22, pause new automatic creation, drain existing runs and take
+a verified backup. From the target release, after verifying the ledger, run
+`pnpm --filter @ai-drama/database migrate -- --only 20261226000100_auto_creation_v22`.
+The only prerequisites are the base seven migrations and
+`20261019000100_auto_creation`. The provider checks are independent.
+
+The guarded transaction locks `auto_creation_run` and `auto_creation_stage` with
+`NOWAIT`, verifies the existing constraints, and expands the revision counter to
+0–3 and the stage grammar to include revision 3 and review 4. It validates both
+checks without changing historical rows, quotas, provider settings or the call
+ledger. On lock contention or constraint drift, investigate before retrying.
+Verify the recorded checksum, validated checks and V22 storage readiness before
+reopening automatic creation. For application rollback leave the migration in
+place. Keep V22 runs away from earlier executors, including paused runs that
+could be resumed.
