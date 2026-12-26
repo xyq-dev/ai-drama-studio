@@ -30,7 +30,7 @@ import {
 } from "@ai-drama/contracts";
 import type { DatabasePool } from "./job-service";
 import { projectEpisodePlanIn } from "./episode-plan";
-import { AUTO_CREATION_MIGRATION, BAILIAN_WRITING_MIGRATION, AUTO_CREATION_FF_API_MIGRATION, AUTO_CREATION_V22_MIGRATION, AUTO_CREATION_V24_MIGRATION } from "./migrations";
+import { AUTO_CREATION_MIGRATION, BAILIAN_WRITING_MIGRATION, AUTO_CREATION_FF_API_MIGRATION, AUTO_CREATION_V22_MIGRATION, AUTO_CREATION_V24_MIGRATION, AUTO_CREATION_V25_MIGRATION } from "./migrations";
 import type { TextChainService } from "./text-chain";
 import { settleCreatorQuotaHold } from "./creator-quota-settle";
 import { writingQuotaFor } from "./writing-quota";
@@ -214,7 +214,7 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
     }
   }
 
-  /** A V24 run needs a nullable cap and both validated checks, even if this run selected a finite cap. */
+  /** Verify both budget migrations and the live V24/V25 checks, even for a finite cap. */
   async callBudgetStorageReady(): Promise<boolean> {
     if (!await this.storageReady()) return false;
     try {
@@ -223,17 +223,18 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
            FROM pg_constraint c
           WHERE c.conrelid = to_regclass('auto_creation_run') AND c.contype = 'c'
             AND EXISTS (SELECT 1 FROM schema_migration WHERE name = $1)
+            AND EXISTS (SELECT 1 FROM schema_migration WHERE name = $2)
             AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
                           AND a.attname IN ('call_cap', 'calls_used'))
             AND (SELECT count(*) FROM pg_attribute a WHERE a.attrelid = c.conrelid AND NOT a.attisdropped
                    AND ((a.attname = 'call_cap' AND NOT a.attnotnull AND a.atttypid = 'integer'::regtype)
                      OR (a.attname = 'calls_used' AND a.attnotnull AND a.atttypid = 'integer'::regtype)
                      OR (a.attname = 'input_json' AND a.attnotnull AND a.atttypid = 'jsonb'::regtype))) = 3`,
-        [AUTO_CREATION_V24_MIGRATION],
+        [AUTO_CREATION_V24_MIGRATION, AUTO_CREATION_V25_MIGRATION],
       );
       const checks = new Map([
         ["auto_creation_run_call_cap_check",
-          "CASE WHEN ((input_json ->> 'promptVersion'::text) = 'ads.auto-creation.prompt.v24'::text) "
+          "CASE WHEN ((input_json ->> 'promptVersion'::text) = ANY (ARRAY['ads.auto-creation.prompt.v24'::text, 'ads.auto-creation.prompt.v25'::text])) "
           + "THEN (((call_cap IS NULL) OR (call_cap > 0)) AND (input_json @> jsonb_build_object('callBudget', call_cap))) "
           + "ELSE ((call_cap IS NOT NULL) AND ((call_cap >= 1) AND (call_cap <= 60))) END"],
         ["auto_creation_run_calls_used_check", "((calls_used >= 0) AND ((call_cap IS NULL) OR (calls_used <= call_cap)))"],

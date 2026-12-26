@@ -175,7 +175,8 @@ function previewMessage(view: WritingQuotaView, draft: WritingQuotaSettings | nu
       (showTime ? `预计 ${retryTime(readyAt)} 可以重试。` : "请等待额度恢复或联系管理员。") };
   }
   if (!unlimited && remaining < autoCreationWorstCalls(1, rounds)) {
-    const supported = Math.floor((remaining - minimum) / (autoCreationWorstCalls(1, 1) - minimum));
+    let supported = 0;
+    while (supported < rounds && autoCreationWorstCalls(1, supported + 1) <= remaining) supported++;
     return { title: "可启动，复审额度有限", body: `剩余 ${remaining} 次，` +
       (supported > 0 ? `含自动纠错，预计可完成初审和最多 ${supported} 轮修订复审。` : "足够完成初审，修订复审可能中断。") };
   }

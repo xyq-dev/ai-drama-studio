@@ -113,11 +113,13 @@ it("supports a workspace where optional writing tables have not yet been install
   }
 });
 
-it("counts the thirteenth V24 call, keeping the rejected first attempt and checking workspace quota on correction", async () => {
-  const workspaceId = "corrective";
-  const projectId = "v24";
-  const runId = "corrective-run";
-  const stageKey = "revise:1:episode:1";
+it.each([
+  { projectId: "v24", stageKey: "revise:1:episode:1", errorCode: "invalid_output" },
+  { projectId: "v25", stageKey: "directions",
+    errorCode: "unsourced_number@candidates[0].differentiation:digits+market_statistic+viewing_duration+not_pending" },
+])("counts the thirteenth $projectId call and keeps the rejected $stageKey attempt under quota", async ({ projectId, stageKey, errorCode }) => {
+  const workspaceId = `corrective-${projectId}`;
+  const runId = `corrective-run-${projectId}`;
   const at = now.toISOString();
   const until = new Date(now.getTime() + 60_000).toISOString();
   const limits = { sinceIso, maxCallsPerDay: 500, maxActiveRuns: 10, requiredCalls: 6 };
@@ -126,7 +128,7 @@ it("counts the thirteenth V24 call, keeping the rejected first attempt and check
   await pool.query("INSERT INTO project VALUES ($1,$2,NULL)", [projectId, workspaceId]);
   const run = {
     id: runId, workspaceId, projectId, actorId: "author", idempotencyKey: "start", inputHash: "hash",
-    input: { promptVersion: "ads.auto-creation.prompt.v24", callBudget: null, providerKey: "ff-api", model: "offline" },
+    input: { promptVersion: `ads.auto-creation.prompt.${projectId}`, callBudget: null, providerKey: "ff-api", model: "offline" },
     callCap: null, createdAt: at,
   } as AutoRunRecord;
   expect(await store.createRun(run, [stageKey], limits)).toMatchObject({ kind: "blocked", code: "AUTO_CREATION_DAILY_QUOTA_LOW" });
@@ -135,20 +137,20 @@ it("counts the thirteenth V24 call, keeping the rejected first attempt and check
   await pool.query("UPDATE auto_creation_run SET calls_used=11, lease_until=$1, executor_id='test' WHERE id=$2", [until, runId]);
   const usage = { status: "unknown" as const, inputTokens: null, outputTokens: null, totalTokens: null };
   const reserve = (attemptNo: number) => store.reserveCall({
-    id: `attempt-${attemptNo}`, workspaceId, runId, stageKey, attemptNo, executorId: "test", providerKey: "ff-api", model: "offline",
+    id: `${runId}-attempt-${attemptNo}`, workspaceId, runId, stageKey, attemptNo, executorId: "test", providerKey: "ff-api", model: "offline",
     state: "reserved", usage, createdAt: at, requestHash: "hash", providerRequestId: null, responseModel: null, finishedAt: null, errorCode: null,
   }, limits, at, until);
   expect(await reserve(1)).toEqual({ kind: "reserved" });
-  expect(await store.markCallSubmitted(workspaceId, "attempt-1", "test", at, until)).toBe("submitted");
-  const dependsOn = { __adsUserRevise: "brief" };
-  expect(await store.finishCall(workspaceId, "attempt-1", "test", {
-    state: "rejected", retryCorrection: true, errorCode: "invalid_output", output: null, outputHash: null,
+  expect(await store.markCallSubmitted(workspaceId, `${runId}-attempt-1`, "test", at, until)).toBe("submitted");
+  const dependsOn = stageKey === "directions" ? null : { __adsUserRevise: "brief" };
+  expect(await store.finishCall(workspaceId, `${runId}-attempt-1`, "test", {
+    state: "rejected", retryCorrection: true, errorCode, output: null, outputHash: null,
     dependsOn, providerRequestId: null, responseModel: null, usage,
   }, at)).toBe(true);
   expect(await store.getRun(workspaceId, projectId, runId)).toMatchObject({
     run: { callsUsed: 12, callCap: null },
-    stages: [{ state: "pending", errorCode: "invalid_output", attemptNo: 1, dependsOn }],
-    calls: [{ state: "rejected", errorCode: "invalid_output", attemptNo: 1 }],
+    stages: [{ state: "pending", errorCode, attemptNo: 1, dependsOn }],
+    calls: [{ state: "rejected", errorCode, attemptNo: 1 }],
   });
   policy = { ...fixed, maxCallsPerDay: 1 };
   expect(await reserve(2)).toMatchObject({ code: "AUTO_CREATION_DAILY_CAP" });

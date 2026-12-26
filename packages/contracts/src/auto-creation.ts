@@ -75,7 +75,9 @@ export const AUTO_CREATION_PROMPT_V22 = "ads.auto-creation.prompt.v22" as const;
 /** v23: structured viewer notes and a final check of the goal against the filmed choice. */
 export const AUTO_CREATION_PROMPT_V23 = "ads.auto-creation.prompt.v23" as const;
 /** v24: uncapped by default, constrained patch correction and targeted feedback. */
-export const AUTO_CREATION_PROMPT_VERSION = "ads.auto-creation.prompt.v24" as const;
+export const AUTO_CREATION_PROMPT_V24 = "ads.auto-creation.prompt.v24" as const;
+/** One bounded topic correction and evidence-based story motivation edits. */
+export const AUTO_CREATION_PROMPT_VERSION = "ads.auto-creation.prompt.v25" as const;
 /** Every prompt version a stored run may carry. Pre-v15 runs retain the v14 output contract when resumed. */
 export type AutoCreationPromptVersion = "ads.auto-creation.prompt.v1" | "ads.auto-creation.prompt.v2" | "ads.auto-creation.prompt.v3"
   | "ads.auto-creation.prompt.v4" | "ads.auto-creation.prompt.v5" | "ads.auto-creation.prompt.v6" | "ads.auto-creation.prompt.v7"
@@ -83,9 +85,13 @@ export type AutoCreationPromptVersion = "ads.auto-creation.prompt.v1" | "ads.aut
   | "ads.auto-creation.prompt.v12" | "ads.auto-creation.prompt.v13"
   | typeof AUTO_CREATION_LEGACY_PROMPT_VERSION | typeof AUTO_CREATION_PROMPT_V15 | typeof AUTO_CREATION_PROMPT_V16
   | typeof AUTO_CREATION_PROMPT_V17 | typeof AUTO_CREATION_PROMPT_V18 | typeof AUTO_CREATION_PROMPT_V19
-  | typeof AUTO_CREATION_PROMPT_V20 | typeof AUTO_CREATION_PROMPT_V21 | typeof AUTO_CREATION_PROMPT_V22 | typeof AUTO_CREATION_PROMPT_V23 | typeof AUTO_CREATION_PROMPT_VERSION;
+  | typeof AUTO_CREATION_PROMPT_V20 | typeof AUTO_CREATION_PROMPT_V21 | typeof AUTO_CREATION_PROMPT_V22 | typeof AUTO_CREATION_PROMPT_V23 | typeof AUTO_CREATION_PROMPT_V24 | typeof AUTO_CREATION_PROMPT_VERSION;
 
 export function autoUsesSelfCorrection(version: AutoCreationPromptVersion): boolean {
+  return version === AUTO_CREATION_PROMPT_V24 || autoUsesV25(version);
+}
+
+export function autoUsesV25(version: AutoCreationPromptVersion): boolean {
   return version === AUTO_CREATION_PROMPT_VERSION;
 }
 
@@ -195,14 +201,16 @@ export const AUTO_CREATION_CHECKS_V23 = "ads.auto-creation.checks.v23" as const;
 /** v24: give the reviewer timed beat references and check evidence for viewer feedback. */
 export const AUTO_CREATION_CHECKS_V24 = "ads.auto-creation.checks.v24" as const;
 /** v25: validate the whole repaired revision and reject timing drift. */
-export const AUTO_CREATION_CHECKS_VERSION = "ads.auto-creation.checks.v25" as const;
+export const AUTO_CREATION_CHECKS_V25 = "ads.auto-creation.checks.v25" as const;
+/** Check rejected audience metrics and required story motivation edits. */
+export const AUTO_CREATION_CHECKS_VERSION = "ads.auto-creation.checks.v26" as const;
 /** Every checks version a stored run or review may carry. */
 export type AutoCreationChecksVersion = "ads.auto-creation.checks.v1" | "ads.auto-creation.checks.v2" | "ads.auto-creation.checks.v3"
   | "ads.auto-creation.checks.v4" | "ads.auto-creation.checks.v5" | "ads.auto-creation.checks.v6" | "ads.auto-creation.checks.v7"
   | "ads.auto-creation.checks.v8" | "ads.auto-creation.checks.v9" | "ads.auto-creation.checks.v10" | "ads.auto-creation.checks.v11"
   | "ads.auto-creation.checks.v12" | "ads.auto-creation.checks.v13" | "ads.auto-creation.checks.v14" | "ads.auto-creation.checks.v15"
   | "ads.auto-creation.checks.v16" | typeof AUTO_CREATION_CHECKS_V17 | "ads.auto-creation.checks.v18" | "ads.auto-creation.checks.v19"
-  | typeof AUTO_CREATION_CHECKS_V20 | typeof AUTO_CREATION_CHECKS_V21 | typeof AUTO_CREATION_CHECKS_V22 | typeof AUTO_CREATION_CHECKS_V23 | typeof AUTO_CREATION_CHECKS_V24 | typeof AUTO_CREATION_CHECKS_VERSION;
+  | typeof AUTO_CREATION_CHECKS_V20 | typeof AUTO_CREATION_CHECKS_V21 | typeof AUTO_CREATION_CHECKS_V22 | typeof AUTO_CREATION_CHECKS_V23 | typeof AUTO_CREATION_CHECKS_V24 | typeof AUTO_CREATION_CHECKS_V25 | typeof AUTO_CREATION_CHECKS_VERSION;
 /**
  * v4: the answer contract follows the run's saved research mode. limited: the model writes hypotheses, the audience as
  * text, content structures and opportunities only; the server assembles the rest (no facts, no observations, the
@@ -282,7 +290,8 @@ export function autoCreationWorstCalls(episodeCount: number, revisionRounds: num
   version: AutoCreationPromptVersion = AUTO_CREATION_PROMPT_VERSION): number {
   // At most one targeted correction per automatic patch. Explicit manual restarts are outside this estimate.
   const perEpisode = autoUsesSelfCorrection(version) ? 2 : 1;
-  return autoCreationNormalCalls(episodeCount) + revisionRounds * (autoCreationRevisionsPerRound(episodeCount) * perEpisode + 1);
+  const topicCorrection = autoUsesV25(version) && revisionRounds > 0 ? 1 : 0;
+  return autoCreationNormalCalls(episodeCount) + topicCorrection + revisionRounds * (autoCreationRevisionsPerRound(episodeCount) * perEpisode + 1);
 }
 
 /** Retain the original default when reconstructing pre-v21 requests for idempotent replay. */
@@ -1388,7 +1397,7 @@ export function readAutoStageRecovery(stageKey: string, state: AutoCreationStage
     const { rationaleRemoved, hypothesisRemoved } = value as Record<string, unknown>;
     if (!Object.hasOwn(value, "rationaleRemoved") || typeof rationaleRemoved !== "boolean") return null;
     const version = output.serverRecord.executedWith.checksVersion;
-    const supportsAgeRemoval = version === AUTO_CREATION_CHECKS_V22 || version === AUTO_CREATION_CHECKS_V23 || version === AUTO_CREATION_CHECKS_V24 || version === AUTO_CREATION_CHECKS_VERSION;
+    const supportsAgeRemoval = version === AUTO_CREATION_CHECKS_V22 || version === AUTO_CREATION_CHECKS_V23 || version === AUTO_CREATION_CHECKS_V24 || version === AUTO_CREATION_CHECKS_V25 || version === AUTO_CREATION_CHECKS_VERSION;
     const canHaveRemovedHypothesis = Array.isArray(output.hypotheses) && output.hypotheses.length < 8;
     if (kind === "research_age_removed") {
       const lists = [output.audience?.viewingNeeds, output.audience?.emotionalAppeals];
@@ -1814,6 +1823,8 @@ export interface AutoCreationRunView {
 export interface AutoCreationOptionsView {
   /** Require an explicit signal before a client may offer an uncapped run. */
   unlimitedCalls?: boolean;
+  /** V25 can retry a rejected topic once when corrections are enabled. */
+  directionRetry?: boolean;
   enabled: boolean;
   code: string;
   /** Only returned to a signed-in site operator while automatic creation is disabled. */

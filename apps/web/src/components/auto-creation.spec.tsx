@@ -299,15 +299,16 @@ describe("AI 自动创作 start card", () => {
     expect(writes[1]?.body).not.toHaveProperty("storyboardImageProvider");
   });
 
-  it.each([null, 19])("starts a V24 writing task with requested budget %s", async budget => {
-    const calls = server(options({ unlimitedCalls: true, revisionRounds: { max: 3, default: 3 } }),
+  it.each([null, 19])("starts a V25 writing task with requested budget %s", async budget => {
+    const calls = server(options({ unlimitedCalls: true, directionRetry: true, revisionRounds: { max: 3, default: 3 } }),
       ({ url }) => url === "/api/v1/projects" ? json({ id: P1 }, 201) : json({ run: { runId: RUN, projectId: P1, state: "running" } }, 201));
     const assign = vi.fn();
     vi.stubGlobal("location", { ...window.location, assign });
     render(<AutoCreationStart />);
     await screen.findByTestId("auto-provider-target");
     expect(screen.getByTestId("auto-calls").textContent).toContain("本任务不限次数");
-    expect(screen.getByTestId("auto-calls").textContent).toContain("完整流程预计 15 次");
+    expect(screen.getByTestId("auto-calls").textContent).toContain("完整流程预计 16 次");
+    expect(screen.getByText(/选题含无依据的统计数字/)).toBeTruthy();
     if (budget !== null) fireEvent.change(screen.getByLabelText(/调用预算/), { target: { value: String(budget) } });
     fireEvent.click(screen.getByRole("button", { name: "开始创作" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith(`/projects/${P1}/auto`));

@@ -16,7 +16,7 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BAILIAN_AI_SDK_ADAPTER, FF_API_WRITING_ADAPTER, type TitleCallRecord, type TitleRunRecord, type TitleWritingStoredProviderKey } from "@ai-drama/contracts";
 import {
-  AUTO_CREATION_MIGRATION, AUTO_CREATION_FF_API_MIGRATION, AUTO_CREATION_V22_MIGRATION, AUTO_CREATION_V24_MIGRATION, BASE_MIGRATIONS, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_PROVIDER_MIGRATION, runMigrations,
+  AUTO_CREATION_MIGRATION, AUTO_CREATION_FF_API_MIGRATION, AUTO_CREATION_V22_MIGRATION, AUTO_CREATION_V24_MIGRATION, AUTO_CREATION_V25_MIGRATION, BASE_MIGRATIONS, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_PROVIDER_MIGRATION, runMigrations,
   SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, GUARDED_SINGLE_MIGRATIONS, type MigrationResult,
 } from "./migrations";
 import { PostgresAutoCreationStore } from "./auto-creation-store";
@@ -144,8 +144,8 @@ describe(`provider migration on the ${scenario} schema`, () => {
     applied = await runMigrations(pool, undefined, { only });
     expect(applied.applied).toEqual([WRITING_PROVIDER_MIGRATION]);
     // The independent candidate migration stays pending too: the guarded command applies exactly one migration.
-    expect(applied.leftPending).toEqual(scenario === "base" ? [SCRIPT_BREAKDOWN_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22", "20261226000200_auto_creation_v24"]
-      : [WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22", "20261226000200_auto_creation_v24"]);
+    expect(applied.leftPending).toEqual(scenario === "base" ? [SCRIPT_BREAKDOWN_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22", "20261226000200_auto_creation_v24", "20261226000300_auto_creation_v25"]
+      : [WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22", "20261226000200_auto_creation_v24", "20261226000300_auto_creation_v25"]);
     const ledger = await ledgerNames();
     expect(ledger).toEqual(scenario === "base" ? [...BASE_MIGRATIONS, WRITING_PROVIDER_MIGRATION]
       : [...BASE_MIGRATIONS, SCRIPT_BREAKDOWN_MIGRATION, WRITING_PROVIDER_MIGRATION]);
@@ -201,8 +201,8 @@ describe(`provider migration on the ${scenario} schema`, () => {
 
   it("a later default migrate takes the remaining migrations without repeating this one, and Claude runs stay readable", async () => {
     const later = await runMigrations(pool);
-    expect(later.applied).toEqual(scenario === "base" ? [SCRIPT_BREAKDOWN_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22", "20261226000200_auto_creation_v24"]
-      : [WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22", "20261226000200_auto_creation_v24"]);
+    expect(later.applied).toEqual(scenario === "base" ? [SCRIPT_BREAKDOWN_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22", "20261226000200_auto_creation_v24", "20261226000300_auto_creation_v25"]
+      : [WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22", "20261226000200_auto_creation_v24", "20261226000300_auto_creation_v25"]);
     expect(later.alreadyApplied).toContain(WRITING_PROVIDER_MIGRATION);
     expect(await store.breakdownStorageReady()).toBe(true);
     expect(await store.providerStorageReady("anthropic")).toBe(true);
@@ -469,7 +469,7 @@ it("rejects drifted stage constraints without changing the revision counter or m
   });
 });
 
-it("allows uncapped V24 runs only with the same explicit frozen input while preserving pre-V24 limits", async () => {
+it("extends explicit V24 budgets to V25, preserves history and keeps all other versions capped", async () => {
   await isolated(async (pool) => {
     await runMigrations(pool, undefined, onlyProvider(AUTO_CREATION_MIGRATION));
     await runMigrations(pool, undefined, onlyProvider(AUTO_CREATION_V22_MIGRATION));
@@ -481,7 +481,7 @@ it("allows uncapped V24 runs only with the same explicit frozen input while pres
     const first = await runMigrations(pool, undefined, options);
     expect(first.applied).toEqual([AUTO_CREATION_V24_MIGRATION]);
     expect(await readHistory()).toEqual(before);
-    expect(await auto.callBudgetStorageReady()).toBe(true);
+    expect(await auto.callBudgetStorageReady()).toBe(false);
     expect(await auto.revisionStorageReady()).toBe(true);
     expect(await runMigrations(pool, undefined, options)).toEqual({
       applied: [], alreadyApplied: [AUTO_CREATION_V24_MIGRATION], leftPending: first.leftPending,
@@ -492,19 +492,40 @@ it("allows uncapped V24 runs only with the same explicit frozen input while pres
         [before!.run.id, input, cap, used]);
     const legacy = { promptVersion: "ads.auto-creation.prompt.v23", callBudget: null };
     const v24 = { promptVersion: "ads.auto-creation.prompt.v24" };
-    await write(legacy, 60, 60);
-    for (const input of [{}, legacy, v24, { ...v24, callBudget: 12 }, { ...v24, callBudget: "null" }]) {
-      await expect(write(input, null, 1)).rejects.toMatchObject({ code: "23514" });
-    }
-    await expect(write(legacy, 61, 1)).rejects.toMatchObject({ code: "23514" });
-    await expect(write({ ...v24, callBudget: 12 }, 13, 2)).rejects.toMatchObject({ code: "23514" });
-    await expect(write({ ...v24, callBudget: 0 }, 0, 0)).rejects.toMatchObject({ code: "23514" });
-    await expect(write({ ...v24, callBudget: 12 }, 12, 13)).rejects.toMatchObject({ code: "23514" });
-    await expect(write({ ...v24, callBudget: null }, null, -1)).rejects.toMatchObject({ code: "23514" });
-    await write({ ...v24, callBudget: 2_147_483_647 }, 2_147_483_647, 61);
-    expect((await readHistory())?.run).toMatchObject({ callCap: 2_147_483_647, callsUsed: 61 });
+    const v25 = { promptVersion: "ads.auto-creation.prompt.v25" };
+    const future = { promptVersion: "ads.auto-creation.prompt.v26", callBudget: null };
+    await expect(write({ ...v25, callBudget: null }, null, 1)).rejects.toMatchObject({ code: "23514" });
     await write({ ...v24, callBudget: null }, null, 62);
-    expect((await readHistory())?.run).toMatchObject({ callCap: null, callsUsed: 62 });
+    const uncappedHistory = await readHistory();
+    expect(uncappedHistory?.run).toMatchObject({ callCap: null, callsUsed: 62 });
+    const next = onlyProvider(AUTO_CREATION_V25_MIGRATION);
+    const applied = await runMigrations(pool, undefined, next);
+    expect(applied.applied).toEqual([AUTO_CREATION_V25_MIGRATION]);
+    expect(await auto.callBudgetStorageReady()).toBe(true);
+    expect(await auto.revisionStorageReady()).toBe(true);
+    expect(await runMigrations(pool, undefined, next)).toEqual({
+      applied: [], alreadyApplied: [AUTO_CREATION_V25_MIGRATION], leftPending: applied.leftPending,
+    });
+    expect(await readHistory()).toEqual(uncappedHistory);
+
+    for (const input of [{}, legacy, future]) {
+      await write(input, 60, 60);
+      await expect(write(input, null, 1)).rejects.toMatchObject({ code: "23514" });
+      await expect(write(input, 61, 1)).rejects.toMatchObject({ code: "23514" });
+    }
+    for (const version of [v24, v25]) {
+      for (const input of [version, { ...version, callBudget: 12 }, { ...version, callBudget: "null" }]) {
+        await expect(write(input, null, 1)).rejects.toMatchObject({ code: "23514" });
+      }
+      await expect(write({ ...version, callBudget: 12 }, 13, 2)).rejects.toMatchObject({ code: "23514" });
+      await expect(write({ ...version, callBudget: 0 }, 0, 0)).rejects.toMatchObject({ code: "23514" });
+      await expect(write({ ...version, callBudget: 12 }, 12, 13)).rejects.toMatchObject({ code: "23514" });
+      await expect(write({ ...version, callBudget: null }, null, -1)).rejects.toMatchObject({ code: "23514" });
+      await write({ ...version, callBudget: 2_147_483_647 }, 2_147_483_647, 61);
+      expect((await readHistory())?.run).toMatchObject({ callCap: 2_147_483_647, callsUsed: 61 });
+      await write({ ...version, callBudget: null }, null, 62);
+      expect((await readHistory())?.run).toMatchObject({ callCap: null, callsUsed: 62 });
+    }
     await pool.query("ALTER TABLE auto_creation_run ADD CHECK (call_cap IS NOT NULL) NOT VALID");
     expect(await auto.callBudgetStorageReady()).toBe(false);
   });
@@ -520,5 +541,21 @@ it("refuses pre-existing call budget drift before making call_cap nullable or up
     expect((await pool.query(`SELECT attnotnull FROM pg_attribute
       WHERE attrelid = 'auto_creation_run'::regclass AND attname = 'call_cap'`)).rows).toEqual([{ attnotnull: true }]);
     expect((await pool.query("SELECT 1 FROM schema_migration WHERE name = $1", [AUTO_CREATION_V24_MIGRATION])).rows).toEqual([]);
+  });
+});
+
+it("refuses V24 constraint drift without changing the budget checks or V25 ledger", async () => {
+  await isolated(async (pool) => {
+    for (const migration of [AUTO_CREATION_MIGRATION, AUTO_CREATION_V22_MIGRATION, AUTO_CREATION_V24_MIGRATION]) {
+      await runMigrations(pool, undefined, onlyProvider(migration));
+    }
+    await pool.query("ALTER TABLE auto_creation_run ADD CHECK (calls_used <= 60) NOT VALID");
+    const snapshot = async () => (await pool.query(`SELECT oid, pg_get_constraintdef(oid) AS predicate FROM pg_constraint
+      WHERE conrelid = 'auto_creation_run'::regclass ORDER BY oid`)).rows;
+    const before = await snapshot();
+    await expect(runMigrations(pool, undefined, onlyProvider(AUTO_CREATION_V25_MIGRATION)))
+      .rejects.toThrow("unexpected V24 automatic creation call budget checks");
+    expect(await snapshot()).toEqual(before);
+    expect((await pool.query("SELECT 1 FROM schema_migration WHERE name = $1", [AUTO_CREATION_V25_MIGRATION])).rows).toEqual([]);
   });
 });
