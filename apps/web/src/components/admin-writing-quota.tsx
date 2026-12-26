@@ -178,7 +178,8 @@ function previewMessage(view: WritingQuotaView, draft: WritingQuotaSettings | nu
     let supported = 0;
     while (supported < rounds && autoCreationWorstCalls(1, supported + 1) <= remaining) supported++;
     return { title: "可启动，复审额度有限", body: `剩余 ${remaining} 次，` +
-      (supported > 0 ? `含自动纠错，预计可完成初审和最多 ${supported} 轮修订复审。` : "足够完成初审，修订复审可能中断。") };
+      (supported > 0 ? `含自动纠错，预计可完成初审和最多 ${supported} 轮修订复审。`
+        : remaining === minimum ? "仅够正常初审，选题重试可能导致初审暂停。" : "足够完成初审，修订复审可能中断。") };
   }
   return { title: "可开始创作", ok: true, body: unlimited ?
     `工作区不限次数。单集最多自动修订并复审 ${rounds} 轮。` :
