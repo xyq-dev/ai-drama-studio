@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  AUTO_CREATION_PROMPT_V20, AUTO_CREATION_PROMPT_V21, AUTO_CREATION_PROMPT_V22, AUTO_CREATION_PROMPT_V23, AUTO_CREATION_PROMPT_VERSION, AUTO_CREATION_STAGE_KEY,
+  AUTO_CREATION_PROMPT_V20, AUTO_CREATION_PROMPT_V21, AUTO_CREATION_PROMPT_V22, AUTO_CREATION_PROMPT_V23, AUTO_CREATION_PROMPT_V24, AUTO_CREATION_PROMPT_VERSION, AUTO_CREATION_STAGE_KEY,
   AUTO_CREATION_REVIEW_SCHEMA, AUTO_REVIEW_DIMENSIONS, AUTO_VIEWER_CHECK_KEYS, autoCreationJsonSchema, autoReviewSchemaFor,
   autoCreationHardCap, autoCreationMaxRevisionRounds, autoCreationStartSchema, autoCreationWorstCalls,
   autoStageEpisodeNo, autoStageRound, autoUsesGlobalReview,
@@ -27,11 +27,13 @@ describe("automatic creation writing choice", () => {
 
 describe("V24 automatic writing limits", () => {
   it("defaults to three complete rounds, keeps the opt-out and retains historical caps only", () => {
-    expect(AUTO_CREATION_PROMPT_VERSION).toBe("ads.auto-creation.prompt.v24");
+    expect(AUTO_CREATION_PROMPT_VERSION).toBe("ads.auto-creation.prompt.v25");
     expect(autoCreationStartSchema.parse({}).revisionRounds).toBe(3);
     expect(autoCreationStartSchema.parse({ revisionRounds: 0 }).revisionRounds).toBe(0);
     expect(autoCreationStartSchema.safeParse({ revisionRounds: 4 }).success).toBe(false);
-    expect(autoCreationWorstCalls(1, 3)).toBe(15);
+    expect(autoCreationWorstCalls(1, 3)).toBe(16);
+    expect(autoCreationWorstCalls(1, 0)).toBe(6);
+    expect(autoCreationWorstCalls(1, 3, AUTO_CREATION_PROMPT_V24)).toBe(15);
     expect(autoCreationWorstCalls(1, 3, AUTO_CREATION_PROMPT_V23)).toBe(12);
     for (let n = 1; n <= 6; n++) {
       expect(autoCreationHardCap(n, 3)).toBeNull();

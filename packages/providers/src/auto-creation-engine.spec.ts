@@ -9,6 +9,8 @@ import {
   AUTO_CREATION_PROMPT_V21,
   AUTO_CREATION_PROMPT_V22,
   AUTO_CREATION_PROMPT_V23,
+  AUTO_CREATION_PROMPT_V24,
+  AUTO_CREATION_CHECKS_V25,
   AUTO_CREATION_CHECKS_V24,
   AUTO_CREATION_CHECKS_V23,
   AUTO_CREATION_PROMPT_VERSION,
@@ -35,7 +37,7 @@ import { titleWritingProviderConfigs, type WritingProviderConfig } from "./text-
 import { encodeUserReviseDepends, planAutoUserRevise } from "@ai-drama/domain";
 import { AutoCreationEngine, InMemoryAutoCreationStore, autoRunView, autoScriptsOf, autoUncertainCallIds, hashAutoCreationInput, hashAutoResume, hashAutoUserRevise, newAutoRun, type AutoCreationEngineDeps } from "./auto-creation-engine";
 import {
-  AUTO_FIXTURE_UNPLACED, autoFixtureBlock, autoFixtureTransport, fixtureAutoBible, fixtureAutoEpisode, fixtureAutoOutline, fixtureAutoResearchV1, fixtureAutoResearchV2,
+  AUTO_FIXTURE_UNPLACED, autoFixtureBlock, autoFixtureTransport, fixtureAutoCreativeDirections, fixtureAutoBible, fixtureAutoEpisode, fixtureAutoOutline, fixtureAutoResearchV1, fixtureAutoResearchV2,
   fixtureAutoReview, fixtureAutoStoryProse, type AutoFixtureExchange, type AutoFixturePlan,
 } from "./auto-creation-fixtures";
 import { chatCompletionsAnswer, messagesAnswer } from "./title-writing-fixtures";
@@ -107,6 +109,81 @@ describe("FF API automatic creation", () => {
   const model = "vendor/writer-v1";
   const binding = { apiKey: "synthetic-ff-secret", models: [model], url: "https://api.playhubs.cn/v1/chat/completions" };
   const ffReply = (value: unknown, finish = "stop") => ({ status: 200, body: { ...chatCompletionsAnswer(value, finish), model } });
+
+  describe("V25 topic recovery", () => {
+    // Synthetic wording reproduces the diagnostic from the first 静音之后 attempt. No rejected answer was retained.
+    const unsourced = "观众会在前10秒决定是否继续看。";
+    const invalid = fixtureAutoCreativeDirections();
+    invalid.candidates[0]!.differentiation = unsourced;
+    const topicRun = (options: Setup = {}, repeat = false) => setup({ providerKey, model, featureCredential: async () => binding,
+      override(stage, attempt) {
+        if (stage === "directions" && (attempt === 1 || repeat)) return ffReply(invalid);
+      }, ...options });
+
+    it.each([undefined, 7])("reuses research and spends one extra attempt through review with cap %s", async callBudget => {
+      const { engine, run, store, seen, view } = await topicRun({ callBudget });
+      await engine.drive(run.id);
+      await engine.drive(run.id);
+      expect(await view()).toMatchObject({ state: "completed", quality: "passed", callsUsed: 7, revisionRoundsUsed: 0 });
+      expect(seen.map(item => item.stage)).toEqual(["research", "directions", "directions", "bible", "outline", "episode:1", "review:1"]);
+      expect(store.calls.slice(1, 3)).toMatchObject([
+        { state: "rejected", attemptNo: 1, errorCode: "unsourced_number@candidates[0].differentiation:digits+market_statistic+viewing_duration+not_pending" },
+        { state: "completed", attemptNo: 2 },
+      ]);
+      expect(seen[1]!.user).toContain("单集目标时长仅用于创作设计");
+      expect(seen[2]!.user).toContain("上次选题含无依据的统计数字");
+      expect(store.calls[1]!.requestHash).not.toBe(store.calls[2]!.requestHash);
+      expect(JSON.stringify([seen, store.calls, store.stages])).not.toContain(unsourced);
+    });
+
+    it.each([
+      { name: "second refusal", options: {}, count: 3 },
+      { name: "no room for review", options: { callBudget: 6 }, count: 2 },
+      { name: "corrections disabled", options: { revisionRounds: 0 }, count: 2 },
+      { name: "workspace quota", options: { maxCallsPerDay: 2 }, count: 2 },
+      { name: "V24", options: { versions: { promptVersion: AUTO_CREATION_PROMPT_V24, checksVersion: AUTO_CREATION_CHECKS_V25 } }, count: 2 },
+    ])("stops on $name without looping", async ({ options, count }) => {
+      const { engine, run, seen, view } = await topicRun(options, true);
+      await engine.drive(run.id);
+      await engine.drive(run.id);
+      expect(await view()).toMatchObject({ state: "partial", callsUsed: count });
+      expect(seen).toHaveLength(count);
+      expect(seen.at(-1)!.stage).toBe("directions");
+      if (options.versions) expect(seen[1]!.user).not.toContain("单集目标时长仅用于创作设计");
+    });
+
+    it.each(["invalid", "unknown"])("does not retry %s topic responses", async outcome => {
+      const { engine, run, seen, store } = await topicRun({ override(stage) {
+        if (stage === "directions") return outcome === "unknown" ? "throw" : ffReply({ candidates: [] });
+      } });
+      await engine.drive(run.id);
+      expect(seen).toHaveLength(2);
+      expect(store.calls[1]?.state).toBe(outcome === "unknown" ? "unknown" : "rejected");
+    });
+  });
+
+  it("corrects a missing motivation edit once and reviews the merged story", async () => {
+    const oldDesire = "徒弟说喊过停机，她盼着能给他做个旁证。";
+    const fixed = "徒弟说开机前喊过‘别开’，她盼着能给他做个旁证。";
+    const issue = { id: "R1", target: "bible", dimension: "motivation", severity: "low", evidence: "徒弟说喊过停机",
+      problem: "动机混淆警告时点。", suggestion: "明确开机前就曾警告。" };
+    const { engine, run, store, seen, view } = await setup({ providerKey, model, featureCredential: async () => binding,
+      override(stage, attempt) {
+        if (stage === "bible") {
+          const bible = fixtureAutoBible();
+          return ffReply({ ...bible, story: { ...bible.story, desire: oldDesire } });
+        }
+        if (stage === "review:1") return ffReply({ ...fixtureAutoReview(1, {}, true), issues: [issue] });
+        if (stage === "revise:1:episode:1") return ffReply({ episodeNo: 1, changes: [{ issueId: "R1", change: issue.suggestion }],
+          edits: [attempt === 1 ? { target: "scene.1.sound", text: "门口风声。" } : { target: "bible.desire", text: fixed }] });
+      } });
+    await engine.drive(run.id);
+    expect(store.calls[6]).toMatchObject({ state: "rejected", errorCode: "invalid_output@edits:desire_omitted" });
+    expect(seen[7]!.user).toContain("请同时修正审稿明确指出的 story.desire");
+    expect(seen[8]!.stage).toBe("review:2");
+    expect(seen[8]!.user).toContain(fixed);
+    expect(await view()).toMatchObject({ state: "completed", quality: "passed", callsUsed: 9, revisionRoundsUsed: 1 });
+  });
 
   it("sends every stage to the frozen FF model without storing the key in the run", async () => {
     const featureCredential = vi.fn(async () => binding);

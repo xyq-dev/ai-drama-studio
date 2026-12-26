@@ -23,7 +23,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AUTO_CREATION_CHECKS_V21, AUTO_CREATION_CHECKS_VERSION, AUTO_CREATION_PROMPT_VERSION,
   autoCreationNormalCalls, autoCreationWorstCalls, type AutoCreationFrozenInput } from "@ai-drama/contracts";
 import {
-  AUTO_CREATION_MIGRATION, AUTO_CREATION_V22_MIGRATION, AUTO_CREATION_V24_MIGRATION,
+  AUTO_CREATION_MIGRATION, AUTO_CREATION_V22_MIGRATION, AUTO_CREATION_V24_MIGRATION, AUTO_CREATION_V25_MIGRATION,
   BASE_MIGRATIONS,
   CREATOR_ACCOUNT_PLAN_MIGRATION,
   STAFF_MEMBERSHIP_MIGRATION,
@@ -194,7 +194,7 @@ beforeAll(async () => {
     throw new Error(`Auto creation browser acceptance refused: ${verified.reason}`);
   }
   expect((await runMigrations(pool, undefined, { before: SCRIPT_BREAKDOWN_MIGRATION })).applied).toEqual([...BASE_MIGRATIONS]);
-  for (const name of [WRITING_PROVIDER_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, AUTO_CREATION_V22_MIGRATION, AUTO_CREATION_V24_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, STAFF_MEMBERSHIP_MIGRATION]) {
+  for (const name of [WRITING_PROVIDER_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, AUTO_CREATION_V22_MIGRATION, AUTO_CREATION_V24_MIGRATION, AUTO_CREATION_V25_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, STAFF_MEMBERSHIP_MIGRATION]) {
     expect((await runMigrations(pool, undefined, { only: { name, requires: GUARDED_SINGLE_MIGRATIONS[name]! } })).applied).toEqual([name]);
   }
   const ledger = (await q<{ name: string }>("SELECT name FROM schema_migration ORDER BY name")).map((row) => row.name);
@@ -265,7 +265,8 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     // The plan shown before the start: the real provider and model, call counts, research limits.
     await expect.poll(async () => await page.getByTestId("auto-provider-target").textContent(), { timeout: 30_000 }).toContain("DeepSeek · deepseek-flash");
     expect(await page.getByTestId("auto-calls").textContent()).toContain("正常 6 次");
-    expect(await page.getByTestId("auto-calls").textContent()).toContain("完整流程预计 15 次");
+    expect(await page.getByTestId("auto-calls").textContent()).toContain("完整流程预计 16 次");
+    expect(await card.getByText(/选题含无依据的统计数字/).isVisible()).toBe(true);
     expect(await page.getByTestId("auto-calls").textContent()).toContain("本任务不限次数。");
     expect(await page.getByTestId("auto-research-mode").textContent()).toContain("AI 创作策划");
     expect(await page.locator("#auto-episodes").inputValue()).toBe("1");

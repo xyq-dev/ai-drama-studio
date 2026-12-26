@@ -242,6 +242,7 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
   const config = !textMode && options?.videoGenerationEnabled ? options.autoVideo : undefined;
   const writerInfo = provider && writing.options ? {
     unlimitedCalls: writing.options.unlimitedCalls === true,
+    directionRetry: writing.options.directionRetry === true,
     name: `${provider.label} · ${provider.defaultModel}`, maxRounds: writing.options.revisionRounds.max,
     blocked: access.blocked || noPlan || !!quota?.blocked,
   } : undefined;

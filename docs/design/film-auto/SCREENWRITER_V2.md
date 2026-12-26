@@ -96,3 +96,15 @@
 | 电脑 | 手机 |
 | --- | --- |
 | [![单任务不限次，桌面](../screenwriter-v24/writing-1440.jpg)](../screenwriter-v24/writing-1440.jpg) | [![单任务不限次，手机](../screenwriter-v24/writing-390.jpg)](../screenwriter-v24/writing-390.jpg) |
+
+## V25 选题纠错与主角动机
+
+2026-12-26 · [规则与回归样本](../../AI_AUTO_CREATION.md#self-correction-v25)
+
+沿用 V24 已有组件。在「智能纠错与复审」下说明选题重试和每集每轮共用的纠错次数。新服务返回 `directionRetry` 时，单集三轮含全部自动纠错的估算由 15 次增至 16 次，初审仍为 6 次。关闭自动修订后隐藏重试提示。费用以实际调用计，预估次数不限制金额。
+
+以下是本地 Chromium 使用模拟配置的截图。核对了 1440、390 和 320 像素下的提示开关、调用设置、8 次上限刷新恢复、切回不限次数及水平溢出。桌面与手机沿用原排版，提示文字增加后会换行。未发起创作请求。
+
+| 电脑 | 手机 |
+| --- | --- |
+| [![V25 电脑调用说明](../screenwriter-v25/writing-1440.jpg)](../screenwriter-v25/writing-1440.jpg) | [![V25 手机调用说明](../screenwriter-v25/writing-390.jpg)](../screenwriter-v25/writing-390.jpg) |

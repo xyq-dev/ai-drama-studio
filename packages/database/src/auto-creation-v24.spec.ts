@@ -1,10 +1,10 @@
 import type { PoolClient } from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { PostgresAutoCreationStore } from "./auto-creation-store";
-import { AUTO_CREATION_V24_MIGRATION } from "./migrations";
+import { AUTO_CREATION_V24_MIGRATION, AUTO_CREATION_V25_MIGRATION } from "./migrations";
 import { TextChainService } from "./text-chain";
 
-describe("V24 call budget and correction persistence", () => {
+describe("V24/V25 call budget and correction persistence", () => {
   const now = "2026-12-26T08:00:00.000Z";
   const lease = "2026-12-26T08:01:00.000Z";
   const usage = { status: "unknown" as const, inputTokens: null, outputTokens: null, totalTokens: null };
@@ -22,7 +22,7 @@ describe("V24 call budget and correction persistence", () => {
     const valid = [
       { conname: "auto_creation_run_call_cap_check", convalidated: true, predicate: `
         CASE
-          WHEN ((input_json ->> 'promptVersion'::text) = 'ads.auto-creation.prompt.v24'::text)
+          WHEN ((input_json ->> 'promptVersion'::text) = ANY (ARRAY['ads.auto-creation.prompt.v24'::text, 'ads.auto-creation.prompt.v25'::text]))
           THEN (((call_cap IS NULL) OR (call_cap > 0)) AND (input_json @> jsonb_build_object('callBudget', call_cap)))
           ELSE ((call_cap IS NOT NULL) AND ((call_cap >= 1) AND (call_cap <= 60)))
         END` },
@@ -32,8 +32,12 @@ describe("V24 call budget and correction persistence", () => {
     const store = storeWith(query);
     vi.spyOn(store, "storageReady").mockResolvedValue(true);
     expect(await store.callBudgetStorageReady()).toBe(true);
-    expect(query).toHaveBeenCalledWith(expect.stringContaining("NOT a.attnotnull"), [AUTO_CREATION_V24_MIGRATION]);
-    for (const rows of [[], [valid[0]], [valid[0], valid[0]], [...valid, valid[1]],
+    expect(query).toHaveBeenCalledWith(expect.stringContaining("NOT a.attnotnull"), [AUTO_CREATION_V24_MIGRATION, AUTO_CREATION_V25_MIGRATION]);
+    expect(query.mock.calls[0]?.[0]).toContain("EXISTS (SELECT 1 FROM schema_migration WHERE name = $2)");
+    const v24Only = valid[0]!.predicate.replace(
+      "ANY (ARRAY['ads.auto-creation.prompt.v24'::text, 'ads.auto-creation.prompt.v25'::text])", "'ads.auto-creation.prompt.v24'::text",
+    );
+    for (const rows of [[], [{ ...valid[0], predicate: v24Only }, valid[1]], [valid[0]], [valid[0], valid[0]], [...valid, valid[1]],
       [valid[0], { ...valid[1], convalidated: false }], [{ ...valid[0], predicate: "true" }, valid[1]]]) {
       query.mockResolvedValue({ rows });
       expect(await store.callBudgetStorageReady()).toBe(false);
@@ -71,23 +75,28 @@ describe("V24 call budget and correction persistence", () => {
   });
 
   it.each([
-    { state: "rejected" as const, retryCorrection: true, expected: "pending" },
-    { state: "rejected" as const, retryCorrection: false, expected: "rejected" },
-    { state: "unknown" as const, retryCorrection: true, expected: "unknown" },
-  ])("writes $state into the ledger and $expected into the stage in one transaction", async ({ state, retryCorrection, expected }) => {
+    { stageKey, state: "rejected" as const, retryCorrection: true, expected: "pending" },
+    { stageKey: "directions", state: "rejected" as const, retryCorrection: true, expected: "pending" },
+    { stageKey, state: "rejected" as const, retryCorrection: false, expected: "rejected" },
+    { stageKey, state: "unknown" as const, retryCorrection: true, expected: "unknown" },
+  ])("writes $state into the ledger and $expected into $stageKey in one transaction", async ({ stageKey, state, retryCorrection, expected }) => {
+    const dependsOn = stageKey === "directions" ? null : patch.dependsOn;
+    const errorCode = stageKey === "directions"
+      ? "unsourced_number@candidates[0].differentiation:digits+market_statistic+viewing_duration+not_pending"
+      : patch.errorCode;
     const query = vi.fn(async (sql: string, _args?: unknown[]) => {
       if (sql.startsWith("SELECT run_id, stage_key")) return { rows: [{ run_id: run.id, stage_key: stageKey }] };
       if (sql.startsWith("SELECT executor_id")) return { rows: [run] };
       return { rows: [], rowCount: 1 };
     });
-    expect(await storeWith(query).finishCall("ws", "call", "executor", { ...patch, state, retryCorrection }, now)).toBe(true);
+    expect(await storeWith(query).finishCall("ws", "call", "executor", { ...patch, state, retryCorrection, dependsOn, errorCode }, now)).toBe(true);
     expect(query.mock.calls[0]?.[0]).toBe("BEGIN");
     expect(query.mock.calls.at(-1)?.[0]).toBe("COMMIT");
     const call = query.mock.calls.find(([s]) => s.startsWith("UPDATE auto_creation_call"));
-    expect(call?.[1]?.slice(2, 4)).toEqual([state, patch.errorCode]);
+    expect(call?.[1]?.slice(2, 4)).toEqual([state, errorCode]);
     const stage = query.mock.calls.find(([s]) => s.startsWith("UPDATE auto_creation_stage"));
     expect(stage?.[0]).not.toContain("attempt_no =");
-    expect(stage?.[1]).toEqual(["run", stageKey, expected, patch.errorCode, null, null, JSON.stringify(patch.dependsOn), now]);
+    expect(stage?.[1]).toEqual(["run", stageKey, expected, errorCode, null, null, dependsOn && JSON.stringify(dependsOn), now]);
   });
 
   it.each([

@@ -33,7 +33,7 @@ export function FilmBudgetFields({ value, onChange, disabled }: { value: Draft; 
   </div>;
 }
 
-type Writer = { name: string; maxRounds: number; blocked: boolean; unlimitedCalls: boolean };
+type Writer = { name: string; maxRounds: number; blocked: boolean; unlimitedCalls: boolean; directionRetry?: boolean };
 
 export function FilmAutoStart({ input, config, options, writer, feedback, busy, pending, draftSaved, onChange, onStart }: {
   input: FilmStartDraft; config?: Config; options: FilmProductionOptions | null; writer?: Writer;
@@ -52,7 +52,7 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
   const availableRounds = Math.min(AUTO_CREATION_MAX_REVISION_ROUNDS, writer?.maxRounds ?? 0);
   const rounds = Math.min(input.policy.maxRevisionRounds, availableRounds);
   const minCalls = autoCreationNormalCalls(episodes);
-  const fullRevisionCalls = writingFullCalls(episodes, rounds, writer?.unlimitedCalls);
+  const fullRevisionCalls = writingFullCalls(episodes, rounds, writer?.unlimitedCalls, writer?.directionRetry);
   const maxCalls = writingTaskCap(episodes, rounds, writer?.unlimitedCalls);
   const unlimited = !!writer && maxCalls === null && input.writingBudget === null;
   const limit = maxCalls ?? AUTO_CREATION_MAX_EXPLICIT_BUDGET;
@@ -245,7 +245,9 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
           <p id="revision-summary">{rounds > 0
             ? <>核对剧本与<span>文字分镜</span>，按需修订并复审，最多 {rounds} 轮。</>
             : <>{availableRounds ? "仅做首次检查，不自动修订或复审。" : "当前服务仅支持首次检查。"}仍生成<span>文字分镜</span>。</>}</p>
-          {writer.unlimitedCalls && rounds > 0 && <p>声音说明过长或时长失衡时，每集每轮可再纠错 1 次。</p>}
+          {writer.unlimitedCalls && rounds > 0 && <p>{writer.directionRetry
+            ? "选题含无依据的统计数字时，预算充足可重试 1 次。声音、镜头时长或人物动机修订未通过时，每集每轮最多再纠错 1 次。"
+            : "声音说明过长或时长失衡时，每集每轮可再纠错 1 次。"}</p>}
           {rounds > 0 && !unlimited && validCalls && Number(budget.calls) < fullRevisionCalls && <p className={styles.limited} role="status">
             {maxCalls !== null && fullRevisionCalls > maxCalls
               ? "多集修订按剩余次数安排，预算不足一轮修改和复审时停止。"

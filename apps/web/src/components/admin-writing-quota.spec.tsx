@@ -55,7 +55,12 @@ it("uses saved rolling counts and separates the first release from a single epis
   expect(preview()).toContain("12-25 21:14");
   expect(preview()).toContain("任务预算以提交时设置为准");
   expect(preview()).toContain("FF API · gpt-6.2-astra");
-  for (const [value, hint] of [["5","请提高上限"],["33","修订复审可能中断"],["36","1 轮修订复审"],["39","最多 2 轮修订复审"],["42","最多 3 轮修订复审"]]) {
+  // 27 calls already used. A topic retry is reserved once, then three more calls per round.
+  for (const [value, hint] of [
+    ["5", "请提高上限"], ["33", "选题重试可能导致初审暂停"], ["34", "修订复审可能中断"],
+    ["36", "修订复审可能中断"], ["37", "最多 1 轮修订复审"], ["39", "最多 1 轮修订复审"],
+    ["40", "最多 2 轮修订复审"], ["42", "最多 2 轮修订复审"], ["43", "最多 3 轮修订复审"],
+  ]) {
     fireEvent.change(cap(), {target:{value}});
     expect(preview()).toContain(hint);
     expect(preview()).not.toContain("21:14");

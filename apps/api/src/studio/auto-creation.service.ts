@@ -276,6 +276,7 @@ export class AutoCreationService {
       },
       episodePlanReady: await this.deps.projects.episodePlanReady(),
       unlimitedCalls: storageReady,
+      directionRetry: storageReady,
       revisionRounds: { max: AUTO_CREATION_MAX_REVISION_ROUNDS, default: AUTO_CREATION_MAX_REVISION_ROUNDS },
       maxOutputTokensPerCall: TEXT_WRITING_MAX_OUTPUT_TOKENS,
       maxPromptChars: AUTO_CREATION_PROMPT_MAX_CHARS,

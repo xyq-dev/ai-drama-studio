@@ -20,6 +20,7 @@ import {
   AUTO_CREATION_OUTLINE_SCHEMA,
   autoUsesThreeRoundReview,
   autoUsesViewerChecks,
+  autoUsesV25,
   AUTO_VIEWER_CHECK_KEYS,
   AUTO_VIEWER_CHECK_LABELS,
   AUTO_CREATION_PROMPT_V16,
@@ -657,6 +658,26 @@ function canSyncGoal(input: AutoCreationFrozenInput, context: AutoCreationContex
     && normalize(issue.evidence).length >= 2 && goal.includes(normalize(issue.evidence)));
 }
 
+function checksDesire(input: AutoCreationFrozenInput, context: AutoCreationContext): boolean {
+  return autoUsesV25(input.promptVersion) && checksRevision(input.checksVersion) >= 26 && input.episodeCount === 1
+    && (!context.userRevise || !!(context.userRevise.automatic && context.userRevise.syncStory));
+}
+
+const reviewWords = (value: string) => value.replace(/[^\p{L}\p{N}]/gu, "");
+
+/** A quote shared with another bible field cannot independently authorize changing the protagonist's desire. */
+function quotesDesire(issue: AutoReviewIssue, context: AutoCreationContext): boolean {
+  if (!context.bible || !issue.evidenceVerified || issue.target !== "bible") return false;
+  const quote = normalize(issue.evidence);
+  return reviewWords(quote).length >= 2 && normalize(context.bible.story.desire).includes(quote)
+    && textsOf(context.bible).filter(field => normalize(field).includes(quote)).length === 1;
+}
+
+function canSyncDesire(input: AutoCreationFrozenInput, context: AutoCreationContext, review: AutoReviewOutput): boolean {
+  return checksDesire(input, context) && review.issues.some(issue => needsRevision(issue)
+    && (!context.userRevise || context.userRevise.findingIds.includes(issue.id)) && quotesDesire(issue, context));
+}
+
 /** V22: find exact, whole-field citations in the current package without inventing or widening any patch address.
  * A surviving quote may be intentional. It directs reinspection but never creates a finding or a charge by itself. */
 function citationLocations(stageKey: string, context: AutoCreationContext, input: AutoCreationFrozenInput) {
@@ -678,7 +699,8 @@ function citationLocations(stageKey: string, context: AutoCreationContext, input
     if (no === null) return [];
     const current = context.episodes.get(no);
     if (!current) return [];
-    if (!fields.has(no)) fields.set(no, revisionTextFields({ episode: current.episode, globalSync: true, story, allowGoal: canSyncGoal(input, context, review) }));
+    if (!fields.has(no)) fields.set(no, revisionTextFields({ episode: current.episode, globalSync: true, story,
+      allowGoal: canSyncGoal(input, context, review), allowDesire: canSyncDesire(input, context, review) }));
     const quote = normalize(issue.evidence);
     if (!quote) return [];
     const matches = fields.get(no)!.filter(field => normalize(field.value).includes(quote)).map(field => field.target);
@@ -730,6 +752,9 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
           ? "audienceFit（与目标观众和资料的关系）写成待验证的判断。没有研究编号时 evidenceIds 写 []。"
           : `audienceFit（与目标观众和资料的关系）写成待验证的判断并引用研究编号（如“可能契合想看小人物扳回一局的观众，待验证 ${exampleId}”），`)
         + "不写年龄、占比、人数；一句话故事等故事内容里的数字不受此限。",
+      ...(autoUsesV25(input.promptVersion) ? [
+        "audienceFit 只写待验证的情绪需求和情节偏好，不写观众观看时长、停留秒数、留存率或完播率等数字。单集目标时长仅用于创作设计，不得据此推断观众行为。",
+      ] : []),
       "ratings 是你对每个方向的 1–5 分内部自评（受众契合、冲突强度、原创性、可执行性、约束契合），只用于内部比较。",
       "任何方向都不能包含用户禁止的题材或元素。",
       `schema 固定为 "${AUTO_CREATION_DIRECTIONS_SCHEMA}"；编号 D1、D2、D3。`,
@@ -809,8 +834,9 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
       const excessScenes = episode.scenes.length - sceneLimit(input.episodeSeconds);
       const extraShots = missingShotCapacity(episode, input.episodeSeconds, shotSecondsRange(input.episodeSeconds).min);
       const allowGoal = !!brief && canSyncGoal(input, context, review);
+      const allowDesire = !!brief && canSyncDesire(input, context, review);
       const patchTargets = revisionPatchTargets({
-        episode, globalSync: globalReview, allowGoal, ...(brief && { story: { outline: context.outline!, bible: context.bible! } }),
+        episode, globalSync: globalReview, allowGoal, allowDesire, ...(brief && { story: { outline: context.outline!, bible: context.bible! } }),
       }, excessScenes, extraShots);
       revisionReferences = { ...sceneReferences(context.bible!), issueIds: issues.flatMap(item => item.ids), patchEpisodeNo: episodeNo, patchTargets };
       lines = [
@@ -823,6 +849,9 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
           `scene.N.sound 最多 ${AUTO_CREATION_SOUND_MAX_CHARS} 字。台词内容只写在对白里。scene.N.timeOfDay 和镜头 framing 各限 20 字，交接事实每项限 150 字，标题限 30 字。复查 changes 与实际补丁一致。`,
         ] : []),
         ...(allowGoal ? ["本轮有已核实的主线目标引文。可用 bible.goal 澄清 story.goal（最多150字），只纠正达成条件，不改变主角意图或结局。"] : []),
+        ...(allowDesire ? [
+          "本轮已核实主角动机中的问题，须用 bible.desire 修正 story.desire（最多150字）。保留动机和结局，只澄清所涉事实、原话和时间。核对 outline.goal、story.P、对白与镜头，同步修改确有冲突的表述。",
+        ] : []),
         ...(traceEvidence ? [
           "逐条核实引文的上下文和相同事实的其他表述。按人物、对白、道具文字、动作起止、镜头与交接事实逐项对齐，只改真正矛盾的字段。勿机械替换重复台词或有意的伏笔。",
           ...(round === input.revisionRounds ? ["本轮只处理审阅确认的遗留问题与直接牵连处，不另加戏，不改已通过的段落。"] : []),
@@ -918,6 +947,9 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
       ] : []),
       ...(globalReview ? [
         "全局一致性核对：以本轮合并后的完整稿为准，逐项比对设定、故事正文、大纲、分集交接、场景动作、声音、逐句对白及分镜。核对人物动机和知情先后、时间地点、道具归属和状态、伏笔与结局。逐场估算对白时长，检查每镜动作、停顿、读字时间能否放下，区分末镜和末秒。",
+        ...(checksDesire(input, context) ? [
+          "逐项对照 bible 的 story.desire、story.goal、分集目标、故事正文和实演对白，核对同一事件的时点、原话与意图。区分角色误解与事实冲突。大纲已改也要复查动机，逐处引用仍须修改的字段，选用能唯一定位该字段的原文。",
+        ] : []),
         "复审逐条回查上轮问题和连带影响，尤其检查正文已改而设定或大纲仍沿用旧说法。所有未解决和新增冲突都列入 issues，注明冲突双方位置、引文和修法，不因已修过或轮次用尽放行。没有原文证据不得臆测。",
         input.episodeCount === 1 ? "把证据定位到需要修改的一方，允许只改滞后的设定或大纲。"
           : "多集以冻结设定和大纲为准，证据定位到需修改的分集。全局材料本身冲突且不能靠分集修正时按 high 报告。",
@@ -1579,16 +1611,16 @@ function editableReviewText(target: string, context: AutoCreationContext, input:
 function isActionableSuggestion(issue: AutoReviewIssue, input: AutoCreationFrozenInput, context: AutoCreationContext): boolean {
   if (input.episodeCount > 1 && !issue.target.startsWith("episode:")) return false;
   const quote = normalize(issue.evidence);
-  const words = (value: string) => value.replace(/[^\p{L}\p{N}]/gu, "");
-  const problem = words(issue.problem);
-  const suggestion = words(issue.suggestion).replace(/^(?:建议|可以|请|考虑|最好|再|进一步|适当)+/u, "");
-  if (words(quote).length < 2 || problem.length < 2 || suggestion.length < 4
-    || suggestion === problem || suggestion.replace(/^(?:改成|改为|替换为)/u, "") === words(quote)) return false;
+  const problem = reviewWords(issue.problem);
+  const suggestion = reviewWords(issue.suggestion).replace(/^(?:建议|可以|请|考虑|最好|再|进一步|适当)+/u, "");
+  if (reviewWords(quote).length < 2 || problem.length < 2 || suggestion.length < 4
+    || suggestion === problem || suggestion.replace(/^(?:改成|改为|替换为)/u, "") === reviewWords(quote)) return false;
   const optional = /^(?:仅供参考|个人偏好|风格偏好|可改可不改|可选润色|保持原样|保留原稿|酌情处理|(?:暂无|没有|无需|无须|不需要|无)(?:明确|具体|实质性?)?(?:问题|建议|改动|修改|调整))/u;
   if (optional.test(problem) || optional.test(suggestion)) return false;
   if (/^(?:让|使|修改|改进|优化|润色|完善|加强|调整|提升|增强)?(?:一下|细节|表达|剧情|台词|节奏|画面|文笔|语言|质感|表现力|即可|更好|更精彩|更自然|更流畅)+$/u.test(suggestion)) return false;
   if (autoUsesViewerChecks(input.promptVersion) && vagueViewerAdvice(suggestion)) return false;
-  return editableReviewText(issue.target, context, input).some(field => normalize(field).includes(quote));
+  return (checksDesire(input, context) && quotesDesire(issue, context))
+    || editableReviewText(issue.target, context, input).some(field => normalize(field).includes(quote));
 }
 
 /** v20 stores the decision once. Replaying a pre-v20 review must never add a paid round. */
@@ -1656,12 +1688,17 @@ function validateRevisionPatch(stageKey: string, value: unknown, input: AutoCrea
   if (patch.data.episodeNo !== episodeNo) return { ok: false, code: "episode_mismatch" };
   const brief = context.userRevise;
   if (brief && (input.episodeCount !== 1 || !automaticStoryRevision(input, review))) return { ok: false, code: "dangling_reference" };
+  const allowDesire = !!brief && canSyncDesire(input, context, review);
   const merged = mergeAutoRevision({
-    episode, globalSync: autoUsesGlobalReview(input.promptVersion), allowGoal: !!brief && canSyncGoal(input, context, review),
+    episode, globalSync: autoUsesGlobalReview(input.promptVersion), allowGoal: !!brief && canSyncGoal(input, context, review), allowDesire,
     ...(brief && { story: { bible: context.bible, outline: context.outline } }),
   }, patch.data, episode.scenes.length - sceneLimit(input.episodeSeconds),
   missingShotCapacity(episode, input.episodeSeconds, shotSecondsRange(input.episodeSeconds).min));
   if (!merged) return { ok: false, code: "invalid_output", field: "edits" };
+  // Only a required, unambiguous citation opens this address. The wording may survive in a clarified context.
+  if (allowDesire && merged.story && reviewWords(merged.story.bible.story.desire) === reviewWords(context.bible.story.desire)) {
+    return { ok: false, code: "invalid_output", field: "edits", category: "desire_omitted" };
+  }
 
   // Apply the same bounded recovery as full drafts, then validate the entire candidate, never a fragment.
   const proposed = { ...merged.episode, changes: patch.data.changes };

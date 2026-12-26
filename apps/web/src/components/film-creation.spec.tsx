@@ -90,19 +90,21 @@ it("never carries over an implicit media limit on a V24 writing request", () => 
   expect(writingRequest(input, options).callBudget).toBe(9);
 });
 
-it("defaults the V24 writer to unlimited, with one billed targeted repair per automatic patch and no video budget", async () => {
-  mountApi(false, null, () => ({ ...ffOptions, unlimitedCalls: true }));
-  vi.spyOn(window.location, "assign").mockImplementation(() => {});
-  render(<NewFilm />);
-  const start = await screen.findByRole("button", { name: /生成第 1 集剧本.*本任务不限次数.*按实际调用计费/ });
-  expect(screen.getByText(/声音说明过长或时长失衡时，每集每轮可再纠错 1 次/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: /调用设置/ }));
-  expect(screen.getByText(/含修订与纠错约 15 次/)).toBeTruthy();
-  expect(screen.queryByLabelText("最多调用（次）")).toBeNull();
-  fireEvent.click(start);
-  await waitFor(() => expect(writes[1]?.body).toMatchObject({ callBudget: null, providerKey: "ff-api", revisionRounds: 3 }));
-  expect(writes[1]?.body).not.toHaveProperty("policy");
-});
+it.each([{ directionRetry: true, total: 16 }, { directionRetry: undefined, total: 15 }])(
+  "shows the frozen writer estimate and correction policy with directionRetry=$directionRetry", async ({ directionRetry, total }) => {
+    mountApi(false, null, () => ({ ...ffOptions, unlimitedCalls: true, directionRetry }));
+    vi.spyOn(window.location, "assign").mockImplementation(() => {});
+    render(<NewFilm />);
+    const start = await screen.findByRole("button", { name: /生成第 1 集剧本.*本任务不限次数.*按实际调用计费/ });
+    expect(screen.getByText(/每集每轮(?:最多|可)再纠错 1 次/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /调用设置/ }));
+    expect(screen.getByText(new RegExp(`含修订与纠错约 ${total} 次`))).toBeTruthy();
+    expect(Boolean(screen.queryByText(/选题含无依据的统计数字/))).toBe(directionRetry === true);
+    expect(screen.queryByLabelText("最多调用（次）")).toBeNull();
+    fireEvent.click(start);
+    await waitFor(() => expect(writes[1]?.body).toMatchObject({ callBudget: null, providerKey: "ff-api", revisionRounds: 3 }));
+    expect(writes[1]?.body).not.toHaveProperty("policy");
+  });
 
 it("honors a V24 numeric limit after editing and reload, never converting a broken number into unlimited", async () => {
   mountApi(false, null, () => ({ ...ffOptions, unlimitedCalls: true }));

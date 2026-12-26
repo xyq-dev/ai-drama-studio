@@ -39,6 +39,7 @@ const FRAMES = [{ value: "", label: "AI 自选" }, { value: "9:16", label: "9:16
 interface PendingAutoStart {
   version: 1;
   unlimitedCalls?: boolean;
+  directionRetry?: boolean;
   title: string;
   request: AutoStartBody;
   projectKey: string;
@@ -231,7 +232,8 @@ export function AutoCreationStart() {
     ? !frozenProvider?.ready || (frozen.model !== undefined && !(frozenProvider.models ?? []).includes(frozen.model)) : false;
   const normal = autoCreationNormalCalls(shown.episodeCount);
   const unlimitedCalls = pending ? pending.unlimitedCalls === true : options?.unlimitedCalls === true;
-  const worst = writingFullCalls(shown.episodeCount, shown.rounds, unlimitedCalls);
+  const directionRetry = unlimitedCalls && (pending ? pending.directionRetry === true : options?.directionRetry === true);
+  const worst = writingFullCalls(shown.episodeCount, shown.rounds, unlimitedCalls, directionRetry);
   const hardCap = writingTaskCap(shown.episodeCount, shown.rounds, unlimitedCalls);
   const budgetParsed = wholeNumber(budget, 1, AUTO_CREATION_MAX_EXPLICIT_BUDGET);
   const budgetValue = frozen ? frozen.callBudget : valueOr(budgetParsed, hardCap);
@@ -349,7 +351,7 @@ export function AutoCreationStart() {
       ...(chosen.defaultModel ? { model: chosen.defaultModel } : {}),
     };
     const draft: PendingAutoStart = {
-      version: 1, unlimitedCalls,
+      version: 1, unlimitedCalls, directionRetry,
       title: title.trim() || suggestTitle(idea) || `AI 自动创作 ${new Date().toLocaleDateString("zh-CN")}`,
       request, projectKey: crypto.randomUUID(), projectId: null, runKey: crypto.randomUUID(),
     };
@@ -498,7 +500,9 @@ export function AutoCreationStart() {
                   <span>配音 <strong data-missing="true">{voiceStatus}</strong></span>
                 </div>
                 <p>预计调用 <strong>{normal}</strong> 次{!budgetProblem && (budgetValue === null ? "，本任务不限次数" : <>，最多 <strong>{budgetValue}</strong> 次</>)}。金额{formatAutoCreationBillingAmount(options.billing)}，以服务商账单为准。</p>
-                {unlimitedCalls && shown.rounds > 0 && <p>声音说明过长或时长失衡时，每集每轮可再纠错 1 次，按实际调用计费。</p>}
+                {unlimitedCalls && shown.rounds > 0 && <p>{directionRetry
+                  ? "选题含无依据的统计数字时，预算充足可重试 1 次。修订时每集每轮最多再纠错 1 次。均按实际调用计费。"
+                  : "声音说明过长或时长失衡时，每集每轮可再纠错 1 次，按实际调用计费。"}</p>}
                 <details className={autoStyles.usageDetails}>
                   <summary>查看用量明细</summary>
                   <ul className={autoStyles.list}>
