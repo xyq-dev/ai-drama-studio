@@ -5,6 +5,7 @@ import {
   AUTO_CREATION_MAX_REVISION_ROUNDS,
   AUTO_CREATION_PROMPT_MAX_CHARS,
   autoUsesThreeRoundReview,
+  autoUsesSelfCorrection,
   FF_API_BASE_URL,
   FF_API_WRITING_ADAPTER,
   ffApiKeySchema,
@@ -202,7 +203,7 @@ export class AutoCreationService {
     const lockedKey = locked?.providerKey === "deepseek" || locked?.providerKey === "ff-api" ? locked.providerKey : null;
     const baseReady = await this.deps.store.storageReady()
       && (lockedKey !== "ff-api" || await this.deps.store.providerStorageReady("ff-api"));
-    const storageReady = baseReady && await this.deps.store.revisionStorageReady();
+    const storageReady = baseReady && await this.deps.store.revisionStorageReady() && await this.deps.store.callBudgetStorageReady();
     const lockBlocks = lockedKey === "ff-api" ? !this.usableFfLock(locked)
       : locked !== null && (locked.modelUnavailable || !locked.apiKey || lockedKey === null);
     const providers: AutoCreationOptionsView["providers"] = locked?.providerKey === "ff-api" ? [{
@@ -274,6 +275,7 @@ export class AutoCreationService {
         secondsChoices: [...TITLE_WRITING_EPISODE_SECONDS_CHOICES], defaultSeconds: AUTO_CREATION_DEFAULT_SECONDS,
       },
       episodePlanReady: await this.deps.projects.episodePlanReady(),
+      unlimitedCalls: storageReady,
       revisionRounds: { max: AUTO_CREATION_MAX_REVISION_ROUNDS, default: AUTO_CREATION_MAX_REVISION_ROUNDS },
       maxOutputTokensPerCall: TEXT_WRITING_MAX_OUTPUT_TOKENS,
       maxPromptChars: AUTO_CREATION_PROMPT_MAX_CHARS,
@@ -387,7 +389,7 @@ export class AutoCreationService {
       ? autoCreationMaxRevisionRounds(replayed.promptVersion) : request.revisionRounds;
     const hardCap = autoCreationHardCap(plan.episodeCount, revisionRounds, replayed?.promptVersion);
     const normal = autoCreationNormalCalls(plan.episodeCount);
-    const callBudget = request.callBudget ?? hardCap;
+    const callBudget = request.callBudget === undefined ? hardCap : request.callBudget;
     // Do not normalize a different budget under an existing key, even if today's ceiling is lower.
     if (previous && (!replayed || plan.episodeCount !== replayed.episodeCount
       || callBudget !== replayed.callBudget || revisionRounds !== replayed.revisionRounds
@@ -395,8 +397,8 @@ export class AutoCreationService {
       return failure(409, "IDEMPOTENCY_KEY_REUSED");
     }
     if (!previous) {
-      if (callBudget < normal) return failure(400, "AUTO_CREATION_BUDGET_TOO_LOW", { normalCalls: normal, callBudget });
-      if (callBudget > hardCap) return failure(400, "AUTO_CREATION_BUDGET_TOO_HIGH", { hardCap, callBudget });
+      if (callBudget !== null && callBudget < normal) return failure(400, "AUTO_CREATION_BUDGET_TOO_LOW", { normalCalls: normal, callBudget });
+      if (hardCap !== null && (callBudget === null || callBudget > hardCap)) return failure(400, "AUTO_CREATION_BUDGET_TOO_HIGH", { hardCap, callBudget });
       if (request.referenceUrls.length > 0 && !researchFetch) return failure(400, "AUTO_CREATION_RESEARCH_FETCH_DISABLED");
       const badUrl = request.referenceUrls.find((url) => urlProblem(url, this.deps.research.allowedHosts) !== null);
       if (badUrl) return failure(400, "AUTO_CREATION_REFERENCE_URL_REFUSED", { reason: urlProblem(badUrl, this.deps.research.allowedHosts) });
@@ -419,7 +421,7 @@ export class AutoCreationService {
           providerKey, ...(providerKey === "ff-api" ? { message: FF_STORAGE_GAP, missing: [FF_STORAGE_GAP] } : { missing: [PROVIDER_MIGRATION_GAP] }),
         });
       }
-      if (!await this.deps.store.revisionStorageReady()) {
+      if (!await this.deps.store.revisionStorageReady() || !await this.deps.store.callBudgetStorageReady()) {
         return failure(503, "AUTO_CREATION_STORAGE_UNAVAILABLE", { message: REVISION_STORAGE_GAP });
       }
     }
@@ -578,7 +580,8 @@ export class AutoCreationService {
       }
     }
 
-    if (autoUsesThreeRoundReview(existing.run.input.promptVersion) && !await this.deps.store.revisionStorageReady()) {
+    if ((autoUsesThreeRoundReview(existing.run.input.promptVersion) && !await this.deps.store.revisionStorageReady())
+      || (autoUsesSelfCorrection(existing.run.input.promptVersion) && !await this.deps.store.callBudgetStorageReady())) {
       return failure(503, "AUTO_CREATION_STORAGE_UNAVAILABLE", { message: REVISION_STORAGE_GAP });
     }
     const planned = planAutoUserRevise(existing, { findingIds, instruction, episodeNumber });
@@ -663,7 +666,8 @@ export class AutoCreationService {
     // A stopped run is not running, so its saved stages cannot change before the store decides; a replayed key is
     // still answered first. A run final for good (story_too_large) is refused by the store itself.
     const block = autoResumeBlock(existing, { researchFetch: this.deps.research.fetchEnabled });
-    const revisionReady = !autoUsesThreeRoundReview(input.promptVersion) || await this.deps.store.revisionStorageReady();
+    const revisionReady = (!autoUsesThreeRoundReview(input.promptVersion) || await this.deps.store.revisionStorageReady())
+      && (!autoUsesSelfCorrection(input.promptVersion) || await this.deps.store.callBudgetStorageReady());
     const quota = writingResumeQuotaCheck(this.deps.creatorMembership ?? installedCreatorMembership()?.store, existing.run, "auto-creation");
     const prepared = await this.deps.store.prepareResume(this.deps.workspaceId, projectId, runId, {
       ...(quota ? { reserveForSend: quota } : {}),

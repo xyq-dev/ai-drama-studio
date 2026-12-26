@@ -5,7 +5,6 @@ import {
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_RESEARCH_LIMITED_FORBIDDEN,
   autoCreationConstraintsSchema,
-  autoCreationHardCap,
   autoCreationInitialStageKeys,
   autoCreationJsonSchema,
   autoCreationNormalCalls,
@@ -320,7 +319,7 @@ describe("F. history: research v3 is read as it was; an old run's next research 
   it("a run whose research completed as v3 continues without resending it; prompts and packages show its server record, not v1/v2 limits", async () => {
     let failDirections = true;
     // The hard cap: the refused directions call took one of the budget, the resend needs one more.
-    const { store, run, engine, seen, bundle, meta } = await setup({ callBudget: autoCreationHardCap(1, 0),
+    const { store, run, engine, seen, bundle, meta } = await setup({ callBudget: 8,
       override: (stage) => stage === "directions" && failDirections ? { status: 400, body: { error: "bad" } } : undefined });
     await engine.drive(run.id);
     const stored = store.runs.find((item) => item.id === run.id)!;
@@ -365,7 +364,7 @@ describe("F. history: research v3 is read as it was; an old run's next research 
     let failResearch = true;
     // The run read a market page when it started; this engine now reads nothing (no fetcher at all).
     const first = await setup({ researchFetch: true, pages: (urls) => urls.filter((url) => url === MARKET_PAGE.url).map(() => MARKET_PAGE),
-      callBudget: autoCreationHardCap(1, 0), override: (stage) => stage === "research" && failResearch ? { status: 400, body: { error: "bad" } } : undefined });
+      callBudget: 8, override: (stage) => stage === "research" && failResearch ? { status: 400, body: { error: "bad" } } : undefined });
     await first.engine.drive(first.run.id);
     expect((await first.research()).state).toBe("rejected");
     failResearch = false;

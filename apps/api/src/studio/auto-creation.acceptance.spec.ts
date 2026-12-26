@@ -12,8 +12,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  AUTO_CREATION_CHECKS_VERSION,
-  AUTO_CREATION_PROMPT_VERSION,
+  AUTO_CREATION_CHECKS_V24, AUTO_CREATION_CHECKS_VERSION,
+  AUTO_CREATION_PROMPT_V23, AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   autoCreationNormalCalls,
   autoCreationWorstCalls,
@@ -23,7 +23,7 @@ import {
   type TitleRunRecord,
 } from "@ai-drama/contracts";
 import {
-  AUTO_CREATION_MIGRATION, AUTO_CREATION_V22_MIGRATION,
+  AUTO_CREATION_MIGRATION, AUTO_CREATION_V22_MIGRATION, AUTO_CREATION_V24_MIGRATION,
   BASE_MIGRATIONS,
   GUARDED_SINGLE_MIGRATIONS,
   PostgresAutoCreationStore,
@@ -158,9 +158,9 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     const only = { name: AUTO_CREATION_MIGRATION, requires: GUARDED_SINGLE_MIGRATIONS[AUTO_CREATION_MIGRATION]! };
     const applied = await runMigrations(pool, undefined, { only });
     expect(applied.applied).toEqual([AUTO_CREATION_MIGRATION]);
-    const expectedPending = scenario === "testsite" ? [SCRIPT_BREAKDOWN_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22"]
-      : scenario === "base" ? [SCRIPT_BREAKDOWN_MIGRATION, WRITING_PROVIDER_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22"]
-        : [WRITING_PROVIDER_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22"];
+    const expectedPending = scenario === "testsite" ? [SCRIPT_BREAKDOWN_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", AUTO_CREATION_V22_MIGRATION, AUTO_CREATION_V24_MIGRATION]
+      : scenario === "base" ? [SCRIPT_BREAKDOWN_MIGRATION, WRITING_PROVIDER_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", AUTO_CREATION_V22_MIGRATION, AUTO_CREATION_V24_MIGRATION]
+        : [WRITING_PROVIDER_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", AUTO_CREATION_V22_MIGRATION, AUTO_CREATION_V24_MIGRATION];
     expect(applied.leftPending).toEqual(expectedPending);
     expect(await runMigrations(pool, undefined, { only })).toEqual({ applied: [], alreadyApplied: [AUTO_CREATION_MIGRATION], leftPending: expectedPending });
     expect((await ledger()).includes(SCRIPT_BREAKDOWN_MIGRATION)).toBe(scenario === "breakdown");
@@ -188,6 +188,27 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     evidence.revisionMigration = { revisionMigration, ledger: await ledger() };
   });
 
+  it("withholds V24 starts, including explicit limits, until the call budget migration is ready", async () => {
+    const { svc, settle } = service();
+    expect(await store.callBudgetStorageReady()).toBe(false);
+    expect((await svc.options()).body).toMatchObject({ code: "AUTO_CREATION_STORAGE_UNAVAILABLE", storageReady: false, unlimitedCalls: false });
+    const id = await project(1);
+    for (const callBudget of [null, 12]) {
+      const refused = await svc.start(id, { callBudget }, TOKEN, ctx(`before-v24-${String(callBudget)}`));
+      expect(refused).toMatchObject({ status: 503, body: { error: { code: "AUTO_CREATION_STORAGE_UNAVAILABLE" } } });
+    }
+    await settle();
+    expect(await q("SELECT id FROM auto_creation_run WHERE project_id = $1", [id])).toEqual([]);
+    expect(seen).toHaveLength(0);
+    const only = { name: AUTO_CREATION_V24_MIGRATION, requires: GUARDED_SINGLE_MIGRATIONS[AUTO_CREATION_V24_MIGRATION]! };
+    const migration = await runMigrations(pool, undefined, { only });
+    expect(migration.applied).toEqual([AUTO_CREATION_V24_MIGRATION]);
+    expect(await store.callBudgetStorageReady()).toBe(true);
+    expect((await svc.options()).body).toMatchObject({ code: "AUTO_CREATION_READY", storageReady: true, unlimitedCalls: true,
+      revisionRounds: { max: 3, default: 3 }, maxCallsPerDay: 500 });
+    evidence.budgetMigration = { migration, ledger: await ledger() };
+  });
+
   it("an empty idea completes one sixty-second episode, saves a machine DRAFT, and a replay writes and sends nothing", async () => {
     plan = {};
     const { svc, settle } = service();
@@ -197,7 +218,11 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     expect(started.status).toBe(201);
     await settle();
     const run = runOf((await svc.get(id, runOf(started.body).runId)).body);
-    expect(run).toMatchObject({ state: "completed", quality: "passed", providerKey: "deepseek", model: "deepseek-flash", callsUsed: autoCreationNormalCalls(1) });
+    expect(run).toMatchObject({ state: "completed", quality: "passed", providerKey: "deepseek", model: "deepseek-flash", callsUsed: autoCreationNormalCalls(1),
+      callCap: null, budget: { callBudget: null, hardCap: null, worstCalls: 15, revisionRounds: 3 } });
+    expect(await q("SELECT call_cap, input_json FROM auto_creation_run WHERE id = $1", [run.runId])).toMatchObject([
+      { call_cap: null, input_json: { promptVersion: AUTO_CREATION_PROMPT_VERSION, checksVersion: AUTO_CREATION_CHECKS_VERSION, callBudget: null } },
+    ]);
     expect(seen.length - before).toBe(autoCreationNormalCalls(1));
     expect(seen.slice(before).every((item) => item.url === "https://api.deepseek.com/chat/completions")).toBe(true);
     const stories = await q<{ review_status: string; created_by: string; text: string }>(
@@ -208,6 +233,8 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
       .toBe(autoCreationNormalCalls(1));
     const replay = await svc.start(id, {}, TOKEN, ctx("one"));
     expect(replay.status).toBe(200);
+    expect((await svc.start(id, { callBudget: null }, TOKEN, ctx("one"))).status).toBe(200);
+    expect((await svc.start(id, { callBudget: 12 }, TOKEN, ctx("one"))).status).toBe(409);
     await settle();
     expect(seen.length - before).toBe(autoCreationNormalCalls(1));
     expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM auto_creation_run WHERE project_id = $1", [id]))[0]!.n).toBe(1);
@@ -224,6 +251,9 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     await settle();
     const run = runOf((await svc.get(id, runOf(started.body).runId)).body);
     expect(run).toMatchObject({ state: "completed", quality: "passed", callsUsed: 6, callCap: 6, revisionRoundsUsed: 0, storySave: "saved", packageStatus: "ready" });
+    expect(await q("SELECT call_cap, input_json FROM auto_creation_run WHERE id = $1", [run.runId])).toMatchObject([
+      { call_cap: 6, input_json: { callBudget: 6 } },
+    ]);
     expect(seen.slice(before).map((item) => item.stage)).toEqual(["research", "directions", "bible", "outline", "episode:1", "review:1"]);
     expect((await q<{ review_status: string }>("SELECT review_status FROM story_revision WHERE project_id = $1", [id]))).toEqual([{ review_status: "DRAFT" }]);
     const markdown = await svc.package(id, run.runId, "markdown");
@@ -233,6 +263,27 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     expect(markdown.download?.text).toContain("AI 自动创作草稿");
     expect((await svc.package(id, run.runId, "json")).status).toBe(200);
     evidence.zeroRounds = { runId: run.runId, calls: run.callsUsed, callCap: run.callCap };
+  });
+
+  it("replaying a pre-migration V23 request keeps its original limit and cannot opt into unlimited calls", async () => {
+    const { svc, settle } = service();
+    const id = await project(1);
+    const key = ctx("stored-v23-default-budget");
+    const started = await svc.start(id, { callBudget: 12 }, TOKEN, key);
+    await settle();
+    const runId = runOf(started.body).runId;
+    const [row] = await q<{ input_json: AutoCreationFrozenInput }>("SELECT input_json FROM auto_creation_run WHERE id = $1", [runId]);
+    const frozen = { ...row!.input_json, promptVersion: AUTO_CREATION_PROMPT_V23, checksVersion: AUTO_CREATION_CHECKS_V24 } as const;
+    const hash = hashAutoCreationInput(id, frozen);
+    await q("UPDATE auto_creation_run SET input_json = $2, input_hash = $3 WHERE id = $1", [runId, JSON.stringify(frozen), hash]);
+    const before = seen.length;
+    const replay = await svc.start(id, {}, TOKEN, key);
+    expect(replay.status).toBe(200);
+    expect(runOf(replay.body)).toMatchObject({ runId, callCap: 12, budget: { hardCap: 12, callBudget: 12 } });
+    expect((await svc.start(id, { callBudget: null }, TOKEN, key)).status).toBe(409);
+    await settle();
+    expect(seen.length).toBe(before);
+    expect(await q("SELECT input_hash, call_cap FROM auto_creation_run WHERE id = $1", [runId])).toEqual([{ input_hash: hash, call_cap: 12 }]);
   });
 
   it("a genre alone yields saved prose and two adaptations in the existing seven model calls", async () => {
@@ -996,10 +1047,44 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     const started = await svc.start(id, {}, TOKEN, ctx("fail"));
     await settle();
     const run = runOf((await svc.get(id, runOf(started.body).runId)).body);
-    expect(run).toMatchObject({ state: "completed", quality: "needs_work", errorCode: "revision_rounds_exhausted", revisionRoundsUsed: 3, callsUsed: autoCreationWorstCalls(1, 3) });
+    expect(run).toMatchObject({ state: "completed", quality: "needs_work", errorCode: "revision_rounds_exhausted", revisionRoundsUsed: 3,
+      callCap: null, callsUsed: 12, budget: { worstCalls: autoCreationWorstCalls(1, 3) } });
     expect(run.stages.slice(-2).map(stage => stage.stageKey)).toEqual(["revise:3:episode:1", "review:4"]);
     expect((await q<{ quality: string }>("SELECT quality FROM auto_creation_run WHERE id = $1", [run.runId]))[0]!.quality).toBe("needs_work");
     plan = {};
+  });
+
+  it.each([
+    { callBudget: null, calls: 15, rounds: 3, quality: "passed", errorCode: null },
+    { callBudget: 12, calls: 12, rounds: 2, quality: "needs_work", errorCode: "revision_budget_exhausted" },
+  ])("V24 retries each oversized sound patch once and accounts for every attempt with callBudget=$callBudget",
+  async ({ callBudget, calls, rounds, quality, errorCode }) => {
+    const overlong = "勿回传未通过校验的说明" + "雨".repeat(81);
+    const invalid = chatCompletionsAnswer({ episodeNo: 1, edits: [{ target: "scene.1.sound", text: overlong }],
+      changes: [{ issueId: "R1", change: "补充开场音效。" }] });
+    const before = seen.length;
+    const { svc, settle } = service({ transport: autoFixtureTransport({ seen, plan: { review: { highIssueRounds: [1, 2, 3] } },
+      override: (stage, attempt) => stage.startsWith("revise:") && attempt === 1 ? { status: 200, body: invalid } : undefined }) });
+    const id = await project(1);
+    const started = await svc.start(id, { callBudget }, TOKEN, ctx(`v24-corrections-${String(callBudget)}`));
+    expect(started.status).toBe(201);
+    await settle();
+    const runId = runOf(started.body).runId;
+    const run = runOf((await service().svc.get(id, runId)).body);
+    expect(run).toMatchObject({ state: "completed", quality, errorCode, callsUsed: calls, callCap: callBudget, revisionRoundsUsed: rounds, storySave: "saved" });
+    expect(run.calls).toHaveLength(calls);
+    expect(seen.length - before).toBe(calls);
+    for (let round = 1; round <= rounds; round++) {
+      const stage = `revise:${round}:episode:1`;
+      const attempts = seen.slice(before).filter(item => item.stage === stage);
+      expect(attempts).toHaveLength(2);
+      expect(attempts[1]!.user).toContain("第1场声音说明超过80字");
+      expect(attempts[1]!.user).not.toContain(overlong);
+      expect(await q("SELECT attempt_no, state FROM auto_creation_call WHERE run_id = $1 AND stage_key = $2 ORDER BY attempt_no", [runId, stage]))
+        .toEqual([{ attempt_no: 1, state: "rejected" }, { attempt_no: 2, state: "completed" }]);
+    }
+    expect(seen.at(-1)!.stage).toBe(`review:${rounds + 1}`);
+    evidence[callBudget === null ? "selfCorrection" : "selfCorrectionLimited"] = { runId, calls: run.callsUsed, rounds: run.revisionRoundsUsed };
   });
 
   it("the start quota counts every paid text call of the workspace; refused starts create no run", async () => {

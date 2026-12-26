@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import {
-  autoCreationHardCap, autoCreationNormalCalls,
+  AUTO_CREATION_PROMPT_V23, autoCreationHardCap, autoCreationNormalCalls,
   FILM_STAGE_LABELS,
   FILM_REUSABLE_KINDS,
   filmPolicySchema,
@@ -57,7 +57,8 @@ export function FilmProductionStartForm({ value, onChange, onStart, options, sou
   const ready = !startBlocked && (!!writing || (options?.enabled && options.storageReady && options.executorReady && !options.blockers.length));
   const calls = writing && Number.isInteger(value.settings.episodeCount) && value.settings.episodeCount >= 1 && value.settings.episodeCount <= 6
     ? { normal: autoCreationNormalCalls(value.settings.episodeCount),
-      cap: autoCreationHardCap(value.settings.episodeCount, Math.min(value.policy.maxRevisionRounds, writing.maxRounds)) } : null;
+      // The legacy writer on this form has no capability negotiation and always uses its numeric policy.
+      cap: autoCreationHardCap(value.settings.episodeCount, Math.min(value.policy.maxRevisionRounds, writing.maxRounds), AUTO_CREATION_PROMPT_V23) } : null;
   const supportedAspects = options?.supportedAspectRatios ?? [];
   const aspectSupported = supportedAspects.includes(value.settings.aspectRatio);
   const needsSources = value.entry === "continue" || value.entry === "rework";
@@ -172,7 +173,7 @@ export function FilmProductionStartForm({ value, onChange, onStart, options, sou
         </div>
         {budgetMode === "calls" ? <label className={`${styles.check} ${styles.notice}`}><input type="checkbox" checked={value.policy.allowUnpricedCalls} disabled={busy} onChange={(event) => policy({ allowUnpricedCalls: event.target.checked, maximumAmount: undefined })} /><span>我同意按调用次数执行：会产生费用，实际金额未知，本次未设置金额上限。</span></label> : <p className={`${styles.muted} ${styles.small}`}>单次费用无法确认时暂停，不会自动改为按次数执行。</p>}
         {writing ? <p className={styles.notice} role="status">{budgetMode === "amount" ? "编剧服务暂无单价，金额上限无法核实。如接受费用未知，请手动选择按调用次数。" :
-          calls ? `通常需要 ${calls.normal} 次，最多调用 ${Math.min(value.policy.maxCalls, calls.cap)} 次。按账号权限扣除编剧额度。` : "编剧支持 1–6 集。"}</p> : null}
+          calls ? `通常需要 ${calls.normal} 次，最多调用 ${Math.min(value.policy.maxCalls, calls.cap ?? value.policy.maxCalls)} 次。按账号权限扣除编剧额度。` : "编剧支持 1–6 集。"}</p> : null}
         <fieldset disabled={!!writing} style={{ display: "contents" }}>
         <label className={styles.field}>回传视频的声音处理<select value={value.policy.audioPolicy} disabled={busy} onChange={(event) => policy({ audioPolicy: event.target.value as FilmProductionStart["policy"]["audioPolicy"] })}><option value="replace-dialogue">重新配音，关闭原视频声音</option><option value="preserve-original">保留原视频声音，不重复配音</option></select><small>{value.policy.audioPolicy === "replace-dialogue" ? "配音实际时长不适配镜头时暂停，不截断台词。" : "保留原声与已有内嵌字幕，不自动识别或校准字幕。"}</small></label>
         <label className={styles.check}><input type="checkbox" checked={value.policy.includeWorldbuilding} disabled={busy || needsSources} aria-invalid={worldDiffers || undefined}

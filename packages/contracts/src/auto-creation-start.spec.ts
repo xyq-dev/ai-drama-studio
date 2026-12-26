@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  AUTO_CREATION_PROMPT_V20, AUTO_CREATION_PROMPT_V21, AUTO_CREATION_PROMPT_V22, AUTO_CREATION_PROMPT_VERSION, AUTO_CREATION_STAGE_KEY,
+  AUTO_CREATION_PROMPT_V20, AUTO_CREATION_PROMPT_V21, AUTO_CREATION_PROMPT_V22, AUTO_CREATION_PROMPT_V23, AUTO_CREATION_PROMPT_VERSION, AUTO_CREATION_STAGE_KEY,
   AUTO_CREATION_REVIEW_SCHEMA, AUTO_REVIEW_DIMENSIONS, AUTO_VIEWER_CHECK_KEYS, autoCreationJsonSchema, autoReviewSchemaFor,
   autoCreationHardCap, autoCreationMaxRevisionRounds, autoCreationStartSchema, autoCreationWorstCalls,
   autoStageEpisodeNo, autoStageRound, autoUsesGlobalReview,
@@ -25,15 +25,22 @@ describe("automatic creation writing choice", () => {
   });
 });
 
-describe("V23 automatic writing limits", () => {
-  it("defaults to three complete rounds, keeps the opt-out and caps every new run at twelve", () => {
-    expect(AUTO_CREATION_PROMPT_VERSION).toBe("ads.auto-creation.prompt.v23");
+describe("V24 automatic writing limits", () => {
+  it("defaults to three complete rounds, keeps the opt-out and retains historical caps only", () => {
+    expect(AUTO_CREATION_PROMPT_VERSION).toBe("ads.auto-creation.prompt.v24");
     expect(autoCreationStartSchema.parse({}).revisionRounds).toBe(3);
     expect(autoCreationStartSchema.parse({ revisionRounds: 0 }).revisionRounds).toBe(0);
     expect(autoCreationStartSchema.safeParse({ revisionRounds: 4 }).success).toBe(false);
-    expect(autoCreationWorstCalls(1, 3)).toBe(12);
-    for (let n = 1; n <= 6; n++) expect(autoCreationHardCap(n, 3)).toBe(12);
-    expect(autoCreationHardCap(1, 0)).toBe(8);
+    expect(autoCreationWorstCalls(1, 3)).toBe(15);
+    expect(autoCreationWorstCalls(1, 3, AUTO_CREATION_PROMPT_V23)).toBe(12);
+    for (let n = 1; n <= 6; n++) {
+      expect(autoCreationHardCap(n, 3)).toBeNull();
+      expect(autoCreationHardCap(n, 3, AUTO_CREATION_PROMPT_V23)).toBe(12);
+    }
+    expect(autoCreationHardCap(1, 0)).toBeNull();
+    expect(autoCreationHardCap(1, 0, AUTO_CREATION_PROMPT_V23)).toBe(8);
+    for (const callBudget of [null, 12, 13, 1_050]) expect(autoCreationStartSchema.parse({ callBudget }).callBudget).toBe(callBudget);
+    for (const callBudget of [0, "0", -1, 1.5, 2_147_483_648]) expect(autoCreationStartSchema.safeParse({ callBudget }).success).toBe(false);
     expect(autoCreationMaxRevisionRounds(AUTO_CREATION_PROMPT_V22)).toBe(3);
     expect(autoCreationHardCap(1, 3, AUTO_CREATION_PROMPT_V22)).toBe(12);
     expect(autoCreationMaxRevisionRounds(AUTO_CREATION_PROMPT_V21)).toBe(2);

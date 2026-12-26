@@ -1,4 +1,5 @@
 import {
+  autoCreationHasBudget,
   autoCreationRevisionsPerRound,
   autoEpisodeSchema,
   autoOutlineSchema,
@@ -38,8 +39,8 @@ export interface AutoUserReviseQuote {
   roundsBudget: number;
   roundsRemainingAfter: number;
   callsUsed: number;
-  callCap: number;
-  callsRemainingAfter: number;
+  callCap: number | null;
+  callsRemainingAfter: number | null;
   episodeTargets: number[];
   syncStory: boolean;
 }
@@ -122,7 +123,7 @@ export function autoCanUserRevise(run: Pick<AutoCreationRunView, "state" | "qual
   const roundsLeft = run.budget.revisionRounds - run.revisionRoundsUsed;
   if (roundsLeft <= 0) return false;
   // At least one revise + one review must fit.
-  if (run.callsUsed + 2 > run.callCap) return false;
+  if (!autoCreationHasBudget(run.callCap, run.callsUsed, 2)) return false;
   if (run.state === "completed") return true;
   // Machine review passed (including low-only findings) but settlement left unused rounds — rare if state isn't completed,
   // yet quality=passed with leftover rounds is the product trigger.
@@ -207,7 +208,7 @@ export function planAutoUserRevise(
   const callsNeeded = targets.length + 1;
   const roundsLeft = run.input.revisionRounds - run.revisionRoundsUsed;
   if (roundsLeft <= 0) return { ok: false, code: "rounds_exhausted" };
-  if (run.callsUsed + callsNeeded > run.callCap) return { ok: false, code: "budget_exhausted" };
+  if (!autoCreationHasBudget(run.callCap, run.callsUsed, callsNeeded)) return { ok: false, code: "budget_exhausted" };
 
   const brief: AutoUserReviseBrief = {
     pathVersion: AUTO_USER_REVISE_PATH_VERSION,
@@ -226,7 +227,7 @@ export function planAutoUserRevise(
       roundsRemainingAfter: roundsLeft - 1,
       callsUsed: run.callsUsed,
       callCap: run.callCap,
-      callsRemainingAfter: run.callCap - run.callsUsed - callsNeeded,
+      callsRemainingAfter: run.callCap === null ? null : run.callCap - run.callsUsed - callsNeeded,
       episodeTargets: targets,
       syncStory,
     },

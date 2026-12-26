@@ -63,3 +63,21 @@ Verify the recorded checksum, validated checks and V22 storage readiness before
 reopening automatic creation. For application rollback leave the migration in
 place. Keep V22 runs away from earlier executors, including paused runs that
 could be resumed.
+
+### V24 per-run call budgets
+
+Pause automatic creation, drain active tasks, verify a backup and check the base
+seven, automatic creation and V22 migration checksums. Run only
+`pnpm --filter @ai-drama/database migrate -- --only 20261226000200_auto_creation_v24`
+from the target release. The guarded transaction locks `auto_creation_run` with
+`NOWAIT` and checks the old constraints before changing the budget columns.
+Resolve drift or lock contention before retrying. Verify the new ledger entry,
+both validated checks and `callBudgetStorageReady()` before accepting V24 runs.
+
+A V24 budget must match the frozen input. An explicit JSON null means unlimited
+calls per run. A positive integer still caps calls. Earlier versions retain the
+original 1–60 range and their frozen numeric limits. The workspace quota,
+active-run limit and usage ledger remain independent. Each correction reserves
+and counts another call. No historical data is rewritten. For rollback keep
+the migration and isolate all V24 runs, including resumable tasks, from older
+executors which cannot read an unlimited budget.

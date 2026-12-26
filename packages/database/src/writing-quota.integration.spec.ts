@@ -70,7 +70,7 @@ it("counts usage while unlimited and never invents a recovery time when the chos
   expect(await readWritingQuotaUsage(pool, "unused", now, fixed, 6)).toMatchObject({ used: 0, activeRuns: 0, readyAt: null, nextReleaseAt: null, nextReleaseCount: 0 });
 });
 
-it("reloads caps at admission and each reservation, preserving concurrency, replay and the 12-call task ceiling", async () => {
+it("reloads caps at admission and each reservation, preserving concurrency, replay and the legacy 12-call task ceiling", async () => {
   let policy: typeof fixed | typeof unlimited = fixed;
   registerWritingQuota(pool, "hot", async () => policy);
   const run = {
@@ -111,4 +111,55 @@ it("supports a workspace where optional writing tables have not yet been install
   } finally {
     await subset.end();
   }
+});
+
+it("counts the thirteenth V24 call, keeping the rejected first attempt and checking workspace quota on correction", async () => {
+  const workspaceId = "corrective";
+  const projectId = "v24";
+  const runId = "corrective-run";
+  const stageKey = "revise:1:episode:1";
+  const at = now.toISOString();
+  const until = new Date(now.getTime() + 60_000).toISOString();
+  const limits = { sinceIso, maxCallsPerDay: 500, maxActiveRuns: 10, requiredCalls: 6 };
+  let policy = { ...fixed, maxCallsPerDay: 1 };
+  registerWritingQuota(pool, workspaceId, () => policy);
+  await pool.query("INSERT INTO project VALUES ($1,$2,NULL)", [projectId, workspaceId]);
+  const run = {
+    id: runId, workspaceId, projectId, actorId: "author", idempotencyKey: "start", inputHash: "hash",
+    input: { promptVersion: "ads.auto-creation.prompt.v24", callBudget: null, providerKey: "ff-api", model: "offline" },
+    callCap: null, createdAt: at,
+  } as AutoRunRecord;
+  expect(await store.createRun(run, [stageKey], limits)).toMatchObject({ kind: "blocked", code: "AUTO_CREATION_DAILY_QUOTA_LOW" });
+  policy = fixed;
+  expect(await store.createRun(run, [stageKey], limits)).toMatchObject({ kind: "created", bundle: { run: { callCap: null } } });
+  await pool.query("UPDATE auto_creation_run SET calls_used=11, lease_until=$1, executor_id='test' WHERE id=$2", [until, runId]);
+  const usage = { status: "unknown" as const, inputTokens: null, outputTokens: null, totalTokens: null };
+  const reserve = (attemptNo: number) => store.reserveCall({
+    id: `attempt-${attemptNo}`, workspaceId, runId, stageKey, attemptNo, executorId: "test", providerKey: "ff-api", model: "offline",
+    state: "reserved", usage, createdAt: at, requestHash: "hash", providerRequestId: null, responseModel: null, finishedAt: null, errorCode: null,
+  }, limits, at, until);
+  expect(await reserve(1)).toEqual({ kind: "reserved" });
+  expect(await store.markCallSubmitted(workspaceId, "attempt-1", "test", at, until)).toBe("submitted");
+  const dependsOn = { __adsUserRevise: "brief" };
+  expect(await store.finishCall(workspaceId, "attempt-1", "test", {
+    state: "rejected", retryCorrection: true, errorCode: "invalid_output", output: null, outputHash: null,
+    dependsOn, providerRequestId: null, responseModel: null, usage,
+  }, at)).toBe(true);
+  expect(await store.getRun(workspaceId, projectId, runId)).toMatchObject({
+    run: { callsUsed: 12, callCap: null },
+    stages: [{ state: "pending", errorCode: "invalid_output", attemptNo: 1, dependsOn }],
+    calls: [{ state: "rejected", errorCode: "invalid_output", attemptNo: 1 }],
+  });
+  policy = { ...fixed, maxCallsPerDay: 1 };
+  expect(await reserve(2)).toMatchObject({ code: "AUTO_CREATION_DAILY_CAP" });
+  policy = fixed;
+  expect(await reserve(1)).toEqual({ kind: "lost" });
+  expect(await reserve(3)).toEqual({ kind: "lost" });
+  expect(await reserve(2)).toEqual({ kind: "reserved" });
+  expect(await reserve(2)).toEqual({ kind: "lost" });
+  expect(await store.getRun(workspaceId, projectId, runId)).toMatchObject({
+    run: { callsUsed: 13, callCap: null },
+    stages: [{ state: "reserved", attemptNo: 2 }],
+    calls: [{ state: "rejected", attemptNo: 1 }, { state: "reserved", attemptNo: 2 }],
+  });
 });

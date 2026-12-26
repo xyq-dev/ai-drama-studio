@@ -53,9 +53,9 @@ it("uses saved rolling counts and separates the first release from a single epis
   expect(usage().getByText("12-25 20:42")).toBeTruthy();
   expect(preview()).toContain("还差 3 次");
   expect(preview()).toContain("12-25 21:14");
-  expect(preview()).toContain("单集上限 12 次");
+  expect(preview()).toContain("任务预算以提交时设置为准");
   expect(preview()).toContain("FF API · gpt-6.2-astra");
-  for (const [value, hint] of [["5","请提高上限"],["33","修订复审可能中断"],["35","1 轮修订复审"],["37","最多 2 轮修订复审"],["39","最多 3 轮修订复审"]]) {
+  for (const [value, hint] of [["5","请提高上限"],["33","修订复审可能中断"],["36","1 轮修订复审"],["39","最多 2 轮修订复审"],["42","最多 3 轮修订复审"]]) {
     fireEvent.change(cap(), {target:{value}});
     expect(preview()).toContain(hint);
     expect(preview()).not.toContain("21:14");

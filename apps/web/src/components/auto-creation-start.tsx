@@ -4,10 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import {
   AUTO_CREATION_MAX_REVISION_ROUNDS,
   isActiveModelChannel,
-  autoCreationHardCap,
+  AUTO_CREATION_MAX_EXPLICIT_BUDGET,
   autoCreationNormalCalls,
   autoCreationRevisionsPerRound,
-  autoCreationWorstCalls,
   type AutoCreationProviderKey,
 } from "@ai-drama/contracts";
 import { formatAutoCreationBillingAmount, formatAutoCreationStartBillingNote } from "@ai-drama/domain/auto-creation-cost-display";
@@ -21,6 +20,7 @@ import {
   autoOptionsUnavailable,
   type AutoStartBody,
 } from "../lib/auto-creation-client";
+import { writingFullCalls, writingTaskCap } from "../lib/writing-quota";
 import { useAutoCreationOptions } from "../lib/use-auto-creation-options";
 import { WritingStartReceipt } from "./writing-start-receipt";
 import { useCreatorWritingAccess } from "../lib/creator-writing-access";
@@ -38,6 +38,7 @@ const FRAMES = [{ value: "", label: "AI 自选" }, { value: "9:16", label: "9:16
 /** One start whose result is not confirmed: the frozen request and the keys of both writes. */
 interface PendingAutoStart {
   version: 1;
+  unlimitedCalls?: boolean;
   title: string;
   request: AutoStartBody;
   projectKey: string;
@@ -50,7 +51,8 @@ function readPending(): PendingAutoStart | null {
     const raw = window.sessionStorage.getItem(DRAFT_KEY);
     const parsed = raw ? JSON.parse(raw) as Partial<PendingAutoStart> : null;
     if (!parsed || parsed.version !== 1 || typeof parsed.projectKey !== "string" || typeof parsed.runKey !== "string"
-      || typeof parsed.title !== "string" || !parsed.request || typeof parsed.request.episodeCount !== "number") return null;
+      || typeof parsed.title !== "string" || !parsed.request || typeof parsed.request.episodeCount !== "number"
+      || (parsed.request.callBudget === null ? parsed.unlimitedCalls !== true : !Number.isSafeInteger(parsed.request.callBudget) || parsed.request.callBudget < 1)) return null;
     return parsed as PendingAutoStart;
   } catch {
     return null;
@@ -120,7 +122,7 @@ function frozenSettings(request: AutoStartBody): ShownSettings {
     maxCharacters: typeof constraints.maxCharacters === "number" ? String(constraints.maxCharacters) : "",
     maxLocations: typeof constraints.maxLocations === "number" ? String(constraints.maxLocations) : "",
     forbidden: constraints.forbiddenThemes?.join("，") ?? "", ending: constraints.endingRequirement ?? "",
-    rounds: request.revisionRounds, budget: String(request.callBudget),
+    rounds: request.revisionRounds, budget: request.callBudget === null ? "" : String(request.callBudget),
     materialTitle: material?.title ?? "", materialText: material?.text ?? "", materialRights: material !== undefined,
     providerKey: request.providerKey ?? "",
   };
@@ -228,17 +230,18 @@ export function AutoCreationStart() {
   const providerChanged = !retired && frozen?.providerKey && options
     ? !frozenProvider?.ready || (frozen.model !== undefined && !(frozenProvider.models ?? []).includes(frozen.model)) : false;
   const normal = autoCreationNormalCalls(shown.episodeCount);
-  const worst = autoCreationWorstCalls(shown.episodeCount, shown.rounds);
-  const hardCap = autoCreationHardCap(shown.episodeCount, shown.rounds);
-  const budgetParsed = wholeNumber(budget, 1, 60);
+  const unlimitedCalls = pending ? pending.unlimitedCalls === true : options?.unlimitedCalls === true;
+  const worst = writingFullCalls(shown.episodeCount, shown.rounds, unlimitedCalls);
+  const hardCap = writingTaskCap(shown.episodeCount, shown.rounds, unlimitedCalls);
+  const budgetParsed = wholeNumber(budget, 1, AUTO_CREATION_MAX_EXPLICIT_BUDGET);
   const budgetValue = frozen ? frozen.callBudget : valueOr(budgetParsed, hardCap);
   const charactersParsed = wholeNumber(maxCharacters, 1, 8);
   const locationsParsed = wholeNumber(maxLocations, 1, 6);
   // Every number is checked before anything is created: an invalid value is never treated as "not set".
   // A frozen request was checked when it was made and is replayed as it is, so only the form is checked here.
   const budgetProblem = frozen ? null : budgetParsed.kind === "invalid" ? "调用预算必须是整数。"
-    : budgetValue < normal ? `调用预算至少要 ${String(normal)} 次（正常流程所需）。`
-      : budgetValue > hardCap ? `调用预算最多 ${String(hardCap)} 次。` : null;
+    : budgetValue !== null && budgetValue < normal ? `调用预算至少要 ${String(normal)} 次（正常流程所需）。`
+      : hardCap !== null && budgetValue !== null && budgetValue > hardCap ? `调用预算最多 ${String(hardCap)} 次。` : null;
   const forbiddenThemes = forbidden.split(/[,，、]/u).map((item) => item.trim()).filter(Boolean);
   // A hard constraint is never dropped: more than five themes, or a theme over 20 characters, is refused instead.
   const constraintProblem = frozen ? null : charactersParsed.kind === "invalid" ? "出场人物最多人数必须是 1–8 的整数，或留空由 AI 决定。"
@@ -265,6 +268,9 @@ export function AutoCreationStart() {
         if (!live()) return;
         const blocked = autoOptionsUnavailable(latest);
         const requested = current.request;
+        if (latest.unlimitedCalls !== true && (requested.callBudget === null || (current.unlimitedCalls && fresh))) {
+          throw new TitleWritingError(409, "AUTO_CREATION_MODEL_UNAVAILABLE", "编剧调用设置已变化，请重新检查。", null);
+        }
         const slot = latest.providers.find((item) => item.providerKey === requested.providerKey);
         const modelBlocked = Boolean(requested.providerKey) && (!slot?.ready || (requested.model ? !slot.models.includes(requested.model) : slot.defaultModel === null));
         if (blocked || modelBlocked) {
@@ -343,7 +349,7 @@ export function AutoCreationStart() {
       ...(chosen.defaultModel ? { model: chosen.defaultModel } : {}),
     };
     const draft: PendingAutoStart = {
-      version: 1,
+      version: 1, unlimitedCalls,
       title: title.trim() || suggestTitle(idea) || `AI 自动创作 ${new Date().toLocaleDateString("zh-CN")}`,
       request, projectKey: crypto.randomUUID(), projectId: null, runKey: crypto.randomUUID(),
     };
@@ -453,8 +459,8 @@ export function AutoCreationStart() {
               {Array.from({ length: Math.min(AUTO_CREATION_MAX_REVISION_ROUNDS, Math.max(availableRounds, shown.rounds)) + 1 }, (_, value) =>
                 <option key={value} value={value}>{value} 轮</option>)}
             </select>
-            <label className={styles.label} htmlFor="auto-budget">调用预算（次，默认 {hardCap}）</label>
-            <input id="auto-budget" className={styles.input} inputMode="numeric" placeholder={String(hardCap)} value={shown.budget} disabled={locked} onChange={(event) => { setBudget(event.target.value); setError(null); }} />
+            <label className={styles.label} htmlFor="auto-budget">调用预算（次，默认{hardCap === null ? "不限次数" : ` ${hardCap}`}）</label>
+            <input id="auto-budget" className={styles.input} inputMode="numeric" placeholder={hardCap === null ? "不限次数" : String(hardCap)} value={shown.budget} disabled={locked} onChange={(event) => { setBudget(event.target.value); setError(null); }} />
             <label className={styles.label} htmlFor="auto-material-title">我的参考资料（剧本、字幕或笔记文字，可不填）</label>
             <input id="auto-material-title" className={styles.input} maxLength={60} placeholder="资料名称" value={shown.materialTitle} disabled={locked} onChange={(event) => setMaterialTitle(event.target.value)} />
             <textarea className={styles.input} aria-label="资料文字" rows={3} maxLength={6000} value={shown.materialText} disabled={locked} onChange={(event) => setMaterialText(event.target.value)} />
@@ -491,14 +497,15 @@ export function AutoCreationStart() {
                   <span>分镜图 <strong data-missing={retired}>{imageStatus}</strong></span>
                   <span>配音 <strong data-missing="true">{voiceStatus}</strong></span>
                 </div>
-                <p>预计调用 <strong>{normal}</strong> 次{!budgetProblem && <>，最多 <strong>{budgetValue}</strong> 次</>}。金额{formatAutoCreationBillingAmount(options.billing)}，以服务商账单为准。</p>
+                <p>预计调用 <strong>{normal}</strong> 次{!budgetProblem && (budgetValue === null ? "，本任务不限次数" : <>，最多 <strong>{budgetValue}</strong> 次</>)}。金额{formatAutoCreationBillingAmount(options.billing)}，以服务商账单为准。</p>
+                {unlimitedCalls && shown.rounds > 0 && <p>声音说明过长或时长失衡时，每集每轮可再纠错 1 次，按实际调用计费。</p>}
                 <details className={autoStyles.usageDetails}>
                   <summary>查看用量明细</summary>
                   <ul className={autoStyles.list}>
                     {shownGenre ? <li data-testid="auto-confirm-genre">题材：{shownGenre}</li> : null}
                     <li data-testid="auto-provider-target">模型：{providerText}（所有阶段使用同一个模型，不会自动改用其他服务）</li>
-                    <li data-testid="auto-calls">调用次数：正常 {normal} 次；含最多 {shown.rounds} 轮修改（每轮最多改 {autoCreationRevisionsPerRound(shown.episodeCount)} 集并复查）{worst > budgetValue ? "，按剩余预算安排" : `最坏 ${worst} 次`}；
-                      本次预算上限 {budgetValue} 次，含确认重发。剩余次数不足整轮时不再修改。</li>
+                    <li data-testid="auto-calls">调用次数：正常 {normal} 次；含最多 {shown.rounds} 轮修改（每轮最多改 {autoCreationRevisionsPerRound(shown.episodeCount)} 集并复查）{budgetValue !== null && worst > budgetValue ? "，按剩余预算安排" : unlimitedCalls ? `，完整流程预计 ${worst} 次` : `最坏 ${worst} 次`}。
+                      {budgetValue === null ? "本任务不限次数。" : `本次预算上限 ${budgetValue} 次，含确认重发。剩余次数不足整轮时不再修改。`}</li>
                     <li data-testid="auto-billing-note">每次输出上限 {options.maxOutputTokensPerCall} tokens，输入不超过约 {options.maxPromptChars} 字。{formatAutoCreationStartBillingNote(options.billing)}。</li>
                     <li>管理员限额：{options.writingAvailability?.mode === "unlimited" ? "不限调用次数" : `最近 24 小时最多 ${options.maxCallsPerDay} 次调用`}（与其他 AI 创作共用），同时最多 {options.maxActiveRuns} 个创作任务。</li>
                     <li data-testid="auto-research-mode">研究方式：内置资料快照 {research?.builtInSources} 条（其中可读的市场资料 {research?.readableMarketSources} 条）

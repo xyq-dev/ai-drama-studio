@@ -2,12 +2,12 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  filmSettingsSchema, AUTO_CREATION_MAX_REVISION_ROUNDS, type FilmProductionOptions, type FilmProductionStart, type AutoBible, type AutoOutline, type ScriptWorkbenchSnapshot,
+  autoCreationStartSchema, filmSettingsSchema, AUTO_CREATION_MAX_REVISION_ROUNDS, type FilmProductionOptions, type FilmProductionStart, type AutoBible, type AutoOutline, type ScriptWorkbenchSnapshot,
 } from "@ai-drama/contracts";
-import { AutoCreationClient, autoErrorText, autoHeadline, autoOptionsUnavailable, stageOf, type AutoCreationRunView } from "../lib/auto-creation-client";
+import { AutoCreationClient, autoErrorText, autoHeadline, autoOptionsUnavailable, stageOf, writingCallCount, type AutoCreationRunView } from "../lib/auto-creation-client";
 import { activeWriter, currentWriter, NEW_FILM_DRAFT, readNewFilmRequest, releaseRequest, retainRequest,
-  filmInputForRequest, storyDirection, submitNewFilm, validGenre, writingOnly, writingRequest, writingDraftPolicySchema, type FilmStartDraft, type NewFilmRequest } from "../lib/film-creation";
-import { refusedWritingStart, writingQuotaNotice } from "../lib/writing-quota";
+  filmInputForRequest, restoredWritingBudget, storyDirection, submitNewFilm, validGenre, writingOnly, writingRequest, writingDraftPolicySchema, type FilmStartDraft, type NewFilmRequest } from "../lib/film-creation";
+import { refusedWritingStart, writingQuotaNotice, writingTaskCap } from "../lib/writing-quota";
 import { FilmProductionClient, filmRequestDefinitivelyRejected } from "../lib/film-production-client";
 import { useAutoCreationOptions } from "../lib/use-auto-creation-options";
 import { useCreatorWritingAccess } from "../lib/creator-writing-access";
@@ -49,7 +49,7 @@ type Existing = { id: string; title: string; premise?: string; episodeCount?: nu
 function newDraft() {
   const input = emptyFilmStart();
   input.policy.maxRevisionRounds = AUTO_CREATION_MAX_REVISION_ROUNDS;
-  return input;
+  return { ...input, writingBudget: null };
 }
 
 type Handoff = { project: Existing; script: string; episode: number; runId: string };
@@ -99,10 +99,13 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
       else if (raw) {
         const draft = JSON.parse(raw) as FilmStartDraft;
         if (draft && typeof draft.idea === "string" && ["idea", "script"].includes(draft.entry)
-          && filmSettingsSchema.safeParse(draft.settings).success && writingDraftPolicySchema.safeParse(draft.policy).success) {
-          setInput({ ...emptyFilmStart(), ...storyDirection(draft), entry: draft.entry, idea: draft.idea,
-            authorScript: typeof draft.authorScript === "string" ? draft.authorScript : undefined,
-            settings: filmSettingsSchema.parse(draft.settings), policy: { ...writingDraftPolicySchema.parse(draft.policy), allowUnpricedCalls: false } });
+          && filmSettingsSchema.safeParse(draft.settings).success && writingDraftPolicySchema.safeParse(draft.policy).success
+          && autoCreationStartSchema.shape.callBudget.safeParse(draft.writingBudget).success) {
+          const policy = { ...writingDraftPolicySchema.parse(draft.policy), allowUnpricedCalls: false };
+          const settings = filmSettingsSchema.parse(draft.settings);
+          setInput({ ...emptyFilmStart(), ...storyDirection(draft), policy, settings,
+            writingBudget: restoredWritingBudget({ ...draft, settings, policy }), entry: draft.entry, idea: draft.idea,
+            authorScript: typeof draft.authorScript === "string" ? draft.authorScript : undefined });
           setDraftSaved(true);
         }
       }
@@ -178,6 +181,11 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
         const selected = activeWriter(fresh);
         if (!selected || !fresh || request.writing.revisionRounds > fresh.revisionRounds.max || selected.providerKey !== request.writing.providerKey || selected.defaultModel !== request.writing.model ||
             request.creator !== (fresh?.viewerIsCreator === true)) throw Error("编剧配置有变化，请先核对我的作品和当前服务。");
+        const cap = writingTaskCap(value.settings.episodeCount, request.writing.revisionRounds, fresh.unlimitedCalls);
+        if (cap !== null && (request.writing.callBudget === null || request.writing.callBudget > cap)) {
+          writing.recheck();
+          throw Error("调用上限已变化，请重新确认调用设置。");
+        }
         const latest = writingQuotaNotice(fresh, value.settings.episodeCount, request.writing.revisionRounds);
         if (latest?.blocked) {
           writing.recheck();
@@ -222,7 +230,7 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
   const feedback = <>
     {failure || error || access.reason ? <p className={styles.error} role="alert">{failure || error || access.reason}</p> : null}
     {pending ? <section className={styles.notice} aria-label="请求待核实">
-      <strong>上次启动尚未确认</strong><p>{pending.writing ? `仅编剧 · ${pending.writing.model} · 最多 ${pending.writing.callBudget} 次，费用未知` : pending.input.policy.autoVideo ? `自动成片 · 最多 ¥${pending.input.policy.maximumAmount} · ${pending.input.policy.maxCalls} 次` : "自动制作"}。</p>
+      <strong>上次启动尚未确认</strong><p>{pending.writing ? `仅编剧 · ${pending.writing.model} · ${pending.writing.callBudget === null ? "本任务不限次数" : `最多 ${pending.writing.callBudget} 次`}，费用未知` : pending.input.policy.autoVideo ? `自动成片 · 最多 ¥${pending.input.policy.maximumAmount} · ${pending.input.policy.maxCalls} 次` : "自动制作"}。</p>
       {pending.writing && pending.projectId && <button type="button" className={styles.secondary} disabled={busy}
         onClick={() => void reconcile(pending)}>查询上次请求</button>}
       {missingReceipt === pending.runKey && <p role="status">暂未查到回执，请先查看我的作品。</p>}
@@ -233,6 +241,7 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
   </>;
   const config = !textMode && options?.videoGenerationEnabled ? options.autoVideo : undefined;
   const writerInfo = provider && writing.options ? {
+    unlimitedCalls: writing.options.unlimitedCalls === true,
     name: `${provider.label} · ${provider.defaultModel}`, maxRounds: writing.options.revisionRounds.max,
     blocked: access.blocked || noPlan || !!quota?.blocked,
   } : undefined;
@@ -253,7 +262,7 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
     {options && !textMode && !config && <p className={styles.notice} role="alert">
       {options.blockers.map(b => b.message).join(" ") || "当前服务未启用自动制作，请联系管理员检查配置。"}</p>}
   </>;
-  return <FilmAutoStart key={`${hydrated}:${config?.configVersion ?? writerInfo?.name ?? "checking"}`}
+  return <FilmAutoStart key={`${hydrated}:${config?.configVersion ?? writerInfo?.name ?? "checking"}:${writerInfo?.unlimitedCalls}`}
     input={input} draftSaved={draftSaved && !pending} config={config} options={options} writer={writerInfo} feedback={status}
     busy={busy} pending={!hydrated || !!pending} onChange={update} onStart={start} />;
 }
@@ -368,7 +377,7 @@ export function FilmWritingHistory({ projectId, title, writingId, options, initi
     </section>}
     {run && <section className={styles.card}>
       <h2 aria-live="polite">{autoHeadline(run)}</h2>
-      <p className={styles.muted}>编剧已调用 {run.callsUsed} / {run.callCap} 次</p>
+      <p className={styles.muted}>{writingCallCount(run)}</p>
       {run.errorCode && <p role="alert">{autoErrorText(run.errorCode) || "编剧未完成，已保留现有内容。"}</p>}
       {run.state === "running" && !run.cancelRequested && <button className={styles.secondary} disabled={canceling} onClick={() => void cancel()}>停止编剧</button>}
       <FilmWritingRecovery key={run.runId} run={run} refresh={() => setVersion(v => v + 1)} />

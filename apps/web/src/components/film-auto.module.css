@@ -83,7 +83,7 @@
 .budget button { color: var(--studio-muted); flex-shrink: 0; font-weight: 400; }
 .budgetFields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
 .budgetFields label { display: grid; gap: 4px; min-width: 0; }
-.panel .budgetFields input { min-width: 0; width: 100%; border: 1px solid var(--studio-input-line); padding-inline: 8px; }
+.panel .budgetFields :is(input, select) { min-width: 0; width: 100%; border: 1px solid var(--studio-input-line); padding-inline: 8px; }
 .error { margin: 8px 0; }
 .panel .primary { color: white; width: 100%; min-height: 68px; padding-block: 12px; justify-content: center; background: var(--studio-accent); border-radius: 12px; font-size: 24px; font-weight: 700; }
 .panel .primary { flex-direction: column; gap: 3px; }

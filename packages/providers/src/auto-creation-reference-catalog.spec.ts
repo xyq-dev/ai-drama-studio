@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   autoCreationConstraintsSchema,
-  autoCreationHardCap,
   autoCreationInitialStageKeys,
   autoCreationJsonSchema,
   autoCreationNormalCalls,
@@ -198,7 +197,7 @@ describe("D. the check takes the catalog of the context it is given, never anoth
 describe("E. history: a research v4 completed under prompt v8 (a quote the model wrote) is read, shown and exported as it was", () => {
   it("the run continues without resending it; its frozen input, hash, quote and record stay; packages read it as stored; a replay sends nothing", async () => {
     let failDirections = true;
-    const { store, run, engine, seen, bundle } = await setup({ callBudget: autoCreationHardCap(1, 0),
+    const { store, run, engine, seen, bundle } = await setup({ callBudget: 8,
       override: (stage) => stage === "directions" && failDirections ? { status: 400, body: { error: "bad" } } : undefined });
     await engine.drive(run.id);
     const stored = store.runs.find((item) => item.id === run.id)!;

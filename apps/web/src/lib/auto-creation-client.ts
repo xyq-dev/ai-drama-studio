@@ -2,6 +2,7 @@ import {
   AUTO_RESEARCH_SERVER_KEYS,
   AUTO_REVIEW_DIMENSION_LABELS,
   TITLE_WRITING_MAX_EPISODES,
+  autoCreationHasBudget,
   autoErrorParts,
   autoStageEpisodeNo,
   autoStageRound,
@@ -20,6 +21,10 @@ import { TitleWritingError, TitleWritingUnconfirmedError, isEntityId, operatorHe
 
 export type { AutoCreationOptionsView, AutoCreationRunView };
 export { AUTO_REVIEW_DIMENSION_LABELS };
+
+export function writingCallCount(run: Pick<AutoCreationRunView, "callsUsed" | "callCap">) {
+  return run.callCap === null ? `编剧已调用 ${run.callsUsed} 次 · 本任务不限次数` : `编剧已调用 ${run.callsUsed} / ${run.callCap} 次`;
+}
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -44,7 +49,7 @@ export interface AutoStartBody {
   /** Required for model mode; omit for upload. */
   storyboardImageProvider?: "openai-media" | "dashscope-media";
   revisionRounds: number;
-  callBudget: number;
+  callBudget: number | null;
   providerKey?: string;
   model?: string;
 }
@@ -147,7 +152,7 @@ export class AutoCreationClient {
     token: string;
     idempotencyKey?: string;
   }): Promise<{ run: AutoCreationRunView; quote?: {
-    callsNeeded: number; roundsRemainingAfter: number; callsRemainingAfter: number; episodeTargets: number[];
+    callsNeeded: number; roundsRemainingAfter: number; callsRemainingAfter: number | null; episodeTargets: number[];
   } }> {
     const headers: Record<string, string> = {
       Accept: "application/json", "Content-Type": "application/json", ...operatorHeader(options.token),
@@ -157,7 +162,7 @@ export class AutoCreationClient {
       headers["Idempotency-Key"] = options.idempotencyKey;
     }
     const result = await this.call<{ run: AutoCreationRunView; quote?: {
-      callsNeeded: number; roundsRemainingAfter: number; callsRemainingAfter: number; episodeTargets: number[];
+      callsNeeded: number; roundsRemainingAfter: number; callsRemainingAfter: number | null; episodeTargets: number[];
     } }>(`/projects/${projectId}/auto-runs/${runId}/user-revise`, {
       method: "POST",
       headers,
@@ -267,7 +272,7 @@ const ERRORS: Record<string, string> = {
   duplicate_id: "结果里有重复的编号，已拒收。",
   duplicate_direction: "几个选题方向实质相同，已拒收。",
   episode_mismatch: "集号不对，已拒收。",
-  invalid_output: "模型返回的内容格式不符合要求，没有保存，也不会自动重发修格式。",
+  invalid_output: "模型返回的内容格式不符合要求，本次结果未保存。",
   unsafe_content: "模型返回的内容含有网址、网页代码或保留字段，没有保存。",
   too_large: "模型返回的内容超过长度上限，没有保存。",
   truncated: "模型的回答被截断，没有保存。",
@@ -482,7 +487,7 @@ export function autoCanUserRevise(run: AutoCreationRunView): boolean {
   if (run.resumeBlock === "story_too_large") return false;
   const roundsLeft = run.budget.revisionRounds - run.revisionRoundsUsed;
   if (roundsLeft <= 0) return false;
-  if (run.callsUsed + 2 > run.callCap) return false;
+  if (!autoCreationHasBudget(run.callCap, run.callsUsed, 2)) return false;
   if (run.state === "completed") return true;
   return run.quality === "passed" && run.packageStatus === "ready";
 }

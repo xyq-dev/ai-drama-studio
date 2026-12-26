@@ -6,6 +6,13 @@
 
 错误体：`{ error: { code, message, traceId, details? } }`。所有端点可能有 `UNAUTHENTICATED`、`FORBIDDEN`、`NOT_FOUND`、`VALIDATION_ERROR`、`RATE_LIMITED`；下表仅列模块特有错误。权限中的 Owner 是当前单工作区操作者；未来成员模型加入前不推断角色权限。
 
+## 短剧自动编剧 V24
+
+- `GET /writing/auto-runs/options` 以 `unlimitedCalls: true` 表示单任务支持不限次数。缺少此标记时客户端沿用旧规则。`writingAvailability` 仍单独表达工作区配额。
+- `POST /projects/:projectId/auto-runs` 的 `callBudget` 省略或传 JSON null 时，新任务不限次数。正整数必须在集数加五至 2,147,483,647 之间。旧键重放按原版本补齐默认值，同键改变预算返回 409。
+- 任务视图的 `callCap`、`budget.callBudget` 及手动修改报价的 `callsRemainingAfter` 用 null 表达不限次数。V24 的 `budget.hardCap` 为 null，`worstCalls` 仅估算自动流程。调用明细继续保留被拒答复和纠错请求各自的尝试序号、状态及用量。
+- [纠错规则与部署要求](AI_AUTO_CREATION.md#self-correction-v24)只适用于 1–6 集短剧。系列编剧、分镜和视频预算保持独立。
+
 ## Site login
 
 启用 `SITE_AUTH_ENABLED=true` 后，整个 `/api/v1` 只有下表与健康探针可以匿名访问；其余读写、素材、下载、导出和模型后台都要求有效的服务端会话，未登录返回 401 JSON（不是登录页 HTML）。

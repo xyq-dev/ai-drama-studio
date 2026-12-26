@@ -73,7 +73,9 @@ export const AUTO_CREATION_PROMPT_V21 = "ads.auto-creation.prompt.v21" as const;
 /** v22: allow a third budgeted revision and recheck, retaining the strongest reviewed draft. */
 export const AUTO_CREATION_PROMPT_V22 = "ads.auto-creation.prompt.v22" as const;
 /** v23: structured viewer notes and a final check of the goal against the filmed choice. */
-export const AUTO_CREATION_PROMPT_VERSION = "ads.auto-creation.prompt.v23" as const;
+export const AUTO_CREATION_PROMPT_V23 = "ads.auto-creation.prompt.v23" as const;
+/** v24: uncapped by default, constrained patch correction and targeted feedback. */
+export const AUTO_CREATION_PROMPT_VERSION = "ads.auto-creation.prompt.v24" as const;
 /** Every prompt version a stored run may carry. Pre-v15 runs retain the v14 output contract when resumed. */
 export type AutoCreationPromptVersion = "ads.auto-creation.prompt.v1" | "ads.auto-creation.prompt.v2" | "ads.auto-creation.prompt.v3"
   | "ads.auto-creation.prompt.v4" | "ads.auto-creation.prompt.v5" | "ads.auto-creation.prompt.v6" | "ads.auto-creation.prompt.v7"
@@ -81,10 +83,14 @@ export type AutoCreationPromptVersion = "ads.auto-creation.prompt.v1" | "ads.aut
   | "ads.auto-creation.prompt.v12" | "ads.auto-creation.prompt.v13"
   | typeof AUTO_CREATION_LEGACY_PROMPT_VERSION | typeof AUTO_CREATION_PROMPT_V15 | typeof AUTO_CREATION_PROMPT_V16
   | typeof AUTO_CREATION_PROMPT_V17 | typeof AUTO_CREATION_PROMPT_V18 | typeof AUTO_CREATION_PROMPT_V19
-  | typeof AUTO_CREATION_PROMPT_V20 | typeof AUTO_CREATION_PROMPT_V21 | typeof AUTO_CREATION_PROMPT_V22 | typeof AUTO_CREATION_PROMPT_VERSION;
+  | typeof AUTO_CREATION_PROMPT_V20 | typeof AUTO_CREATION_PROMPT_V21 | typeof AUTO_CREATION_PROMPT_V22 | typeof AUTO_CREATION_PROMPT_V23 | typeof AUTO_CREATION_PROMPT_VERSION;
+
+export function autoUsesSelfCorrection(version: AutoCreationPromptVersion): boolean {
+  return version === AUTO_CREATION_PROMPT_VERSION;
+}
 
 export function autoUsesViewerChecks(version: AutoCreationPromptVersion): boolean {
-  return version === AUTO_CREATION_PROMPT_VERSION;
+  return version === AUTO_CREATION_PROMPT_V23 || autoUsesSelfCorrection(version);
 }
 
 export function autoUsesThreeRoundReview(version: AutoCreationPromptVersion): boolean {
@@ -187,14 +193,16 @@ export const AUTO_CREATION_CHECKS_V22 = "ads.auto-creation.checks.v22" as const;
 /** v23: scene speech, shot timing and continuity checks run locally at every review. */
 export const AUTO_CREATION_CHECKS_V23 = "ads.auto-creation.checks.v23" as const;
 /** v24: give the reviewer timed beat references and check evidence for viewer feedback. */
-export const AUTO_CREATION_CHECKS_VERSION = "ads.auto-creation.checks.v24" as const;
+export const AUTO_CREATION_CHECKS_V24 = "ads.auto-creation.checks.v24" as const;
+/** v25: validate the whole repaired revision and reject timing drift. */
+export const AUTO_CREATION_CHECKS_VERSION = "ads.auto-creation.checks.v25" as const;
 /** Every checks version a stored run or review may carry. */
 export type AutoCreationChecksVersion = "ads.auto-creation.checks.v1" | "ads.auto-creation.checks.v2" | "ads.auto-creation.checks.v3"
   | "ads.auto-creation.checks.v4" | "ads.auto-creation.checks.v5" | "ads.auto-creation.checks.v6" | "ads.auto-creation.checks.v7"
   | "ads.auto-creation.checks.v8" | "ads.auto-creation.checks.v9" | "ads.auto-creation.checks.v10" | "ads.auto-creation.checks.v11"
   | "ads.auto-creation.checks.v12" | "ads.auto-creation.checks.v13" | "ads.auto-creation.checks.v14" | "ads.auto-creation.checks.v15"
   | "ads.auto-creation.checks.v16" | typeof AUTO_CREATION_CHECKS_V17 | "ads.auto-creation.checks.v18" | "ads.auto-creation.checks.v19"
-  | typeof AUTO_CREATION_CHECKS_V20 | typeof AUTO_CREATION_CHECKS_V21 | typeof AUTO_CREATION_CHECKS_V22 | typeof AUTO_CREATION_CHECKS_V23 | typeof AUTO_CREATION_CHECKS_VERSION;
+  | typeof AUTO_CREATION_CHECKS_V20 | typeof AUTO_CREATION_CHECKS_V21 | typeof AUTO_CREATION_CHECKS_V22 | typeof AUTO_CREATION_CHECKS_V23 | typeof AUTO_CREATION_CHECKS_V24 | typeof AUTO_CREATION_CHECKS_VERSION;
 /**
  * v4: the answer contract follows the run's saved research mode. limited: the model writes hypotheses, the audience as
  * text, content structures and opportunities only; the server assembles the rest (no facts, no observations, the
@@ -242,8 +250,12 @@ export function autoCreationMaxRevisionRounds(version: AutoCreationPromptVersion
 }
 /** Episodes one revision round may rewrite. More flagged episodes stay as open issues of the run. */
 export const AUTO_CREATION_MAX_REVISIONS_PER_ROUND = 3;
-/** New automatic short-drama tasks share this ceiling across all episodes, revisions, reviews and confirmed resends. */
-export const AUTO_CREATION_MAX_CALLS_PER_RUN = 12;
+/** Only V21–V23 starts/replays used a fixed ceiling. Never substitute a large integer for unlimited. */
+const LEGACY_RUN_CAP = 12;
+export const AUTO_CREATION_MAX_EXPLICIT_BUDGET = 2_147_483_647;
+export function autoCreationHasBudget(cap: number | null, used: number, needed = 1): boolean {
+  return cap === null || used + needed <= cap;
+}
 /** Room for confirmed resends (rejected or uncertain stages), subject to the run ceiling. Never automatic. */
 export const AUTO_CREATION_RESEND_ALLOWANCE = 2;
 /** The largest prompt sent: a stage whose prompt would be longer stops before any reservation. */
@@ -266,15 +278,19 @@ export function autoCreationRevisionsPerRound(episodeCount: number): number {
 }
 
 /** Demand for the entire plan before the budget is applied. Long plans may have to stop after a review. */
-export function autoCreationWorstCalls(episodeCount: number, revisionRounds: number): number {
-  return autoCreationNormalCalls(episodeCount) + revisionRounds * (autoCreationRevisionsPerRound(episodeCount) + 1);
+export function autoCreationWorstCalls(episodeCount: number, revisionRounds: number,
+  version: AutoCreationPromptVersion = AUTO_CREATION_PROMPT_VERSION): number {
+  // At most one targeted correction per automatic patch. Explicit manual restarts are outside this estimate.
+  const perEpisode = autoUsesSelfCorrection(version) ? 2 : 1;
+  return autoCreationNormalCalls(episodeCount) + revisionRounds * (autoCreationRevisionsPerRound(episodeCount) * perEpisode + 1);
 }
 
 /** Retain the original default when reconstructing pre-v21 requests for idempotent replay. */
 export function autoCreationHardCap(episodeCount: number, revisionRounds: number,
-  version: AutoCreationPromptVersion = AUTO_CREATION_PROMPT_VERSION): number {
-  const planned = autoCreationWorstCalls(episodeCount, revisionRounds) + AUTO_CREATION_RESEND_ALLOWANCE;
-  return autoUsesGlobalReview(version) ? Math.min(planned, AUTO_CREATION_MAX_CALLS_PER_RUN) : planned;
+  version: AutoCreationPromptVersion = AUTO_CREATION_PROMPT_VERSION): number | null {
+  if (autoUsesSelfCorrection(version)) return null;
+  const planned = autoCreationWorstCalls(episodeCount, revisionRounds, version) + AUTO_CREATION_RESEND_ALLOWANCE;
+  return autoUsesGlobalReview(version) ? Math.min(planned, LEGACY_RUN_CAP) : planned;
 }
 
 export const AUTO_CREATION_STAGE_KEY = /^(sources|research|directions|bible|outline|episode:[1-6]|review:[1-4]|revise:[1-3]:episode:[1-6])$/;
@@ -376,7 +392,7 @@ export const autoCreationStartSchema = z.object({
   storyboardImageProvider: z.enum(["openai-media", "dashscope-media"]).optional(),
   revisionRounds: z.number().int().min(0).max(AUTO_CREATION_MAX_REVISION_ROUNDS).default(AUTO_CREATION_MAX_REVISION_ROUNDS),
   /** The person's own call budget for this run; at least the normal calls and at most the hard cap. Default: hard cap. */
-  callBudget: z.number().int().min(1).max(60).optional(),
+  callBudget: z.number().int().min(1).max(AUTO_CREATION_MAX_EXPLICIT_BUDGET).nullable().optional(),
   providerKey: z.enum(TITLE_WRITING_START_PROVIDER_KEYS).optional(),
   model: ffApiModelIdSchema.optional(),
 }).strict().superRefine((value, ctx) => {
@@ -447,7 +463,7 @@ export interface AutoCreationFrozenInput {
   /** Absent on older model-mode runs; treated as openai-media. Ignored when storyboardSource=upload. */
   storyboardImageProvider?: "openai-media" | "dashscope-media";
   revisionRounds: number;
-  callBudget: number;
+  callBudget: number | null;
   maxOutputTokens: number;
   providerKey: AutoCreationStoredProviderKey;
   model: string;
@@ -967,6 +983,7 @@ export function autoOutlineSchema(episodeCount: number) {
 }
 export type AutoOutline = z.infer<ReturnType<typeof autoOutlineSchema>>;
 
+export const AUTO_CREATION_SOUND_MAX_CHARS = 80;
 const sceneSchema = z.object({
   sceneNo: z.number().int().min(1).max(10),
   locationId: ID_L,
@@ -974,7 +991,7 @@ const sceneSchema = z.object({
   characterIds: z.array(ID_C).min(1).max(8),
   action: text(1, 300),
   dialogue: z.array(z.object({ characterId: ID_C, line: text(1, 80), delivery: z.string().max(20) }).strict()).max(8),
-  sound: z.string().max(80),
+  sound: z.string().max(AUTO_CREATION_SOUND_MAX_CHARS),
   shots: z.array(z.object({
     shotNo: z.number().int().min(1).max(8),
     framing: text(1, 20),
@@ -1174,7 +1191,7 @@ export function autoCreationJsonSchema(kind: AutoCreationStageKind, episodeCount
     scenes: arr(obj({
       sceneNo: int(1, 10), locationId, timeOfDay: str(20), characterIds: arr(characterId, 1, 8), action: str(300),
       dialogue: arr(obj({ characterId, line: str(80), delivery: str(20) }), 0, 8),
-      sound: str(80),
+      sound: str(AUTO_CREATION_SOUND_MAX_CHARS),
       shots: arr(obj({ shotNo: int(1, 8), framing: str(20), description: str(120), seconds: int(1, 15) }), 1, 6),
       assetNeeds: strs(4, 60),
     }), 1, 10),
@@ -1329,6 +1346,7 @@ export type AutoStageRecovery =
   | { kind: "research_planning" }
   | { kind: "research_hypotheses_removed"; rationaleRemoved: boolean }
   | { kind: "research_age_removed"; rationaleRemoved: boolean; hypothesisRemoved: boolean }
+  | { kind: "revision_adjusted"; soundEdits: number; timingEdits: number }
   | { kind: "asset_needs_compacted"; sceneNos: number[] };
 
 /** Fixed display text for the run page and the downloadable record. No raw model rationale. */
@@ -1347,6 +1365,10 @@ export function autoRecoveryNote(stageKey: string, recovery: AutoStageRecovery):
   }
   const round = autoStageRound(stageKey);
   const episode = `第 ${String(autoStageEpisodeNo(stageKey))} 集`;
+  if (recovery.kind === "revision_adjusted") {
+    const changes = [recovery.soundEdits ? "声音说明" : "", recovery.timingEdits ? "镜头时长" : ""].filter(Boolean);
+    return { title: `第 ${String(round)} 轮修改 · ${episode}`, text: `已在本地调整${changes.join("和")}，这一步不消耗模型调用次数。` };
+  }
   return {
     title: round === null ? `${episode}剧本` : `第 ${String(round)} 轮修改 · ${episode}`,
     text: `已整理第 ${recovery.sceneNos.join("、")} 场的素材需求，保留全部不同素材。`,
@@ -1366,7 +1388,7 @@ export function readAutoStageRecovery(stageKey: string, state: AutoCreationStage
     const { rationaleRemoved, hypothesisRemoved } = value as Record<string, unknown>;
     if (!Object.hasOwn(value, "rationaleRemoved") || typeof rationaleRemoved !== "boolean") return null;
     const version = output.serverRecord.executedWith.checksVersion;
-    const supportsAgeRemoval = version === AUTO_CREATION_CHECKS_V22 || version === AUTO_CREATION_CHECKS_V23 || version === AUTO_CREATION_CHECKS_VERSION;
+    const supportsAgeRemoval = version === AUTO_CREATION_CHECKS_V22 || version === AUTO_CREATION_CHECKS_V23 || version === AUTO_CREATION_CHECKS_V24 || version === AUTO_CREATION_CHECKS_VERSION;
     const canHaveRemovedHypothesis = Array.isArray(output.hypotheses) && output.hypotheses.length < 8;
     if (kind === "research_age_removed") {
       const lists = [output.audience?.viewingNeeds, output.audience?.emotionalAppeals];
@@ -1380,6 +1402,13 @@ export function readAutoStageRecovery(stageKey: string, state: AutoCreationStage
       && (version === AUTO_CREATION_CHECKS_V21 || supportsAgeRemoval) ? { kind, rationaleRemoved } : null;
   }
   const episodeNo = autoStageEpisodeNo(stageKey);
+  if (kind === "revision_adjusted") {
+    const valid = z.object({ kind: z.literal("revision_adjusted"), soundEdits: z.number().int().min(0).max(10),
+      timingEdits: z.number().int().min(0).max(AUTO_REVISION_MAX_EDITS + 1) }).strict().safeParse(value);
+    return valid.success && valid.data.soundEdits + valid.data.timingEdits > 0 && autoStageKind(stageKey) === "revise"
+      && output.schema === AUTO_CREATION_EPISODE_SCHEMA && episodeNo === output.episodeNo
+      && valid.data.soundEdits <= output.scenes.length ? valid.data : null;
+  }
   if (kind !== "asset_needs_compacted" || Object.keys(value).length !== 2 || !Object.hasOwn(value, "sceneNos")
     || !Array.isArray(raw) || !raw.length || raw.length > 10 || episodeNo === null
     || output.schema !== AUTO_CREATION_EPISODE_SCHEMA || episodeNo !== output.episodeNo || !Array.isArray(output.scenes)) return null;
@@ -1428,7 +1457,7 @@ export interface AutoRunRecord {
   cancelRequestedAt: string | null;
   executorId: string | null;
   leaseUntil: string | null;
-  callCap: number;
+  callCap: number | null;
   callsUsed: number;
   revisionRoundsUsed: number;
   quality: AutoCreationQuality;
@@ -1496,6 +1525,8 @@ export type AutoCallReservation =
   | { kind: "blocked"; code: "AUTO_CREATION_RUN_CAP" | "AUTO_CREATION_DAILY_CAP" };
 
 export interface AutoCallFinish {
+  /** Keep a rejected call in the ledger, atomically re-open just this stage for a single corrective request. */
+  retryCorrection?: boolean;
   state: "completed" | "rejected" | "unknown";
   errorCode: string | null;
   output: AutoStageOutput | null;
@@ -1619,6 +1650,7 @@ export interface AutoCreationStore {
   storageReady(): Promise<boolean>;
   /** V22 and later need round three and review four. Historical receipts remain readable without this migration. */
   revisionStorageReady(): Promise<boolean>;
+  callBudgetStorageReady(): Promise<boolean>;
   /** Whether a run of this provider can be stored (the provider CHECK of the new tables names it). */
   providerStorageReady(providerKey: AutoCreationProviderKey): Promise<boolean>;
   findRunByKey(workspaceId: string, actorId: string, idempotencyKey: string): Promise<AutoRunBundle | null>;
@@ -1717,8 +1749,8 @@ export interface AutoCreationCallView {
 export interface AutoCreationBudgetView {
   normalCalls: number;
   worstCalls: number;
-  hardCap: number;
-  callBudget: number;
+  hardCap: number | null;
+  callBudget: number | null;
   revisionRounds: number;
   revisionsPerRound: number;
   maxOutputTokensPerCall: number;
@@ -1750,7 +1782,7 @@ export interface AutoCreationRunView {
   cancelRequested: boolean;
   budget: AutoCreationBudgetView;
   callsUsed: number;
-  callCap: number;
+  callCap: number | null;
   revisionRoundsUsed: number;
   quality: AutoCreationQuality;
   /** Open issues of the last review when quality is needs_work. */
@@ -1780,6 +1812,8 @@ export interface AutoCreationRunView {
 }
 
 export interface AutoCreationOptionsView {
+  /** Require an explicit signal before a client may offer an uncapped run. */
+  unlimitedCalls?: boolean;
   enabled: boolean;
   code: string;
   /** Only returned to a signed-in site operator while automatic creation is disabled. */

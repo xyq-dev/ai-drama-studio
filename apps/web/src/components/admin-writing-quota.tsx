@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AUTO_CREATION_MAX_REVISION_ROUNDS,
-  autoCreationHardCap,
   autoCreationNormalCalls,
   autoCreationWorstCalls,
   type WritingQuotaSettings,
@@ -17,7 +16,6 @@ import s from "./admin-writing-quota.module.css";
 
 const rounds = AUTO_CREATION_MAX_REVISION_ROUNDS;
 const minimum = autoCreationNormalCalls(1);
-const maximum = autoCreationHardCap(1, rounds);
 const thresholds = [70, 80, 90, 95] as const;
 const kindLabels: Record<string, string> = {
   auto_creation: "自动创作",
@@ -179,11 +177,11 @@ function previewMessage(view: WritingQuotaView, draft: WritingQuotaSettings | nu
   if (!unlimited && remaining < autoCreationWorstCalls(1, rounds)) {
     const supported = Math.floor((remaining - minimum) / (autoCreationWorstCalls(1, 1) - minimum));
     return { title: "可启动，复审额度有限", body: `剩余 ${remaining} 次，` +
-      (supported > 0 ? `足够完成初审和最多 ${supported} 轮修订复审。` : "足够完成初审，修订复审可能中断。") };
+      (supported > 0 ? `含自动纠错，预计可完成初审和最多 ${supported} 轮修订复审。` : "足够完成初审，修订复审可能中断。") };
   }
   return { title: "可开始创作", ok: true, body: unlimited ?
     `工作区不限次数。单集最多自动修订并复审 ${rounds} 轮。` :
-    `剩余 ${remaining} 次，足够完成初审和最多 ${rounds} 轮修订复审。` };
+    `剩余 ${remaining} 次，含自动纠错，预计可完成初审和最多 ${rounds} 轮修订复审。` };
 }
 
 function Preview({ view, draft, dirty }: { view: WritingQuotaView; draft: WritingQuotaSettings | null; dirty: boolean }) {
@@ -201,7 +199,7 @@ function Preview({ view, draft, dirty }: { view: WritingQuotaView; draft: Writin
         <Icon name={message.ok ? "ok" : "warn"} />
         <div><b>{message.title}</b><div className={s.previewText}>{message.body}</div></div>
       </div>
-      <div className={s.cost}><Icon name="shield" />单集上限 {maximum} 次 · 模型按实际用量计费</div>
+      <div className={s.cost}><Icon name="shield" />任务预算以提交时设置为准 · 按实际调用计费</div>
     </section>
   );
 }
@@ -228,9 +226,9 @@ function QuotaEditor({ initial }: { initial: WritingQuotaView }) {
   const dirty = form.mode !== settings.mode || cap !== settings.maxCallsPerDay ||
     active !== settings.maxActiveRuns || warningPercent !== settings.warningPercent;
   const draft = cap && active ? {mode: form.mode, maxActiveRuns: active, maxCallsPerDay: cap, warningPercent} : null;
-  const impact = !draft ? "请修正参数后再保存。" : !dirty ? "单集调用上限由创作台单独控制。调整工作区额度不会重置用量。" :
+  const impact = !draft ? "请修正参数后再保存。" : !dirty ? "单任务默认不限次数，可在创作台另设上限。调整工作区额度不会重置用量。" :
     `保存后，工作区${unlimited ? "不限次数" : "每 24 小时可调用 " + cap + " 次"}，最多同时运行 ${active} 个任务。` +
-    (unlimited ? "单集上限仍然生效。" : draft.maxCallsPerDay < usage.used ? "已用次数超过新上限，新任务将暂停。" :
+    (unlimited ? "已设置的单任务上限仍然生效。" : draft.maxCallsPerDay < usage.used ? "已用次数超过新上限，新任务将暂停。" :
     `按当前用量还可调用 ${draft.maxCallsPerDay - usage.used} 次。`);
 
   function edit(patch: Partial<typeof form>) {

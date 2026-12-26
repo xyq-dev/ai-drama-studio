@@ -88,6 +88,24 @@ it("opens the actual writing route on the latest verified finding, keeps episode
   expect(client).not.toHaveBeenCalled();
 });
 
+it("allows an unlimited run past call 12 to quote two manual calls and rejects an inconsistent balance", async () => {
+  const run = reviewed();
+  run.callCap = null;
+  run.budget = { ...run.budget, hardCap: null, callBudget: null };
+  run.callsUsed = 13;
+  vi.spyOn(AutoCreationClient.prototype, "get").mockResolvedValue(run);
+  const client = vi.spyOn(AutoCreationClient.prototype, "userRevise").mockResolvedValueOnce({ run, quote })
+    .mockResolvedValueOnce({ run, quote: { ...quote, callsRemainingAfter: null } });
+  await open(run);
+  expect(screen.getByText(/编剧已调用 13 次 · 本任务不限次数/)).toBeTruthy();
+  fireEvent.click(button("采用修改并复审"));
+  await screen.findByText(/未能确认调用次数/);
+  fireEvent.click(button("采用修改并复审"));
+  const estimate = await screen.findByText(/共 2 次调用/);
+  expect(estimate.textContent).toContain("完成后剩余 0 轮修改");
+  expect(client.mock.calls.every(([, , request]) => request.confirm === false)).toBe(true);
+});
+
 it("quotes only linked, selected findings and revokes consent on edit before starting a single confirmed revision", async () => {
   const run = reviewed();
   const running = { ...run, state: "running" as const, packageStatus: "in_progress" as const };
