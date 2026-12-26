@@ -96,7 +96,7 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
   const [selectedFindings, setSelectedFindings] = useState<string[]>([]);
   const [reviseInstruction, setReviseInstruction] = useState("");
   const [reviseQuote, setReviseQuote] = useState<{
-    callsNeeded: number; roundsRemainingAfter: number; callsRemainingAfter: number;
+    callsNeeded: number; roundsRemainingAfter: number; callsRemainingAfter: number | null;
   } | null>(null);
   const [reviseConfirm, setReviseConfirm] = useState(false);
   const reading = useRef(false);
@@ -284,8 +284,8 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
           </nav>
           <ul className={autoStyles.list}>
             <li>模型：{storedTitleWritingProviderLabel(run.providerKey)} · {run.model}（冻结，不会改用其他服务）</li>
-            <li data-testid="auto-call-count">调用：已用 {run.callsUsed} / 预算 {run.callCap} 次（正常 {run.budget.normalCalls}，
-              {run.budget.worstCalls > run.callCap ? "剩余次数不足整轮时不再修改" : `最坏 ${run.budget.worstCalls}`}）；修改轮次 {run.revisionRoundsUsed} / {run.budget.revisionRounds}；{formatAutoCreationBudgetBillingNote(run.budget.billing)}</li>
+            <li data-testid="auto-call-count">调用：已用 {run.callsUsed}{run.callCap === null ? " 次 · 本任务不限次数" : ` / 预算 ${run.callCap} 次`}（正常 {run.budget.normalCalls}，
+              {run.callCap === null ? `预计完整流程 ${run.budget.worstCalls}` : run.budget.worstCalls > run.callCap ? "剩余次数不足整轮时不再修改" : `最坏 ${run.budget.worstCalls}`}）；修改轮次 {run.revisionRoundsUsed} / {run.budget.revisionRounds}；{formatAutoCreationBudgetBillingNote(run.budget.billing)}</li>
             <li>规模：{run.episodeCount} 集 · 每集目标约 {run.episodeSeconds} 秒（写作目标，不是成片实测）</li>
             {run.idea ? <li>你的想法：{run.idea}</li> : <li>你没有提供想法，由 AI 自主策划。</li>}
           </ul>
@@ -432,7 +432,7 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
             {!pendingUserRevise && reviseQuote ? (
               <p className={styles.helper} data-testid="auto-user-revise-quote" role="status">
                 确认后将消耗 {reviseQuote.callsNeeded} 次调用；剩余修改轮次将变为 {reviseQuote.roundsRemainingAfter}；
-                调用余额约余 {reviseQuote.callsRemainingAfter} 次；{formatAutoCreationReviseQuoteBillingNote(run.budget.billing)}。
+                {reviseQuote.callsRemainingAfter === null ? "本任务不限调用次数" : `调用余额约余 ${reviseQuote.callsRemainingAfter} 次`}；{formatAutoCreationReviseQuoteBillingNote(run.budget.billing)}。
               </p>
             ) : null}
             {needsToken ? <input className={styles.input} aria-label="操作者令牌" type="password" value={token} onChange={(event) => setToken(event.target.value)} /> : null}

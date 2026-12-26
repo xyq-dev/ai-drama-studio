@@ -299,6 +299,21 @@ describe("AI 自动创作 start card", () => {
     expect(writes[1]?.body).not.toHaveProperty("storyboardImageProvider");
   });
 
+  it.each([null, 19])("starts a V24 writing task with requested budget %s", async budget => {
+    const calls = server(options({ unlimitedCalls: true, revisionRounds: { max: 3, default: 3 } }),
+      ({ url }) => url === "/api/v1/projects" ? json({ id: P1 }, 201) : json({ run: { runId: RUN, projectId: P1, state: "running" } }, 201));
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    render(<AutoCreationStart />);
+    await screen.findByTestId("auto-provider-target");
+    expect(screen.getByTestId("auto-calls").textContent).toContain("本任务不限次数");
+    expect(screen.getByTestId("auto-calls").textContent).toContain("完整流程预计 15 次");
+    if (budget !== null) fireEvent.change(screen.getByLabelText(/调用预算/), { target: { value: String(budget) } });
+    fireEvent.click(screen.getByRole("button", { name: "开始创作" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(`/projects/${P1}/auto`));
+    expect(calls.filter(call => call.method === "POST")[1]?.body).toMatchObject({ callBudget: budget });
+  });
+
   it("start page keeps call budget honest and does not collapse unpriced amount into 费用未知", async () => {
     server(options());
     render(<AutoCreationStart />);
@@ -1736,6 +1751,18 @@ describe("AI 自动创作 run page", () => {
     expect(posts[1]!.body).toMatchObject({ confirm: true, findingIds: ["R2"], instruction: "并写清可见犹豫" });
     expect(posts[1]!.key).toBeTruthy();
     expect(posts.map(post => post.operatorToken)).toEqual([null, null]);
+  });
+
+  it("distinguishes actual calls from a V24 projection on unlimited runs", async () => {
+    const done = run({
+      state: "completed", callsUsed: 16, callCap: null,
+      budget: { ...run().budget, worstCalls: 15, revisionRounds: 3, callBudget: null, hardCap: null },
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/auto-runs/latest") ? json({ run: done }) : json(options())));
+    render(<AutoCreationRun projectId={P1} />);
+    const count = await screen.findByTestId("auto-call-count");
+    expect(count.textContent).toContain("已用 16 次 · 本任务不限次数");
+    expect(count.textContent).not.toMatch(/剩余次数不足|最坏|预算 15 次/);
   });
 
   it("never describes a theoretical multi-episode estimate as the task's maximum spend", async () => {

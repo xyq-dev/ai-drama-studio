@@ -19,6 +19,10 @@ import {
   AUTO_CREATION_SELECTION_RULES,
   TITLE_WRITING_CANCELED_BEFORE_SEND,
   autoCreationHardCap,
+  autoCreationHasBudget,
+  autoUsesSelfCorrection,
+  AUTO_CREATION_MAX_EXPLICIT_BUDGET,
+  AUTO_CREATION_SOUND_MAX_CHARS,
   autoCreationMaxRevisionRounds,
   autoRunSettledForGood,
   autoCreationJsonSchema,
@@ -166,7 +170,7 @@ export function newAutoRun(options: {
   storyboardSource?: "model" | "upload";
   storyboardImageProvider?: "openai-media" | "dashscope-media";
   revisionRounds: number;
-  callBudget: number;
+  callBudget: number | null;
   providerKey: AutoCreationFrozenInput["providerKey"];
   model: string;
   writingCredential?: "feature";
@@ -183,8 +187,10 @@ export function newAutoRun(options: {
     || options.revisionRounds > autoCreationMaxRevisionRounds(promptVersion)) {
     throw new RangeError("Invalid auto-creation revision rounds");
   }
-  if (!Number.isSafeInteger(options.callBudget) || options.callBudget < autoCreationNormalCalls(options.episodeCount)
-    || options.callBudget > autoCreationHardCap(options.episodeCount, options.revisionRounds, promptVersion)) {
+  const cap = autoCreationHardCap(options.episodeCount, options.revisionRounds, promptVersion);
+  if (options.callBudget === null ? cap !== null : (!Number.isSafeInteger(options.callBudget)
+    || options.callBudget < autoCreationNormalCalls(options.episodeCount)
+    || options.callBudget > (cap ?? AUTO_CREATION_MAX_EXPLICIT_BUDGET))) {
     throw new RangeError("Invalid auto-creation call budget");
   }
   const storyboardSource = options.storyboardSource === "upload" ? "upload" as const : "model" as const;
@@ -256,6 +262,25 @@ export function currentEpisodeVersions(stages: readonly AutoStageRecord[]): Reco
   return result;
 }
 
+// Never feed a rejected answer back into a new request. Only these local validation outcomes
+// have a specific remedy. Unknown transport outcomes must still be reconciled by the user.
+function correctionHint(error: string | null): string | null {
+  const sound = /^invalid_output@scenes\[([0-9])\]\.sound:too_big$/u.exec(error ?? "");
+  if (sound) return `第${Number(sound[1]) + 1}场声音说明超过${AUTO_CREATION_SOUND_MAX_CHARS}字。请保留有意义的音效、先后顺序和对白原意，压缩至60字以内。`;
+  if (error === "invalid_output@edits:timing_drift") return "镜头时长修改使全剧偏离目标。请在同场成对调整秒数，核算总时长，保持目标时长不变。";
+  return null;
+}
+
+function automaticPatch(run: AutoRunRecord, next: AutoStageRecord): boolean {
+  return autoUsesSelfCorrection(run.input.promptVersion) && run.storySave === "pending" && autoStageKind(next.stageKey) === "revise";
+}
+
+function pendingPrompt(run: AutoRunRecord, next: AutoStageRecord, context: AutoCreationContext) {
+  const prompt = buildAutoCreationPrompt(next.stageKey, run.input, context);
+  const hint = automaticPatch(run, next) && next.attemptNo === 1 ? correctionHint(next.errorCode) : null;
+  return hint ? { ...prompt, user: `${prompt.user}\n上次修订未通过校验，原稿未变。${hint}请基于原稿重新提交完整的局部修订补丁，仅返回约定的 JSON。` } : prompt;
+}
+
 /**
  * Whether a stopped run can be continued as it stands. Its next stage is the first one not completed; a resume resets
  * only the stages to redo, so that stage's request is built from the same frozen input and saved stages as it would be
@@ -271,7 +296,7 @@ export function autoResumeBlock(bundle: AutoRunBundle, options: { researchFetch:
   if (next.stageKey === "sources") return run.input.researchFetch && !options.researchFetch ? "research_fetch_unavailable" : null;
   const context = pendingContext(stages, run.input, next);
   if (autoStageKind(next.stageKey) === "research" && (autoResearchModeOf(context.sources) === null || !context.referenceCatalog)) return "research_sources_missing";
-  const prompt = buildAutoCreationPrompt(next.stageKey, run.input, context);
+  const prompt = pendingPrompt(run, next, context);
   return prompt.system.length + prompt.user.length > AUTO_CREATION_PROMPT_MAX_CHARS ? "prompt_too_large" : null;
 }
 
@@ -328,7 +353,7 @@ export function autoRunView(bundle: AutoRunBundle, options: { researchFetch?: bo
     cancelRequested: run.cancelRequestedAt !== null,
     budget: {
       normalCalls: autoCreationNormalCalls(input.episodeCount),
-      worstCalls: autoCreationWorstCalls(input.episodeCount, input.revisionRounds),
+      worstCalls: autoCreationWorstCalls(input.episodeCount, input.revisionRounds, input.promptVersion),
       hardCap: autoCreationHardCap(input.episodeCount, input.revisionRounds, input.promptVersion),
       callBudget: input.callBudget,
       revisionRounds: input.revisionRounds,
@@ -428,7 +453,7 @@ function reviewSelection(run: AutoRunRecord, stages: readonly AutoStageRecord[],
     return { output: { ...review, retainedReviewKey: previous.stageKey }, restore: stored.storyCheckpoint };
   }
   if (run.input.episodeCount === 1 && context.bible && context.outline
-    && run.revisionRoundsUsed < run.input.revisionRounds && run.callsUsed + 2 <= run.callCap) {
+    && run.revisionRoundsUsed < run.input.revisionRounds && autoCreationHasBudget(run.callCap, run.callsUsed, 2)) {
     return { output: { ...review, storyCheckpoint: { bible: context.bible, outline: context.outline } } };
   }
   return { output: review };
@@ -534,7 +559,8 @@ export class AutoCreationEngine {
       return this.deps.store.completeLocalStage(this.workspaceId, runId, this.executorId, "sources", output, canonicalInputHash(output), this.now().toISOString());
     }
     if (isLegacyDeepseekRun(run.input)) return this.finish(runId, "needs_attention", "legacy_provider_run");
-    if (autoUsesThreeRoundReview(run.input.promptVersion) && !await this.deps.store.revisionStorageReady()) {
+    if ((autoUsesThreeRoundReview(run.input.promptVersion) && !await this.deps.store.revisionStorageReady())
+      || (autoUsesSelfCorrection(run.input.promptVersion) && !await this.deps.store.callBudgetStorageReady())) {
       return this.finish(runId, "needs_attention", "revision_storage_unavailable");
     }
     // Never another provider or model: the run's own, frozen ones, or nothing.
@@ -574,7 +600,7 @@ export class AutoCreationEngine {
     if (autoStageKind(next.stageKey) === "research" && (researchMode === null || !context.referenceCatalog)) {
       return this.finish(runId, "needs_attention", "research_sources_missing");
     }
-    const prompt = buildAutoCreationPrompt(next.stageKey, run.input, context);
+    const prompt = pendingPrompt(run, next, context);
     if (prompt.system.length + prompt.user.length > AUTO_CREATION_PROMPT_MAX_CHARS) {
       return this.finish(runId, "needs_attention", "prompt_too_large");
     }
@@ -657,7 +683,11 @@ export class AutoCreationEngine {
       // An escaped key echo inside the answer's JSON could evade the transport's literal redaction.
       const rejectionDiagnostic = diagnostic && !exchange.content.replace(/\\u([0-9a-f]{4})/giu, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))).includes(provider.apiKey)
         ? diagnostic : null;
+      // callsUsed is the snapshot before this attempt. Keep room for the fresh patch and its review.
+      const retryCorrection = automaticPatch(run, next) && call.attemptNo === 1 && correctionHint(errorCode) !== null
+        && autoCreationHasBudget(run.callCap, run.callsUsed, 1 + stages.filter(stage => stage.state !== "completed").length);
       patch = { state: "rejected", errorCode, output: null, outputHash: null, dependsOn: preservedUserBrief,
+        ...(retryCorrection && { retryCorrection }),
         ...(rejectionDiagnostic ? { rejectionDiagnostic } : {}), ...common };
     } else {
       patch = { state: exchange.outcome === "unknown" ? "unknown" : "rejected", errorCode: exchange.errorCode ?? "invalid_output",
@@ -694,7 +724,7 @@ export class AutoCreationEngine {
         errorCode = "unrevisable_issues";
       } else if (targets.length > 0 && roundsLeft) {
         // The whole round must fit the run's own budget before any of it is planned.
-        if (run.callsUsed + targets.length + 1 <= run.callCap) {
+        if (autoCreationHasBudget(run.callCap, run.callsUsed, targets.length + 1)) {
           const keys = [...targets.map((episodeNo) => `revise:${String(round)}:episode:${String(episodeNo)}`), `review:${String(round + 1)}`];
           return this.deps.store.appendRound(this.workspaceId, run.id, this.executorId, keys, round, this.now().toISOString());
         }
@@ -814,6 +844,10 @@ export class InMemoryAutoCreationStore implements AutoCreationStore {
     return this.storageReady();
   }
 
+  async callBudgetStorageReady(): Promise<boolean> {
+    return this.storageReady();
+  }
+
   async providerStorageReady(): Promise<boolean> {
     return this.ready;
   }
@@ -898,10 +932,10 @@ export class InMemoryAutoCreationStore implements AutoCreationStore {
     const run = this.run(call.runId);
     if (!this.owns(run, call.workspaceId, call.executorId, nowIso)) return { kind: "lost" };
     if (run.cancelRequestedAt !== null) return { kind: "canceled" };
-    if (run.callsUsed >= run.callCap) return { kind: "blocked", code: "AUTO_CREATION_RUN_CAP" };
+    if (!autoCreationHasBudget(run.callCap, run.callsUsed)) return { kind: "blocked", code: "AUTO_CREATION_RUN_CAP" };
     if (this.recent(call.workspaceId, limits.sinceIso) >= limits.maxCallsPerDay) return { kind: "blocked", code: "AUTO_CREATION_DAILY_CAP" };
     const stage = this.stage(call.runId, call.stageKey);
-    if (stage.state !== "pending") return { kind: "lost" };
+    if (stage.state !== "pending" || stage.attemptNo + 1 !== call.attemptNo) return { kind: "lost" };
     this.calls.push(structuredClone(call));
     Object.assign(stage, { state: "reserved", attemptNo: call.attemptNo, errorCode: null, updatedAt: nowIso });
     Object.assign(run, { callsUsed: run.callsUsed + 1, leaseUntil, updatedAt: nowIso });
@@ -954,7 +988,8 @@ export class InMemoryAutoCreationStore implements AutoCreationStore {
     const recovery = readAutoStageRecovery(call.stageKey, patch.state, patch.output, patch.recovery);
     delete stage.rejectionDiagnostic;
     delete stage.recovery;
-    Object.assign(stage, { state: patch.state, errorCode: patch.errorCode, output: structuredClone(patch.output),
+    Object.assign(stage, { state: patch.state === "rejected" && patch.retryCorrection ? "pending" : patch.state,
+      errorCode: patch.errorCode, output: structuredClone(patch.output),
       ...(rejectionDiagnostic ? { rejectionDiagnostic } : {}),
       ...(recovery ? { recovery } : {}),
       outputHash: patch.outputHash, dependsOn: patch.dependsOn, updatedAt: nowIso });
@@ -1011,7 +1046,7 @@ export class InMemoryAutoCreationStore implements AutoCreationStore {
     const stages = this.stages.filter((item) => item.runId === runId);
     if (!stages.every((stage) => stage.state === "completed")) return { kind: "not_eligible" };
     if (run.revisionRoundsUsed !== request.round - 1) return { kind: "rounds_exhausted" };
-    if (run.callsUsed + request.stageKeys.length > run.callCap) return { kind: "budget_exhausted" };
+    if (!autoCreationHasBudget(run.callCap, run.callsUsed, request.stageKeys.length)) return { kind: "budget_exhausted" };
     if (!request.providerReady) return { kind: "provider_unconfigured" };
     const uncertain = autoUncertainCallIds(stages, this.calls.filter((item) => item.runId === runId));
     const confirmed = [...request.confirmedCallIds].sort();
@@ -1094,7 +1129,7 @@ export class InMemoryAutoCreationStore implements AutoCreationStore {
     if (request.blocked) return { kind: "blocked" };
     const sends = redo.some((stage) => stage.stageKey !== "sources") || stages.some((stage) => stage.state === "pending" && stage.stageKey !== "sources");
     if (sends && !request.providerReady) return { kind: "provider_unconfigured" };
-    if (sends && run.callsUsed >= run.callCap) return { kind: "budget_exhausted" };
+    if (sends && !autoCreationHasBudget(run.callCap, run.callsUsed)) return { kind: "budget_exhausted" };
     if (sends && request.reserveForSend) {
       const denial = await request.reserveForSend();
       if (denial) return { kind: "quota_denied", denial };

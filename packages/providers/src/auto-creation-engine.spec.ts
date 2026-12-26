@@ -8,6 +8,8 @@ import {
   AUTO_CREATION_PROMPT_V20,
   AUTO_CREATION_PROMPT_V21,
   AUTO_CREATION_PROMPT_V22,
+  AUTO_CREATION_PROMPT_V23,
+  AUTO_CREATION_CHECKS_V24,
   AUTO_CREATION_CHECKS_V23,
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
@@ -80,7 +82,7 @@ async function setup(options: Setup = {}) {
     idea: options.idea ?? "", constraints: autoCreationConstraintsSchema.parse(options.constraints ?? {}), materials: [], referenceUrls: [],
     researchFetch: false, episodeCount, episodeSeconds: 60, revisionRounds: rounds,
     autoStoryboardAfterScripts: options.autoStoryboardAfterScripts,
-    callBudget: options.callBudget ?? autoCreationHardCap(episodeCount, rounds), providerKey: options.providerKey ?? "anthropic", model: options.model ?? "m-1",
+    callBudget: options.callBudget ?? autoCreationHardCap(episodeCount, rounds, options.versions?.promptVersion), providerKey: options.providerKey ?? "anthropic", model: options.model ?? "m-1",
     ...(options.featureCredential ? { writingCredential: "feature" as const } : {}),
     versions: options.versions,
     authorization: { mode: "auto", proof: "site_session", initiatedBy: "server-owner", executor: "auto-creation-engine" }, now: clock(),
@@ -162,11 +164,59 @@ describe("FF API automatic creation", () => {
           changes: issues.map(issue => ({ issueId: issue.id, change: issue.suggestion })) });
       } });
 
+    const overlong = "退回的音效说明不能回显。" + "室外汽车驶过，键响仍可分辨。".repeat(7);
+    const repairRun = (options: Pick<Setup, "versions" | "callBudget" | "maxCallsPerDay"> = {}, repeat = false) => {
+      let attempt = 0;
+      const issues = [timing, cue, reset];
+      return setup({ ...options, providerKey, model, featureCredential: async () => binding, revisionRounds: 3, override(stage) {
+        if (stage === "episode:1") return ffReply(draft);
+        if (!stage.startsWith("review:") && !stage.startsWith("revise:")) return;
+        const round = Number(stage.split(":")[1]);
+        const note = issues[round - 1];
+        if (stage.startsWith("review:")) return ffReply({ ...fixtureAutoReview(round, {}, true), verdict: "pass", issues: note ? [note] : [] });
+        const edit = round === 1 && (++attempt === 1 || repeat) ? { target: "scene.1.sound", text: overlong } : edits[note!.id];
+        return ffReply({ episodeNo: 1, edits: [edit], changes: [{ issueId: note!.id, change: note!.suggestion }] });
+      } });
+    };
+
+    it("V24 retries only the refused patch with a safe field hint, then finishes review on call 13", async () => {
+      const { engine, run, seen, view, store } = await repairRun();
+      await engine.drive(run.id);
+      await engine.drive(run.id);
+      const result = await view();
+      expect(result).toMatchObject({ state: "completed", quality: "passed", callsUsed: 13, callCap: null, revisionRoundsUsed: 3 });
+      expect(seen).toHaveLength(13);
+      expect(seen[7]!.user).toContain("第1场声音说明超过80字");
+      expect(seen[7]!.user).not.toContain(overlong);
+      expect(JSON.stringify(result)).not.toContain(overlong);
+      expect(seen.at(-1)!.stage).toBe("review:4");
+      expect(store.calls.slice(6, 8)).toMatchObject([
+        { state: "rejected", errorCode: "invalid_output@scenes[0].sound:too_big", attemptNo: 1 },
+        { state: "completed", attemptNo: 2 },
+      ]);
+      expect(store.calls[6]!.requestHash).not.toBe(store.calls[7]!.requestHash);
+      expect(new Set(store.calls.map(call => call.id)).size).toBe(13);
+    });
+
+    it.each([
+      { name: "same defect twice", options: {}, total: 8 },
+      { name: "not enough for correction and review", options: { callBudget: 8 }, total: 7 },
+      { name: "workspace quota", options: { maxCallsPerDay: 7 }, total: 7 },
+      { name: "V23", options: { versions: { promptVersion: AUTO_CREATION_PROMPT_V23, checksVersion: AUTO_CREATION_CHECKS_V24 } }, total: 7 },
+    ])("V24 stops on $name and never bills an unreviewed loop", async ({ options, total }) => {
+      const { engine, run, seen, view } = await repairRun(options, true);
+      await engine.drive(run.id);
+      await engine.drive(run.id);
+      expect(await view()).toMatchObject({ state: "partial", callsUsed: total, currentEpisodes: { "episode:1": "episode:1" } });
+      expect(seen).toHaveLength(total);
+      expect(seen.slice(6).every(request => request.stage === "revise:1:episode:1")).toBe(true);
+    });
+
     it("merges three notes in one patch and rechecks the whole episode while preserving the original", async () => {
       const { engine, run, seen, view } = await setupNotes([[timing, cue, reset]]);
       await engine.drive(run.id);
       const result = await view();
-      expect(result).toMatchObject({ state: "completed", quality: "passed", callsUsed: 8, callCap: 12, revisionRoundsUsed: 1 });
+      expect(result).toMatchObject({ state: "completed", quality: "passed", callsUsed: 8, callCap: null, revisionRoundsUsed: 1 });
       expect(seen.slice(5).map(s => s.stage)).toEqual(["review:1", "revise:1:episode:1", "review:2"]);
       expect(seen[6]!.system).toContain("auto_revision_patch");
       for (const note of [timing, cue, reset]) expect(seen[6]!.user).toContain(note.suggestion);
@@ -197,7 +247,7 @@ describe("FF API automatic creation", () => {
       await engine.drive(run.id);
       await engine.drive(run.id);
       const result = await view();
-      expect(result).toMatchObject({ state: "completed", quality: "passed", callsUsed: 12, callCap: 12, revisionRoundsUsed: 3,
+      expect(result).toMatchObject({ state: "completed", quality: "passed", callsUsed: 12, callCap: legacy ? 12 : null, revisionRoundsUsed: 3,
         openIssues: [], currentEpisodes: { "episode:1": "revise:3:episode:1" } });
       expect(seen.slice(-2).map(s => s.stage)).toEqual(["revise:3:episode:1", "review:4"]);
       for (const request of seen.filter(s => s.stage.startsWith("review:"))) {
@@ -264,7 +314,7 @@ describe("FF API automatic creation", () => {
     });
   });
 
-  it("V23 《眉毛接上了》 recomputes pacing and fixes the cited goal while preserving the ending", async () => {
+  it.each([true, false])("《眉毛接上了》 recomputes pacing while preserving the ending (frozen V23: %s)", async frozen => {
     // Offline, abbreviated reproduction of the V22 cut. The transport supplies model answers, never a live request.
     const title = "眉毛接上了";
     const goal = "把自己整个人圈进选区，让母亲看过删人预览，亲口确认再出片。";
@@ -307,6 +357,7 @@ describe("FF API automatic creation", () => {
       retention: "首场第三镜反复描边，压力停滞。", payoff: "指尖回到原处，留住疤。" };
     const revisedNotes = { ...notes, retention: "圈选绕开母亲的手，母亲的表情交代新信息。" };
     const { engine, run, seen, view, store } = await setup({
+      ...(frozen && { versions: { promptVersion: AUTO_CREATION_PROMPT_V23, checksVersion: AUTO_CREATION_CHECKS_V24 } }),
       revisionRounds: 3, providerKey, model, featureCredential: async () => binding, constraints: { genre: "悬疑", subgenre: "心理悬疑" },
       override(stage) {
         if (stage === "bible") return ffReply(bible);
@@ -330,8 +381,8 @@ describe("FF API automatic creation", () => {
     await engine.drive(run.id);
     await engine.drive(run.id);
     const result = await view();
-    expect(result).toMatchObject({ state: "completed", quality: "passed", revisionRoundsUsed: 1, callsUsed: 8, callCap: 12,
-      promptVersion: "ads.auto-creation.prompt.v23", checksVersion: "ads.auto-creation.checks.v24" });
+    expect(result).toMatchObject({ state: "completed", quality: "passed", revisionRoundsUsed: 1, callsUsed: 8, callCap: frozen ? 12 : null,
+      promptVersion: frozen ? AUTO_CREATION_PROMPT_V23 : AUTO_CREATION_PROMPT_VERSION, checksVersion: frozen ? AUTO_CREATION_CHECKS_V24 : AUTO_CREATION_CHECKS_VERSION });
     expect(seen).toHaveLength(8);
     expect(seen[0]!.user).not.toContain("viewerChecks");
     expect(seen[4]!.user).toContain("试读每句对白");
@@ -419,7 +470,7 @@ describe("FF API automatic creation", () => {
     await engine.drive(run.id);
     await engine.drive(run.id);
     const result = await view();
-    expect(result).toMatchObject({ state: "completed", quality: "passed", callsUsed: 10, callCap: 12, revisionRoundsUsed: 2,
+    expect(result).toMatchObject({ state: "completed", quality: "passed", callsUsed: 10, callCap: null, revisionRoundsUsed: 2,
       storySave: "saved", openIssues: [], currentEpisodes: { "episode:1": "revise:2:episode:1" } });
     expect(seen.map(s => s.stage)).toEqual(["research", "directions", "bible", "outline", "episode:1", "review:1",
       "revise:1:episode:1", "review:2", "revise:2:episode:1", "review:3"]);
@@ -1529,7 +1580,7 @@ describe("automatic creation engine", () => {
     await engine.drive(run.id);
     const result = await view();
     expect(result).toMatchObject({ state: "completed", quality: "passed", revisionRoundsUsed: 1, callsUsed: autoCreationNormalCalls(3) + 2 });
-    expect(result.callsUsed).toBeLessThanOrEqual(result.callCap);
+    expect(result.callCap).toBeNull();
     expect(seen.map((item) => item.stage)).toEqual(["research", "directions", "bible", "outline", "episode:1", "episode:2", "episode:3", "review:1",
       "revise:1:episode:1", "review:2"]);
     expect(Object.keys(result.currentEpisodes).sort()).toEqual(["episode:1", "episode:2", "episode:3"]);
@@ -1602,7 +1653,8 @@ describe("automatic creation engine", () => {
     expect(result.errorCode).toBe("revision_rounds_exhausted");
     expect(result.revisionRoundsUsed).toBe(2);
     expect(seen.map((item) => item.stage).slice(-5)).toEqual(["review:1", "revise:1:episode:1", "review:2", "revise:2:episode:1", "review:3"]);
-    expect(result.callsUsed).toBe(autoCreationWorstCalls(1, 2));
+    expect(result.callsUsed).toBe(10);
+    expect(result.callsUsed).toBeLessThan(autoCreationWorstCalls(1, 2));
     expect(result.openIssues.map((item) => item.id)).toEqual(["R1"]);
     expect(result.packageStatus).toBe("ready");
   });
@@ -1790,7 +1842,7 @@ describe("automatic creation engine", () => {
     expect(firstReview.deterministic.map((item) => [item.check, item.target])).toEqual([["mentioned_on_screen", "episode:1"], ["character_count", "episode:1"]]);
     expect(seen.map((item) => item.stage)).toEqual(["research", "directions", "bible", "outline", "episode:1", "review:1", "revise:1:episode:1", "review:2"]);
     expect(result).toMatchObject({ state: "completed", quality: "passed", errorCode: null, revisionRoundsUsed: 1, storySave: "saved" });
-    expect(result.callsUsed).toBeLessThanOrEqual(result.callCap);
+    expect(result.callCap).toBeNull();
   });
 
   it("resumes a second-round revision within the frozen setting after an old review suggested an unlisted scene", async () => {

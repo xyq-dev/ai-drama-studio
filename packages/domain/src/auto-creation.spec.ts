@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_PROMPT_V20,
+  AUTO_CREATION_PROMPT_V23,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   autoCreationConstraintsSchema,
   autoCreationHardCap,
@@ -68,13 +69,13 @@ function limitedOf(answer: string): string {
 
 describe("budget arithmetic", () => {
   it("counts the full plan separately from the v21 ceiling including confirmed resends", () => {
-    expect([autoCreationNormalCalls(1), autoCreationWorstCalls(1, 2), autoCreationHardCap(1, 2)]).toEqual([6, 10, 12]);
-    expect([autoCreationNormalCalls(6), autoCreationWorstCalls(6, 2), autoCreationHardCap(6, 0)]).toEqual([11, 19, 12]);
+    expect([autoCreationNormalCalls(1), autoCreationWorstCalls(1, 2), autoCreationHardCap(1, 2)]).toEqual([6, 12, null]);
+    expect([autoCreationNormalCalls(6), autoCreationWorstCalls(6, 2), autoCreationHardCap(6, 0)]).toEqual([11, 25, null]);
     for (const episodes of [1, 2, 3, 4, 5, 6]) {
       for (const rounds of [0, 1, 2]) {
-        const previous = autoCreationWorstCalls(episodes, rounds) + 2;
+        const previous = autoCreationWorstCalls(episodes, rounds, AUTO_CREATION_PROMPT_V20) + 2;
         expect(autoCreationHardCap(episodes, rounds, AUTO_CREATION_PROMPT_V20)).toBe(previous);
-        expect(autoCreationHardCap(episodes, rounds)).toBe(Math.min(previous, 12));
+        expect(autoCreationHardCap(episodes, rounds, AUTO_CREATION_PROMPT_V23)).toBe(Math.min(previous, 12));
       }
     }
   });

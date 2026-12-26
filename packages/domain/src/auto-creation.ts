@@ -1,9 +1,12 @@
+import { correctRevisionPatch } from "./auto-creation-correction";
 import { viewerNotes, viewerTiming, vagueViewerAdvice } from "./auto-creation-viewer";
 import { continuityFindings } from "./auto-creation-continuity";
 import { continuityFields, mergeAutoRevision, missingShotCapacity, revisionPatchInstructions, revisionPatchTargets, revisionTextFields } from "./auto-creation-patch";
 import { repairAutoEpisodeAssetNeeds } from "./auto-creation-asset-repair";
 import {
   AUTO_CREATION_BIBLE_SCHEMA,
+  AUTO_CREATION_SOUND_MAX_CHARS,
+  autoUsesSelfCorrection,
   AUTO_CREATION_CHECKS_V17,
   autoUsesActionableReview,
   autoUsesGlobalReview,
@@ -473,6 +476,9 @@ function researchForPrompt(research: AutoStoredResearch): unknown {
 
 function episodeLimits(input: AutoCreationFrozenInput): string {
   const range = shotSecondsRange(input.episodeSeconds);
+  if (autoUsesSelfCorrection(input.promptVersion)) {
+    return `每场声音说明 sound 含标点最多 ${AUTO_CREATION_SOUND_MAX_CHARS} 字，建议 60 字内。只写声源、收声和停顿，不要抄录对白。场次最多 ${sceneLimit(input.episodeSeconds)} 场，全部台词最多 ${dialogueCharLimit(input.episodeSeconds)} 字。每镜 1–15 整秒，逐镜核算，合计 ${input.episodeSeconds} 秒。调整镜头时同步分配相邻镜头的时间，保持总时长。相同素材回放须对齐口型与停顿。`;
+  }
   return `场次不超过 ${String(sceneLimit(input.episodeSeconds))} 场；全部台词合计不超过 ${String(dialogueCharLimit(input.episodeSeconds))} 字；镜头秒数合计在 ${String(range.min)}–${String(range.max)} 秒之间。`;
 }
 
@@ -813,6 +819,9 @@ export function buildAutoCreationPrompt(stageKey: string, input: AutoCreationFro
           ? `任务：自动一致性修订（${AUTO_USER_REVISE_PATH_VERSION}），修改第 ${String(episodeNo)} 集（第 ${String(round)} 轮），必要时同步大纲与正文动机。`
           : `任务：定向修改第 ${String(episodeNo)} 集（第 ${String(round)} 轮修改），冻结设定优先于本轮和历史审阅建议。`,
         ...revisionPatchInstructions(episodeNo, Boolean(brief), excessScenes, extraShots, globalReview),
+        ...(autoUsesSelfCorrection(input.promptVersion) ? [
+          `scene.N.sound 最多 ${AUTO_CREATION_SOUND_MAX_CHARS} 字。台词内容只写在对白里。scene.N.timeOfDay 和镜头 framing 各限 20 字，交接事实每项限 150 字，标题限 30 字。复查 changes 与实际补丁一致。`,
+        ] : []),
         ...(allowGoal ? ["本轮有已核实的主线目标引文。可用 bible.goal 澄清 story.goal（最多150字），只纠正达成条件，不改变主角意图或结局。"] : []),
         ...(traceEvidence ? [
           "逐条核实引文的上下文和相同事实的其他表述。按人物、对白、道具文字、动作起止、镜头与交接事实逐项对齐，只改真正矛盾的字段。勿机械替换重复台词或有意的伏笔。",
@@ -1636,10 +1645,12 @@ function withinReviewBudget(stageKey: string, checked: AutoValidation, input: Au
 
 function validateRevisionPatch(stageKey: string, value: unknown, input: AutoCreationFrozenInput,
   context: AutoCreationContext, recoverAssets: boolean): AutoValidation {
-  const patch = autoRevisionPatchSchema.safeParse(value);
-  if (!patch.success) return zodFailure(patch.error);
   const episodeNo = autoStageEpisodeNo(stageKey)!;
   const episode = context.episodes.get(episodeNo)?.episode;
+  const selfCorrect = autoUsesSelfCorrection(input.promptVersion) && checksRevision(input.checksVersion) >= 25;
+  const correction = selfCorrect && recoverAssets && episode ? correctRevisionPatch(value, episode, input.episodeSeconds) : null;
+  const patch = autoRevisionPatchSchema.safeParse(correction ? correction.value : value);
+  if (!patch.success) return zodFailure(patch.error);
   const review = context.reviews.find(item => autoStageRound(item.stageKey) === autoStageRound(stageKey))?.review;
   if (!episode || !review || !context.bible || !context.outline) return { ok: false, code: "dangling_reference" };
   if (patch.data.episodeNo !== episodeNo) return { ok: false, code: "episode_mismatch" };
@@ -1657,6 +1668,12 @@ function validateRevisionPatch(stageKey: string, value: unknown, input: AutoCrea
   const repaired = recoverAssets ? repairAutoEpisodeAssetNeeds(proposed) : { value: proposed, repairs: [] };
   const parsed = autoRevisionSchema(input.episodeCount).safeParse(repaired.value);
   if (!parsed.success) return zodFailure(parsed.error);
+  if (selfCorrect && patch.data.edits.some(e => e.target.endsWith(".seconds"))) {
+    const duration = (item: AutoEpisode) => item.scenes.flatMap(scene => scene.shots).reduce((n, shot) => n + shot.seconds, 0);
+    const before = Math.abs(duration(episode) - input.episodeSeconds);
+    const after = Math.abs(duration(parsed.data) - input.episodeSeconds);
+    if (after > before) return { ok: false, code: "invalid_output", field: "edits", category: "timing_drift" };
+  }
   // A purely local edit must not rewrite companion stages or invalidate their dependency hashes.
   const storyChanged = merged.story && (canonicalInputHash(merged.story.bible) !== canonicalInputHash(context.bible)
     || canonicalInputHash(merged.story.outline) !== canonicalInputHash(context.outline));
@@ -1678,6 +1695,11 @@ function validateRevisionPatch(stageKey: string, value: unknown, input: AutoCrea
   const allowed = brief ? userReviseAllowedIssueIds(review, brief, episodeNo) : undefined;
   const checked = withinReviewBudget(stageKey, checkRevision(stageKey, parsed.data, after, allowed), input, after);
   if (!checked.ok) return checked;
+  if (correction && (correction.soundEdits || correction.timingEdits)) {
+    return { ...checked, ...(synced && { userReviseApply: synced }), recovery: {
+      kind: "revision_adjusted", soundEdits: correction.soundEdits, timingEdits: correction.timingEdits,
+    } };
+  }
   return { ...checked, ...(synced && { userReviseApply: synced }), ...(repaired.repairs.length && {
     recovery: { kind: "asset_needs_compacted" as const, sceneNos: repaired.repairs.map(item => item.sceneNo) },
   }) };
@@ -2057,7 +2079,7 @@ export interface AutoPackageMeta {
   quality: string;
   state: string;
   callsUsed: number;
-  callCap: number;
+  callCap: number | null;
   revisionRoundsUsed: number;
   storySave: string;
   generatedAt: string;
@@ -2142,7 +2164,7 @@ export function autoPackageMarkdown(meta: AutoPackageMeta, stages: readonly Auto
     `- 剧本包：${autoPackageComplete(stages) ? "已完成" : "未完成"}；机器质量检查：${meta.quality === "passed" ? "通过（内部参考）" : meta.quality === "needs_work" ? "待完善" : "未完成"}`,
     "- 视频成片：未开始（本功能只交付剧本与生产准备包，不生成图片、语音或视频）",
     `- 人工审核：${scriptsPlacedAfterApproval(stages) ? "故事已由人工审核通过，分集剧本已写入作品草稿" : "本剧本包没有人工审核通过的记录"}；对外发布：需要人工审核后另行决定`,
-    `- 模型：${meta.input.providerKey} · ${meta.input.model}；调用 ${String(meta.callsUsed)} / ${String(meta.callCap)} 次；修改轮次 ${String(meta.revisionRoundsUsed)}；费用：未知（以服务商账单为准）`,
+    `- 模型：${meta.input.providerKey} · ${meta.input.model}；调用 ${meta.callCap === null ? `${String(meta.callsUsed)} 次（单任务不限次数）` : `${String(meta.callsUsed)} / ${String(meta.callCap)} 次`}；修改轮次 ${String(meta.revisionRoundsUsed)}；费用：未知（以服务商账单为准）`,
     `- 版本：${meta.input.promptVersion}、${meta.input.selectionRules}、${meta.input.checksVersion}`, "");
   const recoveries = packageRecoveries(stages);
   if (recoveries.length) {

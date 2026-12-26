@@ -1,8 +1,9 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
-import { AUTO_CREATION_MAX_REVISION_ROUNDS, autoCreationHardCap, autoCreationNormalCalls, autoCreationWorstCalls, filmPolicySchema, filmProductionStartSchema, filmSettingsSchema, type FilmProductionOptions, type FilmProductionStart } from "@ai-drama/contracts";
+import { AUTO_CREATION_MAX_EXPLICIT_BUDGET, AUTO_CREATION_MAX_REVISION_ROUNDS, autoCreationNormalCalls, filmPolicySchema, filmProductionStartSchema, filmSettingsSchema, type FilmProductionOptions, type FilmProductionStart } from "@ai-drama/contracts";
 import { writingDraftPolicySchema, writingSuffix, type FilmStartDraft } from "../lib/film-creation";
+import { writingFullCalls, writingTaskCap } from "../lib/writing-quota";
 import { moreGenres, nextGenreIdea, quickGenres, storyEndings, storyPaces, subgenresFor } from "../lib/film-genres";
 import { FilmAutoShell, FILM_STEPS, FilmIcon } from "./film-auto-shell";
 import styles from "./film-auto.module.css";
@@ -32,12 +33,12 @@ export function FilmBudgetFields({ value, onChange, disabled }: { value: Draft; 
   </div>;
 }
 
-type Writer = { name: string; maxRounds: number; blocked: boolean };
+type Writer = { name: string; maxRounds: number; blocked: boolean; unlimitedCalls: boolean };
 
 export function FilmAutoStart({ input, config, options, writer, feedback, busy, pending, draftSaved, onChange, onStart }: {
   input: FilmStartDraft; config?: Config; options: FilmProductionOptions | null; writer?: Writer;
   feedback: ReactNode; busy: boolean; pending: boolean; draftSaved: boolean;
-  onChange: (input: FilmStartDraft) => void; onStart: (input: FilmProductionStart) => Promise<void>;
+  onChange: (input: FilmStartDraft) => void; onStart: (input: FilmStartDraft) => Promise<void>;
 }) {
   const [localError, setLocalError] = useState("");
   const [importing, setImporting] = useState(false);
@@ -51,9 +52,14 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
   const availableRounds = Math.min(AUTO_CREATION_MAX_REVISION_ROUNDS, writer?.maxRounds ?? 0);
   const rounds = Math.min(input.policy.maxRevisionRounds, availableRounds);
   const minCalls = autoCreationNormalCalls(episodes);
-  const maxCalls = autoCreationHardCap(episodes, rounds);
+  const fullRevisionCalls = writingFullCalls(episodes, rounds, writer?.unlimitedCalls);
+  const maxCalls = writingTaskCap(episodes, rounds, writer?.unlimitedCalls);
+  const unlimited = !!writer && maxCalls === null && input.writingBudget === null;
+  const limit = maxCalls ?? AUTO_CREATION_MAX_EXPLICIT_BUDGET;
+  // Use the previous numeric setting on older drafts, never the video default for a new writer.
+  const savedCalls = input.writingBudget ?? (unlimited ? fullRevisionCalls : input.policy.maxCalls);
   const [budget, setBudget] = useState<Draft>(() => writer
-    ? { amount: "", calls: String(Math.min(input.policy.maxCalls, maxCalls)) }
+    ? { amount: "", calls: String(Math.min(savedCalls, limit)) }
     : input.policy.maximumAmount !== undefined
       ? { amount: input.policy.currency === "CNY" ? input.policy.maximumAmount : "", calls: String(input.policy.maxCalls) }
       : { amount: config?.maximumAmount ?? "", calls: String(config?.maxCalls ?? "") });
@@ -68,14 +74,15 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
   const pause = config?.pauseBefore;
   const locked = busy || pending || importing;
   const max = script ? 120000 : writer ? 300 - writingSuffix(input.settings.style || "写实电影").length : 5000;
-  const fullRevisionCalls = autoCreationWorstCalls(episodes, rounds);
-  const validCalls = /^\d+$/.test(budget.calls) && Number(budget.calls) >= minCalls && Number(budget.calls) <= maxCalls;
+  const validCalls = /^\d+$/.test(budget.calls) && Number(budget.calls) >= minCalls && Number(budget.calls) <= limit;
   const writing = !!writer && !script;
   const submitLabel = busy ? "正在确认…" : writing ? episodes > 1 ? `生成 ${episodes} 集剧本` : "生成第 1 集剧本" : "AI 自动生成";
-  const budgetSaved = writer ? validCalls : !config || (Number(budget.amount) > 0
+  const budgetSaved = writer ? unlimited || validCalls : !config || (Number(budget.amount) > 0
     && filmPolicySchema.shape.maximumAmount.safeParse(budget.amount).success && /^\d+$/.test(budget.calls)
     && filmPolicySchema.shape.maxCalls.safeParse(Number(budget.calls)).success);
-  const consent = writing && !capped ? `同意仅按次数控制 · 最多 ${budget.calls || "—"} 次 · 费用未知，无金额上限` : "";
+  const budgetLabel = unlimited ? "本任务不限次数" : `调用上限 ${budget.calls || "—"} 次`;
+  const consent = writing && !capped ? unlimited ? "本任务不限次数 · 按实际调用计费，无金额上限"
+    : `同意仅按次数控制 · 最多 ${budget.calls || "—"} 次 · 费用未知，无金额上限` : "";
   const update = (patch: Partial<FilmStartDraft>) => {
     setLocalError("");
     onChange({ ...input, ...patch });
@@ -86,9 +93,12 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
     // A draft records limits only. Authorization still requires the submit button.
     const policy = { ...input.policy, allowUnpricedCalls: false };
     const calls = Number(next.calls);
-    if (/^\d+$/.test(next.calls) && filmPolicySchema.shape.maxCalls.safeParse(calls).success
-      && (!writer || (calls >= minCalls && calls <= maxCalls))) policy.maxCalls = calls;
-    if (!writer && config && Number(next.amount) > 0 && filmPolicySchema.shape.maximumAmount.safeParse(next.amount).success) {
+    if (writer) {
+      if (/^\d+$/.test(next.calls) && calls >= minCalls && calls <= limit) update({ policy, writingBudget: calls });
+      return;
+    }
+    if (/^\d+$/.test(next.calls) && filmPolicySchema.shape.maxCalls.safeParse(calls).success) policy.maxCalls = calls;
+    if (config && Number(next.amount) > 0 && filmPolicySchema.shape.maximumAmount.safeParse(next.amount).success) {
       policy.maximumAmount = next.amount;
       policy.currency = config.currency;
     }
@@ -96,12 +106,14 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
   }
   function toggleRevision() {
     const next = rounds ? 0 : availableRounds;
-    const ceiling = autoCreationHardCap(episodes, next);
+    const ceiling = writingTaskCap(episodes, next, writer?.unlimitedCalls);
     const policy = { ...input.policy, maxRevisionRounds: next };
+    if (unlimited) return update({ policy });
     // Keep an explicit lower cap, including an edit that becomes valid on switching back on.
-    if (validCalls) setBudget({ ...budget, calls: String(Math.min(policy.maxCalls, ceiling)) });
-    else if (/^\d+$/.test(budget.calls) && Number(budget.calls) >= minCalls && Number(budget.calls) <= ceiling)
-      policy.maxCalls = Number(budget.calls);
+    const calls = Number(budget.calls);
+    if (validCalls && ceiling !== null) setBudget({ ...budget, calls: String(Math.min(savedCalls, ceiling)) });
+    else if (/^\d+$/.test(budget.calls) && calls >= minCalls && calls <= (ceiling ?? AUTO_CREATION_MAX_EXPLICIT_BUDGET))
+      return update({ policy, writingBudget: calls });
     update({ policy });
   }
   function inspire() {
@@ -134,9 +146,11 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
     if (script && (!text.trim() || !rights)) { setLocalError("请提供完整剧本，并确认拥有使用权。"); return; }
     if (writer) {
       const calls = Number(budget.calls);
-      if (!validCalls) {
+      if (!unlimited && !validCalls) {
         setEditing(true);
-        setLocalError(`请将编剧调用次数设为 ${minCalls}–${maxCalls} 之间的整数。`); return;
+        setLocalError(maxCalls === null ? `编剧调用次数无效，请输入不小于 ${minCalls} 的整数。`
+          : `请将编剧调用次数设为 ${minCalls}–${maxCalls} 之间的整数。`);
+        return;
       }
       // Only the explicit, visibly priced-by-count button can authorize this request.
       // Do not inherit media, source, script or payment fields from local drafts.
@@ -144,7 +158,8 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
         entry: "idea", idea: text.trim(), sourceArtifacts: [], scope: { episodeNos: [], sceneIds: [], shotIds: [] },
         settings: filmSettingsSchema.parse({ episodeCount: episodes, episodeSeconds: input.settings.episodeSeconds,
           aspectRatio: "9:16", style: input.settings.style || "写实电影" }),
-        policy: writingDraftPolicySchema.parse({ maxCalls: calls, maxRevisionRounds: rounds, allowUnpricedCalls: true, autoPostprocess: false }),
+        writingBudget: unlimited ? null : calls,
+        policy: writingDraftPolicySchema.parse({ maxCalls: input.policy.maxCalls, maxRevisionRounds: rounds, allowUnpricedCalls: true, autoPostprocess: false }),
       });
       return;
     }
@@ -226,12 +241,13 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
       </div>
       {writing && <section className={styles.review} aria-label="剧情检查">
         <FilmIcon name="shield" size={24} />
-        <div><h2>剧情检查与自动修订</h2>
+        <div><h2>{writer.unlimitedCalls ? "智能纠错与复审" : "剧情检查与自动修订"}</h2>
           <p id="revision-summary">{rounds > 0
             ? <>核对剧本与<span>文字分镜</span>，按需修订并复审，最多 {rounds} 轮。</>
             : <>{availableRounds ? "仅做首次检查，不自动修订或复审。" : "当前服务仅支持首次检查。"}仍生成<span>文字分镜</span>。</>}</p>
-          {rounds > 0 && validCalls && Number(budget.calls) < fullRevisionCalls && <p className={styles.limited} role="status">
-            {fullRevisionCalls > maxCalls
+          {writer.unlimitedCalls && rounds > 0 && <p>声音说明过长或时长失衡时，每集每轮可再纠错 1 次。</p>}
+          {rounds > 0 && !unlimited && validCalls && Number(budget.calls) < fullRevisionCalls && <p className={styles.limited} role="status">
+            {maxCalls !== null && fullRevisionCalls > maxCalls
               ? "多集修订按剩余次数安排，预算不足一轮修改和复审时停止。"
               : <>当前上限可能不足以完成 {rounds} 轮修订与复审。完整流程预计需 {fullRevisionCalls} 次，可在调用设置中调整。</>}</p>}
         </div>
@@ -249,13 +265,24 @@ export function FilmAutoStart({ input, config, options, writer, feedback, busy, 
         <span>{writer ? writer.name : config
           ? `最多 ¥${budget.amount || "—"} · ${budget.calls || "—"} 次，超额前暂停` : "暂未确认可用服务"}</span>
         {(writer || config) && <button type="button" disabled={locked} aria-expanded={editing} onClick={() => setEditing(!editing)}
-          aria-label={writer && !editing ? `调用设置 · 调用上限 ${budget.calls || "—"} 次` : undefined}>
-          {editing ? "收起设置" : writer ? `调用上限 ${budget.calls || "—"} 次` : "预算设置"} 〉</button>}
+          aria-label={writer && !editing ? `调用设置 · ${budgetLabel}` : undefined}>
+          {editing ? "收起设置" : writer ? budgetLabel : "预算设置"} 〉</button>}
       </div>
-      {editing && writer && <div className={styles.budgetFields}><label>最多调用（次）
-        <input disabled={locked} inputMode="numeric" maxLength={4} value={budget.calls}
-          onChange={e => changeBudget({ ...budget, calls: e.target.value.trim() })} /></label>
-        <span>本次仅生成文字稿。可设 {minCalls}–{maxCalls} 次，不会超出上限。{rounds > 0 && `最多修订并复审 ${rounds} 轮。`}</span></div>}
+      {editing && writer && <div className={styles.budgetFields}>
+        {writer.unlimitedCalls && <label>任务调用次数
+          <select aria-label="任务调用次数" disabled={locked} value={unlimited ? "unlimited" : "fixed"}
+            onChange={event => {
+              const count = validCalls ? Number(budget.calls) : fullRevisionCalls;
+              setBudget({ ...budget, calls: String(count) });
+              update({ writingBudget: event.target.value === "unlimited" ? null : count });
+            }}>
+            <option value="unlimited">不限次数</option><option value="fixed">自定义上限</option>
+          </select></label>}
+        {!unlimited && <label>最多调用（次）
+          <input disabled={locked} inputMode="numeric" value={budget.calls}
+            onChange={e => changeBudget({ ...budget, calls: e.target.value.trim() })} /></label>}
+        {maxCalls === null ? unlimited && <span>初审需 {minCalls} 次。{rounds > 0 && `含修订与纠错约 ${fullRevisionCalls} 次。`}</span>
+          : <span>本次仅生成文字稿。可设 {minCalls}–{maxCalls} 次，不会超出上限。{rounds > 0 && `最多修订并复审 ${rounds} 轮。`}</span>}</div>}
       {editing && !writer && <FilmBudgetFields value={budget} disabled={locked} onChange={changeBudget} />}
       {feedback}
       {localError && <p className={styles.error} role="alert">{localError}</p>}

@@ -2,6 +2,7 @@ import type { PoolClient, QueryResult, QueryResultRow } from "pg";
 import {
   TITLE_WRITING_CANCELED_BEFORE_SEND,
   writingMembershipOutcome,
+  autoCreationHasBudget,
   autoRunSettledForGood,
   autoStageKind,
   currentUncertainCallIds,
@@ -29,7 +30,7 @@ import {
 } from "@ai-drama/contracts";
 import type { DatabasePool } from "./job-service";
 import { projectEpisodePlanIn } from "./episode-plan";
-import { AUTO_CREATION_MIGRATION, BAILIAN_WRITING_MIGRATION, AUTO_CREATION_FF_API_MIGRATION, AUTO_CREATION_V22_MIGRATION } from "./migrations";
+import { AUTO_CREATION_MIGRATION, BAILIAN_WRITING_MIGRATION, AUTO_CREATION_FF_API_MIGRATION, AUTO_CREATION_V22_MIGRATION, AUTO_CREATION_V24_MIGRATION } from "./migrations";
 import type { TextChainService } from "./text-chain";
 import { settleCreatorQuotaHold } from "./creator-quota-settle";
 import { writingQuotaFor } from "./writing-quota";
@@ -90,7 +91,7 @@ function toRun(row: Row): AutoRunRecord {
     cancelRequestedAt: isoOrNull(row.cancel_requested_at),
     executorId: (row.executor_id as string | null) ?? null,
     leaseUntil: isoOrNull(row.lease_until),
-    callCap: Number(row.call_cap),
+    callCap: row.call_cap === null ? null : Number(row.call_cap),
     callsUsed: Number(row.calls_used),
     revisionRoundsUsed: Number(row.revision_rounds_used),
     quality: row.quality as AutoCreationQuality,
@@ -111,9 +112,9 @@ function toStage(row: Row): AutoStageRecord {
   // Rejected research uses this JSON column for a separate diagnostic envelope, never an output dependency.
   const rejectionDiagnostic = isAutoResearchRankingRejection(stageKey, state, errorCode)
     ? readAutoResearchRejectionDiagnostic(metadata?.[RESEARCH_REJECTION_DIAGNOSTIC_KEY]) : null;
-  // Completed stages keep upstream hashes; pending user-revise stages keep the brief under __adsUserRevise.
+  // Pending corrections and user revisions must retain dependencies, including any __adsUserRevise brief.
   const dependsOn = rejectionDiagnostic ? null
-    : state === "completed" ? withoutRecovery(metadata)
+    : state === "completed" || (state === "pending" && errorCode !== null) ? withoutRecovery(metadata)
       : metadata && typeof metadata.__adsUserRevise === "string" ? withoutRecovery(metadata)
         : null;
   return {
@@ -208,6 +209,37 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
       ]);
       return rows.length === checks.size && new Set(rows.map(row => row.conname)).size === checks.size
         && rows.every(row => row.convalidated === true && checks.get(String(row.conname)) === row.predicate);
+    } catch {
+      return false;
+    }
+  }
+
+  /** A V24 run needs a nullable cap and both validated checks, even if this run selected a finite cap. */
+  async callBudgetStorageReady(): Promise<boolean> {
+    if (!await this.storageReady()) return false;
+    try {
+      const { rows } = await this.query(
+        `SELECT c.conname, c.convalidated, pg_get_expr(c.conbin, c.conrelid) AS predicate
+           FROM pg_constraint c
+          WHERE c.conrelid = to_regclass('auto_creation_run') AND c.contype = 'c'
+            AND EXISTS (SELECT 1 FROM schema_migration WHERE name = $1)
+            AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+                          AND a.attname IN ('call_cap', 'calls_used'))
+            AND (SELECT count(*) FROM pg_attribute a WHERE a.attrelid = c.conrelid AND NOT a.attisdropped
+                   AND ((a.attname = 'call_cap' AND NOT a.attnotnull AND a.atttypid = 'integer'::regtype)
+                     OR (a.attname = 'calls_used' AND a.attnotnull AND a.atttypid = 'integer'::regtype)
+                     OR (a.attname = 'input_json' AND a.attnotnull AND a.atttypid = 'jsonb'::regtype))) = 3`,
+        [AUTO_CREATION_V24_MIGRATION],
+      );
+      const checks = new Map([
+        ["auto_creation_run_call_cap_check",
+          "CASE WHEN ((input_json ->> 'promptVersion'::text) = 'ads.auto-creation.prompt.v24'::text) "
+          + "THEN (((call_cap IS NULL) OR (call_cap > 0)) AND (input_json @> jsonb_build_object('callBudget', call_cap))) "
+          + "ELSE ((call_cap IS NOT NULL) AND ((call_cap >= 1) AND (call_cap <= 60))) END"],
+        ["auto_creation_run_calls_used_check", "((calls_used >= 0) AND ((call_cap IS NULL) OR (calls_used <= call_cap)))"],
+      ]);
+      return rows.length === checks.size && new Set(rows.map(row => row.conname)).size === checks.size
+        && rows.every(row => row.convalidated === true && checks.get(String(row.conname)) === String(row.predicate).replace(/\s+/gu, " ").trim());
     } catch {
       return false;
     }
@@ -383,12 +415,13 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
       const run = await this.ownedRun(client, call.workspaceId, call.runId, call.executorId, nowIso);
       if (!run) return { kind: "lost" };
       if (run.cancelRequestedAt !== null) return { kind: "canceled" };
-      if (run.callsUsed >= run.callCap) return { kind: "blocked", code: "AUTO_CREATION_RUN_CAP" };
+      if (!autoCreationHasBudget(run.callCap, run.callsUsed)) return { kind: "blocked", code: "AUTO_CREATION_RUN_CAP" };
       const quota = await writingQuotaFor(this.pool, client, call.workspaceId);
       if (await quota.remaining(limits) === 0) return { kind: "blocked", code: "AUTO_CREATION_DAILY_CAP" };
       const stage = await client.query(
         `UPDATE auto_creation_stage SET state = 'reserved', attempt_no = $3, error_code = NULL, updated_at = $4
-          WHERE run_id = $1 AND stage_key = $2 AND state = 'pending'`, [call.runId, call.stageKey, call.attemptNo, nowIso]);
+          WHERE run_id = $1 AND stage_key = $2 AND state = 'pending' AND attempt_no = $3::integer - 1`,
+        [call.runId, call.stageKey, call.attemptNo, nowIso]);
       if (stage.rowCount !== 1) return { kind: "lost" };
       await client.query(
         `INSERT INTO auto_creation_call (id, run_id, workspace_id, stage_key, attempt_no, provider_key, model, request_hash, state, executor_id,
@@ -462,17 +495,21 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
           if (companionUpdated.rowCount !== 1) throw new Error("auto-creation companion stage update failed");
         }
       }
-      const rejectionDiagnostic = isAutoResearchRankingRejection(String(found.stage_key), patch.state, patch.errorCode)
+      // Keep the rejected attempt in the ledger. A correction reserves a fresh attempt through the
+      // normal quota path. Persist the stage transition in this transaction to survive a restart.
+      const stageState = patch.state === "rejected" && patch.retryCorrection ? "pending" : patch.state;
+      const rejectionDiagnostic = isAutoResearchRankingRejection(String(found.stage_key), stageState, patch.errorCode)
         ? readAutoResearchRejectionDiagnostic(patch.rejectionDiagnostic) : null;
-      const recovery = readAutoStageRecovery(String(found.stage_key), patch.state, patch.output, patch.recovery);
+      const recovery = readAutoStageRecovery(String(found.stage_key), stageState, patch.output, patch.recovery);
       const hashes = withoutRecovery(patch.dependsOn);
       const stageMetadata = rejectionDiagnostic ? { [RESEARCH_REJECTION_DIAGNOSTIC_KEY]: rejectionDiagnostic }
         : recovery ? { ...hashes, [STAGE_RECOVERY_KEY]: recovery } : hashes;
-      await client.query(
+      const stageUpdated = await client.query(
         `UPDATE auto_creation_stage SET state = $3, error_code = $4, output_json = $5::jsonb, output_hash = $6, depends_on_json = $7::jsonb, updated_at = $8
           WHERE run_id = $1 AND stage_key = $2`,
-        [found.run_id, found.stage_key, patch.state, patch.errorCode, patch.output === null ? null : JSON.stringify(patch.output), patch.outputHash,
+        [found.run_id, found.stage_key, stageState, patch.errorCode, patch.output === null ? null : JSON.stringify(patch.output), patch.outputHash,
           stageMetadata === null ? null : JSON.stringify(stageMetadata), nowIso]);
+      if (stageUpdated.rowCount !== 1) throw new Error("auto-creation stage finish failed");
       await client.query("UPDATE auto_creation_run SET updated_at = $2 WHERE id = $1", [found.run_id, nowIso]);
       return true;
     });
@@ -566,7 +603,7 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
       const stages = (await client.query<Row>(`SELECT ${STAGE_COLUMNS} FROM auto_creation_stage WHERE run_id = $1`, [runId])).rows.map(toStage);
       if (!stages.every((stage) => stage.state === "completed")) return { kind: "not_eligible" };
       if (run.revisionRoundsUsed !== request.round - 1) return { kind: "rounds_exhausted" };
-      if (run.callsUsed + request.stageKeys.length > run.callCap) return { kind: "budget_exhausted" };
+      if (!autoCreationHasBudget(run.callCap, run.callsUsed, request.stageKeys.length)) return { kind: "budget_exhausted" };
       if (!request.providerReady) return { kind: "provider_unconfigured" };
       const calls = (await client.query<Row>("SELECT id, stage_key, attempt_no, state FROM auto_creation_call WHERE run_id = $1", [runId])).rows
         .map((item) => ({ callId: String(item.id), stepKey: String(item.stage_key) as TitleWritingStepKey, attemptNo: Number(item.attempt_no), state: item.state as AutoCallRecord["state"] }));
@@ -697,7 +734,7 @@ export class PostgresAutoCreationStore implements AutoCreationStore {
       const sends = redo.some((stage) => stage.stageKey !== "sources") || stages.some((stage) => stage.state === "pending" && stage.stageKey !== "sources");
       if (sends && !request.providerReady) return { kind: "provider_unconfigured" };
       // The run's frozen call budget is spent: resetting a stage could only stop again before the send.
-      if (sends && run.callsUsed >= run.callCap) return { kind: "budget_exhausted" };
+      if (sends && !autoCreationHasBudget(run.callCap, run.callsUsed)) return { kind: "budget_exhausted" };
       if (sends && request.reserveForSend) {
         const denial = await request.reserveForSend(client);
         if (denial) return { kind: "quota_denied", denial };

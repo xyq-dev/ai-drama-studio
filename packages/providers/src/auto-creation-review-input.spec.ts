@@ -170,13 +170,13 @@ function longestReview(context: AutoCreationContext, frozen: AutoCreationFrozenI
 
 describe("review input of a six-episode run with many repeated check results", () => {
   it("the current version refuses an oversized internal budget and cannot begin a two-call edit with one call left", async () => {
-    await expect(setup({ episodeCount: 6, callBudget: 13 })).rejects.toThrow(RangeError);
-    const { run, engine, seen, view } = await setup({ episodeCount: 6, plan: { crowdedCast: true } });
+    await expect(setup({ episodeCount: 6, callBudget: 2_147_483_648 })).rejects.toThrow(RangeError);
+    const { run, engine, seen, view } = await setup({ episodeCount: 6, callBudget: 12, plan: { crowdedCast: true } });
     await engine.drive(run.id);
     expect(seen).toHaveLength(11);
     expect(seen.at(-1)?.stage).toBe("review:1");
     expect(await view()).toMatchObject({ state: "completed", quality: "needs_work", errorCode: "revision_budget_exhausted",
-      revisionRoundsUsed: 0, callsUsed: 11, callCap: 12, budget: { callBudget: 12, hardCap: 12 } });
+      revisionRoundsUsed: 0, callsUsed: 11, callCap: 12, budget: { callBudget: 12, hardCap: null } });
   });
 
   it("a frozen v20 run with hundreds of check results can still complete both budgeted rounds", async () => {

@@ -88,7 +88,12 @@ const auto = new AutoCreationService({
   workspaceId: env.APP_WORKSPACE_ID, engine: { workspaceId: env.APP_WORKSPACE_ID },
   enabled: true, siteOperator: true, maxCallsPerDay: 12, maxActiveRuns: 1, research: { fetchEnabled: false },
   projects: { episodePlanReady: async () => true },
-  store: { storageReady: async () => true, revisionStorageReady: async () => true, providerStorageReady: async key => key === "ff-api" },
+  store: {
+    storageReady: async () => true,
+    revisionStorageReady: async () => true,
+    callBudgetStorageReady: async () => true,
+    providerStorageReady: async key => key === "ff-api",
+  },
   providers: managedProviderConfigs(backend.runtimeSettings()),
   ...binding.service, ...binding.engine,
 });

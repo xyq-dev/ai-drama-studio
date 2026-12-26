@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AUTO_CREATION_BIBLE_SCHEMA, AUTO_CREATION_CHECKS_VERSION, AUTO_CREATION_EPISODE_SCHEMA, AUTO_CREATION_OUTLINE_SCHEMA,
-  AUTO_CREATION_PROMPT_V19, AUTO_CREATION_PROMPT_V20, AUTO_CREATION_PROMPT_V22, AUTO_CREATION_PROMPT_VERSION,
+  AUTO_CREATION_PROMPT_V19, AUTO_CREATION_PROMPT_V20, AUTO_CREATION_PROMPT_V22, AUTO_CREATION_PROMPT_V23, AUTO_CREATION_PROMPT_VERSION, AUTO_CREATION_CHECKS_V24,
   AUTO_CREATION_REVIEW_SCHEMA, AUTO_REVIEW_DIMENSIONS, autoCreationConstraintsSchema,
   type AutoCreationFrozenInput, type AutoEpisode, type AutoReview, type AutoReviewOutput, type AutoRevisionPatch,
 } from "@ai-drama/contracts";
@@ -57,6 +57,29 @@ function context(sync = false): AutoCreationContext {
 const validate = (ctx: AutoCreationContext, answer: unknown) =>
   validateAutoStageOutputWithRecovery("revise:1:episode:1", JSON.stringify(answer), input, ctx);
 const patch = (edits: AutoRevisionPatch["edits"]): AutoRevisionPatch => ({ episodeNo: 1, edits, changes: [change] });
+
+describe("V24 integrated patch validation", () => {
+  it("persists the repair note only after a complete validated merge and keeps the V23 rejection", () => {
+    const note = "只保留室内底噪。".repeat(11) + "录音里，她说：“我听见了。”";
+    const answer = patch([{ target: "scene.2.sound", text: note }, { target: "scene.2.shot.1.seconds", text: "9" }]);
+    const result = validate(context(), answer);
+    expect(result).toMatchObject({ ok: true, recovery: { kind: "revision_adjusted", soundEdits: 1, timingEdits: 1 } });
+    if (!result.ok) throw Error(result.code);
+    const updated = result.output as AutoEpisode;
+    expect(updated.scenes[1]!.shots.map(s => s.seconds)).toEqual([9, 11]);
+    expect(updated.scenes[1]!.sound).toBe("只留室内底噪。录音里，她说：“我听见了。”");
+    expect(episode.scenes[1]!.shots.map(s => s.seconds)).toEqual([10, 10]);
+    expect(validateAutoStageOutputWithRecovery("revise:1:episode:1", JSON.stringify(answer),
+      { ...input, promptVersion: AUTO_CREATION_PROMPT_V23, checksVersion: AUTO_CREATION_CHECKS_V24 }, context()))
+      .toMatchObject({ ok: false, field: "scenes[1].sound", category: "too_big" });
+    expect(validate(context(), { ...answer, changes: [{ ...change, issueId: "R9" }] })).toMatchObject({ ok: false, code: "dangling_reference" });
+  });
+
+  it("refuses an unbalanced change to the target without inventing extra seconds", () => {
+    expect(validate(context(), patch([{ target: "scene.2.shot.1.seconds", text: "7" }])))
+      .toMatchObject({ ok: false, code: "invalid_output", field: "edits", category: "timing_drift" });
+  });
+});
 
 describe("evidence-backed automatic revisions", () => {
   const note: AutoReview["issues"][number] = {

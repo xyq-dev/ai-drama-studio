@@ -20,9 +20,10 @@ import type { INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import { type Browser, type BrowserContext, type Locator, type Page, type Request, chromium } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AUTO_CREATION_CHECKS_V21, AUTO_CREATION_CHECKS_VERSION, AUTO_CREATION_PROMPT_VERSION, autoCreationNormalCalls, type AutoCreationFrozenInput } from "@ai-drama/contracts";
+import { AUTO_CREATION_CHECKS_V21, AUTO_CREATION_CHECKS_VERSION, AUTO_CREATION_PROMPT_VERSION,
+  autoCreationNormalCalls, autoCreationWorstCalls, type AutoCreationFrozenInput } from "@ai-drama/contracts";
 import {
-  AUTO_CREATION_MIGRATION, AUTO_CREATION_V22_MIGRATION,
+  AUTO_CREATION_MIGRATION, AUTO_CREATION_V22_MIGRATION, AUTO_CREATION_V24_MIGRATION,
   BASE_MIGRATIONS,
   CREATOR_ACCOUNT_PLAN_MIGRATION,
   STAFF_MEMBERSHIP_MIGRATION,
@@ -193,7 +194,7 @@ beforeAll(async () => {
     throw new Error(`Auto creation browser acceptance refused: ${verified.reason}`);
   }
   expect((await runMigrations(pool, undefined, { before: SCRIPT_BREAKDOWN_MIGRATION })).applied).toEqual([...BASE_MIGRATIONS]);
-  for (const name of [WRITING_PROVIDER_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, AUTO_CREATION_V22_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, STAFF_MEMBERSHIP_MIGRATION]) {
+  for (const name of [WRITING_PROVIDER_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, AUTO_CREATION_MIGRATION, AUTO_CREATION_V22_MIGRATION, AUTO_CREATION_V24_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, STAFF_MEMBERSHIP_MIGRATION]) {
     expect((await runMigrations(pool, undefined, { only: { name, requires: GUARDED_SINGLE_MIGRATIONS[name]! } })).applied).toEqual([name]);
   }
   const ledger = (await q<{ name: string }>("SELECT name FROM schema_migration ORDER BY name")).map((row) => row.name);
@@ -264,7 +265,8 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     // The plan shown before the start: the real provider and model, call counts, research limits.
     await expect.poll(async () => await page.getByTestId("auto-provider-target").textContent(), { timeout: 30_000 }).toContain("DeepSeek · deepseek-flash");
     expect(await page.getByTestId("auto-calls").textContent()).toContain("正常 6 次");
-    expect(await page.getByTestId("auto-calls").textContent()).toContain("最坏 12 次");
+    expect(await page.getByTestId("auto-calls").textContent()).toContain("完整流程预计 15 次");
+    expect(await page.getByTestId("auto-calls").textContent()).toContain("本任务不限次数。");
     expect(await page.getByTestId("auto-research-mode").textContent()).toContain("AI 创作策划");
     expect(await page.locator("#auto-episodes").inputValue()).toBe("1");
     expect(await page.locator("#auto-seconds").inputValue()).toBe("60");
@@ -285,7 +287,7 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     expect(states).toEqual(["sources=completed", "research=completed", "directions=completed", "bible=completed", "outline=completed", "episode:1=completed", "review:1=completed"]);
     expect(await page.getByTestId("auto-quality").textContent()).toContain("不是人工审核");
     expect(await page.getByTestId("auto-video-status").textContent()).toContain("正式生图、视频和配音已暂停");
-    expect(await page.getByTestId("auto-call-count").textContent()).toContain("已用 6 / 预算 12 次");
+    expect(await page.getByTestId("auto-call-count").textContent()).toContain("已用 6 次 · 本任务不限次数");
     expect(await page.getByTestId("auto-research").count()).toBe(0);
     expect(await page.getByTestId("auto-sources").count()).toBe(0);
     expect(await page.getByTestId("auto-research-detail").count()).toBe(0);
@@ -446,9 +448,9 @@ describe("AI automatic creation in a real browser (site login, built web, real A
       await expect.poll(async () => await confirmation.getByTestId("auto-confirm-genre").textContent()).toContain("玄幻修仙");
       const callDetail = await confirmation.getByTestId("auto-calls").textContent();
       expect(callDetail).toContain("正常 7 次");
-      expect(callDetail).toContain("本次预算上限 12 次");
-      expect(callDetail).toContain("剩余次数不足整轮时不再修改");
-      expect(callDetail).not.toContain("最坏 16 次");
+      expect(callDetail).toContain(`完整流程预计 ${autoCreationWorstCalls(2, 3)} 次`);
+      expect(callDetail).toContain("本任务不限次数。");
+      expect(callDetail).not.toContain("本次预算上限");
       expect(writes).toEqual([]);
       expect(seen.length).toBe(sendsBefore);
 
@@ -700,7 +702,7 @@ describe("AI automatic creation in a real browser (site login, built web, real A
     const [row] = await q<{ input_json: AutoCreationFrozenInput; calls_used: number }>(
       "SELECT input_json, calls_used FROM auto_creation_run WHERE project_id = $1", [id]);
     expect(row).toMatchObject({ input_json: { idea: "80后当爹 画面比例9:16。", checksVersion: AUTO_CREATION_CHECKS_VERSION,
-      episodeCount: 1, episodeSeconds: 60, callBudget: 12, revisionRounds: 3 }, calls_used: 6 });
+      episodeCount: 1, episodeSeconds: 60, callBudget: null, revisionRounds: 3 }, calls_used: 6 });
     await viewports("age-story", page.getByTestId("auto-download-md"), headline());
 
     const rejectedId = await start("80后观众占比达到70%");

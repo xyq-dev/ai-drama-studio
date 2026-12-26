@@ -79,6 +79,79 @@ it.each(["", "三年前，便利店里有人留下了一封来自明天的信。
   expect(readNewFilmRequest()).toBeNull();
 });
 
+it("never carries over an implicit media limit on a V24 writing request", () => {
+  const input = { ...emptyFilmStart(), idea: "窗户里的人" };
+  input.policy.allowUnpricedCalls = true;
+  const options = normalizeAutoOptions({ ...ffOptions, unlimitedCalls: true })!;
+  expect(writingRequest(input, options).callBudget).toBeNull();
+  expect(writingRequest({ ...input, writingBudget: 12 }, options).callBudget).toBe(12);
+  input.policy.maxRevisionRounds = 0;
+  input.policy.maxCalls = 9;
+  expect(writingRequest(input, options).callBudget).toBe(9);
+});
+
+it("defaults the V24 writer to unlimited, with one billed targeted repair per automatic patch and no video budget", async () => {
+  mountApi(false, null, () => ({ ...ffOptions, unlimitedCalls: true }));
+  vi.spyOn(window.location, "assign").mockImplementation(() => {});
+  render(<NewFilm />);
+  const start = await screen.findByRole("button", { name: /生成第 1 集剧本.*本任务不限次数.*按实际调用计费/ });
+  expect(screen.getByText(/声音说明过长或时长失衡时，每集每轮可再纠错 1 次/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /调用设置/ }));
+  expect(screen.getByText(/含修订与纠错约 15 次/)).toBeTruthy();
+  expect(screen.queryByLabelText("最多调用（次）")).toBeNull();
+  fireEvent.click(start);
+  await waitFor(() => expect(writes[1]?.body).toMatchObject({ callBudget: null, providerKey: "ff-api", revisionRounds: 3 }));
+  expect(writes[1]?.body).not.toHaveProperty("policy");
+});
+
+it("honors a V24 numeric limit after editing and reload, never converting a broken number into unlimited", async () => {
+  mountApi(false, null, () => ({ ...ffOptions, unlimitedCalls: true }));
+  vi.spyOn(window.location, "assign").mockImplementation(() => {});
+  render(<NewFilm />);
+  fireEvent.click(await screen.findByRole("button", { name: /调用设置/ }));
+  fireEvent.change(screen.getByLabelText("任务调用次数"), { target: { value: "fixed" } });
+  const count = screen.getByLabelText("最多调用（次）");
+  for (const value of ["", "0", "6.5", "2147483648"]) {
+    fireEvent.change(count, { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: /AI 自动生成/ }));
+    expect(screen.getByRole("alert").textContent).toContain("编剧调用次数");
+  }
+  fireEvent.change(count, { target: { value: "1050" } });
+  fireEvent.click(screen.getByRole("switch", { name: "自动修订和复审" }));
+  cleanup();
+  render(<NewFilm />);
+  const submit = await screen.findByRole("button", { name: /AI 自动生成.*最多 1050 次/ });
+  expect(writes).toEqual([]);
+  fireEvent.click(submit);
+  await waitFor(() => expect(writes[1]?.body).toMatchObject({ callBudget: 1050, revisionRounds: 0 }));
+});
+
+it("keeps a legacy numeric draft on V24 and refuses a mismatched pending budget", async () => {
+  mountApi(false, null, () => ({ ...ffOptions, unlimitedCalls: true }));
+  const draft = emptyFilmStart();
+  draft.policy.maxCalls = 9;
+  sessionStorage.setItem(NEW_FILM_DRAFT, JSON.stringify(draft));
+  vi.spyOn(AutoCreationClient.prototype, "start").mockRejectedValue(new Error("断线"));
+  render(<NewFilm />);
+  fireEvent.click(await screen.findByRole("button", { name: /AI 自动生成.*最多 9 次/ }));
+  await screen.findByText(/未收到完整回执/);
+  const pending = readNewFilmRequest()!;
+  expect(pending.writing?.callBudget).toBe(9);
+  sessionStorage.setItem(NEW_FILM_PENDING, JSON.stringify({ ...pending, writing: { ...pending.writing, callBudget: null } }));
+  expect(() => readNewFilmRequest()).toThrow("上次请求无法核实");
+});
+
+it("blocks a change of writing capability before project creation", async () => {
+  let unlimitedCalls = true;
+  mountApi(false, null, () => ({ ...ffOptions, unlimitedCalls }));
+  render(<NewFilm />);
+  const submit = await screen.findByRole("button", { name: /AI 自动生成.*本任务不限次数/ });
+  unlimitedCalls = false;
+  fireEvent.click(submit);
+  await screen.findByText(/调用上限已变化/);
+  expect(writes).toEqual([]);
+});
+
 it("never silently converts a monetary cap, author script or unavailable storage to a writing job", async () => {
   const options = normalizeAutoOptions(textOptions)!;
   const input = { ...emptyFilmStart(), idea: "她从三年前收到一封信。" };

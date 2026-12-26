@@ -67,7 +67,7 @@ export function FilmWritingRecovery({ run, refresh }: { run: AutoCreationRunView
       <label className={styles.check}>
         <input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConsent(e.target.checked ? scope : "")} />
         <span>{ids.length ? `有 ${ids.length} 次调用结果不确定（${ids.join("、")}）。我确认重发可能重复计费。` :
-          "我确认从已保存的进度继续编剧，可能产生费用。"}本次仍按原任务上限执行。</span>
+          "我确认从已保存的进度继续编剧，可能产生费用。"}{run.callCap === null ? "本任务不限调用次数。" : "本次仍按原任务上限执行。"}</span>
       </label>}
     <div className={styles.actions}>
       <button type="button" className={styles.secondary} disabled={busy || !confirmed} onClick={() => void resume()}>

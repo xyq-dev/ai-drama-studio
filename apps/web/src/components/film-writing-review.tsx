@@ -2,9 +2,9 @@
 
 import { useRef, useState } from "react";
 import {
-  AUTO_REVIEW_DIMENSION_LABELS, type AutoBible, type AutoCreationRunView, type AutoEpisode, type AutoOutline,
+  AUTO_REVIEW_DIMENSION_LABELS, autoCreationHasBudget, type AutoBible, type AutoCreationRunView, type AutoEpisode, type AutoOutline,
 } from "@ai-drama/contracts";
-import { autoErrorText, autoHeadline, stageOf } from "../lib/auto-creation-client";
+import { autoErrorText, autoHeadline, stageOf, writingCallCount } from "../lib/auto-creation-client";
 import type { FilmWritingEpisode } from "../lib/film-writing-plan";
 import { writingReview } from "../lib/film-writing-review";
 import { AutoEpisodeList } from "./auto-episode-list";
@@ -192,14 +192,14 @@ export function FilmWritingReview({ run, title, plans, onFlow, onContinue, refre
           </div>)}
           {!canEdit && !revision.checking && <p className={css.limit}>
             {run.budget && run.revisionRoundsUsed >= run.budget.revisionRounds ? "本次修改轮次已用完。" :
-              run.callCap - run.callsUsed < 2 ? "剩余调用次数不足以修改并复审。" : "本次记录仅供查看。"}
+              !autoCreationHasBudget(run.callCap, run.callsUsed, 2) ? "剩余调用次数不足以修改并复审。" : "本次记录仅供查看。"}
             可导出剧本手动编辑。
           </p>}
           <AutoViewerChecks checks={review?.viewerChecks} />
         </section>
       </div>
       <details className={css.summary}>
-        <summary>{autoHeadline(run)} · 编剧已调用 {run.callsUsed} / {run.callCap} 次 · 查看全稿</summary>
+        <summary>{autoHeadline(run)} · {writingCallCount(run)} · 查看全稿</summary>
         <AutoEpisodeList run={run} bible={bible} outline={stageOf(run, "outline")?.output as AutoOutline | undefined} />
       </details>
       <FilmWritingPlanSection run={run} plans={plans} selected={episode} setSelected={chooseEpisode} onContinue={onContinue} />
