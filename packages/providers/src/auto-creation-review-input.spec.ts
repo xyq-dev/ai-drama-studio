@@ -5,6 +5,7 @@ import {
   AUTO_CREATION_PROMPT_MAX_CHARS,
   AUTO_CREATION_PROMPT_V18,
   AUTO_CREATION_PROMPT_V20,
+  AUTO_CREATION_PROMPT_V21,
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_REVIEW_SCHEMA,
   AUTO_REVIEW_DIMENSIONS,
@@ -168,7 +169,7 @@ function longestReview(context: AutoCreationContext, frozen: AutoCreationFrozenI
 }
 
 describe("review input of a six-episode run with many repeated check results", () => {
-  it("v21 refuses an oversized internal budget and cannot begin a two-call edit with one call left", async () => {
+  it("the current version refuses an oversized internal budget and cannot begin a two-call edit with one call left", async () => {
     await expect(setup({ episodeCount: 6, callBudget: 13 })).rejects.toThrow(RangeError);
     const { run, engine, seen, view } = await setup({ episodeCount: 6, plan: { crowdedCast: true } });
     await engine.drive(run.id);
@@ -221,10 +222,10 @@ describe("review input of a six-episode run with many repeated check results", (
 });
 
 describe("cumulative review input budget", () => {
-  it.each([AUTO_CREATION_LEGACY_PROMPT_VERSION, AUTO_CREATION_PROMPT_VERSION])("%s: long but valid episodes up to the shared budget are accepted, one character more is refused, and every later prompt fits", (promptVersion) => {
+  it.each([AUTO_CREATION_LEGACY_PROMPT_VERSION, AUTO_CREATION_PROMPT_V21, AUTO_CREATION_PROMPT_VERSION])("%s: long but valid episodes up to the shared budget are accepted, one character more is refused, and every later prompt fits", (promptVersion) => {
     const frozen = { ...longestInput(), promptVersion };
     expect(autoReviewQuotas(frozen).episode).toBeGreaterThan(2_000);
-    const storyProse = promptVersion === AUTO_CREATION_PROMPT_VERSION
+    const storyProse = promptVersion !== AUTO_CREATION_LEGACY_PROMPT_VERSION
       ? ["春", "夏", "秋", "冬", "晨", "昏"].map(char => char.repeat(AUTO_STORY_PROSE_MAX_CHARS / 6)) : null;
     const reading = (episodes: AutoEpisode[]) => {
       const context = contextWith(episodes);
@@ -284,7 +285,7 @@ describe("cumulative review input budget", () => {
     expect(findingsSummary(findings.slice(0, 3))).toEqual(findings.slice(0, 3));
   });
 
-  it.each([input().promptVersion, AUTO_CREATION_PROMPT_V18, AUTO_CREATION_PROMPT_VERSION])("%s: review budget counts the complete merged episode", (promptVersion) => {
+  it.each([input().promptVersion, AUTO_CREATION_PROMPT_V18, AUTO_CREATION_PROMPT_V21, AUTO_CREATION_PROMPT_VERSION])("%s: review budget counts the complete merged episode", (promptVersion) => {
     const frozen = { ...longestInput(), promptVersion };
     const firstSix = [1, 2, 3, 4, 5].map((episodeNo) => episodeOfLength(episodeNo, 3_000));
     const room6 = autoReviewRoom("episode:6", frozen, contextWith(firstSix));
@@ -294,7 +295,7 @@ describe("cumulative review input budget", () => {
     const reviseRoom = autoReviewRoom("revise:1:episode:2", frozen, reviewed);
     expect(reviseRoom).toBe(3_000);
     const changes = [{ issueId: "R1", change: "按问题修改。" }];
-    if (promptVersion === AUTO_CREATION_PROMPT_VERSION) {
+    if (promptVersion === AUTO_CREATION_PROMPT_VERSION || promptVersion === AUTO_CREATION_PROMPT_V21) {
       // Both patches are tiny. A one-character increase in the merged episode exceeds the shared limit.
       const answer = (text: string) => JSON.stringify({ episodeNo: 2, edits: [{ target: "scene.1.timeOfDay", text }], changes });
       expect(validateAutoStageOutput("revise:1:episode:2", answer("黎明"), frozen, reviewed))

@@ -2,11 +2,11 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  filmSettingsSchema, filmPolicySchema, type FilmProductionOptions, type FilmProductionStart, type AutoBible, type AutoOutline, type ScriptWorkbenchSnapshot,
+  filmSettingsSchema, AUTO_CREATION_MAX_REVISION_ROUNDS, type FilmProductionOptions, type FilmProductionStart, type AutoBible, type AutoOutline, type ScriptWorkbenchSnapshot,
 } from "@ai-drama/contracts";
 import { AutoCreationClient, autoErrorText, autoHeadline, autoOptionsUnavailable, stageOf, type AutoCreationRunView } from "../lib/auto-creation-client";
 import { activeWriter, currentWriter, NEW_FILM_DRAFT, readNewFilmRequest, releaseRequest, retainRequest,
-  filmInputForRequest, storyDirection, submitNewFilm, validGenre, writingOnly, writingRequest, type FilmStartDraft, type NewFilmRequest } from "../lib/film-creation";
+  filmInputForRequest, storyDirection, submitNewFilm, validGenre, writingOnly, writingRequest, writingDraftPolicySchema, type FilmStartDraft, type NewFilmRequest } from "../lib/film-creation";
 import { refusedWritingStart, writingQuotaNotice } from "../lib/writing-quota";
 import { FilmProductionClient, filmRequestDefinitivelyRejected } from "../lib/film-production-client";
 import { useAutoCreationOptions } from "../lib/use-auto-creation-options";
@@ -46,6 +46,12 @@ function Frame({ title, children, script, onView }: {
 
 type Existing = { id: string; title: string; premise?: string; episodeCount?: number; targetEpisodeSeconds?: number | null; writingMode?: string };
 
+function newDraft() {
+  const input = emptyFilmStart();
+  input.policy.maxRevisionRounds = AUTO_CREATION_MAX_REVISION_ROUNDS;
+  return input;
+}
+
 type Handoff = { project: Existing; script: string; episode: number; runId: string };
 export function NewFilm({ existing, initialOptions, handoff, onBack }: {
   existing?: Existing; initialOptions?: FilmProductionOptions | null; handoff?: Handoff; onBack?: () => void;
@@ -54,7 +60,7 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
   const [failure, setFailure] = useState("");
   const draftKey = handoff ? `ads-workbench-draft:film:continue:${handoff.runId}:${handoff.episode}` : existing ? `ads-workbench-draft:film:start:${existing.id}` : NEW_FILM_DRAFT;
   const [input, setInput] = useState<FilmStartDraft>(() => {
-    const defaults = emptyFilmStart();
+    const defaults = newDraft();
     if (existing) {
       defaults.idea = existing.premise ?? "";
       defaults.settings.episodeCount = existing.episodeCount ?? 1;
@@ -82,7 +88,7 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
   useEffect(() => {
     alive.current = true;
     const controller = new AbortController();
-    const clear = () => { alive.current = false; setInput(emptyFilmStart()); setPending(null); setDraftSaved(false); };
+    const clear = () => { alive.current = false; setInput(newDraft()); setPending(null); setDraftSaved(false); };
     window.addEventListener(WORKBENCH_DRAFTS_CLEARED_EVENT, clear);
     try {
       const saved = readNewFilmRequest();
@@ -93,10 +99,10 @@ export function NewFilm({ existing, initialOptions, handoff, onBack }: {
       else if (raw) {
         const draft = JSON.parse(raw) as FilmStartDraft;
         if (draft && typeof draft.idea === "string" && ["idea", "script"].includes(draft.entry)
-          && filmSettingsSchema.safeParse(draft.settings).success && filmPolicySchema.safeParse(draft.policy).success) {
+          && filmSettingsSchema.safeParse(draft.settings).success && writingDraftPolicySchema.safeParse(draft.policy).success) {
           setInput({ ...emptyFilmStart(), ...storyDirection(draft), entry: draft.entry, idea: draft.idea,
             authorScript: typeof draft.authorScript === "string" ? draft.authorScript : undefined,
-            settings: filmSettingsSchema.parse(draft.settings), policy: { ...filmPolicySchema.parse(draft.policy), allowUnpricedCalls: false } });
+            settings: filmSettingsSchema.parse(draft.settings), policy: { ...writingDraftPolicySchema.parse(draft.policy), allowUnpricedCalls: false } });
           setDraftSaved(true);
         }
       }

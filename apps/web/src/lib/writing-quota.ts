@@ -1,5 +1,5 @@
 import {
-  autoCreationNormalCalls, autoCreationWorstCalls, writingAvailabilitySchema, type AutoCreationOptionsView,
+  autoCreationHardCap, autoCreationNormalCalls, autoCreationWorstCalls, writingAvailabilitySchema, type AutoCreationOptionsView,
 } from "@ai-drama/contracts";
 import { TitleWritingError } from "./title-writing-client";
 
@@ -33,8 +33,13 @@ export function writingQuotaNotice(options: AutoCreationOptionsView, episodes: n
   if (activeRuns >= options.maxActiveRuns) {
     return { blocked: true, text: `已有 ${activeRuns} 个编剧任务在运行，并发上限为 ${options.maxActiveRuns} 个。请等待任务结束后再试。` };
   }
-  const full = autoCreationWorstCalls(episodes, Math.min(rounds, options.revisionRounds.max));
-  if (remainingCalls !== null && remainingCalls < full) {
+  const allowed = Math.min(rounds, options.revisionRounds.max);
+  const full = autoCreationWorstCalls(episodes, allowed);
+  const cap = autoCreationHardCap(episodes, allowed);
+  if (remainingCalls !== null && remainingCalls < Math.min(full, cap)) {
+    if (full > cap) {
+      return { blocked: false, text: `剩余 ${remainingCalls} 次，可以启动。多集任务最多调用 ${cap} 次，剩余预算不足以完成整轮修改和复审时停止。` };
+    }
     return { blocked: false, text: `剩余 ${remainingCalls} 次，可以启动。完成全部修订和复审预计需要 ${full} 次，额度不足时会暂停。` };
   }
   return { blocked: false, text: remainingCalls === null

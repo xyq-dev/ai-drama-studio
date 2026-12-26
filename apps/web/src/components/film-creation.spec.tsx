@@ -20,7 +20,7 @@ const textOptions = { enabled: true, storageReady: true, code: "AUTO_CREATION_RE
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 const session = { enabled: true, authenticated: true, username: "体验" };
 const writes: { path: string; key: string | null; body: Record<string, unknown> }[] = [];
-const ffOptions = { ...textOptions, defaultProvider: "ff-api",
+const ffOptions = { ...textOptions, defaultProvider: "ff-api", revisionRounds: { max: 3 },
   providers: [{ providerKey: "ff-api", label: "FF API", ready: true, models: ["grok-4.7"], defaultModel: "grok-4.7" }] };
 function mountApi(creator = false, denial: string | null = null, options: () => object = () => textOptions) {
   vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
@@ -425,12 +425,13 @@ it("resets stale subgenres without losing the author's edited idea or calling an
   expect(writes).toEqual([]);
 });
 
-it("freezes direction, FF provider and default two-round review in the failed receipt, never the premise", async () => {
+it("freezes direction, FF provider and default three-round review in the failed receipt, never the premise", async () => {
   mountApi(false, null, () => ffOptions);
   const lost = vi.spyOn(AutoCreationClient.prototype, "start").mockRejectedValue(new Error("断线"));
   render(<Home />);
   const toggle = await screen.findByRole("switch", { name: "自动修订和复审" });
   expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(document.getElementById("revision-summary")!.textContent).toContain("最多 3 轮");
   fireEvent.click(screen.getByText("悬疑"));
   fireEvent.click(screen.getByText("犯罪推理"));
   fireEvent.change(screen.getByLabelText("剧情节奏"), { target: { value: "快节奏" } });
@@ -446,7 +447,7 @@ it("freezes direction, FF provider and default two-round review in the failed re
   await screen.findByText(/未收到完整回执/);
   expect(lost).toHaveBeenCalledTimes(1);
   const request = readNewFilmRequest()!;
-  expect(request.writing).toMatchObject({ providerKey: "ff-api", revisionRounds: 2, callBudget: 12,
+  expect(request.writing).toMatchObject({ providerKey: "ff-api", revisionRounds: 3, callBudget: 12,
     constraints: { genre: "悬疑", subgenre: "犯罪推理", pace: "快节奏", endingRequirement: "开放结局" } });
   expect(request.writing?.idea).not.toContain("结尾有反转");
   expect(writes[0]!.body.premise).toBe("");
@@ -598,12 +599,23 @@ it.each(["AUTO_CREATION_DAILY_QUOTA_LOW", "AUTO_CREATION_ACTIVE_RUN_CAP", "RATE_
     }
   });
 
-it("allows the initial pass when a complete two-round revision is tight", async () => {
+it("allows the initial pass when a complete three-round revision is tight", async () => {
   mountApi(false, null, () => ({ ...workspaceQuota, writingAvailability: {
     ...workspaceQuota.writingAvailability, remainingCalls: 8, readyAt: null,
   } }));
   render(<NewFilm />);
-  await screen.findByText(/剩余 8 次，可以启动。完成全部修订和复审预计需要 10 次/);
+  await screen.findByText(/剩余 8 次，可以启动。完成全部修订和复审预计需要 12 次/);
   expect(screen.getByRole("button", { name: /AI 自动生成/ }).hasAttribute("disabled")).toBe(false);
+  expect(writes).toEqual([]);
+});
+
+it("does not promise all revisions when a multi-episode draft would exceed the task ceiling", async () => {
+  mountApi(false, null, () => ({ ...workspaceQuota, writingAvailability: {
+    ...workspaceQuota.writingAvailability, remainingCalls: 8, readyAt: null,
+  } }));
+  render(<NewFilm existing={{ id: projectId, title: "多集剧本", episodeCount: 3, targetEpisodeSeconds: 60 }} />);
+  await screen.findByText(/剩余 8 次，可以启动。多集任务最多调用 12 次/);
+  expect(screen.getByText(/预算不足一轮修改和复审时停止/)).toBeTruthy();
+  expect(screen.queryByText(/完成全部修订和复审/)).toBeNull();
   expect(writes).toEqual([]);
 });

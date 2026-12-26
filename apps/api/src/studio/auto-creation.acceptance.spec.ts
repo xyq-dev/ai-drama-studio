@@ -23,7 +23,7 @@ import {
   type TitleRunRecord,
 } from "@ai-drama/contracts";
 import {
-  AUTO_CREATION_MIGRATION,
+  AUTO_CREATION_MIGRATION, AUTO_CREATION_V22_MIGRATION,
   BASE_MIGRATIONS,
   GUARDED_SINGLE_MIGRATIONS,
   PostgresAutoCreationStore,
@@ -158,9 +158,9 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     const only = { name: AUTO_CREATION_MIGRATION, requires: GUARDED_SINGLE_MIGRATIONS[AUTO_CREATION_MIGRATION]! };
     const applied = await runMigrations(pool, undefined, { only });
     expect(applied.applied).toEqual([AUTO_CREATION_MIGRATION]);
-    const expectedPending = scenario === "testsite" ? [SCRIPT_BREAKDOWN_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api"]
-      : scenario === "base" ? [SCRIPT_BREAKDOWN_MIGRATION, WRITING_PROVIDER_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api"]
-        : [WRITING_PROVIDER_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api"];
+    const expectedPending = scenario === "testsite" ? [SCRIPT_BREAKDOWN_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22"]
+      : scenario === "base" ? [SCRIPT_BREAKDOWN_MIGRATION, WRITING_PROVIDER_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22"]
+        : [WRITING_PROVIDER_MIGRATION, WRITING_CANDIDATE_MIGRATION, WRITING_CANDIDATE_DEEPSEEK_MIGRATION, SERIES_WRITING_MIGRATION, CREATOR_ACCOUNT_PLAN_MIGRATION, UPLOAD_SESSION_MIGRATION, STAFF_MEMBERSHIP_MIGRATION, ADMIN_WORK_ACTIONS_MIGRATION, FF_API_WRITING_MIGRATION, FILM_PRODUCTION_MIGRATION, FILM_MEDIA_UPLOAD_MIGRATION, OPERATOR_PERSONAL_OWNER_MIGRATION, SHOT_VIDEO_PROMPT_MIGRATION, BAILIAN_WRITING_MIGRATION, "20261217000100_dubbing_archive", "20261219000100_casting_rights", "20261219000200_frame_board", "20261224000100_auto_creation_ff_api", "20261226000100_auto_creation_v22"];
     expect(applied.leftPending).toEqual(expectedPending);
     expect(await runMigrations(pool, undefined, { only })).toEqual({ applied: [], alreadyApplied: [AUTO_CREATION_MIGRATION], leftPending: expectedPending });
     expect((await ledger()).includes(SCRIPT_BREAKDOWN_MIGRATION)).toBe(scenario === "breakdown");
@@ -170,6 +170,22 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     await expect(q("INSERT INTO auto_creation_stage (run_id, workspace_id, stage_key, ordinal, state, updated_at) VALUES ($1, $2, 'breakdown', 0, 'pending', now())",
       [randomUUID(), workspaceId])).rejects.toThrow();
     evidence.migration = { applied, ledger: await ledger() };
+  });
+
+  it("requires the guarded third-round migration before a new V22 task can send a request", async () => {
+    expect(await store.revisionStorageReady()).toBe(false);
+    const { svc, settle } = service();
+    const id = await project(1);
+    const result = await svc.start(id, {}, TOKEN, ctx("before-v22"));
+    expect(result.status).toBe(503);
+    await settle();
+    expect(await q("SELECT id FROM auto_creation_run WHERE project_id = $1", [id])).toHaveLength(0);
+    expect(seen).toHaveLength(0);
+    const only = { name: AUTO_CREATION_V22_MIGRATION, requires: GUARDED_SINGLE_MIGRATIONS[AUTO_CREATION_V22_MIGRATION]! };
+    const revisionMigration = await runMigrations(pool, undefined, { only });
+    expect(revisionMigration.applied).toEqual([only.name]);
+    expect(await store.revisionStorageReady()).toBe(true);
+    evidence.revisionMigration = { revisionMigration, ledger: await ledger() };
   });
 
   it("an empty idea completes one sixty-second episode, saves a machine DRAFT, and a replay writes and sends nothing", async () => {
@@ -922,6 +938,41 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     }
   });
 
+  it("restores the retained story and its dependency hashes without rewriting what the second review inspected", async () => {
+    const response = chatCompletionsAnswer({ episodeNo: 1, edits: [
+      { target: "bible.ending", text: "赵强扔掉了所有签收记录。" },
+      { target: "outline.resolution", text: "餐盒被丢在路边，手写单不见了。" },
+      { target: "scene.1.action", text: "陈默把餐盒放在门口，丢掉手写单。" },
+    ], changes: [{ issueId: "R3", change: "改写站长和手写单的结局。" }] });
+    const { svc, settle } = service({ transport: autoFixtureTransport({ seen,
+      plan: { review: { bibleIssueRounds: [1, 2], highIssueRounds: [2] } },
+      override: stage => stage === "revise:1:episode:1" ? { status: 200, body: response } : undefined }) });
+    const id = await project(1);
+    const start = await svc.start(id, {}, TOKEN, ctx("v22-retain"));
+    expect(start.status).toBe(201);
+    await settle();
+    const runId = runOf(start.body).runId;
+    const run = runOf((await service().svc.get(id, runId)).body);
+    expect(run).toMatchObject({ state: "completed", errorCode: "revision_regressed", callsUsed: 8,
+      quality: "needs_work", currentEpisodes: { "episode:1": "episode:1" }, storySave: "saved" });
+    expect(JSON.stringify(run)).not.toContain("storyCheckpoint");
+    const rows = await q<{ stage_key: string; output_hash: string; output_json: unknown; depends_on_json: Record<string, string> }>(
+      "SELECT stage_key, output_hash, output_json, depends_on_json FROM auto_creation_stage WHERE run_id = $1", [runId]);
+    const stage = (key: string) => rows.find(row => row.stage_key === key)!;
+    const restored = { bible: stage("bible").output_hash, outline: stage("outline").output_hash };
+    expect(stage("review:1").output_json).toMatchObject({ storyCheckpoint: {
+      bible: stage("bible").output_json, outline: stage("outline").output_json,
+    } });
+    expect(stage("review:1").depends_on_json).toMatchObject(restored);
+    expect(stage("outline").depends_on_json.bible).toBe(restored.bible);
+    const candidate = stage("revise:1:episode:1").depends_on_json;
+    expect(candidate.bible).not.toBe(restored.bible);
+    expect(candidate.outline).not.toBe(restored.outline);
+    expect(stage("review:2").output_json).toMatchObject({ retainedReviewKey: "review:1" });
+    expect(stage("review:2").depends_on_json).toMatchObject({ bible: candidate.bible, outline: candidate.outline,
+      "revise:1:episode:1": stage("revise:1:episode:1").output_hash });
+  });
+
   it("three episodes with a verified issue: one targeted revision and a second review; six episodes: the maximum completes", async () => {
     plan = { review: { highIssueRounds: [1] }, creativeQuantities: true };
     const { svc, settle } = service();
@@ -938,14 +989,15 @@ describe(`automatic creation on PostgreSQL (${scenario} schema)`, () => {
     expect(runOf((await svc.get(six, runOf(sixStart.body).runId)).body)).toMatchObject({ state: "completed", callsUsed: autoCreationNormalCalls(6) });
   });
 
-  it("still failing after two rounds: needs work, the open issue kept, never passed", async () => {
-    plan = { review: { highIssueRounds: [1, 2, 3] } };
+  it("still failing after three rounds: needs work, the open issue kept, never passed", async () => {
+    plan = { review: { highIssueRounds: [1, 2, 3, 4] } };
     const { svc, settle } = service();
     const id = await project(1);
     const started = await svc.start(id, {}, TOKEN, ctx("fail"));
     await settle();
     const run = runOf((await svc.get(id, runOf(started.body).runId)).body);
-    expect(run).toMatchObject({ state: "completed", quality: "needs_work", errorCode: "revision_rounds_exhausted", callsUsed: autoCreationWorstCalls(1, 2) });
+    expect(run).toMatchObject({ state: "completed", quality: "needs_work", errorCode: "revision_rounds_exhausted", revisionRoundsUsed: 3, callsUsed: autoCreationWorstCalls(1, 3) });
+    expect(run.stages.slice(-2).map(stage => stage.stageKey)).toEqual(["revise:3:episode:1", "review:4"]);
     expect((await q<{ quality: string }>("SELECT quality FROM auto_creation_run WHERE id = $1", [run.runId]))[0]!.quality).toBe("needs_work");
     plan = {};
   });

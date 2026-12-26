@@ -225,7 +225,7 @@ export async function shortSequelContextIn(client: PoolClient, scope: Scope, epi
   const savedStages = await client.query<Pick<AutoStageRecord, "stageKey" | "ordinal" | "state" | "output" | "outputHash" | "scriptRevisionId">>(
       `SELECT stage_key AS "stageKey", ordinal, state, output_json AS output, output_hash AS "outputHash", script_revision_id AS "scriptRevisionId"
          FROM auto_creation_stage WHERE run_id = $1 AND workspace_id = $2 AND state = 'completed'
-          AND (stage_key IN ('research','directions','bible','outline') OR stage_key = $3 OR stage_key LIKE $4)`,
+          AND (stage_key IN ('research','directions','bible','outline') OR stage_key = $3 OR stage_key LIKE $4 OR stage_key LIKE 'review:%')`,
       [originalRun.id, scope.workspaceId, `episode:${episodeNo - 1}`, `revise:%:episode:${episodeNo - 1}`]);
   const context = autoContextFromStages(savedStages.rows.map(row => ({ ...row, runId: originalRun.id, attemptNo: 0, errorCode: null,
     dependsOn: null, scriptSave: null, updatedAt: "" })));

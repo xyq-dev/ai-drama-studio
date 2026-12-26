@@ -172,7 +172,7 @@ describe("FF API writing in home automatic creation", () => {
     const runId = (started.body as { run: AutoCreationRunView }).run.runId;
     await settle();
     expect(await run(runId)).toMatchObject({ quality: "passed", revisionRoundsUsed: 1, callsUsed: 8, constraints,
-      authorization: { proof: "site_session" }, budget: { revisionRounds: 2 } });
+      authorization: { proof: "site_session" }, budget: { revisionRounds: 3 } });
     const ledger = await member.membership.ledger(WS, member.accountId);
     const proposal = { instruction: "开场再紧凑一点", confirm: false };
     const context = member.actor("creator-revise");
@@ -243,6 +243,46 @@ describe("FF API writing in home automatic creation", () => {
     const unbound = setup({ ...options, store, featureWritingLock: async () => null });
     expect(errorCode((await unbound.service.start(P1, input, TOKEN, CONTEXT("unbound"))).body)).toBe("AUTO_CREATION_MODEL_UNAVAILABLE");
     expect(store.runs).toHaveLength(0);
+  });
+
+  it("blocks V22 before charging or binding a key when the third round migration is missing", async () => {
+    const commit = vi.fn(async () => undefined);
+    const { service, store, pending, seen } = setup({ ...options, featureWritingCommit: commit });
+    vi.spyOn(store, "revisionStorageReady").mockResolvedValue(false);
+    expect((await service.options()).body).toMatchObject({
+      code: "AUTO_CREATION_STORAGE_UNAVAILABLE", storageReady: false, providers: [{ providerKey: "ff-api", ready: false }],
+    });
+    const response = await service.start(P1, {}, TOKEN, CONTEXT("no-v22"));
+    expect(response.status).toBe(503);
+    expect(response.body).toMatchObject({ error: { code: "AUTO_CREATION_STORAGE_UNAVAILABLE", message: expect.stringContaining("修订") } });
+    expect(commit).not.toHaveBeenCalled();
+    expect(store.runs).toHaveLength(0);
+    expect(pending).toHaveLength(0);
+    expect(seen).toHaveLength(0);
+  });
+
+  it("uses the last two calls for a confirmed third round only once, including a lost receipt", async () => {
+    const { service, settle, run, seen } = setup({ ...options, featureWritingCommit: async () => undefined });
+    expect((await service.options()).body).toMatchObject({ revisionRounds: { max: 3, default: 3 } });
+    const started = await service.start(P1, input, TOKEN, CONTEXT("manual-third"));
+    const runId = (started.body as { run: AutoCreationRunView }).run.runId;
+    await settle();
+    for (const round of [1, 2, 3]) {
+      const key = CONTEXT("manual-" + round);
+      const change = { instruction: "把动作写清楚" + round };
+      const preview = await service.userRevise(P1, runId, { ...change, confirm: false }, TOKEN, key);
+      expect(preview.body).toMatchObject({ quote: { callsNeeded: 2, roundsRemainingAfter: 3 - round, callsRemainingAfter: 6 - 2 * round } });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect((await service.userRevise(P1, runId, { ...change, confirm: true }, TOKEN, key)).status).toBe(200);
+        await settle();
+      }
+    }
+    expect(await run(runId)).toMatchObject({ callsUsed: 12, callCap: 12, revisionRoundsUsed: 3 });
+    expect(seen.slice(-2).map(item => item.stage)).toEqual(["revise:3:episode:1", "review:4"]);
+    const extra = await service.userRevise(P1, runId, { instruction: "再改稿", confirm: true }, TOKEN, CONTEXT("fourth"));
+    expect(extra.status).toBe(409);
+    await settle();
+    expect(seen).toHaveLength(12);
   });
 
   it("refuses before creation when the FF provider constraints have not been migrated", async () => {
@@ -456,7 +496,7 @@ describe("automatic creation API", () => {
     const runId = (started.body as { run: AutoCreationRunView }).run.runId;
     await settle();
     const done = await run(runId);
-    expect(done).toMatchObject({ state: "completed", quality: "passed", callsUsed: autoCreationNormalCalls(1), callCap: autoCreationHardCap(1, 2),
+    expect(done).toMatchObject({ state: "completed", quality: "passed", callsUsed: autoCreationNormalCalls(1), callCap: autoCreationHardCap(1, 3),
       packageStatus: "ready", videoStatus: "not_started", authorization: { mode: "auto", proof: "operator_token", executor: "auto-creation-engine" } });
     const replay = await service.start(P1, {}, TOKEN, CONTEXT("k-1"));
     expect(replay.status).toBe(200);
@@ -525,7 +565,7 @@ describe("automatic creation API", () => {
     expect((await ctx.service.start(P1, {}, "wrong", CONTEXT("a"))).status).toBe(403);
     expect(errorCode((await ctx.service.start(P1, { episodeCount: 3 }, TOKEN, CONTEXT("b"))).body)).toBe("AUTO_CREATION_PLAN_MISMATCH");
     expect(errorCode((await ctx.service.start(P1, { callBudget: autoCreationNormalCalls(1) - 1 }, TOKEN, CONTEXT("c"))).body)).toBe("AUTO_CREATION_BUDGET_TOO_LOW");
-    expect(errorCode((await ctx.service.start(P1, { callBudget: autoCreationHardCap(1, 2) + 1 }, TOKEN, CONTEXT("d"))).body)).toBe("AUTO_CREATION_BUDGET_TOO_HIGH");
+    expect(errorCode((await ctx.service.start(P1, { callBudget: autoCreationHardCap(1, 3) + 1 }, TOKEN, CONTEXT("d"))).body)).toBe("AUTO_CREATION_BUDGET_TOO_HIGH");
     expect(errorCode((await ctx.service.start(P1, { referenceUrls: ["https://support.oceanengine.com/x"] }, TOKEN, CONTEXT("e"))).body)).toBe("AUTO_CREATION_RESEARCH_FETCH_DISABLED");
     expect(errorCode((await ctx.service.start(P1, { role: "reviewer" }, TOKEN, CONTEXT("f"))).body)).toBe("VALIDATION_ERROR");
     expect(errorCode((await ctx.service.start(P1, { providerAdapter: "deepseek.chat-completions.v1" }, TOKEN, CONTEXT("g"))).body)).toBe("VALIDATION_ERROR");
@@ -846,13 +886,31 @@ describe("automatic creation API", () => {
     expect(seen).toHaveLength(11);
   });
 
+  it("restores V21's omitted two-round default and serves its receipt without the V22 migration", async () => {
+    const { service, settle, run, seen, store } = setup();
+    const key = CONTEXT("v21-replay");
+    await service.start(P1, { revisionRounds: 2 }, TOKEN, key);
+    await settle();
+    const stored = store.runs[0]!;
+    stored.input = { ...stored.input, promptVersion: "ads.auto-creation.prompt.v21" };
+    stored.inputHash = hashAutoCreationInput(stored.projectId, stored.input);
+    const before = snapshot(store, stored.id);
+    vi.spyOn(store, "revisionStorageReady").mockResolvedValue(false);
+    expect((await service.start(P1, {}, TOKEN, key)).status).toBe(200);
+    expect((await service.start(P1, { revisionRounds: 2 }, TOKEN, key)).status).toBe(200);
+    expect(errorCode((await service.start(P1, { revisionRounds: 3 }, TOKEN, key)).body)).toBe("IDEMPOTENCY_KEY_REUSED");
+    expect(await run(stored.id)).toMatchObject({ callCap: 12, budget: { revisionRounds: 2 } });
+    expect(snapshot(store, stored.id)).toEqual(before);
+    expect(seen).toHaveLength(6);
+  });
+
   it("replays an omitted six-episode v20 budget at its original 21 calls without creating another run", async () => {
     const { service, settle, run, seen, store } = setup({ plan: { episodeCount: 6, targetEpisodeSeconds: 60 } });
     const key = CONTEXT("v20-receipt");
     await service.start(P1, {}, TOKEN, key);
     await settle();
     const stored = store.runs[0]!;
-    stored.input = { ...stored.input, promptVersion: "ads.auto-creation.prompt.v20", callBudget: 21 };
+    stored.input = { ...stored.input, promptVersion: "ads.auto-creation.prompt.v20", revisionRounds: 2, callBudget: 21 };
     stored.callCap = 21;
     stored.inputHash = hashAutoCreationInput(stored.projectId, stored.input);
     const before = snapshot(store, stored.id);

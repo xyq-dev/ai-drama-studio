@@ -23,8 +23,12 @@ function sceneFor(scenes: AutoEpisode["scenes"], evidence: string, text: string)
 
 export function writingReview(run: AutoCreationRunView, plan: FilmWritingEpisode) {
   const scenes = [...new Set(plan.shots.map(item => item.scene))];
-  const stage = run.stages.filter(item => item.kind === "review" && item.state === "completed" && item.output)
-    .sort((a, b) => (autoStageRound(b.stageKey) ?? 0) - (autoStageRound(a.stageKey) ?? 0))[0];
+  const reviews = run.stages.filter(item => item.kind === "review" && item.state === "completed" && item.output)
+    .sort((a, b) => (autoStageRound(b.stageKey) ?? 0) - (autoStageRound(a.stageKey) ?? 0));
+  const latest = reviews[0];
+  // Rejected changes keep their own findings for history. Editing must use the retained draft's evidence.
+  const retained = (latest?.output as AutoReviewOutput | undefined)?.retainedReviewKey;
+  const stage = retained ? reviews.find(item => item.stageKey === retained) : latest;
   const review = stage && !stage.upstreamChanged ? stage.output as AutoReviewOutput : null;
   const current = run.stages.find(item => item.stageKey === run.currentEpisodes[`episode:${plan.episodeNo}`])?.output;
   const changes = current && "changes" in current ? current.changes : [];

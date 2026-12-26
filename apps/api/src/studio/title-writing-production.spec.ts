@@ -124,6 +124,7 @@ describe("production title writing authorization through StudioRuntime.open", ()
       { NODE_ENV: "development", TITLE_WRITING_ALLOW_PRODUCTION: "false", SITE_AUTH_ENABLED: "false" }, []],
   ] as const)("diagnoses automatic creation gates independently: %s", async (_label, overrides, reasons) => {
     vi.spyOn(PostgresAutoCreationStore.prototype, "storageReady").mockResolvedValue(true);
+    vi.spyOn(PostgresAutoCreationStore.prototype, "revisionStorageReady").mockResolvedValue(true);
     const runtime = await open({ AUTO_CREATION_ENABLED: "true", TITLE_WRITING_ALLOW_PRODUCTION: "true", ...overrides });
     const service = runtime.autoCreation!;
     const { body } = await service.options(false, { includeDisabledReasons: true });
@@ -140,6 +141,7 @@ describe("production title writing authorization through StudioRuntime.open", ()
 
   it("only exposes automatic creation diagnostics to a signed-in site operator", async () => {
     vi.spyOn(PostgresAutoCreationStore.prototype, "storageReady").mockResolvedValue(true);
+    vi.spyOn(PostgresAutoCreationStore.prototype, "revisionStorageReady").mockResolvedValue(true);
     const runtime = await open({ TITLE_WRITING_ALLOW_PRODUCTION: "true" });
     const origin = "https://drama.example.test";
     const auth = new SiteAuth({ username: "admin", passwordHash, publicOrigin: origin }, {

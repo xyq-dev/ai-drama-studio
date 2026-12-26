@@ -19,7 +19,7 @@ import {
 /**
  * AI automatic creation (docs/AI_AUTO_CREATION.md): one click runs research → audience and structure analysis →
  * original directions with a rule-based choice → story bible (story, ending, characters, places, props) → episode
- * outline and readable story → every episode → machine quality review → at most two targeted revision rounds → save and export.
+ * outline and readable story → every episode → machine quality review → at most three targeted revision rounds → save and export.
  *
  * Runs live in their own tables (auto_creation_*), never in title_writing_*; they share the provider adapters, the
  * single-send rule, the workspace call lock and the workspace daily cap with title writing and online candidates.
@@ -69,7 +69,9 @@ export const AUTO_CREATION_PROMPT_V19 = "ads.auto-creation.prompt.v19" as const;
 /** v20: actionable, quoted review feedback can trigger an automatic patch regardless of severity. */
 export const AUTO_CREATION_PROMPT_V20 = "ads.auto-creation.prompt.v20" as const;
 /** v21: synchronize the single-episode story on every automatic patch and recheck the full package. */
-export const AUTO_CREATION_PROMPT_VERSION = "ads.auto-creation.prompt.v21" as const;
+export const AUTO_CREATION_PROMPT_V21 = "ads.auto-creation.prompt.v21" as const;
+/** v22: allow a third budgeted revision and recheck, retaining the strongest reviewed draft. */
+export const AUTO_CREATION_PROMPT_VERSION = "ads.auto-creation.prompt.v22" as const;
 /** Every prompt version a stored run may carry. Pre-v15 runs retain the v14 output contract when resumed. */
 export type AutoCreationPromptVersion = "ads.auto-creation.prompt.v1" | "ads.auto-creation.prompt.v2" | "ads.auto-creation.prompt.v3"
   | "ads.auto-creation.prompt.v4" | "ads.auto-creation.prompt.v5" | "ads.auto-creation.prompt.v6" | "ads.auto-creation.prompt.v7"
@@ -77,10 +79,14 @@ export type AutoCreationPromptVersion = "ads.auto-creation.prompt.v1" | "ads.aut
   | "ads.auto-creation.prompt.v12" | "ads.auto-creation.prompt.v13"
   | typeof AUTO_CREATION_LEGACY_PROMPT_VERSION | typeof AUTO_CREATION_PROMPT_V15 | typeof AUTO_CREATION_PROMPT_V16
   | typeof AUTO_CREATION_PROMPT_V17 | typeof AUTO_CREATION_PROMPT_V18 | typeof AUTO_CREATION_PROMPT_V19
-  | typeof AUTO_CREATION_PROMPT_V20 | typeof AUTO_CREATION_PROMPT_VERSION;
+  | typeof AUTO_CREATION_PROMPT_V20 | typeof AUTO_CREATION_PROMPT_V21 | typeof AUTO_CREATION_PROMPT_VERSION;
+
+export function autoUsesGlobalReview(version: AutoCreationPromptVersion): boolean {
+  return version === AUTO_CREATION_PROMPT_V21 || version === AUTO_CREATION_PROMPT_VERSION;
+}
 
 export function autoUsesActionableReview(version: AutoCreationPromptVersion): boolean {
-  return version === AUTO_CREATION_PROMPT_V20 || version === AUTO_CREATION_PROMPT_VERSION;
+  return version === AUTO_CREATION_PROMPT_V20 || autoUsesGlobalReview(version);
 }
 
 export function autoUsesRevisionPatch(version: AutoCreationPromptVersion): boolean {
@@ -215,8 +221,13 @@ export const AUTO_CREATION_EPISODE_SCHEMA = "ads.auto-creation.episode.v1" as co
 export const AUTO_CREATION_REVIEW_SCHEMA = "ads.auto-creation.review.v1" as const;
 export const AUTO_CREATION_PACKAGE_SCHEMA = "ads.auto-creation.package.v1" as const;
 
-/** Revision rounds a run may take: default 2, the most allowed. A round is new, budgeted generation, never a resend. */
-export const AUTO_CREATION_MAX_REVISION_ROUNDS = 2;
+/** Revision rounds a new run may take: default 3, the most allowed. A round is new, budgeted generation, never a resend. */
+export const AUTO_CREATION_MAX_REVISION_ROUNDS = 3;
+
+/** Reconstruct omitted revision limits against the frozen version of an existing request. */
+export function autoCreationMaxRevisionRounds(version: AutoCreationPromptVersion): number {
+  return version === AUTO_CREATION_PROMPT_VERSION ? AUTO_CREATION_MAX_REVISION_ROUNDS : 2;
+}
 /** Episodes one revision round may rewrite. More flagged episodes stay as open issues of the run. */
 export const AUTO_CREATION_MAX_REVISIONS_PER_ROUND = 3;
 /** New automatic short-drama tasks share this ceiling across all episodes, revisions, reviews and confirmed resends. */
@@ -251,10 +262,10 @@ export function autoCreationWorstCalls(episodeCount: number, revisionRounds: num
 export function autoCreationHardCap(episodeCount: number, revisionRounds: number,
   version: AutoCreationPromptVersion = AUTO_CREATION_PROMPT_VERSION): number {
   const planned = autoCreationWorstCalls(episodeCount, revisionRounds) + AUTO_CREATION_RESEND_ALLOWANCE;
-  return version === AUTO_CREATION_PROMPT_VERSION ? Math.min(planned, AUTO_CREATION_MAX_CALLS_PER_RUN) : planned;
+  return autoUsesGlobalReview(version) ? Math.min(planned, AUTO_CREATION_MAX_CALLS_PER_RUN) : planned;
 }
 
-export const AUTO_CREATION_STAGE_KEY = /^(sources|research|directions|bible|outline|episode:[1-6]|review:[1-3]|revise:[1-2]:episode:[1-6])$/;
+export const AUTO_CREATION_STAGE_KEY = /^(sources|research|directions|bible|outline|episode:[1-6]|review:[1-4]|revise:[1-3]:episode:[1-6])$/;
 export type AutoCreationStageKey = string;
 export type AutoCreationStageKind = "sources" | "research" | "directions" | "bible" | "outline" | "episode" | "review" | "revise";
 
@@ -267,13 +278,14 @@ export function autoStageKind(stageKey: string): AutoCreationStageKind {
 
 /** Episode number of an episode or revise stage, else null. */
 export function autoStageEpisodeNo(stageKey: string): number | null {
-  const match = /^(?:episode|revise:[1-2]:episode):([1-6])$/.exec(stageKey);
+  const match = /^(?:episode|revise:[1-3]:episode):([1-6])$/.exec(stageKey);
   return match ? Number(match[1]) : null;
 }
 
 /** Round number of a review or revise stage, else null. */
 export function autoStageRound(stageKey: string): number | null {
-  const match = /^(?:review|revise):([1-3])/.exec(stageKey);
+  const match = /^(?:review|revise):([1-4])/.exec(stageKey);
+  if (!AUTO_CREATION_STAGE_KEY.test(stageKey)) return null;
   return match ? Number(match[1]) : null;
 }
 
@@ -1069,6 +1081,10 @@ export interface AutoReviewOutput {
   deterministic: AutoCheckFinding[];
   /** Episodes and their content hashes the review read. */
   reviewed: Record<string, string>;
+  /** V22 only. The candidate regressed; this completed review identifies the retained package. */
+  retainedReviewKey?: string;
+  /** Internal restart-safe snapshot for restoring single-episode rewrites. Excluded from views, exports and model inputs. */
+  storyCheckpoint?: { bible: AutoBible; outline: AutoOutline };
   /** Server decision based on blocking checks and the frozen review policy. */
   passed: boolean;
 }
@@ -1571,6 +1587,8 @@ export type AutoScriptPlacement =
  */
 export interface AutoCreationStore {
   storageReady(): Promise<boolean>;
+  /** V22 needs round three and review four. Historical receipts remain readable without this migration. */
+  revisionStorageReady(): Promise<boolean>;
   /** Whether a run of this provider can be stored (the provider CHECK of the new tables names it). */
   providerStorageReady(providerKey: AutoCreationProviderKey): Promise<boolean>;
   findRunByKey(workspaceId: string, actorId: string, idempotencyKey: string): Promise<AutoRunBundle | null>;

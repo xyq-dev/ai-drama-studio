@@ -391,15 +391,20 @@ describe("AI 自动创作 start card", () => {
     expect(calls.every((call) => call.method === "GET")).toBe(true);
   });
 
-  it("shows the real provider, the call counts and the research limits before anything is sent", async () => {
-    server(options());
+  it("shows V22's third round without increasing the call ceiling before anything is sent", async () => {
+    server(options({ revisionRounds: { max: 3, default: 3 } }));
     render(<AutoCreationStart />);
     await waitFor(() => expect(screen.getByTestId("auto-provider-target").textContent).toContain("DeepSeek · deepseek-flash"));
     expect(screen.getByTestId("auto-calls").textContent).toContain("正常 6 次");
-    expect(screen.getByTestId("auto-calls").textContent).toContain("最坏 10 次");
+    expect((screen.getByLabelText("最多修改轮次") as HTMLSelectElement).value).toBe("3");
+    expect(screen.getByTestId("auto-calls").textContent).toContain("最坏 12 次");
+    expect(screen.getByTestId("auto-calls").textContent).toContain("本次预算上限 12 次");
     expect(screen.getByTestId("auto-research-mode").textContent).toContain("AI 创作策划");
     fireEvent.change(screen.getByLabelText("集数"), { target: { value: "3" } });
     expect(screen.getByTestId("auto-calls").textContent).toContain("正常 8 次");
+    expect(screen.getByTestId("auto-calls").textContent).toContain("本次预算上限 12 次");
+    expect(screen.getByTestId("auto-calls").textContent).toContain("剩余次数不足整轮时不再修改");
+    expect(screen.getByTestId("auto-calls").textContent).not.toContain("最坏 20 次");
   });
 
   it("does not create a work when the refreshed writer model is unavailable", async () => {
@@ -1731,6 +1736,19 @@ describe("AI 自动创作 run page", () => {
     expect(posts[1]!.body).toMatchObject({ confirm: true, findingIds: ["R2"], instruction: "并写清可见犹豫" });
     expect(posts[1]!.key).toBeTruthy();
     expect(posts.map(post => post.operatorToken)).toEqual([null, null]);
+  });
+
+  it("never describes a theoretical multi-episode estimate as the task's maximum spend", async () => {
+    const done = run({
+      state: "completed", episodeCount: 3, callsUsed: 8, callCap: 12, revisionRoundsUsed: 0,
+      budget: { ...run().budget, normalCalls: 8, worstCalls: 20, revisionRounds: 3, revisionsPerRound: 3 },
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/auto-runs/latest") ? json({ run: done }) : json(options())));
+    render(<AutoCreationRun projectId={P1} />);
+    const count = await screen.findByTestId("auto-call-count");
+    expect(count.textContent).toContain("预算 12 次");
+    expect(count.textContent).toContain("剩余次数不足整轮时不再修改");
+    expect(count.textContent).not.toContain("最坏 20");
   });
 
   it("result page separates recorded usage from amount not yet priced and lists bill-check call fields", async () => {

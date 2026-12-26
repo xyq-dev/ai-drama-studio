@@ -1,6 +1,6 @@
 import {
   autoCreationHardCap, autoCreationNormalCalls, autoCreationStartSchema,
-  filmProductionStartSchema, isActiveModelChannel,
+  filmPolicySchema, filmProductionStartSchema, isActiveModelChannel,
   type AutoCreationOptionsView, type FilmProductionOptions, type FilmProductionStart,
 } from "@ai-drama/contracts";
 import { AutoCreationClient, autoOptionsUnavailable, normalizeAutoOptions, type AutoStartBody } from "./auto-creation-client";
@@ -29,6 +29,12 @@ export function writingSuffix(style: string) {
 
 type Direction = { genre?: string; subgenre?: string; pace?: string; endingRequirement?: string };
 export type FilmStartDraft = FilmProductionStart & Direction;
+
+// The home form also holds text-only requests. Do not give video/media retries the writer's third round.
+export const writingDraftPolicySchema = filmPolicySchema.extend({
+  maxRevisionRounds: autoCreationStartSchema.shape.revisionRounds,
+});
+const writingJournalSchema = filmProductionStartSchema.safeExtend({ policy: writingDraftPolicySchema });
 
 export function validGenre(value: unknown): value is string {
   return typeof value === "string" && value.length <= 20 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value);
@@ -127,7 +133,7 @@ export function readNewFilmRequest(): NewFilmRequest | null {
   const input = blank ? { ...value.input, idea: value.writing?.idea } : value?.input;
   if (!isEntityId(value?.projectKey) || !isEntityId(value.runKey) || typeof value.creator !== "boolean" ||
       (value.projectId !== null && !isEntityId(value.projectId)) ||
-      !filmProductionStartSchema.safeParse(input).success ||
+      !(value.writing ? writingJournalSchema : filmProductionStartSchema).safeParse(input).success ||
       !consistentDirection(value) ||
       (value.input.entry === "idea" ? value.input.authorScript !== undefined : !!value.input.idea) ||
       (blank && value.writing?.idea !== originalBrief(value.runKey, value.genre, value.endingRequirement) + writingSuffix(value.input.settings.style)) ||

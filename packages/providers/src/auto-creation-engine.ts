@@ -18,6 +18,7 @@ import {
   AUTO_CREATION_SELECTION_RULES,
   TITLE_WRITING_CANCELED_BEFORE_SEND,
   autoCreationHardCap,
+  autoCreationMaxRevisionRounds,
   autoRunSettledForGood,
   autoCreationJsonSchema,
   autoCreationNormalCalls,
@@ -60,6 +61,9 @@ import {
 } from "@ai-drama/contracts";
 import {
   autoContextFromStages,
+  lastCompletedReview,
+  visibleAutoReview,
+  type AutoCreationContext,
   automaticStoryRevision,
   autoPackageComplete,
   autoResearchModeOf,
@@ -174,6 +178,10 @@ export function newAutoRun(options: {
   versions?: Pick<AutoCreationFrozenInput, "promptVersion" | "checksVersion">;
 }): AutoRunRecord {
   const promptVersion = options.versions?.promptVersion ?? AUTO_CREATION_PROMPT_VERSION;
+  if (!Number.isSafeInteger(options.revisionRounds) || options.revisionRounds < 0
+    || options.revisionRounds > autoCreationMaxRevisionRounds(promptVersion)) {
+    throw new RangeError("Invalid auto-creation revision rounds");
+  }
   if (!Number.isSafeInteger(options.callBudget) || options.callBudget < autoCreationNormalCalls(options.episodeCount)
     || options.callBudget > autoCreationHardCap(options.episodeCount, options.revisionRounds, promptVersion)) {
     throw new RangeError("Invalid auto-creation call budget");
@@ -239,7 +247,7 @@ export function autoUncertainCallIds(stages: readonly AutoStageRecord[], calls: 
   );
 }
 
-/** The current version of every episode: its latest completed revision, else the episode stage. */
+/** Include any reviewed package retained after a regression. */
 export function currentEpisodeVersions(stages: readonly AutoStageRecord[]): Record<string, string> {
   const context = autoContextFromStages(stages);
   const result: Record<string, string> = {};
@@ -269,6 +277,12 @@ export function autoResumeBlock(bundle: AutoRunBundle, options: { researchFetch:
 /** Preflight and dispatch must agree on the exact revision contract, even after a lost executor. */
 function pendingContext(stages: readonly AutoStageRecord[], input: AutoCreationFrozenInput, next: AutoStageRecord) {
   const context = autoContextFromStages(stages);
+  // A later manual edit must address the retained script and its findings, not the rejected candidate.
+  const latest = context.reviews.at(-1);
+  if (latest?.review.retainedReviewKey) {
+    const winner = lastCompletedReview(stages);
+    if (winner) latest.review = winner;
+  }
   if (autoStageKind(next.stageKey) !== "revise") return context;
   const prior = context.reviews.find((item) => autoStageRound(item.stageKey) === autoStageRound(next.stageKey));
   const brief = readUserReviseBrief(next.dependsOn) ?? (prior ? automaticStoryRevision(input, prior.review) : null);
@@ -285,8 +299,7 @@ export function autoRunView(bundle: AutoRunBundle, options: { researchFetch?: bo
   const currentKeys = new Set(Object.values(current));
   const hashes = new Map(stages.filter((stage) => stage.outputHash).map((stage) => [stage.stageKey, stage.outputHash!] as const));
   const sources = stages.find((stage) => stage.stageKey === "sources" && stage.state === "completed")?.output as AutoSourcesOutput | undefined;
-  const reviews = stages.filter((stage) => autoStageKind(stage.stageKey) === "review" && stage.state === "completed");
-  const lastReview = reviews.at(-1)?.output as AutoReviewOutput | undefined;
+  const lastReview = lastCompletedReview(stages);
   const allDone = stages.every((stage) => stage.state === "completed");
   const selectable = lastReview ? autoSelectableFindings(lastReview) : [];
   return {
@@ -353,7 +366,8 @@ export function autoRunView(bundle: AutoRunBundle, options: { researchFetch?: bo
         state: stage.state,
         attemptNo: stage.attemptNo,
         errorCode: stage.errorCode,
-        output: stage.state === "completed" ? stage.output : null,
+        output: stage.state !== "completed" ? null : kind === "review" && stage.output
+          ? visibleAutoReview(stage.output as AutoReviewOutput) : stage.output,
         ...(recovery ? { recovery } : {}),
         ...(rejectionDiagnostic ? { rejectionDiagnostic } : {}),
         upstreamChanged: stage.state === "completed" && kind !== "review" && changed,
@@ -383,6 +397,40 @@ export function autoScriptsOf(bundle: AutoRunBundle): Array<{ episodeNo: number;
   if (!context.bible) return [];
   return [...context.episodes.entries()].sort(([a], [b]) => a - b)
     .map(([episodeNo, value]) => ({ episodeNo, stageKey: value.stageKey, text: formatAutoEpisode(value.episode, context.bible!) }));
+}
+
+/** Compare only verified, blocking findings, in severity order. No model self-score can waive a blocker. */
+function regressed(candidate: AutoReviewOutput, previous: AutoReviewOutput): boolean {
+  const current = openIssues(candidate);
+  const baseline = openIssues(previous);
+  for (const severity of ["high", "medium", "low"]) {
+    const delta = current.filter(item => item.severity === severity).length
+      - baseline.filter(item => item.severity === severity).length;
+    if (delta !== 0) return delta > 0;
+  }
+  return false;
+}
+
+/**
+ * Only an automatic single-episode patch can rewrite the setting and outline. Capture their reviewed values
+ * before the patch overwrites them. finishCall commits the retention decision and any restoration atomically.
+ * Multi-episode runs need only the review key, since all their original episode stages are still present.
+ */
+function reviewSelection(run: AutoRunRecord, stages: readonly AutoStageRecord[], context: AutoCreationContext,
+  review: AutoReviewOutput): { output: AutoReviewOutput; restore?: AutoReviewOutput["storyCheckpoint"] } {
+  if (run.input.promptVersion !== AUTO_CREATION_PROMPT_VERSION || run.storySave !== "pending" || review.passed) {
+    return { output: review };
+  }
+  const previous = context.reviews.at(-1);
+  if (previous && regressed(review, previous.review)) {
+    const stored = stages.find(item => item.stageKey === previous.stageKey)?.output as AutoReviewOutput;
+    return { output: { ...review, retainedReviewKey: previous.stageKey }, restore: stored.storyCheckpoint };
+  }
+  if (run.input.episodeCount === 1 && context.bible && context.outline
+    && run.revisionRoundsUsed < run.input.revisionRounds && run.callsUsed + 2 <= run.callCap) {
+    return { output: { ...review, storyCheckpoint: { bible: context.bible, outline: context.outline } } };
+  }
+  return { output: review };
 }
 
 export interface AutoCreationEngineDeps {
@@ -485,6 +533,9 @@ export class AutoCreationEngine {
       return this.deps.store.completeLocalStage(this.workspaceId, runId, this.executorId, "sources", output, canonicalInputHash(output), this.now().toISOString());
     }
     if (isLegacyDeepseekRun(run.input)) return this.finish(runId, "needs_attention", "legacy_provider_run");
+    if (run.input.promptVersion === AUTO_CREATION_PROMPT_VERSION && !await this.deps.store.revisionStorageReady()) {
+      return this.finish(runId, "needs_attention", "revision_storage_unavailable");
+    }
     // Never another provider or model: the run's own, frozen ones, or nothing.
     const listed = providerConfigFor(this.deps.providers, run.input.providerKey);
     const ffApi = run.input.providerKey === FF_API_WRITING_PROVIDER_KEY;
@@ -580,16 +631,20 @@ export class AutoCreationEngine {
     if (exchange.outcome === "answered" && exchange.content !== null) {
       const checked = validateAutoStageOutputWithRecovery(next.stageKey, exchange.content, run.input, context);
       if (checked.ok) {
-        const companionStages = checked.userReviseApply
-          ? [
-            { stageKey: "bible", output: checked.userReviseApply.bible, outputHash: canonicalInputHash(checked.userReviseApply.bible) },
-            { stageKey: "outline", output: checked.userReviseApply.outline, outputHash: canonicalInputHash(checked.userReviseApply.outline) },
-          ]
-          : undefined;
-        patch = { state: "completed", errorCode: null, output: checked.output, outputHash: canonicalInputHash(checked.output),
-          // The revision and its synchronized story become current together. Only earlier drafts go stale.
-          dependsOn: { ...autoStageDependencies(next.stageKey, stages),
-            ...Object.fromEntries((companionStages ?? []).map((item) => [item.stageKey, item.outputHash])) },
+        const selection = autoStageKind(next.stageKey) === "review"
+          ? reviewSelection(run, stages, context, checked.output as AutoReviewOutput) : null;
+        const output = selection?.output ?? checked.output;
+        const story = selection?.restore ?? checked.userReviseApply;
+        const companionStages = story ? [
+          { stageKey: "bible", output: story.bible, outputHash: canonicalInputHash(story.bible) },
+          { stageKey: "outline", output: story.outline, outputHash: canonicalInputHash(story.outline) },
+        ] : undefined;
+        const dependsOn = autoStageDependencies(next.stageKey, stages);
+        // A review read the actual candidate, even when its transaction restores an earlier story.
+        if (checked.userReviseApply) {
+          for (const item of companionStages ?? []) dependsOn[item.stageKey] = item.outputHash;
+        }
+        patch = { state: "completed", errorCode: null, output, outputHash: canonicalInputHash(output), dependsOn,
           ...(checked.recovery ? { recovery: checked.recovery } : {}),
           ...(companionStages ? { companionStages } : {}),
           ...common };
@@ -626,7 +681,10 @@ export class AutoCreationEngine {
     // Automatic rounds precede the first save attempt. After either a save or a human draft conflict,
     // result-page edits authorize only their quoted round. Keep the frozen pre-v20 continuation policy.
     const reviewedManualEdit = autoUsesActionableReview(run.input.promptVersion) && run.storySave !== "pending";
-    if (!review.passed && !reviewedManualEdit) {
+    if (review.retainedReviewKey) {
+      // Repeating the same request against the same earlier draft could spend the remaining budget in a loop.
+      errorCode = "revision_regressed";
+    } else if (!review.passed && !reviewedManualEdit) {
       const story = automaticStoryRevision(run.input, review);
       const targets = story?.episodeTargets ?? revisionTargets(review, run.input.episodeCount);
       const roundsLeft = round <= run.input.revisionRounds && run.revisionRoundsUsed < round;
@@ -749,6 +807,10 @@ export class InMemoryAutoCreationStore implements AutoCreationStore {
 
   async storageReady(): Promise<boolean> {
     return this.ready;
+  }
+
+  async revisionStorageReady(): Promise<boolean> {
+    return this.storageReady();
   }
 
   async providerStorageReady(): Promise<boolean> {
@@ -876,8 +938,9 @@ export class InMemoryAutoCreationStore implements AutoCreationStore {
       // a completed round with stale companions.
       for (const companion of patch.companionStages) {
         const target = this.stage(call.runId, companion.stageKey);
-        if (companion.stageKey === "outline" && patch.dependsOn?.bible) {
-          target.dependsOn = { ...target.dependsOn, bible: patch.dependsOn.bible };
+        const bibleHash = patch.companionStages.find(item => item.stageKey === "bible")?.outputHash ?? patch.dependsOn?.bible;
+        if (companion.stageKey === "outline" && bibleHash) {
+          target.dependsOn = { ...target.dependsOn, bible: bibleHash };
         }
         Object.assign(target, { output: structuredClone(companion.output), outputHash: companion.outputHash, updatedAt: nowIso });
       }

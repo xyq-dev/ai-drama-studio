@@ -4,6 +4,7 @@ import {
   AUTO_CREATION_DEFAULT_SECONDS,
   AUTO_CREATION_MAX_REVISION_ROUNDS,
   AUTO_CREATION_PROMPT_MAX_CHARS,
+  AUTO_CREATION_PROMPT_VERSION,
   FF_API_BASE_URL,
   FF_API_WRITING_ADAPTER,
   ffApiKeySchema,
@@ -14,6 +15,7 @@ import {
   TITLE_WRITING_PROVIDER_PREFERENCE,
   autoCreationHardCap,
   autoCreationInitialStageKeys,
+  autoCreationMaxRevisionRounds,
   autoCreationNormalCalls,
   autoCreationPlaceSchema,
   autoCreationResumeSchema,
@@ -111,6 +113,7 @@ export interface AutoCreationResult {
 }
 
 type WritingLock = Awaited<ReturnType<NonNullable<AutoCreationDependencies["featureWritingLock"]>>>;
+const REVISION_STORAGE_GAP = "编剧修订的存储尚未就绪，请联系管理员检查数据库迁移。";
 const FF_STORAGE_GAP = "FF API 自动创作的存储尚未就绪，请联系管理员检查数据库迁移。";
 
 function validFfModel(apiKey: string | undefined, model: string): boolean {
@@ -197,14 +200,15 @@ export class AutoCreationService {
   async options(viewerIsCreator = false, { includeDisabledReasons = false } = {}): Promise<AutoCreationResult> {
     const locked = await this.deps.featureWritingLock?.() ?? null;
     const lockedKey = locked?.providerKey === "deepseek" || locked?.providerKey === "ff-api" ? locked.providerKey : null;
-    const storageReady = await this.deps.store.storageReady()
+    const baseReady = await this.deps.store.storageReady()
       && (lockedKey !== "ff-api" || await this.deps.store.providerStorageReady("ff-api"));
+    const storageReady = baseReady && await this.deps.store.revisionStorageReady();
     const lockBlocks = lockedKey === "ff-api" ? !this.usableFfLock(locked)
       : locked !== null && (locked.modelUnavailable || !locked.apiKey || lockedKey === null);
     const providers: AutoCreationOptionsView["providers"] = locked?.providerKey === "ff-api" ? [{
       providerKey: locked.providerKey, label: storedTitleWritingProviderLabel(locked.providerKey),
       ready: storageReady && !lockBlocks, models: lockBlocks ? [] : [locked.model], defaultModel: lockBlocks ? null : locked.model,
-      missing: !storageReady ? [FF_STORAGE_GAP] : lockBlocks ? ["当前启用的 FF API 编剧模型不可用"] : [],
+      missing: !storageReady ? [baseReady ? REVISION_STORAGE_GAP : FF_STORAGE_GAP] : lockBlocks ? ["当前启用的 FF API 编剧模型不可用"] : [],
     }] : offeredWritingProviders(this.deps.providers).map((providerKey) => {
       const config = this.deps.providers[providerKey];
       return {
@@ -377,12 +381,17 @@ export class AutoCreationService {
       ? "feature" as const
       : !previous && locked?.apiKey && locked.credentialRef ? "feature" as const : undefined;
     const researchFetch = replayed ? replayed.researchFetch : this.deps.research.fetchEnabled;
-    const hardCap = autoCreationHardCap(plan.episodeCount, request.revisionRounds, replayed?.promptVersion);
+    // The schema supplies today's default. Omitting the field on a replay means the original version's default,
+    // not the stored value (which may have been an explicit opt-out).
+    const revisionRounds = replayed && !(body && typeof body === "object" && "revisionRounds" in body)
+      ? autoCreationMaxRevisionRounds(replayed.promptVersion) : request.revisionRounds;
+    const hardCap = autoCreationHardCap(plan.episodeCount, revisionRounds, replayed?.promptVersion);
     const normal = autoCreationNormalCalls(plan.episodeCount);
     const callBudget = request.callBudget ?? hardCap;
     // Do not normalize a different budget under an existing key, even if today's ceiling is lower.
     if (previous && (!replayed || plan.episodeCount !== replayed.episodeCount
-      || callBudget !== replayed.callBudget || request.revisionRounds !== replayed.revisionRounds)) {
+      || callBudget !== replayed.callBudget || revisionRounds !== replayed.revisionRounds
+      || revisionRounds > autoCreationMaxRevisionRounds(replayed.promptVersion))) {
       return failure(409, "IDEMPOTENCY_KEY_REUSED");
     }
     if (!previous) {
@@ -410,6 +419,9 @@ export class AutoCreationService {
           providerKey, ...(providerKey === "ff-api" ? { message: FF_STORAGE_GAP, missing: [FF_STORAGE_GAP] } : { missing: [PROVIDER_MIGRATION_GAP] }),
         });
       }
+      if (!await this.deps.store.revisionStorageReady()) {
+        return failure(503, "AUTO_CREATION_STORAGE_UNAVAILABLE", { message: REVISION_STORAGE_GAP });
+      }
     }
     model ??= providerConfigFor(this.deps.providers, providerKey)?.models[0];
     if (model === undefined) return failure(409, "IDEMPOTENCY_KEY_REUSED");
@@ -432,7 +444,7 @@ export class AutoCreationService {
       storyboardSource: body && typeof body === "object" && "storyboardSource" in body
         ? request.storyboardSource : replayed?.storyboardSource ?? (previous ? "model" : "upload"),
       storyboardImageProvider: request.storyboardImageProvider,
-      revisionRounds: request.revisionRounds,
+      revisionRounds,
       callBudget,
       providerKey,
       model,
@@ -566,6 +578,9 @@ export class AutoCreationService {
       }
     }
 
+    if (existing.run.input.promptVersion === AUTO_CREATION_PROMPT_VERSION && !await this.deps.store.revisionStorageReady()) {
+      return failure(503, "AUTO_CREATION_STORAGE_UNAVAILABLE", { message: REVISION_STORAGE_GAP });
+    }
     const planned = planAutoUserRevise(existing, { findingIds, instruction, episodeNumber });
     if (!planned.ok) {
       if (planned.code === "empty") return failure(400, "AUTO_CREATION_USER_REVISE_EMPTY");
@@ -648,6 +663,7 @@ export class AutoCreationService {
     // A stopped run is not running, so its saved stages cannot change before the store decides; a replayed key is
     // still answered first. A run final for good (story_too_large) is refused by the store itself.
     const block = autoResumeBlock(existing, { researchFetch: this.deps.research.fetchEnabled });
+    const revisionReady = input.promptVersion !== AUTO_CREATION_PROMPT_VERSION || await this.deps.store.revisionStorageReady();
     const quota = writingResumeQuotaCheck(this.deps.creatorMembership ?? installedCreatorMembership()?.store, existing.run, "auto-creation");
     const prepared = await this.deps.store.prepareResume(this.deps.workspaceId, projectId, runId, {
       ...(quota ? { reserveForSend: quota } : {}),
@@ -656,7 +672,7 @@ export class AutoCreationService {
       confirmedCallIds: confirmed,
       maxActiveRuns: this.deps.maxActiveRuns,
       providerReady: await this.runProviderReady(input, runId),
-      blocked: block === "prompt_too_large" || block === "research_fetch_unavailable" || block === "research_sources_missing",
+      blocked: !revisionReady || block === "prompt_too_large" || block === "research_fetch_unavailable" || block === "research_sources_missing",
     }, this.now().toISOString());
     if (prepared.kind === "quota_denied") return failure(402, prepared.denial.code, { message: prepared.denial.message });
     if (prepared.kind === "replayed") return this.found(prepared.bundle);
@@ -668,6 +684,7 @@ export class AutoCreationService {
       if (prepared.kind === "stale_confirmation") return failure(409, "AUTO_CREATION_CONFIRMATION_STALE");
       if (prepared.kind === "key_conflict") return failure(409, "IDEMPOTENCY_KEY_REUSED");
       if (prepared.kind === "blocked") {
+        if (!revisionReady) return failure(503, "AUTO_CREATION_STORAGE_UNAVAILABLE", { message: REVISION_STORAGE_GAP });
         if (block === "research_fetch_unavailable") return failure(503, "AUTO_CREATION_RESEARCH_UNAVAILABLE");
         return block === "research_sources_missing" ? failure(409, "AUTO_CREATION_RESEARCH_SOURCES_MISSING") : failure(409, "AUTO_CREATION_PROMPT_TOO_LARGE");
       }

@@ -152,10 +152,19 @@ export function registerShortSequelLineageAcceptance(pool: Pool) {
       await expect(savePlan(scope, plan(), 2)).resolves.toMatchObject({ revisionNo: 2 });
     });
 
-    it("keeps a placed original episode revision in place when a later script references its package hash", async () => {
+    it.each([false, true])("keeps the selected episode and its package references after a rejected revision (%s)", async (rejected) => {
       const scope = await seedOriginal();
       const { workspaceId, projectId, firstEpisodeId, scriptRevisionId, runId } = scope;
+      if (rejected) {
+        await pool.query(`INSERT INTO auto_creation_stage (run_id,workspace_id,stage_key,ordinal,state,output_json,output_hash,updated_at)
+          VALUES ($1,$2,'revise:1:episode:1',4,'completed',$3,repeat('b',64),now()),
+                 ($1,$2,'review:2',5,'completed','{"retainedReviewKey":"review:1"}',repeat('c',64),now())`,
+        [runId, workspaceId, { ...firstEpisode, title: "弃用稿", handoffFacts: ["不应使用的前情"] }]);
+      }
       const second = await sequel.confirm(workspaceId, projectId, 2, "qa");
+      const { original } = await sequel.context(workspaceId, projectId, 2);
+      expect(original.previousScript).toEqual(firstEpisode);
+      expect(original.previousStageHash).toBe(scriptPackageHash);
       const sequelStory = await savePlan(scope, plan());
       await approvePlan(scope, sequelStory);
       const laterScript = (await pool.query<{ id: string }>(`INSERT INTO script_revision(workspace_id,project_id,episode_id,revision_no,source_story_revision_id,

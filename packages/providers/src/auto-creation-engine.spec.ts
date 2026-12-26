@@ -6,6 +6,7 @@ import {
   AUTO_CREATION_PROMPT_V18,
   AUTO_CREATION_PROMPT_V19,
   AUTO_CREATION_PROMPT_V20,
+  AUTO_CREATION_PROMPT_V21,
   AUTO_CREATION_PROMPT_VERSION,
   AUTO_CREATION_RESEARCH_ANSWER_SCHEMA,
   AUTO_VIEWING_DURATION_REASONS,
@@ -146,7 +147,7 @@ describe("FF API automatic creation", () => {
       R2: { target: "scene.3.action", text: "周宁把起点往前挪两秒，敲空格起播。林素听到键响，默数后按停、推纸。" },
       R3: { target: "scene.4.shot.1.description", text: "周宁点回文件头，再按播放，全程不切。" },
     };
-    type Note = typeof timing | typeof cue | typeof reset;
+    type Note = (typeof timing | typeof cue | typeof reset) | (Omit<typeof timing, "evidence" | "severity"> & { evidence: string; severity: "high" });
     const setupNotes = (rounds: Note[][], options: Pick<Setup, "versions" | "revisionRounds" | "callBudget"> = {}) =>
       setup({ ...options, providerKey, model, featureCredential: async () => binding, override(stage) {
         if (stage === "episode:1") return ffReply(draft);
@@ -176,13 +177,57 @@ describe("FF API automatic creation", () => {
       expect(autoFixtureBlock(seen[7]!.user, "待审：episode:1")).toEqual(merged);
     });
 
-    it("can start with one actionable low note but never spends the two resend slots on a third round", async () => {
-      const { engine, run, seen, view } = await setupNotes([[reset], [timing], [cue]]);
+    it("frozen V21 keeps its two-round limit and original selection rules", async () => {
+      const { engine, run, seen, view } = await setupNotes([[reset], [timing], [cue]], {
+        versions: { promptVersion: AUTO_CREATION_PROMPT_V21, checksVersion: AUTO_CREATION_CHECKS_VERSION },
+      });
       await engine.drive(run.id);
       await engine.drive(run.id);
       expect(await view()).toMatchObject({ state: "completed", callsUsed: 10, callCap: 12, revisionRoundsUsed: 2,
         quality: "needs_work", errorCode: "revision_rounds_exhausted", openIssues: [{ id: cue.id }] });
       expect(seen.slice(6).map(s => s.stage)).toEqual(["revise:1:episode:1", "review:2", "revise:2:episode:1", "review:3"]);
+    });
+
+    it("V22 can spend exactly the last two calls on a third patch and a fourth review", async () => {
+      const { engine, run, seen, view } = await setupNotes([[timing], [cue], [reset]], { revisionRounds: 3 });
+      await engine.drive(run.id);
+      await engine.drive(run.id);
+      const result = await view();
+      expect(result).toMatchObject({ state: "completed", quality: "passed", callsUsed: 12, callCap: 12, revisionRoundsUsed: 3,
+        openIssues: [], currentEpisodes: { "episode:1": "revise:3:episode:1" } });
+      expect(seen.slice(-2).map(s => s.stage)).toEqual(["revise:3:episode:1", "review:4"]);
+      const merged = structuredClone(draft);
+      merged.scenes[0]!.sound = edits.R1.text;
+      merged.scenes[2]!.action = edits.R2.text;
+      expect(autoFixtureBlock(seen[10]!.user, "当前剧本")).toEqual(merged);
+      merged.scenes[3]!.shots[0]!.description = edits.R3.text;
+      expect(autoFixtureBlock(seen[11]!.user, "待审：episode:1")).toEqual(merged);
+      expect(seen).toHaveLength(12);
+      expect(JSON.stringify({ result, seen })).not.toContain("storyCheckpoint");
+    });
+
+    it("stops before a third edit if only one call remains", async () => {
+      const { engine, run, seen, view } = await setupNotes([[timing], [cue], [reset]], { revisionRounds: 3, callBudget: 11 });
+      await engine.drive(run.id);
+      expect(await view()).toMatchObject({ callsUsed: 10, quality: "needs_work", errorCode: "revision_budget_exhausted",
+        revisionRoundsUsed: 2, openIssues: [{ id: reset.id }] });
+      expect(seen.at(-1)?.stage).toBe("review:3");
+    });
+
+    it("keeps the best reviewed episode when the third patch makes the remaining problems worse", async () => {
+      const { engine, run, seen, view, store } = await setupNotes([[timing], [cue], [reset], [
+        { ...timing, severity: "high", evidence: edits.R1.text },
+      ]], { revisionRounds: 3 });
+      await engine.drive(run.id);
+      const result = await view();
+      expect(result).toMatchObject({ callsUsed: 12, quality: "needs_work", errorCode: "revision_regressed",
+        revisionRoundsUsed: 3, currentEpisodes: { "episode:1": "revise:2:episode:1" }, openIssues: [{ id: reset.id }] });
+      expect(result.stages.find(s => s.stageKey === "review:4")?.output).toMatchObject({ retainedReviewKey: "review:3" });
+      expect(result.stages.find(s => s.stageKey === "revise:3:episode:1")).toMatchObject({ supersededBy: "revise:2:episode:1" });
+      expect(result.stages.find(s => s.stageKey === "revise:2:episode:1")).toMatchObject({ supersededBy: null, upstreamChanged: false });
+      expect(seen).toHaveLength(12);
+      const bundle = (await store.getRunById(WS, run.id))!;
+      expect(autoScriptsOf(bundle)[0]?.stageKey).toBe("revise:2:episode:1");
     });
 
     it("keeps a frozen v20 episode-only patch actionable without granting it v21 setting edits", async () => {
@@ -254,7 +299,7 @@ describe("FF API automatic creation", () => {
       scene(3, "锁匠等来黄卡。", [3, "拉好工具袋。"], [8, "锁匠俯身请屋主递卡。"], [11, "静候。"], [5, "黄卡再次伸出。"], [4, stale]),
     ] };
     const { engine, run, seen, view } = await setup({
-      providerKey, model, featureCredential: async () => binding, constraints: { genre: "悬疑", subgenre: "心理悬疑" },
+      revisionRounds: 3, providerKey, model, featureCredential: async () => binding, constraints: { genre: "悬疑", subgenre: "心理悬疑" },
       override(stage) {
         if (stage === "bible") return ffReply(bible);
         if (stage === "outline") return ffReply(outline);
@@ -301,6 +346,62 @@ describe("FF API automatic creation", () => {
       expect(autoFixtureBlock(review.user, "待审：分集大纲 outline")).toEqual(output("outline"));
       expect(autoFixtureBlock(review.user, "待审：episode:1")).toEqual(revised);
     }
+  });
+
+  it("retains the reviewed package atomically, including its setting, story, open findings and export", async () => {
+    const { engine, run, store, seen, view } = await setup({
+      providerKey, model, featureCredential: async () => binding, revisionRounds: 3,
+      plan: { review: { bibleIssueRounds: [1, 2], highIssueRounds: [2] } },
+      override(stage) {
+        if (stage !== "revise:1:episode:1") return;
+        return ffReply({ episodeNo: 1, edits: [
+          { target: "bible.ending", text: "赵强扔掉了所有签收记录。" },
+          { target: "outline.resolution", text: "餐盒被丢在路边，手写单不见了。" },
+          { target: "scene.1.action", text: "陈默把餐盒放在门口，丢掉手写单。" },
+        ], changes: [{ issueId: "R3", change: "改写站长和手写单的结局。" }] });
+      },
+    });
+    await engine.drive(run.id);
+    await engine.drive(run.id);
+    const result = await view();
+    const stage = (key: string) => result.stages.find(s => s.stageKey === key)!;
+    expect(result).toMatchObject({ state: "completed", callsUsed: 8, revisionRoundsUsed: 1, errorCode: "revision_regressed",
+      quality: "needs_work", currentEpisodes: { "episode:1": "episode:1" }, openIssues: [{ id: "R3" }],
+      selectableFindings: [{ id: "R3" }] });
+    expect(stage("review:2").output).toMatchObject({ retainedReviewKey: "review:1", passed: false });
+    expect(stage("revise:1:episode:1")).toMatchObject({ supersededBy: "episode:1", upstreamChanged: true });
+    expect(stage("episode:1").upstreamChanged).toBe(false);
+    expect(stage("outline").upstreamChanged).toBe(false);
+    expect(stage("bible").output).toEqual(autoFixtureBlock(seen[5]!.user, "待审：设定档案 bible"));
+    expect(stage("outline").output).toEqual(autoFixtureBlock(seen[5]!.user, "待审：分集大纲 outline"));
+    expect(autoFixtureBlock(seen[7]!.user, "待审：设定档案 bible")).toMatchObject({ story: { ending: "赵强扔掉了所有签收记录。" } });
+    const bundle = structuredClone((await store.getRunById(WS, run.id))!);
+    expect(autoRunView(bundle)).toEqual(result);
+    const meta = { runId: run.id, projectId: P1, input: bundle.run.input, quality: result.quality, state: result.state,
+      callsUsed: 8, callCap: 12, revisionRoundsUsed: 1, storySave: "saved", generatedAt: new Date(START).toISOString() };
+    const json = autoPackageJson(meta, bundle.stages);
+    expect(json).toMatchObject({ bible: stage("bible").output, outline: stage("outline").output,
+      episodes: [{ version: "episode:1" }] });
+    expect(JSON.stringify([json, result, seen])).not.toContain("storyCheckpoint");
+    expect(autoPackageMarkdown(meta, bundle.stages)).toContain("沿用 review:1");
+    expect(store.projects.get(P1)?.stories[0]?.text).not.toContain("手写单不见了");
+    expect(autoScriptsOf(bundle)[0]?.text).not.toContain("丢掉手写单");
+    expect(planAutoUserRevise(bundle, { findingIds: ["R1"], instruction: "" })).toMatchObject({ ok: false });
+    expect(planAutoUserRevise(bundle, { findingIds: ["R3"], instruction: "" })).toMatchObject({ ok: true });
+  });
+
+  it("stops before sending an FF request if V22 storage is not ready", async () => {
+    const { engine, run, store, view, seen } = await setup({ providerKey, model, revisionRounds: 3, featureCredential: async () => binding });
+    store.revisionStorageReady = async () => false;
+    await engine.drive(run.id);
+    expect(await view()).toMatchObject({ state: "needs_attention", errorCode: "revision_storage_unavailable", callsUsed: 0 });
+    expect(seen).toHaveLength(0);
+  });
+
+  it("rejects an extra round even when a caller supplies a valid 12-call budget", async () => {
+    await expect(setup({ revisionRounds: 4, callBudget: 12 })).rejects.toThrow("Invalid auto-creation revision rounds");
+    await expect(setup({ versions: { promptVersion: AUTO_CREATION_PROMPT_V21, checksVersion: AUTO_CREATION_CHECKS_VERSION },
+      revisionRounds: 3, callBudget: 12 })).rejects.toThrow("Invalid auto-creation revision rounds");
   });
 
   it("repairs a verified motive with the single episode and reviews the synced story on the same FF binding", async () => {

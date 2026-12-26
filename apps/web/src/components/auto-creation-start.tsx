@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  AUTO_CREATION_RESEND_ALLOWANCE,
+  AUTO_CREATION_MAX_REVISION_ROUNDS,
   isActiveModelChannel,
   autoCreationHardCap,
   autoCreationNormalCalls,
@@ -181,7 +181,9 @@ export function AutoCreationStart() {
   const [maxLocations, setMaxLocations] = useState("");
   const [forbidden, setForbidden] = useState("");
   const [ending, setEnding] = useState("");
-  const [rounds, setRounds] = useState(2);
+  const [chosenRounds, setRounds] = useState<number | null>(null);
+  const availableRounds = Math.min(AUTO_CREATION_MAX_REVISION_ROUNDS, options?.revisionRounds?.max ?? 2);
+  const rounds = Math.min(availableRounds, chosenRounds ?? options?.revisionRounds?.default ?? availableRounds);
   const [budget, setBudget] = useState("");
   const [materialTitle, setMaterialTitle] = useState("");
   const [materialText, setMaterialText] = useState("");
@@ -448,7 +450,8 @@ export function AutoCreationStart() {
             <input id="auto-ending" className={styles.input} maxLength={100} value={shown.ending} disabled={locked} onChange={(event) => setEnding(event.target.value)} />
             <label className={styles.label} htmlFor="auto-rounds">最多修改轮次</label>
             <select id="auto-rounds" className={styles.input} value={shown.rounds} disabled={locked} onChange={(event) => setRounds(Number(event.target.value))}>
-              {[0, 1, 2].map((value) => <option key={value} value={value}>{value} 轮</option>)}
+              {Array.from({ length: Math.min(AUTO_CREATION_MAX_REVISION_ROUNDS, Math.max(availableRounds, shown.rounds)) + 1 }, (_, value) =>
+                <option key={value} value={value}>{value} 轮</option>)}
             </select>
             <label className={styles.label} htmlFor="auto-budget">调用预算（次，默认 {hardCap}）</label>
             <input id="auto-budget" className={styles.input} inputMode="numeric" placeholder={String(hardCap)} value={shown.budget} disabled={locked} onChange={(event) => { setBudget(event.target.value); setError(null); }} />
@@ -494,8 +497,8 @@ export function AutoCreationStart() {
                   <ul className={autoStyles.list}>
                     {shownGenre ? <li data-testid="auto-confirm-genre">题材：{shownGenre}</li> : null}
                     <li data-testid="auto-provider-target">模型：{providerText}（所有阶段使用同一个模型，不会自动改用其他服务）</li>
-                    <li data-testid="auto-calls">调用次数：正常 {normal} 次；含最多 {shown.rounds} 轮修改（每轮最多改 {autoCreationRevisionsPerRound(shown.episodeCount)} 集并复查）最坏 {worst} 次；
-                      包括你确认的续跑重发（{AUTO_CREATION_RESEND_ALLOWANCE} 次）在内，本次预算上限 {budgetValue} 次，不会超出。</li>
+                    <li data-testid="auto-calls">调用次数：正常 {normal} 次；含最多 {shown.rounds} 轮修改（每轮最多改 {autoCreationRevisionsPerRound(shown.episodeCount)} 集并复查）{worst > budgetValue ? "，按剩余预算安排" : `最坏 ${worst} 次`}；
+                      本次预算上限 {budgetValue} 次，含确认重发。剩余次数不足整轮时不再修改。</li>
                     <li data-testid="auto-billing-note">每次输出上限 {options.maxOutputTokensPerCall} tokens，输入不超过约 {options.maxPromptChars} 字。{formatAutoCreationStartBillingNote(options.billing)}。</li>
                     <li>管理员限额：{options.writingAvailability?.mode === "unlimited" ? "不限调用次数" : `最近 24 小时最多 ${options.maxCallsPerDay} 次调用`}（与其他 AI 创作共用），同时最多 {options.maxActiveRuns} 个创作任务。</li>
                     <li data-testid="auto-research-mode">研究方式：内置资料快照 {research?.builtInSources} 条（其中可读的市场资料 {research?.readableMarketSources} 条）
