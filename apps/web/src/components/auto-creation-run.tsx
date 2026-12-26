@@ -283,7 +283,8 @@ export function AutoCreationRun({ projectId, client = defaultClient, selectedRun
           </nav>
           <ul className={autoStyles.list}>
             <li>模型：{storedTitleWritingProviderLabel(run.providerKey)} · {run.model}（冻结，不会改用其他服务）</li>
-            <li data-testid="auto-call-count">调用：已用 {run.callsUsed} / 预算 {run.callCap} 次（正常 {run.budget.normalCalls}，最坏 {run.budget.worstCalls}）；修改轮次 {run.revisionRoundsUsed} / {run.budget.revisionRounds}；{formatAutoCreationBudgetBillingNote(run.budget.billing)}</li>
+            <li data-testid="auto-call-count">调用：已用 {run.callsUsed} / 预算 {run.callCap} 次（正常 {run.budget.normalCalls}，
+              {run.budget.worstCalls > run.callCap ? "剩余次数不足整轮时不再修改" : `最坏 ${run.budget.worstCalls}`}）；修改轮次 {run.revisionRoundsUsed} / {run.budget.revisionRounds}；{formatAutoCreationBudgetBillingNote(run.budget.billing)}</li>
             <li>规模：{run.episodeCount} 集 · 每集目标约 {run.episodeSeconds} 秒（写作目标，不是成片实测）</li>
             {run.idea ? <li>你的想法：{run.idea}</li> : <li>你没有提供想法，由 AI 自主策划。</li>}
           </ul>

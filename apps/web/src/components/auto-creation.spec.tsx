@@ -1738,6 +1738,19 @@ describe("AI 自动创作 run page", () => {
     expect(posts.map(post => post.operatorToken)).toEqual([null, null]);
   });
 
+  it("never describes a theoretical multi-episode estimate as the task's maximum spend", async () => {
+    const done = run({
+      state: "completed", episodeCount: 3, callsUsed: 8, callCap: 12, revisionRoundsUsed: 0,
+      budget: { ...run().budget, normalCalls: 8, worstCalls: 20, revisionRounds: 3, revisionsPerRound: 3 },
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/auto-runs/latest") ? json({ run: done }) : json(options())));
+    render(<AutoCreationRun projectId={P1} />);
+    const count = await screen.findByTestId("auto-call-count");
+    expect(count.textContent).toContain("预算 12 次");
+    expect(count.textContent).toContain("剩余次数不足整轮时不再修改");
+    expect(count.textContent).not.toContain("最坏 20");
+  });
+
   it("result page separates recorded usage from amount not yet priced and lists bill-check call fields", async () => {
     const callId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const done = run({
